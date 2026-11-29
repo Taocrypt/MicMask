@@ -79,7 +79,7 @@ object Ui {
     /** 缩到托盘时释放窗口（销毁 Compose 窗口与 Skia 上下文，更省内存、恢复稍慢）；默认关 = 只隐藏，恢复即时 */
     var releaseOnTray by mutableStateOf(Settings.getBool("tray_release", false))
     /** 「使用说明」：用系统浏览器打开网页版（本机渲染内存超预算，见 Manual.kt） */
-    fun openManual() { openUrl(Manual.WEB_URL) }
+    fun openManual() { Manual.open() }
 
     /** 显示并前置主窗口（托盘点击、托盘菜单、另一次启动的激活请求都走这里；须在 EDT 调用） */
     fun show() { windowShown = true; AudioIO.watchFast = true; activateTick++ }
