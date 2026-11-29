@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -405,7 +406,8 @@ private fun TargetsCard() {
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(d.title, fontSize = S14)
-                        Hint((if (online) tr("在线") else tr("未发现")) + " · ${d.host}:${d.port}" + (if (d.code.length != 6) tr(" · 需要重新输入配对码") else "") + (if (!d.auto) tr(" · 不自动连接") else ""))
+                        Hint((if (online) tr("在线") else tr("未发现")) + " · ${d.host}:${d.port}" + (if (d.code.length != 6) tr(" · 需要重新输入配对码") else "") + (if (!d.auto) tr(" · 不自动连接") else "") +
+                            (if (d.id in DeskLink.takenOver) tr(" · 已被其他设备或程序接管，自动连接已暂停（点「连接」接回）") else ""))
                     }
                     Link(if (d.code.length == 6) tr("连接") else tr("输入配对码"), enabled = !busy) { if (!DeskLink.connectSaved(d)) Dlg.codeSaved = d }
                     Link(if (d.auto) tr("自动✓") else tr("自动✗")) { SavedDevices.update(d.id) { it.copy(auto = !it.auto) } }
@@ -617,14 +619,23 @@ private fun LinkCodeDialog(l: LinkUri.Link) {
 
 // ---------------------------------------------------------------- 公告 / 同意（Beacon 未启用时全部不显示）
 
+/** 自测探针：同意框当前是否在显示（--smoke 的 consent-offline 用） */
+internal object OverlayProbe { @Volatile var consent = false }
+
 @Composable
-private fun BeaconOverlays() {
+internal fun BeaconOverlays() {
     if (!DeskBeacon.enabled) return
     val rev = DeskBeacon.configRev
     LaunchedEffect(rev) {
         if (rev > 0 && !Dlg.noticesQueued) { Dlg.noticesQueued = true; Dlg.noticeQueue = DeskBeacon.pending().filter { it.force != "block" && (it.style == "dialog" || it.force == "ack") } }
     }
-    val block = remember(rev) { DeskBeacon.blocking() }
+    // 阻断公告的结束时间要随时间生效（不等下一次拉配置）：每分钟重算一次
+    var minute by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(60_000); minute++ } }
+    val block = remember(rev, minute) { DeskBeacon.blocking() }
+    // consentNeeded 读 DeskBeacon.consentVer（Compose 状态）：点「确定」立即关框，不依赖 config 拉取 / 网络
+    val showConsent = block == null && DeskBeacon.consentNeeded
+    SideEffect { OverlayProbe.consent = showConsent }
     when {
         block != null -> NoticeDialog(block, blocking = true)
         DeskBeacon.consentNeeded -> ConsentDialog()
@@ -637,7 +648,8 @@ private fun ConsentDialog() {
     var stats by remember { mutableStateOf(true) }
     Overlay({}) {
         Text(tr("帮助改进 MicMask"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        Hint(tr("电脑版和手机版用同一个后台：读取公告、赞赏墙。勾选后还会上报匿名使用统计：随机安装 ID、版本、Windows 版本、功能使用次数（开始接收/发送、用的输入类型）和崩溃类名。不含声音、设备名、IP、配对码或任何个人信息。随时可在「设置」里关闭。"))
+        Hint(tr("电脑版和手机版用同一个后台：读取公告、赞赏墙。点「确定」后会上报基础统计：推荐位的曝光和点击，以及版本号、系统语言和随机安装 ID。"))
+        Hint(tr("勾选后还会上报匿名使用统计：Windows 版本、功能使用次数（开始接收/发送、用的输入类型）和崩溃类名。不含声音、设备名、IP、配对码或任何个人信息。随时可在「设置」里关闭。"))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { stats = !stats }.padding(vertical = 4.dp)) {
             top.yukonga.miuix.kmp.basic.Checkbox(state = androidx.compose.ui.state.ToggleableState(stats), onClick = { stats = !stats })
             Text(tr("同意匿名使用统计"), Modifier.padding(start = 8.dp), fontSize = S14)
@@ -791,7 +803,8 @@ private fun SettingsPage() {
                     else tr("开：WASAPI 共享模式，延迟更低，并支持按应用抓声音；关：DirectSound（兼容模式）。打不开的设备会自动回退。下次开始收发时生效"))
             if (DeskBeacon.enabled) {
                 SwitchPreference(checked = DeskBeacon.analytics, onCheckedChange = { DeskBeacon.enableAnalytics(it) }, title = tr("匿名使用统计"),
-                    summary = tr("只上报随机安装 ID、版本、Windows 版本、功能使用次数和崩溃类名，不含声音、设备名、IP、配对码和个人信息"))
+                    summary = if (DeskBeacon.analytics) tr("只上报随机安装 ID、版本、Windows 版本、功能使用次数和崩溃类名，不含声音、设备名、IP、配对码和个人信息")
+                        else tr("已关：只上报基础统计（推荐的曝光点击）"))
             } else Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。")) }
         }
         Section(tr("数据与日志")) {
@@ -880,6 +893,8 @@ private fun AboutPage() {
     LaunchedEffect(Unit) {
         if (Settings.getBool("upd_auto", true)) check()
         if (DeskBeacon.enabled) {
+            // 打开关于页时配置超过 10 分钟就重拉：网页付款后不用重启就能看到赞助生效、推广隐藏
+            launch(Dispatchers.IO) { DeskBeacon.refreshIfStale(10 * 60_000L) }
             val r = withContext(Dispatchers.IO) { runCatching { DeskBeacon.sponsors() } }
             wall = r.getOrNull(); wallState = if (r.isSuccess && wall != null) 1 else 2
         }
@@ -952,7 +967,7 @@ private fun AboutPage() {
                         if (contrib.isNotEmpty()) Hint(tr("贡献者：") + contrib.take(60).joinToString("、") { it.name })
                     }
                 }
-                Link(tr("赞赏作者（爱发电）")) { openUrl(DeskBeacon.donateUrl()) }
+                if (DeskBeacon.enabled) SponsorBox(w?.plans.orEmpty()) else Link(tr("赞赏作者（爱发电）")) { openUrl(DeskBeacon.donateUrl()) }
             }
         }
         Section(tr("第三方组件")) {
@@ -961,6 +976,72 @@ private fun AboutPage() {
             }
         }
     }
+}
+
+/**
+ * 赞赏 / 赞助（照手机 SponsorDialog 的文案与结果提示）：赞助者显示「感谢支持！推广已隐藏」；设备 ID（= Beacon 安装 ID，
+ * 下单 custom_order_id、config、绑定用的都是它）可复制；档位按钮跳爱发电（自动关联本机）；「已赞助？输入订单号」手动绑定。
+ */
+@Composable
+private fun SponsorBox(plans: List<DeskBeacon.Plan>) {
+    val scope = rememberCoroutineScope()
+    var bindMode by remember { mutableStateOf(false) }
+    var orderNo by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf(false) }
+    val until = DeskBeacon.sponsorUntil
+    val fmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
+    if (until > System.currentTimeMillis()) {
+        Text(tr("感谢支持！推广已隐藏"), fontSize = S14, fontWeight = FontWeight.SemiBold, color = pri())
+        Hint(tr("感谢支持！本设备的推广已隐藏至 {0}。", fmt.format(java.util.Date(until))))
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Hint(tr("设备 ID"))
+            SelectionContainer { Text(DeskBeacon.installId, fontSize = S13, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, maxLines = 1) }
+        }
+        Link(if (copied) tr("设备 ID 已复制") else tr("复制")) {
+            runCatching { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(DeskBeacon.installId), null) }
+            copied = true
+        }
+    }
+    if (!bindMode) {
+        Hint(tr("从这里付款会自动关联本设备：名字上赞赏墙，赞助期内我所有 App 的推广都会关闭（付款后重启 App 生效）。留言随意写，不用填任何编号。"))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            plans.forEach { p -> Link(if (p.price.isNotBlank()) "${p.title} · ¥${p.price}" else p.title) { openUrl(DeskBeacon.donateUrl(p.id)) } }
+            Link(if (plans.isEmpty()) tr("赞赏作者（爱发电）") else tr("自选金额")) { openUrl(DeskBeacon.donateUrl(null)) }
+            Link(tr("已赞助？输入订单号")) { bindMode = true; msg = null }
+        }
+    } else {
+        Hint(tr("在网页上付款、换了手机或重装后，在爱发电「我的订单」里复制订单号填到这里。每位赞助者最多同时关联 3 台设备，新关联的会替换最早那台。"))
+        TextField(value = orderNo, onValueChange = { v -> orderNo = v.filter { it.isLetterOrDigit() }.take(40) }, label = tr("爱发电订单号"), singleLine = true, modifier = Modifier.fillMaxWidth())
+        msg?.let { Hint(it) }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TextButton(tr("返回"), onClick = { bindMode = false; msg = null }, modifier = Modifier.weight(1f))
+            TextButton(if (busy) tr("关联中…") else tr("关联本设备"), enabled = !busy && orderNo.length >= 10, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
+                busy = true; msg = null
+                scope.launch {
+                    val r = withContext(Dispatchers.IO) { DeskBeacon.bindSponsor(orderNo) }
+                    busy = false
+                    msg = bindMessage(r, fmt)
+                }
+            })
+        }
+    }
+}
+
+/** 绑定结果提示（文案同手机 SponsorDialog） */
+fun bindMessage(r: DeskBeacon.BindResult, fmt: java.text.SimpleDateFormat = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)): String = when (r.code) {
+    "ok" -> tr("已关联，推广已隐藏至 {0}。", fmt.format(java.util.Date(r.until))) +
+        (if (r.evicted > 0) tr("（每位赞助者最多 {0} 台设备，已替换最早绑定的设备）", r.maxDevices) else "")
+    "not_found" -> tr("没找到这个订单，请检查订单号；刚付款的话等一两分钟再试。")
+    "limit" -> if (r.nextAt > 0) tr("这笔赞助用订单号关联的次数已用完（每 30 天最多 3 次），{0} 后可再试，或在交流群联系作者。", fmt.format(java.util.Date(r.nextAt)))
+        else tr("这笔赞助用订单号关联的次数已用完（每 30 天最多 3 次），请稍后再试或在交流群联系作者。")
+    "expired" -> tr("这笔赞助已经到期了。")
+    "rate_limited" -> tr("尝试太频繁，请一小时后再试。")
+    "network" -> tr("网络连接失败，请稍后再试。")
+    else -> tr("暂时无法关联（{0}），请稍后再试。", r.code)
 }
 
 /** 电脑版手册网页版 */

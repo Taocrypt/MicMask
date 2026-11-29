@@ -21,7 +21,8 @@ import java.util.concurrent.ConcurrentHashMap
  * 电脑版传音引擎（MicMask Link v1，与手机共用协议源码）：
  *  - 接收：本机监听 0.0.0.0:47310（所有网卡），显示配对码；手机连上来发的声音 → 自适应抖动缓冲 → 播放到所选设备（默认 VB-CABLE「CABLE Input」，系统里就多出麦克风「CABLE Output」）。
  *  - 发送：连到开着「接收」的手机（配对码），把所选「输入通道」的声音发过去（电脑/耳机麦克风、任一录音设备，或转发收到的手机声音）。
- *  - 已保存设备 + 自动连接：连接成功后按协议设备 ID 记住；被 mDNS 发现或上次地址可达时自动连，断线按 2→60 秒退避重连。
+ *  - 已保存设备 + 自动连接：连接成功后按协议设备 ID 记住；被 mDNS 发现或上次地址可达时自动连，断线按 2→60 秒退避重连；
+ *    被手机上的新连接接管（另一台电脑 / 另一个实例）时不抢回，暂停该设备自动连接（见 [takenOver]）。
  *  - 双向（第三轮）：同一台手机同时收和发时优先复用一条会话（协议本来就是双向的）：
  *      · 手机已连着电脑的「接收」，且它在 CAPS 里声明想收（CAP_RECV）→ 电脑「发送」直接走这条会话，不再另开连接；
  *      · 电脑先连了手机（发送），手机若在这条会话上发声音回来 → 电脑「接收」开着就播放。
@@ -72,8 +73,8 @@ object DeskLink {
         Discovery.onChange = { l ->
             val old = devices.map { it.name }.toSet()
             devices = l
-            // 已保存设备刚出现：清掉它的退避，自动连接马上试
-            l.filter { it.name !in old }.forEach { p -> SavedDevices.match(p)?.let { backoff.remove(it.id) } }
+            // 已保存设备刚出现：清掉它的退避，自动连接马上试；被接管暂停的也恢复（手机重新开了「接收」= 之前那条会话已结束）
+            l.filter { it.name !in old }.forEach { p -> SavedDevices.match(p)?.let { backoff.remove(it.id); resumeTakeover(it.id, "手机重新出现在局域网（重新开启了接收）") } }
         }
         bg("mdns-start") { Discovery.start(::addLog) }
     }
@@ -103,7 +104,21 @@ object DeskLink {
     fun setCodec(m: Int) { codecMode = m; Settings.setInt("tx_codec", m) }
 
     var autoConnect by mutableStateOf(Settings.getBool("auto_connect", true)); private set
-    fun setAuto(v: Boolean) { autoConnect = v; Settings.setBool("auto_connect", v); if (v) backoff.clear() }
+    fun setAuto(v: Boolean) { autoConnect = v; Settings.setBool("auto_connect", v); if (v) { backoff.clear(); takenOver = emptySet() } }
+
+    /**
+     * 被其他设备或程序接管而暂停自动连接的已保存设备 ID（Compose 可观察，界面提示）。
+     * 用户日志 2026-11-29 00:40：两个电脑端实例都自动连同一台手机，手机每接一条新连接就踢掉旧的（「被新连接接管」），
+     * 被踢的一方 2 秒内又自动连回去，互相抢了 2 分钟 54 次。现在发送会话因「被新连接接管」结束时不再自动重连该设备，
+     * 直到：用户手动连接它 / 它在局域网里重新出现（手机重开接收）/ 重新打开「自动连接」开关。不做定时重试（重试本身就会再踢掉对方）。
+     */
+    var takenOver by mutableStateOf(setOf<String>()); private set
+    fun isTakeover(reason: String) = reason.contains("被新连接接管")
+    private fun resumeTakeover(id: String, why: String) {
+        if (id !in takenOver) return
+        takenOver = takenOver - id
+        addLog("自动连接：恢复对 ${SavedDevices.byId(id)?.title ?: id.take(8)} 的自动连接（$why）")
+    }
 
     /** 把输入通道解析成具体设备；找不到返回 null（调用方回退系统默认并提示） */
     fun resolveInput(key: String, list: List<AudioIO.Dev> = AudioIO.inList): AudioIO.Dev? = when {
@@ -315,7 +330,7 @@ object DeskLink {
         val code6 = code.filter(Char::isDigit)
         if (code6.length != 6) { txError = tr("请输入手机「接收」页显示的 6 位配对码"); return }
         if (host.isBlank()) { txError = tr("请先在上面选择一台手机，或手动输入手机 IP"); return }
-        if (!auto) userStopped = false
+        if (!auto) { userStopped = false; savedId?.let { resumeTakeover(it, "手动连接") } }
         txError = ""
         txPhase = TxPhase.CONNECTING; txTarget = label.ifEmpty { host }
         txStatus = tr("正在连接 {0}（{1}:{2}）…", txTarget, host, port)
@@ -328,6 +343,7 @@ object DeskLink {
     private fun txLoop(gen: Int, host: String, port: Int, label: String, code6: String, auto: Boolean, savedId: String?, mode: Int) {
         var ses: MmSession? = null
         var reused = false
+        var peerId: String? = null
         try {
             val prefer = if (mode == 2) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS
             val dup = duplexCandidate(host, savedId)
@@ -351,6 +367,8 @@ object DeskLink {
             txReused = reused
             if (gen != txGen) { if (!reused) s.close(tr("电脑端已停止")); return }
             val id = hex(s.peerHello.deviceId)
+            peerId = id
+            if (!auto) resumeTakeover(id, "手动连接")
             if (!reused) SavedDevices.remember(id, s.peerName, host, port, code6)
             backoff.remove(id); savedId?.let { backoff.remove(it) }
             txSession = s
@@ -395,8 +413,15 @@ object DeskLink {
                 }
             }
             if (s.closed && gen == txGen) {
-                txError = tr("连接已断开：{0}", s.closeReason)
-                if (autoConnect && !userStopped) txError += tr("。稍后自动重连")
+                if (!reused && isTakeover(s.closeReason)) {
+                    // 手机接了别的连接（另一台电脑 / 另一个 MicMask 实例 / 别的程序）：不抢回，暂停对它的自动连接
+                    takenOver = takenOver + setOfNotNull(peerId, savedId)
+                    txError = tr("已被其他设备或程序接管：{0} 接受了另一条连接。自动连接已暂停，点「连接」可手动接回", txTarget)
+                    addLog("发送：${s.peerName} 已被其他设备或程序接管（${s.closeReason}），暂停对它的自动连接，直到手动连接、手机重新开启接收或重新打开自动连接")
+                } else {
+                    txError = tr("连接已断开：{0}", s.closeReason)
+                    if (autoConnect && !userStopped) txError += tr("。稍后自动重连")
+                }
             }
         } catch (t: Throwable) {
             if (gen != txGen) return
@@ -552,23 +577,34 @@ object DeskLink {
         autoThread = Thread({
             while (running) {
                 try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
-                if (!autoConnect || txOn || userStopped) continue
-                val now = System.currentTimeMillis()
-                val cand = SavedDevices.list.filter { it.auto && it.code.length == 6 }.sortedByDescending { it.lastOk }
-                for (d in cand) {
-                    val (next, _) = backoff[d.id] ?: (0L to 1000L)
-                    if (now < next) continue
-                    val p = devices.firstOrNull { d.matches(it) }
-                    val host = p?.host ?: d.host
-                    if (host.isBlank()) continue
-                    // 没被 mDNS 看到的设备：上次地址最少 5 秒试一次
-                    if (p == null && backoff[d.id] == null) backoff[d.id] = (now + 5000) to 4000L
-                    addLog("自动连接 → ${d.title}（$host）")
-                    startSend(host, p?.port ?: d.port, d.title, d.code, auto = true, savedId = d.id)
-                    break
-                }
+                runCatching { autoTick() }
             }
         }, "mm-auto").apply { isDaemon = true; start() }
+    }
+
+    /**
+     * 自动连接的一轮（每 2 秒）。返回做了什么（自测用）：off / busy（已有发送或正在连，含双向复用会话）/ start:<id> / none[+被接管跳过的 id]。
+     * 已有活动发送会话时绝不再发起新连接（txPhase 之外再看 txSession 是否还活着，防止状态复位前的空档）。
+     */
+    @Synchronized fun autoTick(now: Long = System.currentTimeMillis()): String {
+        if (!autoConnect || userStopped) return "off"
+        if (txOn || txSession?.closed == false) return "busy"
+        val cand = SavedDevices.list.filter { it.auto && it.code.length == 6 }.sortedByDescending { it.lastOk }
+        val skipped = ArrayList<String>()
+        for (d in cand) {
+            if (d.id in takenOver) { skipped += d.id; continue }
+            val (next, _) = backoff[d.id] ?: (0L to 1000L)
+            if (now < next) continue
+            val p = devices.firstOrNull { d.matches(it) }
+            val host = p?.host ?: d.host
+            if (host.isBlank()) continue
+            // 没被 mDNS 看到的设备：上次地址最少 5 秒试一次
+            if (p == null && backoff[d.id] == null) backoff[d.id] = (now + 5000) to 4000L
+            addLog("自动连接 → ${d.title}（$host）")
+            startSend(host, p?.port ?: d.port, d.title, d.code, auto = true, savedId = d.id)
+            return "start:${d.id}"
+        }
+        return if (skipped.isEmpty()) "none" else "none+takeover:" + skipped.joinToString(",")
     }
 
     // ---------------------------------------------------------------- 电平预览（没在发送时也能看所选音源有没有信号）

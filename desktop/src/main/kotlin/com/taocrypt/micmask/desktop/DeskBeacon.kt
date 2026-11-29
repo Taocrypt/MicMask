@@ -25,7 +25,15 @@ import java.util.Locale
  *
  * 开关：BEACON_URL / BEACON_APP_ID / BEACON_KEY 构建时注入（CI：secrets.BEACON_URL、secrets.BEACON_APP_ID、secrets.DESKTOP_BEACON_KEY）。
  * 任何一个为空 → [enabled]=false：不发任何请求，界面只显示「未启用」，不显示任何占位数据。
- * 统计还需要用户同意（首次启动询问一次，设置里随时可关）；公告、赞赏墙不需要统计同意（与手机一致）。
+ * 统计（照手机 BeaconHub + beacon SDK 的 ESSENTIAL 机制）：
+ *  - 基础统计：首启同意弹窗点「确定」（同意当前版本说明 [CONSENT_VERSION]）后就上报推荐位曝光 $slot_view / 点击 $slot_click，
+ *    不受「匿名使用统计」开关限制（用户 2026-11-29 决定，与手机一致）；只带随机安装 ID、版本、系统语言，os/dev 留空。
+ *    手机的 ESSENTIAL 还含 $launch、$notice_view、$notice_click —— 电脑版这三个仍只在打开匿名统计时上报（未获用户决定，不扩大）。
+ *  - 完整统计：同意框里勾选（默认勾）或设置里打开「匿名使用统计」。
+ *  - 公告、赞赏墙不需要统计同意（与手机一致）。
+ * 赞助者（照手机 BeaconHub）：config.sponsor {until,iat,sig} 用内置公钥验签（签名内容含 appId 和本机 installId），
+ *   有效期内推荐位全部不显示；爱发电下单 custom_order_id=<appId>:<installId> 付款后自动绑定；[bindSponsor] 用订单号手动绑定。
+ *   设备 ID = [installId]（Settings beacon_iid），config 的 iid、下单 custom_order_id、绑定请求的 iid、验签用的 iid 都是它。
  */
 object DeskBeacon {
     /** 自测可覆盖（指向本机模拟服务）；正式运行用构建注入的值 */
@@ -37,7 +45,8 @@ object DeskBeacon {
     private val base get() = url.trimEnd('/') + "/v1/" + appId
     const val CHANNEL = "windows"
     const val PLATFORM = "windows"
-    const val CONSENT_VERSION = 1
+    /** 同意框版本：2 = 加基础统计（推荐位曝光/点击，同意即开启）的说明，v1 同意过的用户重新确认一次（同手机 alpha94 做法） */
+    const val CONSENT_VERSION = 2
 
     /** 请求计数（自测验证「未启用时不发任何请求」） */
     @Volatile var requests = 0; private set
@@ -47,11 +56,21 @@ object DeskBeacon {
     var analytics by mutableStateOf(Settings.getBool("beacon_analytics", false)); private set
     fun enableAnalytics(v: Boolean) {
         analytics = v; Settings.setBool("beacon_analytics", v)
-        if (!v) synchronized(queue) { queue.clear(); saveQueue() }
+        if (!v) synchronized(queue) { loadQueue(); dropQueued(); saveQueue() }
     }
-    /** 需要弹同意框：启用了后台且没确认过当前版本说明 */
-    val consentNeeded get() = enabled && Settings.getInt("beacon_consent", 0) < CONSENT_VERSION
-    fun acceptConsent(stats: Boolean) { Settings.setInt("beacon_consent", CONSENT_VERSION); enableAnalytics(stats); if (stats) track("\$launch", launchProps()) }
+    /** 已同意的说明版本（Compose 状态：同意框据此立即关闭，与网络、config 拉取无关） */
+    var consentVer by mutableStateOf(Settings.getInt("beacon_consent", 0)); private set
+    /** 需要弹同意框：启用了后台且没确认过当前版本说明。读 [consentVer]，点「确定」后界面立即重组 */
+    val consentNeeded get() = enabled && consentVer < CONSENT_VERSION
+    fun acceptConsent(stats: Boolean) {
+        Settings.setInt("beacon_consent", CONSENT_VERSION); consentVer = CONSENT_VERSION
+        enableAnalytics(stats); if (stats) track("\$launch", launchProps())
+    }
+    /** 基础统计（推荐位曝光/点击）是否开启：同意过当前版本说明即开，不看统计开关 */
+    val essentialOn get() = enabled && consentVer >= CONSENT_VERSION
+    /** 同意即上报的基础事件（手机 ESSENTIAL 的子集，见文件头） */
+    val ESSENTIAL = setOf("\$slot_view", "\$slot_click")
+    private fun allowed(name: String) = analytics || (essentialOn && name in ESSENTIAL)
 
     val installId: String by lazy {
         Settings.get("beacon_iid").takeIf { Regex("^[A-Za-z0-9_-]{16,64}$").matches(it) }
@@ -98,9 +117,15 @@ object DeskBeacon {
     /** 配置刷新计数（Compose 观察） */
     var configRev by mutableStateOf(0); private set
 
+    /** 自测用：清掉内存里的配置（模拟首次启动、后台不可达）；同意状态只改内存里的 Compose 状态，自测结束再还原 */
+    fun testResetConfig() { config = null; configFailed = false }
+    fun testSetConsent(v: Int) { consentVer = v }
+
+    @Volatile private var lastFetch = 0L
     /** 拉配置（带 ETag；离线用缓存）。在 IO 线程调用 */
     fun fetchConfig() {
         if (!enabled) return
+        lastFetch = System.currentTimeMillis()
         if (config == null) runCatching { config = JSONObject(cacheFile.readText()) }
         val q = "lang=${enc(Locale.getDefault().toLanguageTag())}&ch=$CHANNEL&track=${if (Updater.isPre(BuildInfo.VERSION)) "beta" else "stable"}&iid=${enc(installId)}&plat=$PLATFORM"
         val r = runCatching { req("$base/config?$q", etag = Settings.get("beacon_etag").ifEmpty { null }.takeIf { config != null }) }.getOrNull()
@@ -153,6 +178,8 @@ object DeskBeacon {
         }.sortedBy { when (it.force) { "block" -> 0; "ack" -> 1; else -> 2 } }
     }
     fun blocking(): Notice? = notices().firstOrNull { it.force == "block" }
+    /** 距上次拉配置超过 [ms] 才重拉（关于页打开时用：付款后不用重启也能看到赞助生效） */
+    fun refreshIfStale(ms: Long) { if (enabled && System.currentTimeMillis() - lastFetch > ms) runCatching { fetchConfig() } }
     fun markShown(n: Notice) {
         shownThisLaunch += n.id
         Settings.set("bn_once_${n.id}", n.rev.toString()); Settings.set("bn_day_${n.id}", (System.currentTimeMillis() / 86_400_000L).toString())
@@ -166,7 +193,7 @@ object DeskBeacon {
     // 位置：about（关于页）、home_bottom（传音页底部），与手机同名，后台一条推荐位不写 platforms 时两端都显示，写了按平台过滤。
     // 规则同手机：每个位置每次启动挑一次（最高优先级组内按 weight 加权随机）；曝光 $slot_view 按「日期|id|位置」当天只报一次；
     // 关闭只隐藏这一条到当天本地 24:00，同位置有别的条目就换下一条；点击报 $slot_click 后用浏览器打开。
-    // 与手机的差别：上报走电脑版统计开关（用户没同意统计就不报）；电脑版暂不校验赞助者签名，赞助者也会看到推荐位。
+    // 上报：$slot_view / $slot_click 是基础统计，同意框确认后即报，不受统计开关限制（同手机）；赞助者（[isSponsor]）不显示任何推荐位（同手机）。
     data class Slot(val id: Long, val position: String, val title: String, val subtitle: String, val image: String?, val url: String?, val weight: Int, val priority: Int)
     private val picked = HashMap<String, Slot>()
     private val sessionSeen = HashSet<String>()
@@ -188,6 +215,7 @@ object DeskBeacon {
     fun slot(position: String): Slot? {
         @Suppress("UNUSED_VARIABLE") val r = slotRev + configRev
         if (!enabled) return null
+        if (isSponsor) return null
         val c = config ?: return null
         val gone = dismissedToday()
         return synchronized(picked) {
@@ -231,7 +259,8 @@ object DeskBeacon {
     // ------------------------------------------------ 赞赏墙
 
     data class Entry(val name: String, val tier: String?, val active: Boolean, val contributor: Boolean, val remark: String?)
-    data class Wall(val count: Int, val total: Double, val sponsors: List<Entry>, val contributors: List<Entry>)
+    data class Plan(val id: String, val title: String, val price: String)
+    data class Wall(val count: Int, val total: Double, val sponsors: List<Entry>, val contributors: List<Entry>, val plans: List<Plan> = emptyList())
 
     /** 拉赞赏墙；未启用返回 null，失败抛异常（界面显示「暂时无法加载」），后台返回空表就是空表 —— 不编造任何名字 */
     fun sponsors(): Wall? {
@@ -254,11 +283,69 @@ object DeskBeacon {
             val name = o.optString("name").ifEmpty { o.optString("login") }.trim(); if (name.isEmpty()) return@mapNotNull null
             Entry(name, null, true, true, o.optString("remark").ifEmpty { null })
         }
-        return Wall(j.optInt("count"), j.optDouble("total", 0.0), sp, gh)
+        val plans = arr("plans").mapNotNull { o -> Plan(o.optString("id").trim(), o.optString("title").trim(), o.optString("price").trim()).takeIf { it.id.isNotEmpty() && it.title.isNotEmpty() } }
+        return Wall(j.optInt("count"), j.optDouble("total", 0.0), sp, gh, plans)
     }
 
-    /** 爱发电链接：启用时带 custom_order_id=<app>:<设备 ID>（与手机一致，付款后可绑定）；未启用给作者主页 */
-    fun donateUrl(): String = if (enabled) "https://afdian.com/order/create?product_type=0&custom_order_id=${enc("$appId:$installId")}" else "https://afdian.com/a/taocrypt"
+    /** 爱发电链接：启用时带 custom_order_id=<app>:<设备 ID>（与手机 SDK sponsorOrderUrl 同格式，付款后自动绑定本机）；planId 空 = 自选金额；未启用给作者主页 */
+    fun donateUrl(planId: String? = null): String = if (enabled)
+        "https://afdian.com/order/create?" + (if (planId.isNullOrBlank()) "" else "plan_id=${enc(planId)}&") + "product_type=0&custom_order_id=${enc("$appId:$installId")}"
+        else "https://afdian.com/a/taocrypt"
+
+    // ------------------------------------------------ 赞助者（照手机 BeaconHub / beacon SDK Sponsors.kt）
+
+    /** 服务端赞助签名公钥（SPKI DER base64，与手机 SponsorSig.DEFAULT_KEY 相同）；自测可替换 */
+    private const val SPONSOR_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo9nVkReXAI+NQT0vG91+i9yLrk7Qt3ZGrPeB8hlyZgoxOQFsAUX5idzJg9NgehsK6ozxmXXLUtHgWogLXvdmSg=="
+    @Volatile var testSponsorKey: String? = null
+    @Volatile private var sigMemo: Pair<String, Boolean>? = null
+
+    /** 本机赞助到期（毫秒）：最近一次 config 的 sponsor 字段验签通过且未过期才返回，否则 0。读 [configRev]，配置刷新后界面跟着变 */
+    val sponsorUntil: Long get() {
+        @Suppress("UNUSED_VARIABLE") val r = configRev
+        if (!enabled) return 0
+        val s = config?.optJSONObject("sponsor") ?: return 0
+        val until = s.optLong("until"); val iat = s.optLong("iat"); val sig = s.optString("sig")
+        if (until <= System.currentTimeMillis() || sig.isEmpty()) return 0
+        val k = "$appId|$installId|$until|$iat|$sig"
+        val ok = sigMemo?.takeIf { it.first == k }?.second ?: verifySponsor(testSponsorKey ?: SPONSOR_KEY, appId, installId, until, iat, sig).also { sigMemo = k to it }
+        return if (ok) until else 0
+    }
+    /** 赞助者：有效期内隐藏所有推荐位 */
+    val isSponsor: Boolean get() = sponsorUntil > System.currentTimeMillis()
+
+    /** 签名内容同服务端 signSponsor / 手机 SponsorSig："beacon-sponsor-v1\n<app>\n<iid>\n<until>\n<iat>"，ECDSA P-256 SHA-256，sig 为 base64url 的 r‖s */
+    fun verifySponsor(publicKey: String, app: String, iid: String, until: Long, iat: Long, sig: String): Boolean = runCatching {
+        val raw = Base64.getUrlDecoder().decode(sig.trimEnd('='))
+        if (raw.size != 64) return false
+        val key = java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.X509EncodedKeySpec(Base64.getDecoder().decode(publicKey)))
+        val v = java.security.Signature.getInstance("SHA256withECDSA")
+        v.initVerify(key)
+        v.update("beacon-sponsor-v1\n$app\n$iid\n$until\n$iat".toByteArray(Charsets.UTF_8))
+        v.verify(p1363ToDer(raw))
+    }.getOrDefault(false)
+
+    private fun p1363ToDer(raw: ByteArray): ByteArray {
+        fun int(b: ByteArray) = java.math.BigInteger(1, b).toByteArray().let { byteArrayOf(0x02, it.size.toByte()) + it }
+        val body = int(raw.copyOfRange(0, 32)) + int(raw.copyOfRange(32, 64))
+        return byteArrayOf(0x30, body.size.toByte()) + body
+    }
+
+    /** 订单号绑定结果：ok / not_found / limit / expired / rate_limited / bad_request / not_configured / network（同手机 BeaconHub.BindResult） */
+    data class BindResult(val code: String, val until: Long = 0, val maxDevices: Int = 3, val evicted: Int = 0, val nextAt: Long = 0)
+
+    /** 用爱发电订单号把本机（[installId]）绑定为赞助设备；成功后去掉 ETag 重拉 config（拿到签名的赞助状态）。在 IO 线程调用 */
+    fun bindSponsor(orderNo: String): BindResult {
+        if (!enabled) return BindResult("not_configured")
+        val body = JSONObject().put("iid", installId).put("order_no", orderNo.trim()).toString()
+        val r = runCatching { req("$base/sponsors/bind", "POST", body) }.getOrNull() ?: return BindResult("network")
+        val j = runCatching { JSONObject(r.body) }.getOrNull() ?: JSONObject()
+        if (r.code == 200 && j.optBoolean("ok", true)) {
+            Settings.set("beacon_etag", "")
+            runCatching { fetchConfig() }
+            return BindResult("ok", j.optLong("until"), j.optInt("max_devices", 3), j.optInt("evicted"))
+        }
+        return BindResult(j.optString("error").ifEmpty { "network" }, nextAt = j.optLong("next_at", 0))
+    }
 
     // ------------------------------------------------ 统计
 
@@ -274,16 +361,20 @@ object DeskBeacon {
         Thread({
             runCatching { fetchConfig() }
             if (analytics && !consentNeeded) track("\$launch", launchProps())
+            var n = 0
             while (true) {
                 try { Thread.sleep(60_000) } catch (_: InterruptedException) { break }
                 runCatching { flush() }
+                n++
+                // 阻断公告期间每分钟重拉（维护结束/公告下线后自动解除）；平时每 6 小时重拉一次（托盘常驻时公告、赞助状态也能更新）
+                if (blocking() != null || n % 360 == 0) runCatching { fetchConfig() }
             }
         }, "beacon").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     }
 
-    /** 记录事件（启用 + 用户同意才排队）。只传类别与数值，不传用户内容 */
+    /** 记录事件（启用 + 打开统计才排队；基础事件 [ESSENTIAL] 同意过说明即排队）。只传类别与数值，不传用户内容 */
     fun track(name: String, props: Map<String, Any?> = emptyMap()) {
-        if (!enabled || !analytics) return
+        if (!enabled || !allowed(name)) return
         val p = JSONObject().put("plat", PLATFORM)
         for ((k, v) in props.entries.take(9)) when (v) { is String -> p.put(k, v.take(100)); is Number, is Boolean -> p.put(k, v); else -> {} }
         synchronized(queue) {
@@ -294,13 +385,20 @@ object DeskBeacon {
         }
     }
 
+    /** 按当前开关删掉队列里不允许上报的事件（同手机 SDK dropQueued） */
+    private fun dropQueued() { val full = analytics; val ess = essentialOn; queue.removeAll { !full && !(ess && it.optString("n") in ESSENTIAL) } }
+
     fun flush() {
-        if (!enabled || !analytics) return
+        if (!enabled) return
+        val full = analytics
+        if (!full && !essentialOn) return
+        if (!full) synchronized(queue) { loadQueue(); val n = queue.size; dropQueued(); if (queue.size != n) saveQueue() }
         while (true) {
             val batch = synchronized(queue) { loadQueue(); queue.take(50) }
             if (batch.isEmpty()) return
+            // 只有基础统计时不带系统版本（同手机：os/dev 留空）
             val body = JSONObject().put("iid", installId).put("sid", sessionId).put("ver", 0).put("vn", BuildInfo.VERSION).put("ch", CHANNEL)
-                .put("os", ("Windows " + (System.getProperty("os.version") ?: "")).take(20)).put("dev", "").put("lang", Locale.getDefault().toLanguageTag())
+                .put("os", if (full) ("Windows " + (System.getProperty("os.version") ?: "")).take(20) else "").put("dev", "").put("lang", Locale.getDefault().toLanguageTag())
                 .put("plat", PLATFORM).put("ev", JSONArray(batch))
             val code = runCatching { req("$base/events", "POST", body.toString()).code }.getOrDefault(-1)
             if (code in 200..299 || (code in 400..499 && code != 429)) synchronized(queue) { repeat(batch.size) { if (queue.isNotEmpty()) queue.removeAt(0) }; saveQueue() }
@@ -317,7 +415,7 @@ object DeskBeacon {
 
     /** $crash：异常类名 + 前 3 个本包栈帧（DeskLog 的未捕获异常处理里调用） */
     fun crash(th: Thread, ex: Throwable) {
-        if (!enabled || !analytics) return
+        if (!enabled || !allowed("\$crash")) return
         val frames = ex.stackTrace.filter { it.className.startsWith("com.taocrypt.micmask") }.take(3)
             .map { "${it.className.removePrefix("com.taocrypt.micmask.")}.${it.methodName}:${it.lineNumber}".take(100) }
         val p = linkedMapOf<String, Any?>("cls" to ex.javaClass.name.take(100), "thread" to (if (th.name.contains("AWT-EventQueue")) "ui" else "bg"))

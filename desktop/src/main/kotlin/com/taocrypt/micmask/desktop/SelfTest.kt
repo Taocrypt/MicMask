@@ -257,7 +257,11 @@ object SelfTest {
             "完整 ${u.length} 字符 → ${q.size}×${q.size}（M 级，旧）；二维码用 $cq（${cq.length} 字符）→ ${qq.size}×${qq.size}（H 级），logo ${k}×$k 模块占 ${"%.1f".format(frac * 100)}%"
         }
         check("beacon") { beaconTest() }
+        check("beacon-sponsor") { sponsorTest() }
+        check("beacon-essential") { essentialTest() }
+        check("consent-offline") { consentOfflineTest(File(outFile).absoluteFile.parentFile ?: File(".")) }
         check("duplex-reuse") { duplexReuse() }
+        check("auto-takeover") { autoTakeover() }
         check("vbcable-bundled") { "bundled=${VbCable.bundled()} installed=${VbCable.installed()}" }
         check("link-loopback-opus") { loopback() }
         check("mdns") {
@@ -399,6 +403,62 @@ object SelfTest {
         return r.toString().trim()
     }
 
+    /**
+     * 用户日志 2026-11-29 00:40：两个电脑端实例自动连同一台手机，互相「被新连接接管」每秒一次。模拟：本机起一个「手机」接收端，
+     * 电脑端连上 → 有活动会话时自动连接一轮不发新连接；另一个客户端（模拟另一个实例）连上手机把电脑端踢掉 →
+     * 电脑端提示「已被其他设备或程序接管」、该设备自动连接暂停，6 秒内手机端不再收到电脑端的新连接；手动连接后恢复。
+     */
+    private fun autoTakeover(): String {
+        val oldKey = DeskLink.inputKey
+        val phoneId = MmCrypto.random(16)
+        val conns = AtomicInteger()
+        val srv = MmLinkServer(0, MmLinkConfig(phoneId, "selftest-takeover-phone", "android", MmLink.CAP_RECV), { "246810" },
+            { object : MmSessionListener {} }, { conns.incrementAndGet() })
+        srv.start()
+        var other: MmSession? = null
+        val id = DeskLink.hex(phoneId)
+        val oldAuto = DeskLink.autoConnect
+        try {
+            if (!oldAuto) DeskLink.setAuto(true)
+            DeskLink.setInput("test:sine")
+            DeskLink.startSend("127.0.0.1", srv.boundPort, "自测接管", "246810")
+            var end = System.currentTimeMillis() + 5000
+            while (DeskLink.txPhase != DeskLink.TxPhase.ON && System.currentTimeMillis() < end) Thread.sleep(50)
+            require(DeskLink.txPhase == DeskLink.TxPhase.ON) { "没连上模拟手机：${DeskLink.txError}" }
+            require(SavedDevices.byId(id) != null) { "连接成功后没记住设备" }
+            // 1 已有活动会话：自动连接一轮不发新连接
+            val t1 = DeskLink.autoTick(System.currentTimeMillis() + 3_600_000)
+            require(t1 == "busy") { "已有活动会话时自动连接应跳过，实际 $t1" }
+            // 2 另一个实例连上手机 → 电脑端被接管
+            other = MmLinkClient.connect("127.0.0.1", srv.boundPort, MmLinkConfig(MmCrypto.random(16), "selftest-other-instance", "windows", MmLink.CAP_SEND), "246810", false, object : MmSessionListener {})
+            end = System.currentTimeMillis() + 5000
+            while (DeskLink.txPhase != DeskLink.TxPhase.IDLE && System.currentTimeMillis() < end) Thread.sleep(50)
+            require(DeskLink.txPhase == DeskLink.TxPhase.IDLE) { "被接管后发送没结束" }
+            require(id in DeskLink.takenOver) { "被接管后没暂停该设备：${DeskLink.takenOver}" }
+            require(DeskLink.txError.contains("接管") || I18n.english) { "没有提示被接管：${DeskLink.txError}" }
+            val c0 = conns.get()
+            val ticks = (1..3).map { DeskLink.autoTick(System.currentTimeMillis() + 3_600_000L * it) }
+            Thread.sleep(1500)
+            require(ticks.none { it.startsWith("start:") } && ticks.all { it.contains(id) }) { "被接管后自动连接仍在重连：$ticks" }
+            require(conns.get() == c0 && other.closed == false) { "被接管后手机又收到电脑端的新连接（${conns.get() - c0} 次），另一实例${if (other.closed) "被踢掉" else "仍在"}" }
+            // 3 手动连接 → 恢复
+            other.close("自测结束"); other = null
+            val sv = SavedDevices.byId(id)!!
+            require(DeskLink.connectSaved(sv)) { "手动连接没发起" }
+            require(id !in DeskLink.takenOver) { "手动连接后没恢复自动连接" }
+            end = System.currentTimeMillis() + 5000
+            while (DeskLink.txPhase != DeskLink.TxPhase.ON && System.currentTimeMillis() < end) Thread.sleep(50)
+            require(DeskLink.txPhase == DeskLink.TxPhase.ON) { "手动接回失败：${DeskLink.txError}" }
+            return "活动会话时自动连接跳过（busy）；被另一实例接管 → 暂停该设备（3 轮 autoTick 都跳过，手机端 0 次新连接，另一实例保持连接）；手动连接后恢复并接回"
+        } finally {
+            runCatching { other?.close("自测结束") }
+            DeskLink.stopSend(); srv.stop()
+            SavedDevices.remove(id)
+            if (!oldAuto) DeskLink.setAuto(false)
+            DeskLink.setInput(oldKey)
+        }
+    }
+
     private fun isWin() = System.getProperty("os.name").lowercase().contains("win")
 
     /** native 库：Windows 上必须能加载（安装包里带了 mmaudio.dll），列端点 / 正在出声的程序，试开默认录音和播放 */
@@ -506,6 +566,178 @@ object SelfTest {
         } finally {
             DeskBeacon.enableAnalytics(oldA); DeskBeacon.testOverride = null; runCatching { ss.close() }
             runCatching { File(Settings.dir, "beacon_config.json").delete(); File(Settings.dir, "beacon_queue.json").delete() }
+        }
+    }
+
+    /** 本机模拟 Beacon 后台：handler(请求行, 请求体, 请求头) → (状态码, 响应体)；返回端口与关闭函数 */
+    private fun mockBeacon(handler: (String, String, List<String>) -> Pair<Int, String>): Pair<Int, () -> Unit> {
+        val ss = java.net.ServerSocket(0, 10, java.net.InetAddress.getLoopbackAddress())
+        Thread({
+            runCatching {
+                while (true) {
+                    ss.accept().use { c ->
+                        c.soTimeout = 3000
+                        val inp = c.getInputStream().bufferedReader(Charsets.UTF_8)
+                        val first = inp.readLine() ?: return@use
+                        var len = 0
+                        val hs = ArrayList<String>()
+                        while (true) { val h = inp.readLine() ?: break; if (h.isEmpty()) break; hs += h; if (h.lowercase().startsWith("content-length:")) len = h.substringAfter(':').trim().toInt() }
+                        val body = if (len > 0) CharArray(len).also { var o = 0; while (o < len) { val k = inp.read(it, o, len - o); if (k < 0) break; o += k } }.concatToString() else ""
+                        val (code, resp) = runCatching { handler(first, body, hs) }.getOrElse { 500 to "{}" }
+                        val rb = resp.toByteArray()
+                        c.getOutputStream().write(("HTTP/1.1 $code X\r\nContent-Type: application/json\r\nContent-Length: ${rb.size}\r\nConnection: close\r\n\r\n").toByteArray() + rb)
+                    }
+                }
+            }
+        }, "beacon-mock2").apply { isDaemon = true; start() }
+        return ss.localPort to { try { ss.close() } catch (_: Exception) {} }
+    }
+
+    private fun cleanBeaconFiles() { runCatching { File(Settings.dir, "beacon_config.json").delete(); File(Settings.dir, "beacon_queue.json").delete() } }
+
+    /**
+     * 赞助身份（照手机 BeaconHub）：模拟后台 config 带签名的 sponsor（自测密钥签，内容含 appId + 本机 installId）→ isSponsor、推荐位隐藏；
+     * 签名对不上 / 别的设备 / 已过期 → 不算赞助；订单号绑定各结果码；config iid、下单 custom_order_id、绑定 iid 三处是同一个设备 ID。
+     */
+    private fun sponsorTest(): String {
+        val iid = DeskBeacon.installId
+        require(Regex("^[A-Za-z0-9_-]{16,64}$").matches(iid)) { "安装 ID 格式不对（服务端 IID_RE 不认）：$iid" }
+        val kp = java.security.KeyPairGenerator.getInstance("EC").apply { initialize(java.security.spec.ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        fun sign(app: String, id: String, until: Long, iat: Long): String {
+            val s = java.security.Signature.getInstance("SHA256withECDSAinP1363Format"); s.initSign(kp.private)
+            s.update("beacon-sponsor-v1\n$app\n$id\n$until\n$iat".toByteArray(Charsets.UTF_8))
+            return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(s.sign())
+        }
+        val until = System.currentTimeMillis() + 30L * 86_400_000L
+        val iat = System.currentTimeMillis()
+        var sponsor: String? = null
+        val reqs = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val slots = """"slots":[{"id":7,"position":"about","title":"Ad"},{"id":8,"position":"home_bottom","title":"Ad2"}]"""
+        val (port, close) = mockBeacon { first, body, hs ->
+            reqs += "$first $body ${hs.filter { it.lowercase().startsWith("if-none-match") }}"
+            when {
+                first.contains("/config") -> 200 to ("{" + slots + (sponsor?.let { ",\"sponsor\":$it" } ?: "") + "}")
+                first.contains("/sponsors/bind") -> {
+                    val o = org.json.JSONObject(body).optString("order_no")
+                    when {
+                        o.startsWith("OK") -> 200 to """{"ok":true,"until":$until,"evicted":1,"max_devices":3}"""
+                        o.startsWith("NF") -> 404 to """{"error":"not_found"}"""
+                        o.startsWith("LIM") -> 409 to """{"error":"limit","quota":3,"window_days":30,"next_at":${until}}"""
+                        o.startsWith("RL") -> 429 to """{"error":"rate_limited"}"""
+                        o.startsWith("EXP") -> 410 to """{"error":"expired","expire":1}"""
+                        o.startsWith("NC") -> 503 to """{"error":"not_configured"}"""
+                        else -> 400 to """{"error":"bad_request"}"""
+                    }
+                }
+                else -> 200 to """{"ok":true}"""
+            }
+        }
+        DeskBeacon.testOverride = Triple("http://127.0.0.1:$port", "selftest", "k")
+        DeskBeacon.testSponsorKey = java.util.Base64.getEncoder().encodeToString(kp.public.encoded)
+        try {
+            DeskBeacon.testResetConfig(); Settings.set("beacon_etag", "")
+            // 1 未赞助：推荐位显示
+            DeskBeacon.fetchConfig()
+            require(!DeskBeacon.isSponsor && DeskBeacon.slot("about")?.id == 7L) { "未赞助时推荐位应显示" }
+            val cfgReq = reqs.first { it.contains("/config") }
+            require(cfgReq.contains("iid=$iid")) { "config 请求里的 iid 不是本机安装 ID：$cfgReq" }
+            // 2 赞助（签名对本机）：推荐位全部隐藏
+            sponsor = """{"until":$until,"iat":$iat,"sig":"${sign("selftest", iid, until, iat)}"}"""
+            DeskBeacon.fetchConfig()
+            require(DeskBeacon.isSponsor && DeskBeacon.sponsorUntil == until) { "带有效签名的 sponsor 没识别为赞助者" }
+            require(DeskBeacon.slot("about") == null && DeskBeacon.slot("home_bottom") == null) { "赞助者仍显示推荐位" }
+            // 3 签名给别的设备 / 被改过 / 已过期 → 不算
+            sponsor = """{"until":$until,"iat":$iat,"sig":"${sign("selftest", "OtherDevice0123456789", until, iat)}"}"""
+            DeskBeacon.fetchConfig(); require(!DeskBeacon.isSponsor && DeskBeacon.slot("about") != null) { "别的设备的签名被当成本机赞助" }
+            sponsor = """{"until":${until + 1},"iat":$iat,"sig":"${sign("selftest", iid, until, iat)}"}"""
+            DeskBeacon.fetchConfig(); require(!DeskBeacon.isSponsor) { "改过到期时间的签名被接受" }
+            val past = System.currentTimeMillis() - 1000
+            sponsor = """{"until":$past,"iat":$iat,"sig":"${sign("selftest", iid, past, iat)}"}"""
+            DeskBeacon.fetchConfig(); require(!DeskBeacon.isSponsor) { "已过期的赞助仍生效" }
+            // 4 订单号绑定：成功后去掉 ETag 重拉 config；各错误码
+            sponsor = null; DeskBeacon.fetchConfig()
+            Settings.set("beacon_etag", "\"stale\"")
+            val n0 = reqs.size
+            sponsor = """{"until":$until,"iat":$iat,"sig":"${sign("selftest", iid, until, iat)}"}"""
+            val ok = DeskBeacon.bindSponsor(" OK2026112900001 ")
+            require(ok.code == "ok" && ok.until == until && ok.evicted == 1 && ok.maxDevices == 3) { "绑定成功解析不对：$ok" }
+            val bindReq = reqs.drop(n0).first { it.contains("/sponsors/bind") }
+            require(bindReq.contains("\"iid\":\"$iid\"") && bindReq.contains("\"order_no\":\"OK2026112900001\"")) { "绑定请求体不对：$bindReq" }
+            val refetch = reqs.drop(n0).firstOrNull { it.contains("/config") } ?: error("绑定成功后没重拉 config")
+            require(!refetch.contains("stale")) { "绑定后重拉 config 仍带旧 ETag：$refetch" }
+            require(DeskBeacon.isSponsor && DeskBeacon.slot("about") == null) { "绑定成功后推荐位没隐藏" }
+            val codes = listOf("NF1", "LIM1", "RL1", "EXP1", "NC1", "BAD1").map { DeskBeacon.bindSponsor(it) }
+            require(codes.map { it.code } == listOf("not_found", "limit", "rate_limited", "expired", "not_configured", "bad_request")) { "错误码映射不对：${codes.map { it.code }}" }
+            require(codes[1].nextAt == until) { "limit 的 next_at 没解析" }
+            val msgs = (codes + ok).map { bindMessage(it) }
+            require(msgs.all { it.isNotBlank() } && msgs.last().contains("已关联") || I18n.english) { "提示文案不对：$msgs" }
+            // 5 设备 ID 一致：下单链接 custom_order_id=<appId>:<installId>
+            val u = DeskBeacon.donateUrl("plan123")
+            val custom = java.net.URLDecoder.decode(u.substringAfter("custom_order_id="), "UTF-8")
+            require(custom == "selftest:$iid" && u.contains("plan_id=plan123&product_type=0")) { "下单链接不对：$u" }
+            // 6 后台不可达 → network
+            val (deadPort, deadClose) = mockBeacon { _, _, _ -> 200 to "{}" }; deadClose()
+            DeskBeacon.testOverride = Triple("http://127.0.0.1:$deadPort", "selftest", "k")
+            val net = DeskBeacon.bindSponsor("OK1"); require(net.code == "network") { "不可达应为 network：$net" }
+            return "设备 ID ${iid.take(6)}…（${iid.length} 位）；config iid / custom_order_id / 绑定 iid 一致；签名赞助 → 推荐位隐藏（about、home_bottom）；别的设备 / 改过 / 过期签名不生效；绑定 ok（重拉 config、无旧 ETag）+ 6 个错误码 + network"
+        } finally {
+            close(); DeskBeacon.testOverride = null; DeskBeacon.testSponsorKey = null; DeskBeacon.testResetConfig(); Settings.set("beacon_etag", ""); cleanBeaconFiles()
+        }
+    }
+
+    /** 基础统计：同意过说明、统计开关关 → 只报 $slot_view/$slot_click（os 留空）；没同意 → 什么都不报 */
+    private fun essentialTest(): String {
+        val got = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val (port, close) = mockBeacon { first, body, _ -> if (first.contains("/events")) got += body; 200 to "{}" }
+        val oldA = DeskBeacon.analytics; val oldC = DeskBeacon.consentVer
+        DeskBeacon.testOverride = Triple("http://127.0.0.1:$port", "selftest", "k")
+        try {
+            DeskBeacon.enableAnalytics(false)
+            DeskBeacon.testSetConsent(0)
+            DeskBeacon.track("\$slot_view", mapOf("slot" to 1, "pos" to "about")); DeskBeacon.flush()
+            require(got.isEmpty()) { "没同意说明时上报了：$got" }
+            DeskBeacon.testSetConsent(DeskBeacon.CONSENT_VERSION)
+            DeskBeacon.track("\$slot_view", mapOf("slot" to 1, "pos" to "about")); DeskBeacon.track("\$slot_click", mapOf("slot" to 1, "pos" to "about"))
+            DeskBeacon.track("link_rx_start"); DeskBeacon.track("\$launch")
+            DeskBeacon.flush()
+            val all = got.joinToString("\n")
+            require(all.contains("\$slot_view") && all.contains("\$slot_click")) { "统计关时推荐位曝光/点击没上报：$all" }
+            require(!all.contains("link_rx_start") && !all.contains("\$launch")) { "统计关时上报了非基础事件：$all" }
+            require(all.contains("\"os\":\"\"")) { "只有基础统计时不应带系统版本：$all" }
+            return "统计关 + 已同意：报 \$slot_view/\$slot_click（os 空），不报 link_rx_start/\$launch；未同意：0 条"
+        } finally {
+            close(); DeskBeacon.testSetConsent(oldC); DeskBeacon.enableAnalytics(oldA); DeskBeacon.testOverride = null; DeskBeacon.testResetConfig(); cleanBeaconFiles()
+        }
+    }
+
+    /** 用户反馈：首次启动同意框点「确定」没反应。模拟后台不可达（config 拉不到），渲染真实 BeaconOverlays，点确定后框要在下一帧消失，且不依赖 configRev */
+    private fun consentOfflineTest(dir: File): String {
+        val oldA = DeskBeacon.analytics; val oldC = Settings.getInt("beacon_consent", 0)
+        val (deadPort, deadClose) = mockBeacon { _, _, _ -> 200 to "{}" }; deadClose()
+        DeskBeacon.testOverride = Triple("http://127.0.0.1:$deadPort", "selftest", "k")
+        DeskBeacon.testResetConfig(); DeskBeacon.testSetConsent(0)
+        val scene = ImageComposeScene(900, 600, Density(1f)) {
+            MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Box(Modifier.fillMaxSize()) { BeaconOverlays() } }
+        }
+        try {
+            DeskBeacon.fetchConfig()
+            require(DeskBeacon.configFailed && DeskBeacon.config == null) { "模拟不可达失败" }
+            var t = 0L
+            fun frames(n: Int): org.jetbrains.skia.Image { var img = scene.render(t); repeat(n) { t += 16_000_000L; img = scene.render(t) }; return img }
+            val before = frames(3)
+            require(OverlayProbe.consent) { "后台不可达时同意框没显示" }
+            before.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes?.let { File(dir, "smoke-consent-before.png").writeBytes(it) }
+            val rev0 = DeskBeacon.configRev
+            DeskBeacon.acceptConsent(false)   // 「确定」按钮的 onClick
+            val after = frames(2)
+            after.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes?.let { File(dir, "smoke-consent-after.png").writeBytes(it) }
+            require(DeskBeacon.configRev == rev0) { "测试无效：configRev 变了" }
+            require(!OverlayProbe.consent) { "点确定后同意框没消失（configRev 未变、后台不可达）" }
+            return "后台不可达：同意框显示 → 点确定后下一帧消失（configRev 未变）；截图 smoke-consent-before/after.png"
+        } finally {
+            scene.close()
+            Settings.setInt("beacon_consent", oldC); DeskBeacon.testSetConsent(oldC); DeskBeacon.enableAnalytics(oldA)
+            DeskBeacon.testOverride = null; DeskBeacon.testResetConfig(); cleanBeaconFiles()
         }
     }
 

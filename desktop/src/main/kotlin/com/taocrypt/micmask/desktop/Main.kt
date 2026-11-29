@@ -39,6 +39,8 @@ fun main(args: Array<String>) {
     if (System.getProperty("skiko.renderApi") == null) Settings.get("render_api").takeIf { it == "SOFTWARE" || it == "OPENGL" }?.let { System.setProperty("skiko.renderApi", it) }
     // CI 升级测试用：--version-out=文件 写出显示版本后退出；--apply-update=安装包 [--update-args=/qn] 走应用内更新的「启动安装并退出」路径
     args.firstOrNull { it.startsWith("--version-out=") }?.let { java.io.File(it.substringAfter('=')).writeText(BuildInfo.VERSION); kotlin.system.exitProcess(0) }
+    // CI 升级测试用：--iid-out=文件 写出 Beacon 安装 ID（赞助绑定用的设备 ID，存在 %APPDATA%\MicMask\desktop.properties 的 beacon_iid）后退出
+    args.firstOrNull { it.startsWith("--iid-out=") }?.let { java.io.File(it.substringAfter('=')).writeText(DeskBeacon.installId); kotlin.system.exitProcess(0) }
     args.firstOrNull { it.startsWith("--apply-update=") }?.let { applyUpdateCli(java.io.File(it.substringAfter('=')), args.filter { a -> a.startsWith("--update-args=") }.map { a -> a.substringAfter('=') }) }
     if ("--smoke" in args) { smokeMain(args); return }
     // 单实例：已有实例时把参数和激活请求交给它（窗口前置，含从托盘恢复），本进程立即退出

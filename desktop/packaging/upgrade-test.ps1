@@ -4,7 +4,9 @@
 #   E alpha.1 → 新 EXE 安装包（参数经 jpackage 外壳转给 msiexec）
 #   F alpha.2 装在自选目录（带空格）→ 应用内更新路径：应沿用自选目录（程序把「应用和功能」里的 InstallLocation 作为 INSTALLDIR 传给 msiexec）
 #   G alpha.2 装在自选目录 → 直接装新 MSI（不传 INSTALLDIR）：只记录装到了哪里（验证「会装回默认目录」的推断）
-# 每个升级场景校验：退出码 0/3010、「应用和功能」里只剩一个 MicMask 且 DisplayVersion = 新 MSI 版本、安装目录里的程序报告新显示版本、%APPDATA%\MicMask 设置保留。
+# 每个升级场景校验：退出码 0/3010、「应用和功能」里只剩一个 MicMask 且 DisplayVersion = 新 MSI 版本、安装目录里的程序报告新显示版本、%APPDATA%\MicMask 设置保留，
+#   且新程序读到的 Beacon 安装 ID（赞助绑定用的设备 ID，--iid-out）= 升级前写入的值。
+#   H 卸载后重装（同一新 MSI）：安装 ID 不变（设置在 %APPDATA%，MSI 不删）。
 param(
   [Parameter(Mandatory)] [string]$NewMsi,
   [Parameter(Mandatory)] [string]$NewExe,
@@ -78,6 +80,16 @@ function LogErrors($name) {
   $log = Join-Path $Out "$name.log"
   if (Test-Path $log) { (Select-String -Path $log -Pattern 'Another version|already installed|1638|Return value 3|error status|Product: MicMask|FindRelatedProducts: Found|RemoveExistingProducts' | Select-Object -First 12 | ForEach-Object { '    ' + $_.Line.Trim() }) -join "`n" } else { '    （没有日志）' }
 }
+function InstalledIid() {
+  $e = Entries | Select-Object -First 1
+  $exe = if ($e) { Join-Path $e.InstallLocation 'MicMask.exe' } else { '' }
+  if (-not $exe -or -not (Test-Path $exe)) { $exe = Join-Path $env:ProgramFiles 'MicMask\MicMask.exe' }
+  $f = Join-Path $Out 'iid.txt'; Remove-Item $f -ErrorAction SilentlyContinue
+  $p = Start-Process $exe -ArgumentList "--iid-out=$f" -PassThru
+  $null = $p.Handle
+  if (-not $p.WaitForExit(30000)) { $p.Kill(); return '（超时）' }
+  if (Test-Path $f) { return (Get-Content $f -Raw).Trim() } else { return '（没写出）' }
+}
 function InstalledDisplayVersion() {
   $e = Entries | Select-Object -First 1
   if (-not $e) { return '' }
@@ -99,8 +111,11 @@ function Verify($scenario, $code, $expectMsiVer) {
   elseif ($es[0].DisplayVersion -ne $expectMsiVer) { Fail "[$scenario] DisplayVersion=$($es[0].DisplayVersion)，应为 $expectMsiVer" }
   if ($dv -ne $NewVersion) { Fail "[$scenario] 安装目录里的程序版本是 $dv，应为 $NewVersion" }
   if (-not (Select-String -Path $settings -Pattern "upgrade_marker_$scenario=1" -SimpleMatch -Quiet)) { Fail "[$scenario] 设置文件被清掉了" }
+  $iid = InstalledIid
+  Say "[$scenario] 安装 ID：$iid"
+  if ($iid -ne "UpgradeIid${scenario}0123456789") { Fail "[$scenario] 安装 ID 变了：$iid，应为 UpgradeIid${scenario}0123456789" }
 }
-function Marker($scenario) { New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null; Add-Content $settings "upgrade_marker_$scenario=1" }
+function Marker($scenario) { New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null; Add-Content $settings "upgrade_marker_$scenario=1"; Add-Content $settings "beacon_iid=UpgradeIid${scenario}0123456789" }
 
 # ------------------------------------------------------------ 安装包版本
 $a1 = Join-Path $OldDir 'alpha1.msi'; $a2 = Join-Path $OldDir 'alpha2.msi'; $a2exe = Join-Path $OldDir 'alpha2-setup.exe'
@@ -192,6 +207,18 @@ $p = Start-Process $NewExe -ArgumentList '/qn', '/l*v', "`"$elog`"" -PassThru; $
 if (-not $p.WaitForExit(300000)) { $p.Kill(); Shot 'E2-timeout'; Fail "[E] EXE 安装 300 秒没结束（窗口：$(Windows)）" }
 Say "[E] EXE 安装包 /qn 退出码 $($p.ExitCode)；日志$(if (Test-Path $elog) { '已生成（参数已转给 msiexec）' } else { '没生成' })"
 Verify 'E' $p.ExitCode $newV
+
+# ------------------------------------------------------------ H 卸载后重装：安装 ID（设备 ID）不变
+UninstallAll
+$c = Install $NewMsi 'H1-install-new'
+$h1 = InstalledIid
+UninstallAll
+$left = Test-Path $settings
+$c = Install $NewMsi 'H2-reinstall-new'
+$h2 = InstalledIid
+Say "[H] 首装安装 ID $h1；卸载后设置文件$(if ($left) { '仍在' } else { '被删' })；重装后 $h2"
+if (-not $left) { Fail '[H] 卸载删掉了 %APPDATA%\MicMask\desktop.properties' }
+if ($h1 -ne $h2 -or $h1 -notmatch '^[A-Za-z0-9_-]{16,64}$') { Fail "[H] 卸载重装后安装 ID 变了：$h1 → $h2" }
 
 UninstallAll
 $sum | Set-Content (Join-Path $Out 'summary.txt') -Encoding UTF8
