@@ -323,11 +323,31 @@ object SelfTest {
         return if (fails == 0) 0 else 1
     }
 
+    /**
+     * 自测里起「模拟手机」接收端用的端口。MmLinkServer 先绑 TCP（port=0 时系统分配）再用同号绑 UDP；
+     * CI 46281737683（Windows Server 2025）四项都在 UDP 绑定处 BindException：系统分到的 TCP 端口号落在 UDP 被占用 / 保留
+     * （Hyper-V/WinNAT 排除段）的范围里。这里先找一个 TCP、UDP 同号都能绑的端口再交给 MmLinkServer（共享协议代码不动）。
+     */
+    @Volatile private var linkPortSkips = 0
+    private val linkPortsGiven = HashSet<Int>()
+    private fun linkPort(): Int {
+        repeat(64) {
+            val u = java.net.DatagramSocket(0)
+            val p = u.localPort
+            try {
+                if (!linkPortsGiven.add(p)) return@repeat
+                java.net.ServerSocket().use { s -> s.reuseAddress = true; s.bind(java.net.InetSocketAddress(p)) }
+                return p
+            } catch (_: Exception) { linkPortSkips++ } finally { u.close() }
+        }
+        error("64 次都找不到 TCP/UDP 同号可用的端口")
+    }
+
     /** 本机回环：模拟手机（发送端）连本机接收端，SPAKE2 配对 + AES-GCM + Opus，收到 ≥80/100 帧算通过 */
     private fun loopback(): String {
         val got = AtomicInteger()
         val code = "246810"
-        val srv = MmLinkServer(0, MmLinkConfig(MmCrypto.random(16), "selftest-pc", "windows", MmLink.CAP_RECV), { code },
+        val srv = MmLinkServer(linkPort(), MmLinkConfig(MmCrypto.random(16), "selftest-pc", "windows", MmLink.CAP_RECV), { code },
             { object : MmSessionListener { override fun onPcm(s: MmSession, pcm: ShortArray) { got.incrementAndGet() } } }, {})
         srv.start()
         try {
@@ -338,7 +358,7 @@ object SelfTest {
                 repeat(100) { phone.sendPcm(f); Thread.sleep(10) }
                 Thread.sleep(1200)
                 require(got.get() >= 80) { "只收到 ${got.get()}/100 帧" }
-                return "收到 ${got.get()}/100 帧 udp=${phone.udpTx} codec=${phone.txCodec}"
+                return "收到 ${got.get()}/100 帧 udp=${phone.udpTx} codec=${phone.txCodec}；自测端口跳过 $linkPortSkips 个（TCP/UDP 不能同号）"
             } finally { phone.close() }
         } finally { srv.stop() }
     }
@@ -416,7 +436,7 @@ object SelfTest {
         val oldKey = DeskLink.inputKey; val oldCodec = DeskLink.codecMode
         for (pref in listOf(MmLink.CODEC_PCM16, MmLink.CODEC_OPUS)) {
             val got = java.util.concurrent.atomic.AtomicInteger(-1)
-            val srv = MmLinkServer(0, MmLinkConfig(MmCrypto.random(16), "selftest-phone", "android", MmLink.CAP_RECV, pref), { "112233" },
+            val srv = MmLinkServer(linkPort(), MmLinkConfig(MmCrypto.random(16), "selftest-phone", "android", MmLink.CAP_RECV, pref), { "112233" },
                 { object : MmSessionListener { override fun onPcm(s: MmSession, pcm: ShortArray) { got.set(s.rxCodec) } } }, {})
             srv.start()
             try {
@@ -445,7 +465,7 @@ object SelfTest {
         val oldKey = DeskLink.inputKey
         val phoneId = MmCrypto.random(16)
         val conns = AtomicInteger()
-        val srv = MmLinkServer(0, MmLinkConfig(phoneId, "selftest-takeover-phone", "android", MmLink.CAP_RECV), { "246810" },
+        val srv = MmLinkServer(linkPort(), MmLinkConfig(phoneId, "selftest-takeover-phone", "android", MmLink.CAP_RECV), { "246810" },
             { object : MmSessionListener {} }, { conns.incrementAndGet() })
         srv.start()
         var other: MmSession? = null
@@ -834,9 +854,9 @@ object SelfTest {
         val gotA = AtomicInteger(); val gotB = AtomicInteger()
         var phone: MmSession? = null
         var feeder: Thread? = null
-        val srvA = MmLinkServer(0, MmLinkConfig(idA, "selftest-relayA", "android", MmLink.CAP_RECV), { codeA },
+        val srvA = MmLinkServer(linkPort(), MmLinkConfig(idA, "selftest-relayA", "android", MmLink.CAP_RECV), { codeA },
             { object : MmSessionListener { override fun onPcm(s: MmSession, pcm: ShortArray) { gotA.incrementAndGet() } } }, {})
-        val srvB = MmLinkServer(0, MmLinkConfig(MmCrypto.random(16), "selftest-relayB", "android", MmLink.CAP_RECV), { codeA },
+        val srvB = MmLinkServer(linkPort(), MmLinkConfig(MmCrypto.random(16), "selftest-relayB", "android", MmLink.CAP_RECV), { codeA },
             { object : MmSessionListener { override fun onPcm(s: MmSession, pcm: ShortArray) { gotB.incrementAndGet() } } }, {})
         srvA.start(); srvB.start()
         DeskLink.startReceive()

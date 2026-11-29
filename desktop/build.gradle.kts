@@ -171,6 +171,19 @@ tasks.matching { it.name == "createReleaseDistributable" }.configureEach {
     }
 }
 
+// Compose 在 Windows 上打 MSI / EXE 不经过 createReleaseDistributable（jpackage 直接用运行时 + jar 现搭镜像），上面的训练钩子根本不会跑
+// （CI 46281737683 日志里没有任何 [AppCDS] 行）。所以 Windows 上让 packageReleaseMsi / packageReleaseExe 改用 --app-image：
+// 先 createReleaseDistributable（含 AppCDS 训练、写 cfg），再把这份镜像原样装进安装包 —— 训练用的 jar 与装进去的是同一批文件。
+if (appCds && isWindowsHost) {
+    tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>().configureEach {
+        if (name == "packageReleaseMsi" || name == "packageReleaseExe") {
+            val dist = project.tasks.named<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>("createReleaseDistributable")
+            dependsOn(dist)
+            appImage.set(dist.flatMap { d -> d.destinationDir.dir(d.packageName) })
+        }
+    }
+}
+
 tasks.register("printVersions") { doLast { println("appVersion=$appVersion"); println("msiVersion=$pkgVersion") } }
 
 sourceSets.main {
