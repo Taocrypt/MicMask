@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   MicMask：jpackage（JDK 21）默认 main.wxs 的副本（openjdk/jdk21u src/jdk.jpackage/windows/.../resources/main.wxs，
-  该文件自 2022-07 未再改动），只加了「沿用上次自选安装目录」这一段（搜 MicMask）。经 build.gradle.kts 里
-  packageReleaseMsi/Exe 的 freeArgs「- -resource-dir packaging/wix」交给 jpackage，其余模板仍用 jpackage 内置的。
+  该文件自 2022-07 未再改动），只加了「沿用上次自选安装目录」这一段（搜 MicMask）。build.gradle.kts 把 package*Msi/Exe
+  任务传给 jpackage 的 resource-dir 换成含本文件的目录（Compose 未暴露该配置，用反射），其余模板仍用 jpackage 内置的。
   JDK 升级到 22+（WiX 4 模板）时要重新对照。
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"

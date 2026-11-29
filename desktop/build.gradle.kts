@@ -95,12 +95,21 @@ val jnaDispatch = tasks.register<Copy>("jnaDispatch") {
 tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(jnaDispatch) }
 
 // ---------------------------------------------------------------- MSI：沿用上次自选安装目录
-// packaging/wix/main.wxs = jpackage（JDK 21）默认模板 + 读写安装目录的一段（说明见文件头）。Compose 没有暴露 --resource-dir 配置，
-// 它自己传的 resource-dir 在 Windows 上是空目录；jpackage 对重复的单值参数取最后一个，所以这里用 freeArgs 追加一个覆盖。
+// packaging/wix/main.wxs = jpackage（JDK 21）默认模板 + 读写安装目录的一段（说明见文件头）。Compose 没有暴露 --resource-dir 配置：
+// 它总在 freeArgs 之后再传自己的 --resource-dir（build/compose/tmp/resources，执行前先清空，Windows 上一直是空目录），
+// jpackage 取最后一个，所以之前用 freeArgs 追加的覆盖从没生效（CI 46282863959 升级测试 G/I/J：MSI 日志里没有 MM_PREV_DIR / MmDirFrom*）。
+// 现在用反射把该任务私有的 jpackageResources 换成本任务自己的目录；Compose 先清空它再拼参数，两次都会读这个 Provider，
+// 每次读时把 packaging/wix 补进去（清空后拼参数那次补上的就是 jpackage 用到的）。
+val wixSrc = layout.projectDirectory.dir("packaging/wix").asFile
 tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>().configureEach {
     if (name.startsWith("package") && (name.endsWith("Msi") || name.endsWith("Exe"))) {
-        inputs.dir(layout.projectDirectory.dir("packaging/wix"))
-        freeArgs.addAll("--resource-dir", layout.projectDirectory.dir("packaging/wix").asFile.absolutePath)
+        inputs.dir(wixSrc)
+        val resDir = layout.buildDirectory.dir("compose/tmp/wix-resources-$name")
+        val withWix: Provider<Directory> = resDir.map { d -> d.also { val o = it.asFile; o.mkdirs(); wixSrc.listFiles()?.filter { f -> f.isFile }?.forEach { f -> f.copyTo(File(o, f.name), overwrite = true) } } }
+        val fld = org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask::class.java.getDeclaredField("jpackageResources")
+        fld.isAccessible = true
+        fld.set(this, withWix)
+        doFirst { println("[WiX] $name 资源目录 ${resDir.get().asFile}（${wixSrc.list()?.joinToString()}）") }
     }
 }
 
@@ -150,14 +159,15 @@ tasks.matching { it.name == "createReleaseDistributable" }.configureEach {
         }
         jsa.delete(); lst.delete()
         probe("warmup", null)
-        val off = median("无CDS", null)
+        // 标签只用 ASCII：它是 --startup-probe 文件名的一部分，中文参数经 jpackage 启动器（Cp1252）传进来变成问号，结果文件写不出来（CI 46282863959）
+        val off = median("nocds", null)
         probe("classlist", "-XX:DumpLoadedClassList=${lst.absolutePath}")
         if (!lst.isFile || lst.length() == 0L) { say("没生成类清单，不启用 AppCDS"); done(); return@doLast }
         val (dc, _) = run("dump", "-Xshare:dump -XX:SharedClassListFile=${lst.absolutePath} -XX:SharedArchiveFile=${jsa.absolutePath}")
         say("类清单 ${lst.readLines().count { !it.startsWith("#") }} 个类；dump 退出码 $dc")
         if (!jsa.isFile) { say("dump 没生成存档，不启用 AppCDS（日志 probe-dump.log）"); done(); return@doLast }
         say("AppCDS 存档 ${jsa.length() / 1048576} MB")
-        val on = median("AppCDS", "-Xshare:on -XX:SharedArchiveFile=${jsa.absolutePath}")
+        val on = median("cds", "-Xshare:on -XX:SharedArchiveFile=${jsa.absolutePath}")
         if (on != null && off != null && on <= off * 0.97) {
             val t = cfg.readLines().toMutableList()
             val i = t.indexOfFirst { it.trim() == "[JavaOptions]" }
