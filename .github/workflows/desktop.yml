@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  actions: read   # 下载 tailscale-plugin 工作流的构建产物（插件 dll）做集成自测
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -209,6 +210,62 @@ jobs:
           if (-not (Select-String -Path $log -Pattern 'SMOKE OK' -SimpleMatch -Quiet)) { throw '无界面自测没通过' }
           if (-not (Select-String -Path $log -Pattern 'WINDOW OK' -SimpleMatch -Quiet)) { throw '窗口自测没通过' }
 
+      # AppCDS：构建期训练与对比结果（build.gradle.kts，createReleaseDistributable 之后）；再在 MSI 解包目录（与训练时不同的路径）验证存档仍能映射
+      - name: AppCDS (build report + relocated check)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $r = 'desktop/build/compose/appcds.txt'
+          if (Test-Path $r) { Get-Content $r -Encoding UTF8 } else { Write-Host '没有 AppCDS 报告' }
+          $dst = Join-Path $env:RUNNER_TEMP 'mm-msi'
+          $exe = Get-ChildItem $dst -Recurse -Filter MicMask.exe | Select-Object -First 1
+          $cfg = Get-ChildItem $exe.DirectoryName -Recurse -Filter MicMask.cfg | Select-Object -First 1
+          $on = Select-String -Path $cfg.FullName -Pattern 'SharedArchiveFile' -SimpleMatch -Quiet
+          Write-Host "安装包 cfg 里$(if ($on) { '启用了' } else { '没有启用' }) AppCDS；JDK 默认存档：$(Test-Path (Join-Path $exe.DirectoryName 'runtime\bin\server\classes.jsa'))"
+          function Probe($tag, $opts) {
+            $f = Join-Path $env:RUNNER_TEMP "probe-$tag.txt"; Remove-Item $f -ErrorAction SilentlyContinue
+            if ($opts) { $env:JAVA_TOOL_OPTIONS = $opts } else { Remove-Item Env:JAVA_TOOL_OPTIONS -ErrorAction SilentlyContinue }
+            $p = Start-Process $exe.FullName -ArgumentList "--startup-probe=$f" -PassThru; $null = $p.Handle
+            if (-not $p.WaitForExit(120000)) { $p.Kill() }
+            Remove-Item Env:JAVA_TOOL_OPTIONS -ErrorAction SilentlyContinue
+            $t = if (Test-Path $f) { (Get-Content $f -Raw) } else { '' }
+            Write-Host "$tag（退出码 $($p.ExitCode)）：$($t -replace "`r?`n", ' ; ')"
+          }
+          Probe 'installed-default' $null
+          Probe 'installed-default-2' $null
+          if ($on) { Probe 'installed-xshare-on' '-Xshare:on' ; Probe 'installed-xshare-off' '-Xshare:off' }
+
+      # Tailscale 插件集成（不影响构建结果）：取 tailscale-plugin 工作流本分支最近一次成功的产物（windows-x64 dll + manifest），
+      # 把清单里的下载地址改成本地 file:// 路径，在装好的程序里跑 --only=tailscale-live：校验 SHA-256 → 加载 → 连控制服务器拿登录网址 → 登出。
+      # 插件正式发布前电脑版走在线下载会显示「插件尚未发布」，这一步只验证加载链路。
+      - name: Tailscale plugin (CI artifact, packaged app)
+        shell: pwsh
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $rid = gh run list -R $env:GITHUB_REPOSITORY -w tailscale-plugin.yml -b feat/desktop-windows --status success -L 1 --json databaseId -q '.[0].databaseId'
+          if (-not $rid) { Write-Host '没有成功的 tailscale-plugin 构建，跳过'; exit 0 }
+          $art = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$rid/artifacts" -q '.artifacts[] | select(.name | startswith("micmask-tailscale-")) | .name' | Select-Object -First 1
+          $tsd = Join-Path $env:RUNNER_TEMP 'ts-plugin'
+          gh run download $rid -R $env:GITHUB_REPOSITORY -n $art -D $tsd
+          $mf = Join-Path $tsd 'manifest.json'
+          $j = Get-Content $mf -Raw | ConvertFrom-Json
+          $w = $j.platforms.'windows-x64'
+          $local = 'file:///' + ((Join-Path $tsd $w.file) -replace '\\','/')
+          $w.url = $local; $w.urls = @($local)
+          $j | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $tsd 'manifest-local.json') -Encoding UTF8
+          $dst = Join-Path $env:RUNNER_TEMP 'mm-msi'
+          $exe = Get-ChildItem $dst -Recurse -Filter MicMask.exe | Select-Object -First 1
+          $log = Join-Path $env:RUNNER_TEMP 'smoke-tailscale.txt'
+          $mfl = 'file:///' + ((Join-Path $tsd 'manifest-local.json') -replace '\\','/')
+          Write-Host "插件产物 $art（run $rid），清单 $mfl"
+          $p = Start-Process $exe.FullName -ArgumentList '--smoke', '--no-window', '--only=tailscale-plugin,tailscale-live', "--ts-manifest=$mfl", "--smoke-out=$log" -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw '插件自测超时' }
+          Get-Content $log -Encoding UTF8
+          if ($p.ExitCode -ne 0) { throw "插件自测失败，退出码 $($p.ExitCode)" }
+
       # 单实例 + 冷启动：正常启动解包目录里的 MicMask.exe（等首帧日志），再启动一次：第二个进程应把激活请求交给第一个并立即退出
       - name: Single instance / cold start
         shell: pwsh
@@ -309,6 +366,7 @@ jobs:
           gh release download win-v0.1.0-alpha.1 -R $env:GITHUB_REPOSITORY -p '*.msi' -O "$old/alpha1.msi"
           gh release download win-v0.1.0-alpha.2 -R $env:GITHUB_REPOSITORY -p '*.msi' -O "$old/alpha2.msi"
           gh release download win-v0.1.0-alpha.2 -R $env:GITHUB_REPOSITORY -p '*-setup.exe' -O "$old/alpha2-setup.exe"
+          gh release download win-v0.1.0-alpha.3 -R $env:GITHUB_REPOSITORY -p '*.msi' -O "$old/alpha3.msi"
           $ver = '${{ steps.ver.outputs.version }}'
           $msi = (Resolve-Path "dist/MicMask-$ver-windows-x64.msi").Path
           $exe = (Resolve-Path "dist/MicMask-$ver-windows-x64-setup.exe").Path
@@ -334,6 +392,7 @@ jobs:
             ${{ runner.temp }}/micmask-smoke.txt
             ${{ runner.temp }}/mem-*.txt
             ${{ runner.temp }}/smoke-*.png
+            ${{ runner.temp }}/smoke-tailscale.txt
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4

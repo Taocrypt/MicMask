@@ -34,7 +34,10 @@ object LinkUri {
 
     /** 本机接收的链接：所有可用 IPv4 地址（局域网在前、组网虚拟网卡在后） */
     fun forReceiver(): Link {
-        val addrs = Discovery.addrs().filter { it.ip is java.net.Inet4Address }.sortedBy { if (it.vpn) 1 else 0 }.map { it.ip.hostAddress }.distinct()
+        // Tailscale 插件（用户态节点，没有系统网卡）在线时，tailnet IPv4 排在局域网之后、其它组网虚拟网卡之前（二维码只放前 4 个）
+        val ts = if (DeskTailscale.phase == DeskTailscale.Phase.RUNNING) DeskTailscale.ips.filter { !it.contains(':') } else emptyList()
+        val all = Discovery.addrs().filter { it.ip is java.net.Inet4Address }
+        val addrs = (all.filter { !it.vpn }.map { it.ip.hostAddress } + ts + all.filter { it.vpn }.map { it.ip.hostAddress }).distinct()
         return Link(addrs, com.taocrypt.micmask.link.MmLink.DEFAULT_PORT, DeskLink.code, DeskLink.deviceIdHex, DeskLink.deviceName)
     }
 

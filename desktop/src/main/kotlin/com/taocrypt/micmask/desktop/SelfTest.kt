@@ -268,6 +268,33 @@ object SelfTest {
         check("duplex-reuse") { duplexReuse() }
         check("auto-takeover") { autoTakeover() }
         check("relay-loop") { relayLoop() }
+        check("tailscale-plugin") {
+            require(DeskTailscale.hostName("MicMask-PC-GHOST") == "micmask-pc-ghost") { "主机名：${DeskTailscale.hostName("MicMask-PC-GHOST")}" }
+            require(DeskTailscale.hostName("电脑 #1") == "1") { "主机名（中文）：${DeskTailscale.hostName("电脑 #1")}" }
+            for (h in listOf("100.64.0.1", "100.101.102.103", "fd7a:115c:a1e0::1", "phone.tail1234.ts.net")) require(DeskTailscale.isTailnet(h)) { "$h 应是 tailnet" }
+            for (h in listOf("100.128.0.1", "192.168.1.5", "127.0.0.1", "10.0.0.1")) require(!DeskTailscale.isTailnet(h)) { "$h 不应是 tailnet" }
+            require(com.taocrypt.micmask.ts.TsPlugin.platformId() == (if (isWin()) "windows-x64" else null) || !isWin()) { "platformId=${com.taocrypt.micmask.ts.TsPlugin.platformId()}" }
+            require(com.taocrypt.micmask.link.TsBridge.current === com.taocrypt.micmask.link.TsBridge.None) { "没开插件时共享协议的 TsBridge 应是 None" }
+            // 清单：Release 还没发布时应识别为「未发布」（404），而不是报错；网络不通只记警告
+            val mf = try { val m = DeskTailscale.fetchManifest(); "已发布：插件 ${m.version}，平台 ${m.assets.keys}" }
+                catch (e: DeskTailscale.NotPublished) { "清单 404 → 界面显示「插件尚未发布」" }
+                catch (e: Exception) { "WARN 取清单失败：${e.message}" }
+            "标签 ${DeskTailscale.PLUGIN_TAG}；$mf"
+        }
+        // CI：用 tailscale-plugin 工作流的构建产物（--ts-manifest=file:///…/manifest.json）在装好的程序里真加载插件、连 Tailscale 控制服务器拿登录网址，然后登出
+        val tsMf = args.firstOrNull { it.startsWith("--ts-manifest=") }?.substringAfter('=')
+        if (tsMf != null) check("tailscale-live") {
+            val d = File(System.getProperty("java.io.tmpdir"), "mm-ts-ci-${System.nanoTime()}").apply { mkdirs() }
+            val t0 = System.currentTimeMillis()
+            val b = com.taocrypt.micmask.ts.TsPlugin.ensure(d, listOf(tsMf))
+            val tl = System.currentTimeMillis() - t0
+            try {
+                val url = b.start(File(d, "state").path, "micmask-desktop-ci", null, null, ephemeral = true, waitMs = 25_000)
+                val st = b.status()
+                require(url != null || st.running || st.loginUrl != null) { "既没有登录网址也没在线：state=${st.state} err=${st.error}" }
+                "插件 ${b.pluginVersion} 下载校验加载 $tl ms；state=${st.state}；登录网址 ${(url ?: st.loginUrl)?.substringBefore("/a/")}/a/…"
+            } finally { runCatching { b.logout(true) } }
+        }
         check("vbcable-bundled") { "bundled=${VbCable.bundled()} installed=${VbCable.installed()}" }
         check("link-loopback-opus") { loopback() }
         check("mdns") {

@@ -3,7 +3,9 @@
 #   B alpha.1 → 新 MSI          C alpha.2 → 新 MSI          D alpha.2 → 应用内更新路径（新版 MicMask.exe --apply-update=新 MSI）
 #   E alpha.1 → 新 EXE 安装包（参数经 jpackage 外壳转给 msiexec）
 #   F alpha.2 装在自选目录（带空格）→ 应用内更新路径：应沿用自选目录（程序把「应用和功能」里的 InstallLocation 作为 INSTALLDIR 传给 msiexec）
-#   G alpha.2 装在自选目录 → 直接装新 MSI（不传 INSTALLDIR）：只记录装到了哪里（验证「会装回默认目录」的推断）
+#   G alpha.2 装在自选目录 → 直接装新 MSI（不传 INSTALLDIR，= 双击新 MSI）：应仍在自选目录（新 MSI 读旧版 jpackage 写的 HKLM\Software\Taocrypt\MicMask\0.1.0 RM_RF…）
+#   I alpha.3 装在自选目录 → 直接装新 MSI：同上（读 …\0.1.103）；并检查新版写了固定键 HKLM\Software\Taocrypt\MicMask「InstallDir」（以后的版本靠它）
+#   J 新 MSI 装在自选目录 → 再装同一个新 MSI 的 EXE 外壳（不传 INSTALLDIR，走修复/重装路径）：仍在自选目录
 # 每个升级场景校验：退出码 0/3010、「应用和功能」里只剩一个 MicMask 且 DisplayVersion = 新 MSI 版本、安装目录里的程序报告新显示版本、%APPDATA%\MicMask 设置保留，
 #   且新程序读到的 Beacon 安装 ID（赞助绑定用的设备 ID，--iid-out）= 升级前写入的值。
 #   H 卸载后重装（同一新 MSI）：安装 ID 不变（设置在 %APPDATA%，MSI 不删）。
@@ -193,11 +195,34 @@ ApplyUpdate 'F'
 Say "[F] 更新后安装目录：$(InstallLocation)"
 if (-not (SameDir (InstallLocation) $custom)) { Fail "[F] 应用内更新后装到了 $(InstallLocation)，应沿用 $custom" }
 
-# ------------------------------------------------------------ G 自选目录 → 直接装新 MSI（不传 INSTALLDIR）：只记录
+# ------------------------------------------------------------ G / I 自选目录 → 直接装新 MSI（不传 INSTALLDIR = 双击）：应沿用
+function FixedKey() { (Get-ItemProperty 'HKLM:\SOFTWARE\Taocrypt\MicMask' -Name InstallDir -ErrorAction SilentlyContinue).InstallDir }
+function OldKeys() { (Get-ChildItem 'HKLM:\SOFTWARE\Taocrypt\MicMask' -ErrorAction SilentlyContinue | ForEach-Object { $k = $_; "$($k.PSChildName): " + (($k.GetValueNames() | ForEach-Object { "$_=" + $k.GetValue($_) }) -join ',') }) -join ' | ' }
 UninstallAll
 $c = Install $a2 'G1-install-alpha2-custom' $custom
+Say "[G] alpha.2 装到 $(InstallLocation)；注册表 $(OldKeys)"
 $c = Install $NewMsi 'G2-new-msi-no-installdir'
-Say "[G] 直接装新 MSI 退出码 $c；装到：$(InstallLocation)（自选目录 $custom）"
+Say "[G] 直接装新 MSI 退出码 $c；装到：$(InstallLocation)（自选目录 $custom）；固定键 InstallDir=$(FixedKey)"
+if ($c -ne 0 -and $c -ne 3010) { Fail "[G] 新 MSI 退出码 $c" }
+elseif (-not (SameDir (InstallLocation) $custom)) { Fail "[G] 双击新 MSI 装到了 $(InstallLocation)，应沿用 $custom" }
+if (-not (FixedKey) -or -not (SameDir (FixedKey) $custom)) { Fail "[G] 新版没有把安装目录写进固定键：$(FixedKey)" }
+
+if (Test-Path (Join-Path $OldDir 'alpha3.msi')) {
+  $custom3 = 'D:\MicMask Alpha3 Dir'
+  if (-not (Test-Path 'D:\')) { $custom3 = 'C:\MicMask Alpha3 Dir' }
+  UninstallAll
+  $c = Install (Join-Path $OldDir 'alpha3.msi') 'I1-install-alpha3-custom' $custom3
+  Say "[I] alpha.3 装到 $(InstallLocation)（退出码 $c）"
+  $c = Install $NewMsi 'I2-new-msi-no-installdir'
+  Say "[I] 直接装新 MSI 退出码 $c；装到：$(InstallLocation)（自选目录 $custom3）；固定键 InstallDir=$(FixedKey)"
+  if (-not (SameDir (InstallLocation) $custom3)) { Fail "[I] alpha.3 → 双击新 MSI 装到了 $(InstallLocation)，应沿用 $custom3" }
+  # J：同一新版的 EXE 外壳再装一次（不传 INSTALLDIR）：目录不变
+  $jlog = Join-Path $Out 'J-new-exe-again.log'
+  $p = Start-Process $NewExe -ArgumentList '/qn', '/l*v', "`"$jlog`"" -PassThru; $null = $p.Handle
+  if (-not $p.WaitForExit(300000)) { $p.Kill(); Fail '[J] EXE 300 秒没结束' }
+  Say "[J] 同版本 EXE 再装 退出码 $($p.ExitCode)；目录 $(InstallLocation)；条目 $(EntriesText)"
+  if (-not (SameDir (InstallLocation) $custom3)) { Fail "[J] 再装后目录变成 $(InstallLocation)" }
+} else { Say '[I] 没有 alpha.3 安装包，跳过' }
 
 # ------------------------------------------------------------ E alpha.1 → 新 EXE（/qn /l*v 经外壳转给 msiexec）
 UninstallAll

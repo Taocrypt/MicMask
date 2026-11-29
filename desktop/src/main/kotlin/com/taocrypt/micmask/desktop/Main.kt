@@ -48,6 +48,8 @@ fun main(args: Array<String>) {
     args.firstOrNull { it.startsWith("--apply-update=") }?.let { applyUpdateCli(java.io.File(it.substringAfter('=')), args.filter { a -> a.startsWith("--update-args=") }.map { a -> a.substringAfter('=') }) }
     StartupTimer.mark("设置")
     if ("--smoke" in args) { smokeMain(args); return }
+    // 构建期 AppCDS 训练 / 首帧测量（build.gradle.kts）：正常开窗口，首帧后 1.5 秒把耗时写进文件并退出；不做单实例、不发统计
+    args.firstOrNull { it.startsWith("--startup-probe=") }?.let { StartupTimer.probeOut = java.io.File(it.substringAfter('=')); gui(startInTray = false); return }
     // 单实例：已有实例时把参数和激活请求交给它（窗口前置，含从托盘恢复），本进程立即退出
     if (!SingleInstance().acquire(args.toList()) { a -> SwingUtilities.invokeLater { DeskLog.i("系统", "收到另一次启动的激活请求 ${a.joinToString(" ")}".trim()); Ui.show() } }) kotlin.system.exitProcess(0)
     StartupTimer.mark("单实例锁")
@@ -153,7 +155,8 @@ fun startBackground(times: MutableList<String> = ArrayList()) {
     step(times, "mDNS") { DeskLink.startDiscovery() }
     step(times, "自动连接") { DeskLink.startAuto() }
     if (Settings.getBool("rx_restore", true) && Settings.getBool("rx_on", false)) step(times, "恢复接收") { DeskLink.startReceive() }
-    step(times, "Beacon") { DeskBeacon.start() }
+    if (StartupTimer.probeOut == null) step(times, "Beacon") { DeskBeacon.start() }
+    step(times, "Tailscale") { DeskTailscale.restoreOnStartup() }
 }
 
 private fun gui(startInTray: Boolean) {

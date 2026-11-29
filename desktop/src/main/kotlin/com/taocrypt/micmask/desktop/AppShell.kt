@@ -219,6 +219,8 @@ object StartupTimer {
     @Volatile var lastFrameNs = 0L; private set
     private val firstLatch = java.util.concurrent.CountDownLatch(1)
     private val marks = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, Long>>()
+    /** --startup-probe=文件：首帧后写结果并退出（构建期 AppCDS 训练与对比用） */
+    @Volatile var probeOut: java.io.File? = null
 
     /** 记一个启动分段点（从 JVM 启动算的毫秒）；首帧前的点在首帧时一起写进日志 */
     fun mark(name: String) { marks.add(name to System.currentTimeMillis() - jvmStartMs) }
@@ -236,6 +238,14 @@ object StartupTimer {
             mark("首帧")
             DeskLog.i("系统", "首帧 $firstFrameMs ms（从 JVM 启动算）")
             DeskLog.i("系统", "启动分段：${marksText()}")
+            probeOut?.let { f ->
+                Thread({
+                    Thread.sleep(1500)
+                    runCatching { f.writeText("firstFrame=$firstFrameMs\nsegments=${marksText()}\n") }
+                    DeskLog.flushNow()
+                    System.exit(0)
+                }, "mm-probe").apply { isDaemon = true; start() }
+            }
         }
     }
 

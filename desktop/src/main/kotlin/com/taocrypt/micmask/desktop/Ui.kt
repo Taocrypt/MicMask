@@ -399,6 +399,7 @@ private fun TargetsCard() {
                     if (!DeskLink.connectPeer(p)) Dlg.codePeer = p
                 }
             }
+            TailnetPeers(busy)
             Spacer(Modifier.height(4.dp))
             Text(tr("已保存的设备"), fontSize = S14, fontWeight = FontWeight.SemiBold)
             val saved = SavedDevices.list
@@ -539,7 +540,10 @@ private fun ReceiveCard() {
             val addrs = addrs0 ?: emptyList()
             if (addrs0 != null && addrs.isEmpty()) Hint(tr("没有可用的网络：请连上 Wi-Fi / 网线"), errC())
             SelectionContainer {
-                Column { addrs.forEach { a -> Text("${a.ip.hostAddress}  ·  ${a.ifName}" + (if (a.vpn) tr("（虚拟网卡 / 组网）") else ""), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) } }
+                Column {
+                    addrs.forEach { a -> Text("${a.ip.hostAddress}  ·  ${a.ifName}" + (if (a.vpn) tr("（虚拟网卡 / 组网）") else ""), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
+                    if (DeskTailscale.phase == DeskTailscale.Phase.RUNNING) DeskTailscale.ips.forEach { Text("$it  ·  Tailscale（插件）", fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
+                }
             }
             if (DeskLink.rxOn) LevelBar({ if (DeskLink.rxPeer != null) DeskLink.rxLevel else null }, tr("连上了但没有声音：手机那边可能静音或没在说话"))
             if (DeskLink.rxPeer != null) Hint(tr("来自 {0}", DeskLink.rxPeer ?: "") + (if (DeskLink.duplex) tr("（双向：同一条连接）") else "") + "\n" + DeskLink.rxStats)
@@ -815,6 +819,7 @@ private fun SettingsPage() {
                         else tr("已关：只上报基础统计（启动次数、公告和推荐的曝光点击）"))
             } else Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。")) }
         }
+        TailscaleSection()
         Section(tr("数据与日志")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Hint(tr("设置与已保存设备存在 {0}", Settings.dir.path))
@@ -1128,3 +1133,83 @@ internal fun ExportDialog() {
 }
 
 fun openUrl(u: String) { runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(u)) }.onFailure { DeskLink.addLog("打开链接失败：$u") } }
+
+// ================================================================ 远程连接（Tailscale，实验）
+
+/** 设置页：开关 → 首次说明（条款 / 隐私 / 商标）→ 下载插件（进度）→ 登录 → 显示 tailnet 地址；登出并删除插件 */
+@Composable
+private fun TailscaleSection() {
+    val ts = DeskTailscale
+    var asking by remember { mutableStateOf(false) }
+    Section(tr("远程连接（Tailscale，实验）")) {
+        SwitchPreference(checked = ts.enabled || asking, onCheckedChange = { on ->
+            if (on) { if (ts.consented) ts.enable() else asking = true } else { asking = false; ts.disable() }
+        }, title = tr("通过 Tailscale 远程连接"),
+            summary = tr("手机和电脑不在同一网络（4G ↔ 家里 Wi-Fi）时也能传音。需要下载插件（不随安装包附带）并登录 Tailscale 账号或自建 Headscale；同一 Wi-Fi 下仍走直连。"))
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (asking) {
+                Text(tr("开启前请了解"), fontSize = S14, fontWeight = FontWeight.SemiBold)
+                Hint(tr("· 插件从 GitHub 发布页在线下载（大小以清单为准，下载时显示；国内会自动测速选镜像），按清单里的 SHA-256 校验后加载；不开就不下载、不联网。"))
+                Hint(tr("· 控制服务器（Tailscale 公司或你的 Headscale）会知道账号、设备名、系统、tailnet 地址、公网地址和在线状态；声音内容端到端加密（WireGuard + MicMask 自身加密），中继也看不到。"))
+                Hint(tr("· 遥测默认关闭：不向 log.tailscale.com 上传日志。"))
+                Hint(tr("· 使用 Tailscale 托管服务即表示同意其服务条款与隐私政策。Tailscale 是 Tailscale Inc. 的商标，本功能不是 Tailscale 官方产品。"))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Link(tr("服务条款")) { openUrl(DeskTailscale.TERMS) }; Link(tr("隐私政策")) { openUrl(DeskTailscale.PRIVACY) } }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(tr("取消"), onClick = { asking = false }, modifier = Modifier.weight(1f))
+                    TextButton(tr("同意并开启"), onClick = { asking = false; ts.consented = true; ts.enable() }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+                }
+            }
+            if (ts.enabled) {
+                val c = when (ts.phase) { DeskTailscale.Phase.ERROR -> errC(); DeskTailscale.Phase.RUNNING -> pri(); else -> sub() }
+                Text(when (ts.phase) {
+                    DeskTailscale.Phase.RUNNING -> tr("在线 · tailnet {0}", ts.tailnet.ifEmpty { "?" })
+                    DeskTailscale.Phase.ERROR -> tr("出错：{0}", ts.message)
+                    else -> ts.message.ifEmpty { tr("准备中…") }
+                }, fontSize = S13, color = c)
+                if (ts.phase == DeskTailscale.Phase.DOWNLOADING && ts.progress >= 0f) Hint(tr("已下载 {0}%", (ts.progress * 100).toInt()))
+                ts.loginUrl?.let { u ->
+                    TextButton(tr("在浏览器中登录"), onClick = { openUrl(u) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
+                    Hint(tr("登录完成后这里会自动变成「在线」。也可以复制网址到别的设备上登录：{0}", u))
+                }
+                if (ts.phase == DeskTailscale.Phase.RUNNING) {
+                    SelectionContainer { Column {
+                        ts.ips.forEach { Text("$it  ·  Tailscale", fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
+                        if (ts.selfName.isNotEmpty()) Text(ts.selfName, fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace)
+                    } }
+                    Hint(if (DeskLink.rxOn) tr("接收已在 tailnet 地址上监听（端口 {0}，TCP + UDP）。手机在同一 tailnet 里即可用这些地址连电脑。", MmLink.DEFAULT_PORT)
+                        else tr("打开「接收」后，tailnet 里的手机也能连到本机。"))
+                    if (ts.health.isNotEmpty()) Hint(tr("提示：{0}", ts.health.joinToString("；")))
+                }
+                if (ts.phase == DeskTailscale.Phase.ERROR || ts.phase == DeskTailscale.Phase.NOT_PUBLISHED) Link(tr("重试")) { ts.enable() }
+            }
+            var ctl by remember { mutableStateOf(ts.controlUrl) }
+            TextField(value = ctl, onValueChange = { ctl = it.trim().take(200) }, label = tr("控制服务器（留空 = Tailscale；自建 Headscale 填 https://…，改后重新打开开关生效）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (ctl != ts.controlUrl) Link(tr("保存")) { ts.controlUrl = ctl }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (ts.pluginVersion.isNotEmpty()) Hint(tr("插件 {0} · 遥测上传：关", ts.pluginVersion))
+                Spacer(Modifier.weight(1f))
+                Link(tr("登出并删除插件")) { ts.logoutAndRemove(); asking = false }
+            }
+        }
+    }
+}
+
+/** 发送卡「手机」里：tailnet 里在线的设备（tailnet 没有组播，扫不到 mDNS，从节点的 peers 列表选） */
+@Composable
+private fun TailnetPeers(busy: Boolean) {
+    val ts = DeskTailscale
+    if (ts.phase != DeskTailscale.Phase.RUNNING) return
+    Spacer(Modifier.height(4.dp))
+    Text(tr("Tailscale 里的设备"), fontSize = S14, fontWeight = FontWeight.SemiBold)
+    val list = ts.peers.filter { it.ips.isNotEmpty() }
+    if (list.isEmpty()) Hint(tr("tailnet 里还没有别的设备：在手机 MicMask 里也打开 Tailscale 远程连接，并登录同一个账号。"))
+    list.forEach { p ->
+        val ip = p.ips.firstOrNull { !it.contains(':') } ?: p.ips.first()
+        val peer = PeerDevice(p.name, ip, MmLink.DEFAULT_PORT, if (p.os.contains("windows", true)) "windows" else p.os.lowercase())
+        val sv = SavedDevices.match(peer)
+        DevRow(sv?.title ?: p.name, "$ip · ${p.os.ifEmpty { "?" }} · " + (if (p.online) tr("在线") else tr("离线")) + (if (p.name.startsWith("micmask", true)) " · MicMask" else ""),
+            action = if (sv?.code?.length == 6) tr("连接") else tr("添加"), enabled = !busy && p.online, disabledWhy = if (busy) tr("正在发送，先停止") else tr("离线")) {
+            if (!DeskLink.connectPeer(peer)) Dlg.codePeer = peer
+        }
+    }
+}

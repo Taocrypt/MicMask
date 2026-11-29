@@ -2,6 +2,7 @@
 // 打包：./gradlew packageReleaseMsi packageReleaseExe（ProGuard + 精简 JDK；jpackage 需在 Windows 上跑；CI 见 .github/workflows/desktop.yml）。
 // 自测：装好后 MicMask.exe --smoke（或 ./gradlew runReleaseDistributable --args=--smoke）。
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import java.util.concurrent.TimeUnit
 
 plugins {
     id("org.jetbrains.kotlin.jvm") version "2.4.21"
@@ -93,10 +94,85 @@ val jnaDispatch = tasks.register<Copy>("jnaDispatch") {
 }
 tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(jnaDispatch) }
 
+// ---------------------------------------------------------------- MSI：沿用上次自选安装目录
+// packaging/wix/main.wxs = jpackage（JDK 21）默认模板 + 读写安装目录的一段（说明见文件头）。Compose 没有暴露 --resource-dir 配置，
+// 它自己传的 resource-dir 在 Windows 上是空目录；jpackage 对重复的单值参数取最后一个，所以这里用 freeArgs 追加一个覆盖。
+tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>().configureEach {
+    if (name.startsWith("package") && (name.endsWith("Msi") || name.endsWith("Exe"))) {
+        inputs.dir(layout.projectDirectory.dir("packaging/wix"))
+        freeArgs.addAll("--resource-dir", layout.projectDirectory.dir("packaging/wix").asFile.absolutePath)
+    }
+}
+
+// ---------------------------------------------------------------- 冷启动加速：CDS
+// 1) jlink --generate-cds-archive：精简运行时里生成 JDK 类的默认 CDS 存档（bin\server\classes.jsa，JDK 自带运行时本来就有，jlink 默认不带）。
+// 2) AppCDS（动态存档，本程序和依赖库的类）：createReleaseDistributable 之后在 Windows 上训练一次——带 -XX:ArchiveClassesAtExit
+//    跑 MicMask.exe --startup-probe（开窗口、首帧后退出），得到 app\micmask.jsa；再各跑 3 次对比首帧（不带 / 带 -Xshare:on 存档），
+//    带存档能正常映射且首帧中位数快 ≥3% 才在 MicMask.cfg 里加 -XX:SharedArchiveFile=$APPDIR\micmask.jsa，否则删掉存档、不启用。
+//    JDK 20+ 允许 jar 换目录（JDK-8279366），装到别的目录也能用；校验不过时 JVM 自动退回不用存档（-Xshare:auto），不会启动失败。
+//    结果写 build/compose/appcds.txt（CI 打印）。-PappCds=false 关闭。安装目录不可写，所以只能在构建期生成。
+val appCds = (findProperty("appCds") as String?)?.toBoolean() ?: true
+val isWindowsHost = System.getProperty("os.name").startsWith("Windows")
+tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJLinkTask>().configureEach {
+    if (appCds && isWindowsHost) freeArgs.add("--generate-cds-archive")
+}
+tasks.matching { it.name == "createReleaseDistributable" }.configureEach {
+    doLast {
+        if (!appCds || !isWindowsHost) return@doLast
+        val report = layout.buildDirectory.file("compose/appcds.txt").get().asFile
+        val lines = ArrayList<String>()
+        fun say(s: String) { println("[AppCDS] $s"); lines += s }
+        val dist = (this as org.jetbrains.compose.desktop.application.tasks.AbstractJvmToolOperationTask).destinationDir.get().asFile
+        val exe = dist.walkTopDown().firstOrNull { it.name == "MicMask.exe" }
+        val cfg = dist.walkTopDown().firstOrNull { it.name == "MicMask.cfg" }
+        if (exe == null || cfg == null) { say("没找到 MicMask.exe / MicMask.cfg，跳过"); report.writeText(lines.joinToString("\n")); return@doLast }
+        val jsa = File(cfg.parentFile, "micmask.jsa")
+        val base = File(exe.parentFile, "runtime/bin/server/classes.jsa")
+        say("JDK 默认 CDS 存档（jlink 生成）：${if (base.isFile) "${base.length() / 1048576} MB" else "没有"}")
+        fun probe(tag: String, toolOpts: String?): Long? {
+            val out = File(temporaryDir, "probe-$tag.txt").apply { delete() }
+            val pb = ProcessBuilder(exe.absolutePath, "--startup-probe=${out.absolutePath}").redirectErrorStream(true)
+                .redirectOutput(File(temporaryDir, "probe-$tag.log"))
+            if (toolOpts != null) pb.environment()["JAVA_TOOL_OPTIONS"] = toolOpts else pb.environment().remove("JAVA_TOOL_OPTIONS")
+            val p = pb.start()
+            if (!p.waitFor(120, TimeUnit.SECONDS)) { p.destroyForcibly(); say("$tag：超时"); return null }
+            val ms = out.takeIf { it.isFile }?.readText()?.let { Regex("firstFrame=(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
+            if (ms == null) say("$tag：没有首帧结果（退出码 ${p.exitValue()}）")
+            return ms
+        }
+        fun median(tag: String, toolOpts: String?): Long? {
+            val r = (1..3).mapNotNull { probe("$tag$it", toolOpts) }
+            say("$tag 首帧（从 JVM 启动）：$r ms")
+            return if (r.size < 3) null else r.sorted()[1]
+        }
+        jsa.delete()
+        probe("warmup", null)
+        val off = median("无CDS", "-Xshare:off")
+        val noApp = median("仅JDK存档", null)
+        probe("train", "-XX:ArchiveClassesAtExit=${jsa.absolutePath}")
+        if (!jsa.isFile) { say("训练没生成存档，不启用 AppCDS"); report.writeText(lines.joinToString("\n")); return@doLast }
+        say("AppCDS 存档 ${jsa.length() / 1048576} MB")
+        val withApp = median("JDK+App存档", "-Xshare:on -XX:SharedArchiveFile=${jsa.absolutePath}")
+        val use = withApp != null && noApp != null && withApp <= noApp * 0.97
+        if (use) {
+            val t = cfg.readLines().toMutableList()
+            val i = t.indexOfFirst { it.trim() == "[JavaOptions]" }
+            if (i >= 0) { t.add(i + 1, "java-options=-XX:SharedArchiveFile=\$APPDIR\\micmask.jsa"); cfg.writeText(t.joinToString("\r\n") + "\r\n") }
+            say("启用 AppCDS：首帧 ${noApp} → ${withApp} ms（无 CDS ${off} ms）")
+        } else {
+            jsa.delete()
+            say("不启用 AppCDS（${if (withApp == null) "带存档启动失败或无结果" else "没有变快：$noApp → $withApp ms"}；无 CDS ${off} ms）")
+        }
+        report.writeText(lines.joinToString("\n"))
+    }
+}
+
 tasks.register("printVersions") { doLast { println("appVersion=$appVersion"); println("msiVersion=$pkgVersion") } }
 
 sourceSets.main {
     kotlin.srcDir(linkSharedDir)
+    // Tailscale 插件的 Kotlin 加载器（下载 / 校验 / JNI 声明，纯 JVM），原件在 plugins/tailscale/kotlin，原样编译；插件库本身在线下载、不打包
+    kotlin.srcDir(rootDir.resolve("../plugins/tailscale/kotlin"))
     kotlin.srcDir(buildInfoDir)
 }
 tasks.named("compileKotlin") { dependsOn(syncLinkShared, genBuildInfo) }
