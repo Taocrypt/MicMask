@@ -1,169 +1,88 @@
 // Part of MicMask (GPL-3.0, see LICENSE at the repository root). Links tailscale.com (BSD-3-Clause).
 package com.taocrypt.micmask.ts
 
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.Inet4Address
-import java.net.NetworkInterface
+import java.util.concurrent.ConcurrentHashMap
 
-/** A tailnet peer as reported by [TsBridge.status] with peers. */
-data class TsPeer(val name: String, val dns: String, val os: String, val ips: List<String>, val online: Boolean)
+/*
+ * 插件节点（TsNode）与传音协议（com.taocrypt.micmask.link.TsBridge）之间的桥：两端（手机、电脑）共用这一份适配层。
+ * 文件名沿用 TsBridge.kt（以前这里是插件接口，已改名 TsNode，见 TsNode.kt）。
+ * 方向：插件侧依赖协议接口（plugins → app/…/link），协议源码不依赖插件；编译时要把 app/…/link 的共享源码一起编进来
+ *（电脑版、手机 App 本来就有；插件 CI 的 kotlinc 冒烟也一起编）。
+ */
 
 /**
- * @property running node is logged in and connected (BackendState == "Running")
- * @property state raw BackendState: NotStarted / NoState / NeedsLogin / NeedsMachineAuth / Starting / Running / Stopped
- * @property ips this node's tailnet IPs (IPv4 100.x first, then IPv6 fd7a:...)
- * @property loginUrl set while the node waits for an interactive login; open it in the user's browser
+ * 把 [node] 适配成共享协议的 [com.taocrypt.micmask.link.TsBridge]（快速返回、不抛异常，任意线程可调）：
+ *  - [tailnetAddrs]：节点在线时本机 tailnet 地址（[ips]），并入「本机地址」与二维码；
+ *  - [expose]：TCP + UDP 同号暴露到 tailnet（tailnet:port → 127.0.0.1:port），重复调用只暴露一次；
+ *  - [route]：目标是 tailnet 地址（[isTailnet]）时用插件 dial 出本机代理端口（TCP 必须，UDP 失败则音频走 TCP），按 host:port 缓存；
+ *  - [clear]：停用时撤掉全部 dial / expose。
+ * 界面状态（下载、登录、轮询 peers）留在各端自己的代码里，通过 [running] / [ips] / [peers] 三个提供者告诉适配层。
  */
-data class TsStatus(
-    val running: Boolean,
-    val state: String,
-    val ips: List<String>,
-    val loginUrl: String?,
-    val self: String?,
-    val tailnet: String?,
-    val health: List<String>,
-    val peers: List<TsPeer>,
-    val exposed: List<String>,
-    val dials: List<String>,
-    val error: String?,
-) {
+class TsLinkAdapter(
+    val node: TsNode,
+    private val running: () -> Boolean,
+    private val ips: () -> List<String>,
+    private val peers: () -> List<TsPeer>,
+    private val log: (String) -> Unit = {},
+) : com.taocrypt.micmask.link.TsBridge {
+    private val routes = ConcurrentHashMap<String, com.taocrypt.micmask.link.TsBridge.Route>()
+    private val exposed = ConcurrentHashMap.newKeySet<Int>()
+    @Volatile private var cleared = false
+
+    override val enabled: Boolean get() = !cleared && running()
+    override fun tailnetAddrs(): List<String> = if (enabled) ips() else emptyList()
+
+    override fun expose(port: Int): Boolean {
+        if (cleared) return false
+        if (!exposed.add(port)) return true
+        return runCatching { node.expose(port, false); node.expose(port, true); true }
+            .getOrElse { exposed.remove(port); log("暴露端口 $port 失败：${it.message}"); false }
+    }
+
+    override fun unexpose(port: Int) {
+        if (exposed.remove(port)) { runCatching { node.unexpose(port, false) }; runCatching { node.unexpose(port, true) } }
+    }
+
+    override fun route(host: String, port: Int): com.taocrypt.micmask.link.TsBridge.Route? {
+        if (!enabled || !isTailnet(host, peers())) return null
+        val key = "$host:$port"
+        routes[key]?.let { return it }
+        return runCatching {
+            val tcp = node.dial(host, port, false)
+            val udp = runCatching { node.dial(host, port, true) }.getOrNull()
+            com.taocrypt.micmask.link.TsBridge.Route("127.0.0.1", tcp, if (udp != null) "127.0.0.1" else null, udp ?: 0).also { routes[key] = it }
+        }.onFailure { log("连 $host:$port 的本地代理建不起来：${it.message}") }.getOrNull()
+    }
+
+    /** 停用：撤掉所有 dial / expose；之后本适配器不再可用（重新上线时新建一个） */
+    fun clear() {
+        cleared = true
+        routes.values.forEach { r -> runCatching { node.undial(r.tcpPort, false) }; if (r.udpHost != null) runCatching { node.undial(r.udpPort, true) } }
+        exposed.forEach { runCatching { node.unexpose(it, false) }; runCatching { node.unexpose(it, true) } }
+        routes.clear(); exposed.clear()
+    }
+
+    /** 已暴露的端口（日志 / 界面用） */
+    fun exposedPorts(): Set<Int> = exposed.toSet()
+
     companion object {
-        fun parse(js: String): TsStatus {
-            val o = JSONObject(js)
-            fun strs(k: String): List<String> = o.optJSONArray(k)?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
-            val peers = o.optJSONArray("peers") ?: JSONArray()
-            return TsStatus(
-                running = o.optBoolean("running"),
-                state = o.optString("state"),
-                ips = strs("ips"),
-                loginUrl = o.optString("loginUrl").ifEmpty { null },
-                self = o.optString("self").ifEmpty { null },
-                tailnet = o.optString("tailnet").ifEmpty { null },
-                health = strs("health"),
-                peers = List(peers.length()) { i ->
-                    val p = peers.getJSONObject(i)
-                    val ips = p.optJSONArray("ips") ?: JSONArray()
-                    TsPeer(p.optString("name"), p.optString("dns"), p.optString("os"), List(ips.length()) { ips.getString(it) }, p.optBoolean("online"))
-                },
-                exposed = strs("exposed"),
-                dials = strs("dials"),
-                error = o.optString("error").ifEmpty { null },
-            )
+        /** tailnet 地址或名字：CGNAT 100.64.0.0/10、Tailscale ULA fd7a:115c:a1e0::/48、*.ts.net、[peers] 里的名字 / MagicDNS 名 */
+        fun isTailnet(host: String, peers: List<TsPeer> = emptyList()): Boolean {
+            val h = host.trim().removePrefix("[").removeSuffix("]").lowercase()
+            val v4 = h.split('.').mapNotNull { it.toIntOrNull() }
+            if (v4.size == 4 && h.count { it == '.' } == 3 && v4[0] == 100 && v4[1] in 64..127) return true
+            if (h.startsWith("fd7a:115c:a1e0:")) return true
+            if (h.endsWith(".ts.net") || h.endsWith(".ts.net.")) return true
+            return peers.any { p -> p.name.equals(h, true) || (p.dns.isNotEmpty() && p.dns.trimEnd('.').equals(h.trimEnd('.'), true)) }
         }
-    }
-}
 
-class TsException(msg: String) : Exception(msg)
+        /** tsnet 主机名：小写字母数字和连字符，≤ 63（tailnet 里显示、MagicDNS 名）；全是非 ASCII 时用 [fallback] */
+        fun hostName(dev: String, fallback: String): String =
+            dev.lowercase().map { if (it in 'a'..'z' || it in '0'..'9') it else '-' }.joinToString("").replace(Regex("-+"), "-").trim('-').take(63).ifEmpty { fallback }
 
-/**
- * What MicMask needs from Tailscale. All calls block; run them off the main thread.
- *
- * The core five follow the agreed shape: start / status / expose / dial / stop.
- */
-interface TsBridge {
-    /**
-     * Starts (or reuses) the userspace node and waits up to [waitMs] for it to
-     * become Running or to need a login.
-     * @param stateDir app-private dir that keeps the node key; reuse it so the device stays logged in
-     * @param authKey optional pre-auth key (tskey-auth-...); null = interactive login
-     * @param controlUrl null = Tailscale; e.g. "https://headscale.example.com" for Headscale
-     * @return the login URL to open in a browser, or null if already Running (or still Starting after [waitMs]; check [status])
-     */
-    fun start(
-        stateDir: String, hostname: String, authKey: String? = null,
-        controlUrl: String? = null, ephemeral: Boolean = false, waitMs: Int = 15_000,
-    ): String?
-
-    fun status(withPeers: Boolean = false): TsStatus
-
-    /**
-     * Makes this node's tailnet [port] reach 127.0.0.1:[localPort] (default: same port),
-     * so existing java.net sockets bound on loopback/any become reachable over the tailnet.
-     * UDP: each remote peer gets its own loopback socket; the app sees 127.0.0.1:<ephemeral> as the source.
-     */
-    fun expose(port: Int, udp: Boolean, localPort: Int = port)
-    fun unexpose(port: Int, udp: Boolean)
-
-    /**
-     * Opens 127.0.0.1:<returned port> forwarding to [host]:[port] on the tailnet
-     * (host = tailnet IP or MagicDNS name). TCP: every accepted local connection
-     * dials the target. UDP: one flow; replies go to the latest local sender.
-     */
-    fun dial(host: String, port: Int, udp: Boolean): Int
-    fun undial(localPort: Int, udp: Boolean)
-
-    /** Stops the node (keeps login state). Closes all exposes and dials. */
-    fun stop()
-
-    /** Logs this node out of the tailnet and stops; [wipe] also deletes tsnet's state files. */
-    fun logout(wipe: Boolean = true)
-
-    /**
-     * Android only (no-op elsewhere): pass the current network interfaces,
-     * since apps cannot enumerate them natively from Go. Call after start
-     * and on every ConnectivityManager network change. See [TsInterfaces].
-     */
-    fun setInterfaces(json: String = TsInterfaces.currentJson())
-
-    /** Plugin library log (tsnet + forwarding) to a file; null turns it off. */
-    fun setLogFile(path: String?)
-
-    val pluginVersion: String
-}
-
-/** [TsBridge] over the JNI functions of the loaded plugin library. */
-internal class NativeTsBridge : TsBridge {
-    private fun b(s: String?) = s?.toByteArray(Charsets.UTF_8)
-    private fun s(b: ByteArray) = String(b, Charsets.UTF_8)
-    private fun check(rc: Int, what: String) {
-        if (rc != 0) throw TsException("$what: " + s(TsNative.lastError()))
-    }
-
-    override val pluginVersion: String get() = s(TsNative.version())
-
-    override fun start(stateDir: String, hostname: String, authKey: String?, controlUrl: String?, ephemeral: Boolean, waitMs: Int): String? {
-        check(TsNative.start(b(stateDir)!!, b(hostname), b(authKey), b(controlUrl), ephemeral, false), "start")
-        val st = TsStatus.parse(s(TsNative.waitJson(waitMs)))
-        if (st.running) return null
-        return st.loginUrl
-    }
-
-    override fun status(withPeers: Boolean) = TsStatus.parse(s(TsNative.statusJson(withPeers)))
-    override fun expose(port: Int, udp: Boolean, localPort: Int) = check(TsNative.expose(port, localPort, udp), "expose")
-    override fun unexpose(port: Int, udp: Boolean) = check(TsNative.unexpose(port, udp), "unexpose")
-    override fun dial(host: String, port: Int, udp: Boolean): Int {
-        val lp = TsNative.dial(b(host)!!, port, udp)
-        if (lp <= 0) throw TsException("dial: " + s(TsNative.lastError()))
-        return lp
-    }
-    override fun undial(localPort: Int, udp: Boolean) = check(TsNative.undial(localPort, udp), "undial")
-    override fun stop() = check(TsNative.stop(), "stop")
-    override fun logout(wipe: Boolean) = check(TsNative.logout(wipe), "logout")
-    override fun setInterfaces(json: String) = check(TsNative.setInterfaces(b(json)!!), "setInterfaces")
-    override fun setLogFile(path: String?) = check(TsNative.setLogFile(b(path)), "setLogFile")
-}
-
-/** Builds the interface list the Android build of the plugin needs (pure java.net, works on Android). */
-object TsInterfaces {
-    fun currentJson(): String {
-        val arr = JSONArray()
-        val list = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }.getOrNull().orEmpty()
-        for (ni in list) {
-            val up = runCatching { ni.isUp }.getOrDefault(false)
-            val lo = runCatching { ni.isLoopback }.getOrDefault(false)
-            // skip Tailscale's own / other VPN tun of the official app is fine to keep; skip down ifaces
-            if (!up) continue
-            val addrs = JSONArray()
-            for (ia in ni.interfaceAddresses) {
-                val a = ia.address ?: continue
-                val host = a.hostAddress?.substringBefore('%') ?: continue
-                addrs.put("$host/${ia.networkPrefixLength.toInt().coerceIn(0, if (a is Inet4Address) 32 else 128)}")
-            }
-            arr.put(JSONObject().put("name", ni.name).put("index", ni.index)
-                .put("mtu", runCatching { ni.mtu }.getOrDefault(1500))
-                .put("up", up).put("loopback", lo).put("addrs", addrs))
-        }
-        return arr.toString()
+        /** 发送端可选的 tailnet 设备（在线的排前面）：返回 (显示名, 连接地址)；地址优先 IPv4，其次 MagicDNS 名 */
+        fun targets(peers: List<TsPeer>): List<Pair<String, String>> =
+            peers.sortedWith(compareByDescending<TsPeer> { it.online }.thenBy { it.name })
+                .mapNotNull { p -> val a = p.ips.firstOrNull { !it.contains(':') } ?: p.dns.trimEnd('.').ifEmpty { null } ?: p.ips.firstOrNull(); a?.let { p.name.ifEmpty { a } to it } }
     }
 }

@@ -5,6 +5,7 @@
 // usage: TsSmoke <pluginDir> <manifestUrl> <peerInfoFile>
 //        TsSmoke <pluginDir> <manifestUrl> login     (real Tailscale control: expects a login URL)
 import com.taocrypt.micmask.ts.TsInterfaces
+import com.taocrypt.micmask.ts.TsLinkAdapter
 import com.taocrypt.micmask.ts.TsPlugin
 import java.io.File
 import java.net.DatagramPacket
@@ -93,6 +94,19 @@ fun main(args: Array<String>) {
     val r1 = peerProbe(info, "tcp $myIp:7000"); println("expose tcp: $r1"); check(r1 == "OK jvm-echo:probe")
     val r2 = peerProbe(info, "udp $myIp:7000"); println("expose udp: $r2"); check(r2 == "OK jvm-echo:probe")
     println("PASS expose tcp+udp :7000 -> 127.0.0.1 (${lap()} ms)")
+
+    // 共享适配层（ts/TsBridge.kt → link.TsBridge）：tailnet 地址走插件 dial 出的本机代理端口，非 tailnet 地址返回 null
+    check(TsLinkAdapter.isTailnet("100.64.0.1") && !TsLinkAdapter.isTailnet("192.168.1.2"))
+    val ad = TsLinkAdapter(ts, running = { true }, ips = { st.ips }, peers = { emptyList() }, log = { println("adapter: $it") })
+    check(ad.route("192.168.1.2", 8000) == null && ad.tailnetAddrs() == st.ips)
+    if (TsLinkAdapter.isTailnet(bip)) {
+        val r = ad.route(bip, 8000) ?: error("adapter route null for $bip")
+        Socket(r.tcpHost, r.tcpPort).use { check(echoTcpOnce(it, "adapter-tcp") == "echo:adapter-tcp") }
+        check(r.udpHost != null && echoUdp(r.udpPort, "adapter-udp") == "echo:adapter-udp")
+        println("PASS adapter route $bip:8000 -> tcp ${r.tcpPort} udp ${r.udpPort} (${lap()} ms)")
+    } else println("SKIP adapter route: test peer $bip is not in the tailnet ranges")
+    ad.clear()
+    check(!ad.enabled)
 
     val full = ts.status(withPeers = true)
     println("status: peers=${full.peers.map { it.name + "/" + it.ips.firstOrNull() + "/online=" + it.online }} exposed=${full.exposed} dials=${full.dials}")

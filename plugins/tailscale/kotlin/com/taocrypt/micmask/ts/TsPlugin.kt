@@ -127,15 +127,15 @@ object TsPlugin {
     }
 
     @Volatile private var loadedPath: String? = null
-    @Volatile private var bridge: TsBridge? = null
+    @Volatile private var bridge: TsNode? = null
 
     /**
      * Loads an installed library (re-verifying its SHA-256 by default) and
-     * returns the bridge. A process can load only one plugin version; a newer
+     * returns the node. A process can load only one plugin version; a newer
      * one takes effect after an app restart.
      */
     @Synchronized
-    fun load(inst: Installed, verify: Boolean = true): TsBridge {
+    fun load(inst: Installed, verify: Boolean = true): TsNode {
         val path = inst.file.absolutePath
         bridge?.let { if (loadedPath == path) return it else throw IllegalStateException("another plugin version is loaded; restart the app") }
         if (verify && sha256(inst.file) != inst.sha256) throw IOException("installed plugin is corrupted; reinstall")
@@ -143,17 +143,17 @@ object TsPlugin {
         val abi = TsNative.abiVersion()
         if (abi != ABI) throw IOException("plugin ABI $abi != app ABI $ABI")
         loadedPath = path
-        return NativeTsBridge().also { bridge = it }
+        return NativeTsNode().also { bridge = it }
     }
 
-    /** The bridge if the library is already loaded in this process. */
-    fun loadedOrNull(): TsBridge? = bridge
+    /** The node if the library is already loaded in this process. */
+    fun loadedOrNull(): TsNode? = bridge
 
     /**
      * Installs the manifest's build for this device if missing/outdated, then loads it.
      * If the manifest cannot be fetched but a verified copy is installed, that copy is used.
      */
-    fun ensure(dir: File, manifestUrls: List<String> = DEFAULT_MANIFEST_URLS, progress: (Long, Long) -> Unit = { _, _ -> }): TsBridge {
+    fun ensure(dir: File, manifestUrls: List<String> = DEFAULT_MANIFEST_URLS, progress: (Long, Long) -> Unit = { _, _ -> }): TsNode {
         bridge?.let { return it }
         val have = installed(dir)
         val m = try { fetchManifest(manifestUrls) } catch (e: IOException) {

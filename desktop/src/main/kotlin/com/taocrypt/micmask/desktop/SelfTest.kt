@@ -273,6 +273,11 @@ object SelfTest {
             require(DeskTailscale.hostName("电脑 #1") == "1") { "主机名（中文）：${DeskTailscale.hostName("电脑 #1")}" }
             for (h in listOf("100.64.0.1", "100.101.102.103", "fd7a:115c:a1e0::1", "phone.tail1234.ts.net")) require(DeskTailscale.isTailnet(h)) { "$h 应是 tailnet" }
             for (h in listOf("100.128.0.1", "192.168.1.5", "127.0.0.1", "10.0.0.1")) require(!DeskTailscale.isTailnet(h)) { "$h 不应是 tailnet" }
+            // 第 5 轮：适配层搬到插件侧共用（ts.TsLinkAdapter），插件接口改名 ts.TsNode
+            val pe = listOf(com.taocrypt.micmask.ts.TsPeer("pixel-8", "pixel-8.tail1234.ts.net.", "android", listOf("100.70.1.2", "fd7a:115c:a1e0::2"), true),
+                com.taocrypt.micmask.ts.TsPeer("old-pc", "old-pc.tail1234.ts.net.", "windows", listOf("100.70.1.9"), false))
+            require(com.taocrypt.micmask.ts.TsLinkAdapter.isTailnet("pixel-8", pe) && !com.taocrypt.micmask.ts.TsLinkAdapter.isTailnet("pixel-9", pe)) { "peer 名判断不对" }
+            require(com.taocrypt.micmask.ts.TsLinkAdapter.targets(pe).first() == ("pixel-8" to "100.70.1.2")) { "发送端 tailnet 设备列表不对：${com.taocrypt.micmask.ts.TsLinkAdapter.targets(pe)}" }
             require(com.taocrypt.micmask.ts.TsPlugin.platformId() == (if (isWin()) "windows-x64" else null) || !isWin()) { "platformId=${com.taocrypt.micmask.ts.TsPlugin.platformId()}" }
             require(com.taocrypt.micmask.link.TsBridge.current === com.taocrypt.micmask.link.TsBridge.None) { "没开插件时共享协议的 TsBridge 应是 None" }
             // 清单：Release 还没发布时应识别为「未发布」（404），而不是报错；网络不通只记警告
@@ -411,7 +416,7 @@ object SelfTest {
         return res.joinToString("；") + "；PNG 在 ${dir.path}"
     }
 
-    /** 自适应抖动缓冲：手机时钟快 1%（每 100 次读写 101 帧）+ 随机突发，模拟 120 秒：水位要稳定、裁剪要发生、断流少 */
+    /** 自适应抖动缓冲（共享 MmPlayout）：手机时钟快 1%（每 100 次读写 101 帧）+ 随机突发，模拟 120 秒：恒定音与连续音乐水位都要稳定、裁剪要发生、断流少 */
     private fun playoutDrift(): String {
         val pb = DeskPlayout(); pb.jitterMs = 10f
         val f = ShortArray(480) { 1000 }; val o = ShortArray(480)
@@ -427,7 +432,24 @@ object SelfTest {
         require(maxMs < 120) { "水位涨到 $maxMs ms" }
         require(pb.trimmedMs in 600..2400) { "裁剪 ${pb.trimmedMs} ms（期望约 1200）" }
         require(pb.underruns <= 3) { "断流 ${pb.underruns}" }
-        return "最高水位 $maxMs ms · 目标 ${pb.targetMs()} ms · 裁剪 ${pb.trimmedMs} ms · 断流 ${pb.underruns}"
+        // 第 5 轮：连续「音乐」（和弦，始终有声）+ 手机时钟快 1 %：共享 MmPlayout 在有声段平滑拼接，水位贴近目标、无爆音
+        val m = DeskPlayout(); m.jitterMs = 10f
+        fun mus(i: Long): Short { val t = i / 48000.0; var v = 0.0; for ((j, x) in doubleArrayOf(196.0, 246.94, 293.66, 392.0, 523.25).withIndex()) v += Math.sin(2 * Math.PI * x * t + j); return (1800 * v * (0.6 + 0.4 * Math.sin(2 * Math.PI * 0.3 * t))).toInt().toShort() }
+        var wi = 0L; var pend = 0; var mMax = 0; var sum = 0L; var cnt = 0; var worst = 0; var prev = Int.MIN_VALUE
+        val mf = ShortArray(480)
+        for (i in 0 until 12_000) {
+            pend += if (i % 100 == 0) 2 else 1
+            if (rnd.nextInt(20) != 0 || pend > 3) { repeat(pend) { for (k in 0 until 480) mf[k] = mus(wi++); m.write(mf) }; pend = 0 }
+            val k = m.read(o, 480)
+            if (k == 480) { if (prev != Int.MIN_VALUE) worst = maxOf(worst, kotlin.math.abs(o[0] - prev)); for (x in 1 until 480) worst = maxOf(worst, kotlin.math.abs(o[x] - o[x - 1])); prev = o[479].toInt() }
+            if (i > 1000) { mMax = maxOf(mMax, m.sizeMs()); sum += m.sizeMs(); cnt++ }
+        }
+        val mAvg = sum / cnt
+        require(mAvg <= m.targetMs() + 40 && mMax < 150) { "连续音乐水位 平均 $mAvg / 最高 $mMax ms（目标 ${m.targetMs()}）" }
+        require(worst < 600) { "连续音乐拼接处跳变 $worst（原信号约 360）" }
+        require(m.underruns <= 3) { "连续音乐断流 ${m.underruns}" }
+        return "恒定音：最高水位 $maxMs ms · 目标 ${pb.targetMs()} ms · 裁剪 ${pb.trimmedMs} ms · 断流 ${pb.underruns}；" +
+            "连续音乐 1%：平均 $mAvg / 最高 $mMax ms · 平滑拼接 ${m.smoothOps} 次 · 裁剪 ${m.trimmedMs} ms · 最大跳变 $worst · 断流 ${m.underruns}"
     }
 
     /** 编码跟随接收方：接收端偏好 PCM 时，电脑「跟随手机」发 PCM；偏好 Opus 时发 Opus（共享协议 followPeerCodec，电脑端不再用反射） */

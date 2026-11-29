@@ -4,7 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.taocrypt.micmask.link.MmLink
-import com.taocrypt.micmask.ts.TsBridge as TsPluginBridge
+import com.taocrypt.micmask.ts.TsLinkAdapter
+import com.taocrypt.micmask.ts.TsNode
 import com.taocrypt.micmask.ts.TsPeer
 import com.taocrypt.micmask.ts.TsPlugin
 import java.io.File
@@ -23,7 +24,8 @@ import java.util.concurrent.ConcurrentHashMap
  *  - 接收端：节点在线后把 47310（TCP + UDP）暴露到 tailnet（expose → 127.0.0.1:47310），本机 tailnet 地址并入「本机地址」和二维码；
  *    tailnet 里没有组播，不做 mDNS 广播——发送端改从节点的 peers 列表选设备。
  *  - 发送端：连 tailnet 地址（100.64.0.0/10、fd7a:115c:a1e0::/48、*.ts.net、peer 名）时经共享协议的 TsBridge.route 走插件 dial 出来的本机端口。
- * 与共享协议的衔接只用 app/…/link/MmLinkNet.kt 里已有的 com.taocrypt.micmask.link.TsBridge 接口（本文件的 [LinkAdapter]），不改共享代码。
+ * 与共享协议的衔接：第 5 轮起用插件侧共用的适配层 com.taocrypt.micmask.ts.TsLinkAdapter（plugins/tailscale/kotlin/…/ts/TsBridge.kt，手机端同一份），
+ * 插件节点接口改名 ts.TsNode（不再与协议的 link.TsBridge 同名）；本文件只管下载 / 登录 / 界面状态。
  */
 object DeskTailscale {
     /** 插件 Release 标签（发插件时改这里；暂无该 Release 时界面显示「插件尚未发布」） */
@@ -56,22 +58,21 @@ object DeskTailscale {
 
     val dir: File get() = File(SingleInstance.defaultDir, "plugins/tailscale").apply { mkdirs() }
     private val stateDir get() = File(dir, "state")
-    @Volatile private var bridge: TsPluginBridge? = null
+    @Volatile private var bridge: TsNode? = null
+    /** 节点在线时设给共享协议的适配器（TsBridge.current）；停用 / 掉线时 clear 掉 */
+    @Volatile private var adapter: TsLinkAdapter? = null
     @Volatile private var gen = 0
     private val log: (String) -> Unit = { DeskLog.i("网络", "Tailscale：$it") }
 
     /** tsnet 主机名：小写字母数字和连字符，≤ 63（tailnet 里显示、MagicDNS 名） */
-    fun hostName(dev: String = DeskLink.deviceName): String =
-        dev.lowercase().map { if (it in 'a'..'z' || it in '0'..'9') it else '-' }.joinToString("").replace(Regex("-+"), "-").trim('-').take(63).ifEmpty { "micmask-pc" }
+    fun hostName(dev: String = DeskLink.deviceName): String = TsLinkAdapter.hostName(dev, "micmask-pc")
 
-    /** tailnet 地址或名字（CGNAT 100.64.0.0/10、Tailscale ULA fd7a:115c:a1e0::/48、*.ts.net、当前 peers 里的名字） */
-    fun isTailnet(host: String): Boolean {
-        val h = host.trim().removePrefix("[").removeSuffix("]").lowercase()
-        val v4 = h.split('.').mapNotNull { it.toIntOrNull() }
-        if (v4.size == 4 && h.count { it == '.' } == 3 && v4[0] == 100 && v4[1] in 64..127) return true
-        if (h.startsWith("fd7a:115c:a1e0:")) return true
-        if (h.endsWith(".ts.net") || h.endsWith(".ts.net.")) return true
-        return peers.any { p -> p.name.equals(h, true) || p.dns.trimEnd('.').equals(h.trimEnd('.'), true) }
+    /** tailnet 地址或名字（CGNAT 100.64.0.0/10、Tailscale ULA fd7a:115c:a1e0::/48、*.ts.net、当前 peers 里的名字），规则在共享适配层 */
+    fun isTailnet(host: String): Boolean = TsLinkAdapter.isTailnet(host, peers)
+
+    private fun dropAdapter() {
+        com.taocrypt.micmask.link.TsBridge.current = com.taocrypt.micmask.link.TsBridge.None
+        adapter?.clear(); adapter = null
     }
 
     // ------------------------------------------------------------ 开关
@@ -94,8 +95,7 @@ object DeskTailscale {
     fun disable() {
         enabled = false; Settings.setBool("ts_on", false); gen++
         val b = bridge
-        com.taocrypt.micmask.link.TsBridge.current = com.taocrypt.micmask.link.TsBridge.None
-        LinkAdapter.clear()
+        dropAdapter()
         phase = Phase.OFF; message = ""; loginUrl = null; ips = emptyList(); peers = emptyList(); progress = -1f
         if (b != null) Thread({ runCatching { b.stop() }.onFailure { log("停止出错：${it.message}") }; log("已停止（登录状态保留）") }, "mm-ts-stop").apply { isDaemon = true; start() }
     }
@@ -157,7 +157,7 @@ object DeskTailscale {
     }
 
     /** 状态轮询：登录前 2 秒一次，在线后 5 秒一次（含 peers）；窗口在托盘时 15 秒 */
-    private fun poll(g: Int, b: TsPluginBridge) {
+    private fun poll(g: Int, b: TsNode) {
         var wasRunning = false
         while (g == gen) {
             val st = runCatching { b.status(withPeers = true) }.getOrElse { fail(g, it); return }
@@ -172,17 +172,19 @@ object DeskTailscale {
                 st.loginUrl != null -> { phase = Phase.NEEDS_LOGIN; loginUrl = st.loginUrl; message = tr("需要登录 Tailscale：点「在浏览器中登录」") }
                 else -> { phase = Phase.STARTING; message = st.error ?: tr("正在连接控制服务器（{0}）…", st.state) }
             }
-            if (wasRunning && !st.running) { wasRunning = false; com.taocrypt.micmask.link.TsBridge.current = com.taocrypt.micmask.link.TsBridge.None; LinkAdapter.clear() }
+            if (wasRunning && !st.running) { wasRunning = false; dropAdapter() }
             try { Thread.sleep(if (!st.running) 2000 else if (Ui.windowShown) 5000 else 15000) } catch (_: InterruptedException) { return }
         }
     }
 
-    private fun onRunning(b: TsPluginBridge) {
-        LinkAdapter.plugin = b
-        com.taocrypt.micmask.link.TsBridge.current = LinkAdapter
+    private fun onRunning(b: TsNode) {
+        dropAdapter()
+        val a = TsLinkAdapter(b, running = { phase == Phase.RUNNING }, ips = { ips }, peers = { peers }, log = { log(it) })
+        adapter = a
+        com.taocrypt.micmask.link.TsBridge.current = a
         log("在线：tailnet ${tailnet.ifEmpty { "?" }}，本机 ${ips.joinToString()}（${selfName}），peers ${peers.size}")
         // 接收已开着（端口先于插件监听）：补一次暴露；之后开接收时由共享协议的 MmLinkServer.start 调 expose
-        if (DeskLink.rxOn) runCatching { if (LinkAdapter.expose(MmLink.DEFAULT_PORT)) log("端口 ${MmLink.DEFAULT_PORT} 已暴露到 tailnet（TCP + UDP）") }.onFailure { log("暴露端口失败：${it.message}") }
+        if (DeskLink.rxOn) runCatching { if (a.expose(MmLink.DEFAULT_PORT)) log("端口 ${MmLink.DEFAULT_PORT} 已暴露到 tailnet（TCP + UDP）") }.onFailure { log("暴露端口失败：${it.message}") }
     }
 
     // ------------------------------------------------------------ 清单
@@ -217,44 +219,5 @@ object DeskTailscale {
         val best = votes.maxByOrNull { it.value }
         if (best != null && best.value >= 2) { if (best.key == "404") throw NotPublished(); return TsPlugin.parseManifest(best.key) }
         throw IllegalStateException(tr("取不到插件清单：GitHub 直连不通，镜像结果不足以确认（{0} 个镜像有响应）", got.size))
-    }
-
-    // ------------------------------------------------------------ 与共享协议的衔接
-
-    /** 共享协议（app/…/link/MmLinkNet.kt）的 TsBridge 实现：快速返回、不抛异常 */
-    object LinkAdapter : com.taocrypt.micmask.link.TsBridge {
-        @Volatile var plugin: TsPluginBridge? = null
-        private val routes = ConcurrentHashMap<String, com.taocrypt.micmask.link.TsBridge.Route>()
-        private val exposed = ConcurrentHashMap.newKeySet<Int>()
-        override val enabled: Boolean get() = plugin != null && phase == Phase.RUNNING
-        override fun tailnetAddrs(): List<String> = if (enabled) ips else emptyList()
-        override fun expose(port: Int): Boolean {
-            val p = plugin ?: return false
-            if (!exposed.add(port)) return true
-            return runCatching { p.expose(port, false); p.expose(port, true); true }.getOrElse { exposed.remove(port); DeskLog.w("网络", "Tailscale：暴露端口 $port 失败：${it.message}"); false }
-        }
-        override fun unexpose(port: Int) {
-            val p = plugin ?: return
-            if (exposed.remove(port)) { runCatching { p.unexpose(port, false) }; runCatching { p.unexpose(port, true) } }
-        }
-        override fun route(host: String, port: Int): com.taocrypt.micmask.link.TsBridge.Route? {
-            val p = plugin ?: return null
-            if (!isTailnet(host)) return null
-            val key = "$host:$port"
-            routes[key]?.let { return it }
-            return runCatching {
-                val tcp = p.dial(host, port, false)
-                val udp = runCatching { p.dial(host, port, true) }.getOrNull()
-                com.taocrypt.micmask.link.TsBridge.Route("127.0.0.1", tcp, if (udp != null) "127.0.0.1" else null, udp ?: 0).also { routes[key] = it }
-            }.onFailure { DeskLog.w("网络", "Tailscale：连 $host:$port 的本地代理建不起来：${it.message}") }.getOrNull()
-        }
-        fun clear() {
-            val p = plugin; plugin = null
-            if (p != null) {
-                routes.values.forEach { r -> runCatching { p.undial(r.tcpPort, false) }; if (r.udpHost != null) runCatching { p.undial(r.udpPort, true) } }
-                exposed.forEach { runCatching { p.unexpose(it, false) }; runCatching { p.unexpose(it, true) } }
-            }
-            routes.clear(); exposed.clear()
-        }
     }
 }

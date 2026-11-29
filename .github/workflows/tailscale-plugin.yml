@@ -11,6 +11,7 @@ on:
     tags: ['ts-plugin-v*']
     paths:
       - 'plugins/tailscale/**'
+      - 'app/src/main/kotlin/com/taocrypt/micmask/link/MmLink*.kt'
       - '.github/workflows/tailscale-plugin.yml'
   workflow_dispatch:
 
@@ -27,6 +28,8 @@ env:
   KOTLIN_VERSION: 2.4.21
   ORG_JSON_VERSION: '20260814'
   ORG_JSON_SHA256: 7dd2de1533e766e2b6c07d8194da85145ad313a167a4760050f5c9b6839604fe
+  CONCENTUS_VERSION: 1.0.2 # 与 desktop/build.gradle.kts、tools/linktest 相同；只为编译共享协议源码（适配层依赖）
+  CONCENTUS_SHA256: 3584da8a1ac7e0814a03ce3c1b1e70250bf7b07668bc39eea1048796d6471ce3
 
 jobs:
   build:
@@ -153,9 +156,15 @@ jobs:
           unzip -q /tmp/kc.zip -d /tmp
           curl -fsSL --retry 3 -o smoke/json.jar "https://repo1.maven.org/maven2/org/json/json/$ORG_JSON_VERSION/json-$ORG_JSON_VERSION.jar"
           echo "$ORG_JSON_SHA256  smoke/json.jar" | sha256sum -c -
+          curl -fsSL --retry 3 -o smoke/concentus.jar "https://repo1.maven.org/maven2/io/github/jaredmdobson/concentus/$CONCENTUS_VERSION/concentus-$CONCENTUS_VERSION.jar"
+          echo "$CONCENTUS_SHA256  smoke/concentus.jar" | sha256sum -c -
           cp /tmp/kotlinc/lib/kotlin-stdlib.jar smoke/
-          /tmp/kotlinc/bin/kotlinc -cp smoke/json.jar -d smoke/classes kotlin kotlin-test 2>&1 | grep -v '^warning' || true
+          # 适配层 ts/TsBridge.kt（TsLinkAdapter）实现传音协议的 link.TsBridge：把 app/ 里的共享协议源码一起编（与电脑版 / 手机 App 相同的组合）
+          L=../../app/src/main/kotlin/com/taocrypt/micmask/link
+          /tmp/kotlinc/bin/kotlinc -cp smoke/json.jar:smoke/concentus.jar -d smoke/classes kotlin kotlin-test \
+            $L/MicYouWire.kt $L/LinkNet.kt $L/MmLinkCrypto.kt $L/MmLinkProto.kt $L/MmLinkOpus.kt $L/MmLinkNet.kt 2>&1 | grep -v '^warning' || true
           test -f smoke/classes/TsSmokeKt.class
+          test -f smoke/classes/com/taocrypt/micmask/ts/TsLinkAdapter.class
 
       - name: JVM smoke (JNI + loader + local tailnet, linux-x64)
         working-directory: plugins/tailscale/smoke
@@ -163,7 +172,7 @@ jobs:
           MMTS_PEER_OUT=$PWD/peer.txt MMTS_PEER_SECS=90 ./mmts.test -test.run TestPeerServer -test.v > peer.log 2>&1 &
           for i in $(seq 300); do [ -f peer.txt ] && break; sleep 0.2; done
           cat peer.txt
-          CP="classes:json.jar:kotlin-stdlib.jar"
+          CP="classes:json.jar:concentus.jar:kotlin-stdlib.jar"
           java -Dmicmask.ts.platform=linux-x64 -cp "$CP" TsSmokeKt "$PWD/plugdir" "file://$PWD/rel/manifest.json" "$PWD/peer.txt"
           java -Dmicmask.ts.platform=linux-x64 -cp "$CP" TsSmokeKt "$PWD/plugdir-login" "file://$PWD/rel/manifest.json" login
 
@@ -192,6 +201,7 @@ jobs:
           path: |
             plugins/tailscale/smoke/classes
             plugins/tailscale/smoke/json.jar
+            plugins/tailscale/smoke/concentus.jar
             plugins/tailscale/smoke/kotlin-stdlib.jar
           retention-days: 3
 
@@ -227,7 +237,7 @@ jobs:
           json.dump(m, open('local-manifest.json', 'w'))
           EOF
           MURL=$(python -c "import pathlib,os;print(pathlib.Path(os.path.abspath('local-manifest.json')).as_uri())")
-          java -cp "kit/classes;kit/json.jar;kit/kotlin-stdlib.jar" TsSmokeKt "$PWD/plugdir" "$MURL" login
+          java -cp "kit/classes;kit/json.jar;kit/concentus.jar;kit/kotlin-stdlib.jar" TsSmokeKt "$PWD/plugdir" "$MURL" login
 
   release:
     if: startsWith(github.ref, 'refs/tags/ts-plugin-v')

@@ -200,7 +200,7 @@ object DeskLink {
                 override fun onClosed(s: MmSession, reason: String) { if (server?.current === s || server?.current == null) { rxPeer = null; rxStatus = tr("手机已断开：{0}", reason) } }
             } },
             onSession = { ses ->
-                ses.localBufMs = { playBuf.sizeMs() }
+                ses.localBufMs = { playBuf.lowWaterMs() }
                 rxPeer = "${ses.peerName}（${ses.peerIp.hostAddress}）"
                 rxStatus = tr("已连接 {0}", ses.peerName)
                 playBuf.clear()
@@ -313,7 +313,7 @@ object DeskLink {
             if (++n % 10 == 0) {
                 val (avg, pk) = rxLevel.drain()
                 addLog("接收 ← ${s.peerName}：包 ${s.rxPackets} · 丢包 ${s.rxLost} · 抖动 ${"%.1f".format(s.jitterMs)} ms · 缓冲 $bufMs/${playBuf.targetMs()} ms · ${if (s.rxViaUdp) "UDP" else "TCP"} · 最大到达间隔 ${playBuf.peakGapMs()} ms · RTT ${s.rttMs} ms · 心跳超时 ${s.heartbeatMs / 1000} s · ${if (duplex) "双向 · " else ""}" +
-                    "${when (s.rxCodec) { MmLink.CODEC_OPUS -> "Opus FEC ${s.fecFrames} PLC ${s.plcFrames}"; MmLink.CODEC_PCM16 -> "PCM"; else -> "无音频" }} · 断流 ${playBuf.underruns} · 漂移裁剪 ${playBuf.trimmedMs} ms · 电平 平均 ${"%.1f".format(avg)} / 峰值 ${"%.1f".format(pk)} dBFS")
+                    "${when (s.rxCodec) { MmLink.CODEC_OPUS -> "Opus FEC ${s.fecFrames} PLC ${s.plcFrames}"; MmLink.CODEC_PCM16 -> "PCM"; else -> "无音频" }} · 断流 ${playBuf.underruns} · 漂移裁剪 ${playBuf.trimmedMs} ms / 补 ${playBuf.insertedMs} ms（有声段平滑 ${playBuf.smoothOps} 次，共享 MmPlayout）· 电平 平均 ${"%.1f".format(avg)} / 峰值 ${"%.1f".format(pk)} dBFS")
             }
         }
     }

@@ -26,7 +26,8 @@ plugins/tailscale/
     plugin_test.go        进程内控制服务器 + DERP 的回环集成测试
     include/win32/jni_md.h  Linux 上交叉编译 Windows DLL 用
   kotlin/com/taocrypt/micmask/ts/
-    TsBridge.kt           接口 TsBridge、TsStatus、TsInterfaces
+    TsNode.kt             插件节点接口 TsNode（原名 TsBridge）、TsStatus、TsInterfaces
+    TsBridge.kt           TsLinkAdapter：把 TsNode 适配成传音协议的 link.TsBridge（两端共用）
     TsPlugin.kt           清单下载、SHA-256 校验、安装、加载
     TsNative.kt           JNI 声明（包名/类名固定，勿改）
   kotlin-test/TsSmoke.kt  JVM 冒烟（CI 用，不进 App）
@@ -50,7 +51,7 @@ C 库。它的 `tailscale_listen` / `tailscale_accept` / `tailscale_dial` 把连
 ### Kotlin（`com.taocrypt.micmask.ts`）
 
 ```kotlin
-interface TsBridge {
+interface TsNode {   // 2026-11 第 5 轮由 ts.TsBridge 改名，避免与协议的 link.TsBridge 同名；JNI 只绑 TsNative，ABI 不变
     fun start(stateDir: String, hostname: String, authKey: String? = null,
               controlUrl: String? = null, ephemeral: Boolean = false, waitMs: Int = 15_000): String?  // 返回登录 URL；null = 已在线
     fun status(withPeers: Boolean = false): TsStatus     // running, state, ips, loginUrl, self, tailnet, health, peers, exposed, dials, error
@@ -72,18 +73,30 @@ object TsPlugin {
     fun fetchManifest(urls: List<String>): Manifest
     fun install(dir, manifest, asset, progress, keepGoing): Installed   // 下载 + 大小 + SHA-256 + 原子改名，删旧版本
     fun installed(dir): Installed?
-    fun load(installed, verify = true): TsBridge  // 加载前再校验一次 SHA-256；检查 ABI
-    fun ensure(dir, manifestUrls, progress): TsBridge   // 一步到位；清单拉不到但本地有已校验版本时用本地
-    fun loadedOrNull(): TsBridge?
+    fun load(installed, verify = true): TsNode  // 加载前再校验一次 SHA-256；检查 ABI
+    fun ensure(dir, manifestUrls, progress): TsNode   // 一步到位；清单拉不到但本地有已校验版本时用本地
+    fun loadedOrNull(): TsNode?
     fun uninstall(dir, keepState = true)
 }
 ```
 
 所有调用都是阻塞的，放后台线程。出错抛 `TsException`（带库里的错误信息）。
 
-前 5 个方法与约定的 `TsBridge` 形状一致：`start(stateDir, hostname, authKey?) → loginUrl?`、
+前 5 个方法与约定的节点 API 形状一致：`start(stateDir, hostname, authKey?) → loginUrl?`、
 `status() → {running, ips}`、`expose(port, udp)`、`dial(host, port, udp) → localPort`、`stop()`；
 其余为可选参数和补充方法。
+
+### 与传音协议的衔接（`TsLinkAdapter`，两端共用）
+
+```kotlin
+val a = TsLinkAdapter(node, running = { 在线 }, ips = { 本机 tailnet 地址 }, peers = { 最近一次 status(withPeers) 的 peers }, log = { … })
+com.taocrypt.micmask.link.TsBridge.current = a        // 在线时设；掉线 / 关闭时设回 TsBridge.None 并 a.clear()
+TsLinkAdapter.isTailnet(host, peers)                  // 100.64.0.0/10、fd7a:115c:a1e0::/48、*.ts.net、peer 名
+TsLinkAdapter.targets(peers)                          // 发送端可选的 tailnet 设备（显示名, 地址）
+```
+
+适配层依赖协议源码（`app/…/link/MmLink*.kt`），方向是「插件 → 协议」；编译插件 Kotlin 时要把这几个共享文件一起编
+（电脑版 build.gradle.kts、手机 app/build.gradle.kts 都已包含；插件 CI 的 kotlinc 冒烟也一起编，需要 Concentus jar）。
 
 ### C ABI（`mmts_*`，同一个库里导出，供 JNA / C 调用）
 
