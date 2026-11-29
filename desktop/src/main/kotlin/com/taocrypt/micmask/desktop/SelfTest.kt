@@ -119,8 +119,43 @@ object SelfTest {
             val o = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{X}\r\n    InstallLocation    REG_SZ    D:\\Apps\\Mic Mask\\\r\n"
             val v = Updater.parseRegValue(o, "InstallLocation")
             require(v == "D:\\Apps\\Mic Mask\\") { "解析 InstallLocation 不对：$v" }
-            require(Updater.installDirArg(v) == "INSTALLDIR=D:\\Apps\\Mic Mask") { "INSTALLDIR 参数不对：${Updater.installDirArg(v)}" }
+            require(Updater.installDirArg(v) == "INSTALLDIR=\"D:\\Apps\\Mic Mask\"") { "INSTALLDIR 参数不对：${Updater.installDirArg(v)}" }
+            require(WinProc.quote("C:\\a b\\") == "\"C:\\a b\\\\\"" && WinProc.quote("/qn") == "/qn" && WinProc.quote("x\"y") == "\"x\\\"y\"") { "命令行加引号不对" }
+            if (System.getProperty("os.name").startsWith("Windows")) {
+                // 原样命令行启动：cmd 回显带引号的属性参数，确认引号没被改写
+                val out = File(System.getProperty("java.io.tmpdir"), "mm-winproc.txt"); out.delete()
+                val p = WinProc.start("cmd.exe /d /c echo INSTALLDIR=\"C:\\x y\" > " + WinProc.quote(out.path))
+                require(p.waitFor(10_000) == 0) { "WinProc 启动 cmd 失败" }; p.close()
+                val t = out.readText().trim(); require(t == "INSTALLDIR=\"C:\\x y\"") { "WinProc 命令行被改写：$t" }
+            }
             "ok；本机安装目录 ${Updater.currentInstallDir() ?: "（未安装）"}"
+        }
+        check("update-mirror") {
+            require(Updater.normalizeMirror("gh-proxy.com/") == "https://gh-proxy.com") { "镜像地址规范化不对" }
+            require(Updater.normalizeMirror("ftp://x.y") == null && Updater.normalizeMirror("a b") == null && Updater.normalizeMirror("https://x.y/?q=1") == null) { "非法镜像没被拒" }
+            require(Updater.mirrorUrl("https://m.x", "https://github.com/a") == "https://m.x/https://github.com/a")
+            val S = Updater::Speed
+            require(Updater.order(listOf(S(null, true, 400e3), S("a", true, 900e3))) == listOf(null, "a")) { "直连 ≥300KB/s 应优先" }
+            require(Updater.order(listOf(S(null, true, 50e3), S("a", true, 900e3), S("b", false, 0.0))) == listOf("a", null, "b")) { "直连慢时快镜像应优先" }
+            require(Updater.order(listOf(S(null, false, 0.0), S("a", false, 0.0))) == listOf(null, "a"))
+            val r = Updater.fromFeed("""{"version":"0.1.0-alpha.3","tag":"win-v0.1.0-alpha.3","notes":"n","assets":[{"name":"MicMask-0.1.0-alpha.3-windows-x64.msi","size":5,"url":"https://github.com/x.msi"}]}""")
+            require(r.version == "0.1.0-alpha.3" && r.pre && r.installer()?.size == 5L) { "通道清单解析不对：$r" }
+            require(runCatching { Updater.fromFeed("""{"tag":"v2.1.1"}""") }.isFailure) { "手机端清单不应被电脑版接受" }
+            val live = runCatching { Updater.check("0.0.1", true) }
+            "规则 ok；在线检查：" + live.fold({ it?.let { x -> "${x.tag}（${x.installer()?.name}）" } ?: "无" }, { "失败 ${it.message}" }) + "；候选镜像 ${Updater.mirrorCandidates().size} 个"
+        }
+        check("adb-parse") {
+            val d = DeskAdb.parseDevices("* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\nR5CT1234 device usb:1-1 product:x model:SM_S9180 device:y transport_id:1\nemulator-5554\tunauthorized\n\n")
+            require(d.size == 2 && d[0].serial == "R5CT1234" && d[0].state == "device" && d[0].model == "SM S9180" && d[1].state == "unauthorized") { "adb devices 解析不对：$d" }
+            "ok；本机 adb：${DeskAdb.find()?.path ?: "（没装）"}"
+        }
+        check("beacon-slot") {
+            val c = org.json.JSONObject("""{"slots":[{"id":1,"position":"about","title":"A","weight":1,"priority":0},{"id":2,"position":"about","title":"B","weight":3,"priority":5},{"id":3,"position":"about","title":"C","weight":1,"priority":5},{"id":4,"position":"home_bottom","title":"D","platforms":["android"]},{"id":5,"position":"home_bottom","title":"E","plat":"windows,android"}]}""")
+            val ss = DeskBeacon.slots(c)
+            require(ss.map { it.id } == listOf(1L, 2L, 3L, 5L)) { "平台过滤不对：${ss.map { it.id }}" }
+            val ab = ss.filter { it.position == "about" }
+            require(DeskBeacon.pick(ab, 0.0)?.id == 2L && DeskBeacon.pick(ab, 0.99)?.id == 3L) { "优先级/权重挑选不对" }
+            "ok（平台过滤、优先级 + 权重）"
         }
         check("msi-error-text") { require(Updater.msiError(1638).contains("另一版本")); "ok" }
         check("audio-enum") {

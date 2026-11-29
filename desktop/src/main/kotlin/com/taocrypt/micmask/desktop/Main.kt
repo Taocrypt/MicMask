@@ -144,6 +144,7 @@ private fun gui(startInTray: Boolean) {
         Ui.trayOk = tray
         if (startInTray && !tray) SwingUtilities.invokeLater { Ui.show() }   // 不支持托盘：只能显示窗口
         runCatching { startBackground() }.onFailure { DeskLog.e("系统", "后台初始化失败：$it") }
+        runCatching { DeskAdb.startWatch() }.onFailure { DeskLog.w("系统", "USB 自动连接没启动：$it") }
         DeskLog.i("系统", "后台初始化 ${System.currentTimeMillis() - t0} ms（托盘 ${if (tray) "已装" else "不支持"}，字体 ${AppTray.font.family}）")
     }, "mm-init").apply { isDaemon = true; start() }
     application(exitProcessOnExit = false) { AppContent() }

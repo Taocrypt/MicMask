@@ -235,6 +235,7 @@ fun LinkPage() {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { ReceiveCard(); CableCard() }
             } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { SendCard(); TargetsCard(); ReceiveCard(); CableCard() }
         }
+        SlotCard("home_bottom")
     }
 }
 
@@ -433,7 +434,21 @@ private fun TargetsCard() {
             if (cl != null && linkText.isBlank() && !busy) Link(tr("剪贴板里有「{0}」的链接，点这里导入", cl.name.ifEmpty { cl.hosts.first() })) { if (!DeskLink.connectLink(cl)) Dlg.linkCode = cl }
             Spacer(Modifier.height(4.dp))
             Text(tr("手动连接（IP）"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("手机 IP（可带端口，如 192.168.1.5:47310；USB：adb reverse 后填 127.0.0.1）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("手机 IP（可带端口，如 192.168.1.5:47310；USB 一键连接后填 127.0.0.1:47311）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+            var usb by remember { mutableStateOf(DeskAdb.status) }
+            var usbBusy by remember { mutableStateOf(false) }
+            val usbScope = rememberCoroutineScope()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Link(if (usbBusy) tr("正在映射…") else tr("USB 一键连接（用电脑上已装的 adb）"), enabled = !usbBusy) {
+                    usbBusy = true
+                    usbScope.launch {
+                        usb = withContext(Dispatchers.IO) { DeskAdb.connectAll() }
+                        if (DeskAdb.lastOk) host = "127.0.0.1:${DeskAdb.FORWARD_PORT}"
+                        usbBusy = false
+                    }
+                }
+            }
+            if (usb.isNotEmpty()) Hint(usb)
             CodeField(code) { code = it }
             val why = when { busy -> tr("正在发送，先停止"); host.isBlank() -> tr("先填手机 IP"); code.length != 6 -> tr("先填 6 位配对码"); else -> null }
             TextButton(tr("连接并发送"), enabled = why == null, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
@@ -697,6 +712,39 @@ private fun ClosePrompt() {
 
 // ================================================================ 设置
 
+/** 下载镜像（与手机端同一套）：自动测速 / 始终直连 + 自定义镜像 + 测速 */
+@Composable
+private fun UpdateMirrorSettings() {
+    val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf(Updater.mode) }
+    WindowDropdownPreference(items = listOf(tr("自动（直连与镜像测速，选快的）"), tr("始终直连 GitHub")), selectedIndex = mode, title = tr("更新下载源"),
+        summary = tr("国内下载慢时用镜像加速；安装包都会按 Release 的 SHA-256 校验"), onSelectedIndexChange = { mode = it; Updater.mode = it })
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        var text by remember { mutableStateOf(Updater.userMirrors.joinToString("\n")) }
+        var bad by remember { mutableStateOf("") }
+        TextField(value = text, onValueChange = { v -> text = v.take(1000)
+            val ls = v.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val ok = ls.mapNotNull { Updater.normalizeMirror(it) }
+            bad = if (ok.size < ls.size) tr("有 {0} 行不是有效地址，已忽略", ls.size - ok.size) else ""
+            Updater.userMirrors = ok
+        }, label = tr("自定义镜像（每行一个，如 https://gh-proxy.com；填了就优先用，最后直连）"), singleLine = false, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
+        if (bad.isNotEmpty()) Hint(bad, errC())
+        var res by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Link(if (busy) tr("测速中…") else tr("测速"), enabled = !busy) {
+                busy = true; res = ""
+                scope.launch {
+                    val r = withContext(Dispatchers.IO) { runCatching { Updater.speedTestAll() } }
+                    res = r.getOrNull()?.sortedByDescending { it.bps }?.joinToString("  ") { "${Updater.nameOf(it.base)} ${if (it.ok) "%.0f KB/s".format(it.bps / 1024) else "×"}" } ?: tr("测速失败")
+                    busy = false
+                }
+            }
+        }
+        if (res.isNotEmpty()) SelectionContainer { Hint(res) }
+    }
+}
+
 @Composable
 private fun SettingsPage() {
     Page(tr("设置")) {
@@ -718,6 +766,10 @@ private fun SettingsPage() {
                 onSelectedIndexChange = { render = it; Settings.set("render_api", if (it == 1) "SOFTWARE" else "") })
             var upd by remember { mutableStateOf(Settings.getBool("upd_auto", true)) }
             SwitchPreference(checked = upd, onCheckedChange = { upd = it; Settings.setBool("upd_auto", it) }, title = tr("启动时检查更新"), summary = tr("只查 GitHub Release 的电脑版标签，不自动下载"))
+            UpdateMirrorSettings()
+            var usbAuto by remember { mutableStateOf(DeskAdb.auto) }
+            SwitchPreference(checked = usbAuto, onCheckedChange = { usbAuto = it; DeskAdb.auto = it }, title = tr("USB 自动连接"),
+                summary = tr("电脑上装了 adb 时，USB 连着并允许调试的手机自动做端口映射（adb reverse {0}），手机发送填 127.0.0.1 即可；MicMask 不附带 adb", MmLink.DEFAULT_PORT))
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) { Link(tr("使用说明")) { Ui.openManual() } }
         }
         Section(tr("本机设备名")) {
@@ -759,6 +811,55 @@ private fun SettingsPage() {
 
 // ================================================================ 关于 / 更新 / 公告 / 赞赏
 
+// ================================================================ 推荐位
+
+private val slotImgCache = java.util.concurrent.ConcurrentHashMap<String, androidx.compose.ui.graphics.ImageBitmap>()
+private val slotImgFailed = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+/** 推荐位图标：最多 1 MB，缩到 160px 内；失败的地址本次启动不再试 */
+private fun loadSlotImage(u: String): androidx.compose.ui.graphics.ImageBitmap? {
+    slotImgCache[u]?.let { return it }
+    if (u in slotImgFailed || !u.startsWith("https://")) return null
+    return runCatching {
+        val c = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 8000; c.readTimeout = 10000; c.setRequestProperty("User-Agent", "MicMask-Desktop/${BuildInfo.VERSION}")
+        val bytes = c.inputStream.use { it.readNBytes(1 shl 20) }
+        val src = javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(bytes))!!
+        val k = minOf(1.0, 160.0 / minOf(src.width, src.height))
+        val w = maxOf(1, (src.width * k).toInt()); val h = maxOf(1, (src.height * k).toInt())
+        val dst = java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        dst.createGraphics().apply { setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR); drawImage(src, 0, 0, w, h, null); dispose() }
+        dst.toComposeImageBitmap().also { slotImgCache[u] = it }
+    }.onFailure { slotImgFailed += u }.getOrNull()
+}
+
+/** 自营推荐位卡片（位置 about / home_bottom），外形照手机 BeaconSlotCard：图标 + 标题 + 副标题，右上「推广」标签和关闭 */
+@Composable
+private fun SlotCard(position: String) {
+    val s = DeskBeacon.slot(position) ?: return
+    LaunchedEffect(s.id, position) { DeskBeacon.slotViewed(s, position) }
+    var img by remember(s.image) { mutableStateOf(s.image?.let { slotImgCache[it] }) }
+    LaunchedEffect(s.image) { val u = s.image; if (u != null && img == null) img = withContext(Dispatchers.IO) { loadSlotImage(u) } }
+    Card(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().clickable(enabled = s.url != null) { DeskBeacon.openSlot(s, position) }) {
+            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                img?.let {
+                    androidx.compose.foundation.Image(it, null, Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    Spacer(Modifier.width(12.dp))
+                }
+                Column(Modifier.weight(1f).padding(end = 72.dp)) {
+                    Text(s.title, fontSize = S14, fontWeight = FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    if (s.subtitle.isNotBlank()) Text(s.subtitle, fontSize = S12, color = sub(), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            }
+            Row(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("推广"), fontSize = 10.sp, color = sub(), modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(MiuixTheme.colorScheme.secondaryContainer).padding(horizontal = 5.dp, vertical = 1.dp))
+                Text("✕", fontSize = S12, color = sub(), modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { DeskBeacon.dismissSlot(s, position) }.padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+        }
+    }
+}
+
 @Composable
 private fun AboutPage() {
     val scope = rememberCoroutineScope()
@@ -798,7 +899,7 @@ private fun AboutPage() {
                         updBusy = true
                         scope.launch {
                             val r = withContext(Dispatchers.IO) {
-                                runCatching { Updater.downloadAndInstall(rel) { got, total -> upd = tr("正在下载 {0}：{1} / {2} MB", rel.version, "%.1f".format(got / 1048576.0), "%.1f".format(total / 1048576.0)) } }
+                                runCatching { Updater.downloadAndInstall(rel) { got, total, src -> upd = tr("正在下载 {0}：{1} / {2} MB（{3}）", rel.version, "%.1f".format(got / 1048576.0), "%.1f".format(total / 1048576.0), src) } }
                             }
                             r.onSuccess { upd = tr("安装程序已启动，MicMask 将退出") }
                                 .onFailure { upd = tr("自动安装失败：{0}。可点「发布页」手动下载安装", it.message ?: it.javaClass.simpleName); updBusy = false }
@@ -814,6 +915,7 @@ private fun AboutPage() {
                 Hint(tr("音频引擎：{0}", if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })))
             }
         }
+        SlotCard("about")
         Section(tr("公告")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 when {

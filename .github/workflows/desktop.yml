@@ -358,3 +358,22 @@ jobs:
           else
             gh release create "$TAG" dist/* --title "MicMask 电脑版 $VER" --notes-file notes.md --verify-tag --prerelease --latest=false
           fi
+          # 电脑版更新通道清单（App 内 GitHub API 不通时经镜像读取，格式同手机端 update.json），放进与手机共用的滚动发布 update-feed：
+          #   win-beta.json 每次发版都更新；win-stable.json 只在版本号不含 alpha/beta/rc/dev 时更新。手机端只读 beta.json / stable.json，互不影响
+          TAG="$TAG" VER="$VER" REPO="$GITHUB_REPOSITORY" python3 - <<'PY'
+          import json, os, datetime
+          tag, ver, repo = os.environ["TAG"], os.environ["VER"], os.environ["REPO"]
+          assets = [{"name": n, "size": os.path.getsize(os.path.join("dist", n)),
+                     "url": f"https://github.com/{repo}/releases/download/{tag}/{n}"} for n in sorted(os.listdir("dist"))]
+          data = {"version": ver, "tag": tag, "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "notes": open("notes.md", encoding="utf-8").read(), "min_supported_version": None, "assets": assets}
+          os.makedirs("feed", exist_ok=True)
+          json.dump(data, open("feed/win-beta.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+          PY
+          FILES="feed/win-beta.json"
+          if ! echo "$VER" | grep -qiE 'alpha|beta|rc|dev'; then cp feed/win-beta.json feed/win-stable.json; FILES="$FILES feed/win-stable.json"; fi
+          if ! gh release view update-feed >/dev/null 2>&1; then
+            gh release create update-feed --target "$GITHUB_SHA" --prerelease --latest=false --title "update-feed" \
+              --notes "App 内更新通道清单（自动维护，勿删）：stable.json / beta.json = 手机，win-stable.json / win-beta.json = 电脑。"
+          fi
+          gh release upload update-feed $FILES --clobber

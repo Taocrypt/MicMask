@@ -1,0 +1,100 @@
+package com.taocrypt.micmask.desktop
+
+import com.taocrypt.micmask.link.MmLink
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * USB 一键连接：用电脑上已有的 adb（不随安装包分发）给 USB 连着的手机做端口映射，走 TCP（adb 不转发 UDP，协议自动回退 TCP）。
+ *  - adb reverse tcp:47310 tcp:47310：手机访问 127.0.0.1:47310 = 电脑的接收端口（手机 → 电脑：手机「发送」填 127.0.0.1）
+ *  - adb forward tcp:47311 tcp:47310：电脑访问 127.0.0.1:47311 = 手机的接收端口（电脑 → 手机：手动连接填 127.0.0.1:47311）
+ * 找 adb：设置 adb_path → PATH → ANDROID_HOME / ANDROID_SDK_ROOT / %LOCALAPPDATA%\Android\Sdk 的 platform-tools。
+ * 「USB 自动连接」开着时每 3 秒看一次 adb devices，新出现的已授权设备自动做映射（找不到 adb 时什么都不跑）。
+ */
+object DeskAdb {
+    const val FORWARD_PORT = 47311
+
+    data class Dev(val serial: String, val state: String, val model: String)
+
+    @Volatile var status = ""
+        private set
+    /** 最近一次 connectAll 是否至少映射成功一台 */
+    @Volatile var lastOk = false
+        private set
+    private val done = HashSet<String>()
+    @Volatile private var watcher: Thread? = null
+
+    var auto: Boolean
+        get() = Settings.getBool("usb_auto", true)
+        set(v) { Settings.setBool("usb_auto", v); if (v) startWatch() }
+
+    fun find(): File? {
+        val exe = if (System.getProperty("os.name").startsWith("Windows")) "adb.exe" else "adb"
+        val c = ArrayList<File>()
+        Settings.get("adb_path").takeIf { it.isNotBlank() }?.let { c += File(it) }
+        (System.getenv("PATH") ?: "").split(File.pathSeparatorChar).filter { it.isNotBlank() }.forEach { c += File(it.trim('"'), exe) }
+        listOfNotNull(System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT"),
+            System.getenv("LOCALAPPDATA")?.let { "$it\\Android\\Sdk" }).forEach { c += File(it, "platform-tools/$exe") }
+        return c.firstOrNull { it.isFile }
+    }
+
+    private fun run(adb: File, vararg a: String, timeoutS: Long = 8): Pair<Int, String> {
+        val p = ProcessBuilder(listOf(adb.path) + a).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        if (!p.waitFor(timeoutS, TimeUnit.SECONDS)) { p.destroyForcibly(); return -1 to out }
+        return p.exitValue() to out
+    }
+
+    /** 解析 adb devices -l 的输出（纯函数，自测覆盖） */
+    fun parseDevices(out: String): List<Dev> = out.lines().map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("List of devices") && !it.startsWith("*") && !it.startsWith("adb ") }
+        .mapNotNull { l ->
+            val p = l.split(Regex("\\s+"))
+            if (p.size < 2) null else Dev(p[0], p[1], p.firstOrNull { it.startsWith("model:") }?.substringAfter(':')?.replace('_', ' ') ?: "")
+        }
+
+    /** 对所有已授权设备做 reverse + forward，返回给界面看的一句话；失败原因也写日志 */
+    @Synchronized fun connectAll(): String {
+        lastOk = false
+        val adb = find() ?: return tr("没找到 adb：请安装 Android SDK Platform-Tools 并加入 PATH（MicMask 不附带 adb）").also { status = it }
+        val (code, out) = runCatching { run(adb, "devices", "-l", timeoutS = 15) }.getOrElse { return tr("adb 运行失败：{0}", it.message ?: "").also { s -> status = s } }
+        if (code != 0) return tr("adb devices 失败：{0}", out.trim().take(200)).also { status = it; DeskLink.addLog(it) }
+        val devs = parseDevices(out)
+        val ok = devs.filter { it.state == "device" }
+        if (ok.isEmpty()) return (if (devs.any { it.state == "unauthorized" }) tr("手机上还没允许 USB 调试：解锁手机，在弹窗里点「允许」")
+            else tr("没有检测到 USB 连接的手机（需要在开发者选项里打开 USB 调试）")).also { status = it }
+        val res = ok.map { d ->
+            val p = MmLink.DEFAULT_PORT
+            val r = run(adb, "-s", d.serial, "reverse", "tcp:$p", "tcp:$p")
+            val f = run(adb, "-s", d.serial, "forward", "tcp:$FORWARD_PORT", "tcp:$p")
+            val name = d.model.ifEmpty { d.serial }
+            if (r.first == 0 && f.first == 0) { done += d.serial; DeskLink.addLog("USB：$name 已映射（reverse $p、forward $FORWARD_PORT→$p）"); name }
+            else { DeskLink.addLog("USB：$name 映射失败：${(r.second + f.second).trim().take(200)}"); null }
+        }
+        val names = res.filterNotNull()
+        lastOk = names.isNotEmpty()
+        status = if (names.isEmpty()) tr("端口映射失败，详见日志")
+            else tr("已通过 USB 映射：{0}。手机发送填 127.0.0.1；电脑发送填 127.0.0.1:{1}", names.joinToString(), FORWARD_PORT)
+        return status
+    }
+
+    /** 自动模式：新插上的已授权设备自动映射；没有 adb 时线程直接结束 */
+    fun startWatch() {
+        if (watcher?.isAlive == true || !auto) return
+        val adb = find() ?: return
+        watcher = Thread({
+            DeskLink.addLog("USB 自动连接：使用 ${adb.path}")
+            while (auto) {
+                runCatching {
+                    val (code, out) = run(adb, "devices", "-l", timeoutS = 15)
+                    if (code == 0) {
+                        val now = parseDevices(out).filter { it.state == "device" }.map { it.serial }.toSet()
+                        synchronized(this) { done.retainAll(now) }
+                        if (now.any { it !in done }) connectAll()
+                    }
+                }
+                Thread.sleep(3000)
+            }
+        }, "mm-adb").apply { isDaemon = true; start() }
+    }
+}

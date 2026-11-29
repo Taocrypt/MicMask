@@ -162,6 +162,72 @@ object DeskBeacon {
     fun markMuted(n: Notice) { Settings.set("bn_mute_${n.id}", n.rev.toString()); track("\$notice_mute", mapOf("notice" to n.id)) }
     fun clicked(n: Notice, button: String) = track("\$notice_click", mapOf("notice" to n.id, "button" to button))
 
+    // ------------------------------------------------ 推荐位（照手机 BeaconHub / BeaconUi 的自营推荐位）
+    // 位置：about（关于页）、home_bottom（传音页底部），与手机同名，后台一条推荐位不写 platforms 时两端都显示，写了按平台过滤。
+    // 规则同手机：每个位置每次启动挑一次（最高优先级组内按 weight 加权随机）；曝光 $slot_view 按「日期|id|位置」当天只报一次；
+    // 关闭只隐藏这一条到当天本地 24:00，同位置有别的条目就换下一条；点击报 $slot_click 后用浏览器打开。
+    // 与手机的差别：上报走电脑版统计开关（用户没同意统计就不报）；电脑版暂不校验赞助者签名，赞助者也会看到推荐位。
+    data class Slot(val id: Long, val position: String, val title: String, val subtitle: String, val image: String?, val url: String?, val weight: Int, val priority: Int)
+    private val picked = HashMap<String, Slot>()
+    private val sessionSeen = HashSet<String>()
+    var slotRev by mutableStateOf(0); private set
+    private fun today() = java.text.SimpleDateFormat("yyyyMMdd", Locale.US).format(java.util.Date())
+
+    fun slots(c: JSONObject? = config): List<Slot> {
+        val arr = c?.optJSONArray("slots") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.filter { forWindows(it) }.map { o ->
+            Slot(o.optLong("id"), o.optString("position"), o.optString("title"), o.optString("subtitle"),
+                o.optString("image").ifBlank { null }?.takeIf { it != "null" }, o.optString("url").ifBlank { null }?.takeIf { it != "null" },
+                o.optInt("weight", 1), o.optInt("priority"))
+        }.filter { it.title.isNotBlank() }
+    }
+
+    private fun dismissedToday(): Set<String> { val d = today() + "|"; return Settings.get("slot_dismiss_ids").split(',').filter { it.startsWith(d) }.map { it.removePrefix(d) }.toSet() }
+
+    /** 这个位置本次启动显示的推荐（没有/已关闭/未启用 → null）。读 configRev / slotRev，配置刷新或关闭后界面自动重组 */
+    fun slot(position: String): Slot? {
+        @Suppress("UNUSED_VARIABLE") val r = slotRev + configRev
+        if (!enabled) return null
+        val c = config ?: return null
+        val gone = dismissedToday()
+        return synchronized(picked) {
+            val cur = picked[position]
+            if (cur != null && "${cur.id}|$position" !in gone && slots(c).any { it.id == cur.id }) cur
+            else pick(slots(c).filter { it.position == position && "${it.id}|$position" !in gone }).also { if (it != null) picked[position] = it else picked.remove(position) }
+        }
+    }
+
+    /** 最高优先级组内按权重随机（纯函数，rnd 给自测固定） */
+    fun pick(list: List<Slot>, rnd: Double = Math.random()): Slot? {
+        if (list.isEmpty()) return null
+        val top = list.maxOf { it.priority }
+        val cands = list.filter { it.priority == top }
+        var r = (rnd * cands.sumOf { maxOf(1, it.weight) }).toInt()
+        for (s in cands) { r -= maxOf(1, s.weight); if (r < 0) return s }
+        return cands.last()
+    }
+
+    fun slotViewed(s: Slot, position: String) {
+        val k = "${s.id}|$position"
+        synchronized(sessionSeen) { if (!sessionSeen.add(k)) return }
+        val d = today()
+        val cur = Settings.get("slot_seen").split(',').filter { it.startsWith("$d|") }
+        if ("$d|$k" in cur) return
+        Settings.set("slot_seen", (cur + "$d|$k").joinToString(","))
+        track("\$slot_view", mapOf("slot" to s.id, "pos" to position))
+    }
+
+    fun dismissSlot(s: Slot, position: String) {
+        val d = today()
+        Settings.set("slot_dismiss_ids", (Settings.get("slot_dismiss_ids").split(',').filter { it.startsWith("$d|") } + "$d|${s.id}|$position").joinToString(","))
+        slotRev++
+    }
+
+    fun openSlot(s: Slot, position: String) {
+        track("\$slot_click", mapOf("slot" to s.id, "pos" to position))
+        s.url?.let { openUrl(it) }
+    }
+
     // ------------------------------------------------ 赞赏墙
 
     data class Entry(val name: String, val tier: String?, val active: Boolean, val contributor: Boolean, val remark: String?)

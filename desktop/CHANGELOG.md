@@ -21,7 +21,10 @@
 - 导出日志先弹框：「标题」（用作 zip 文件名，去掉 Windows 非法字符与保留名，留空用时间戳名）和「遇到的具体问题」（多行），写进包里的 report.txt，日志里追加一行「用户导出日志」标记；保存到桌面并在资源管理器里选中该 zip（没有接 Windows 分享面板：JVM 下要走 WinRT IDataTransferManagerInterop，成本高）
 - 接收页二维码：内容精简为 micmask://link?h=地址1,地址2&c=配对码（只写 IPv4、最多 4 个；默认端口时省略 p，不带 id / n——握手时本来就交换；字段名不变，手机端现有解析直接认），纠错 H 级，圆点模块 + 圆角定位框 + 中间 MicMask 图标，深色主题下保持深色码浅色底；「复制链接」仍是完整链接
 - 「使用说明」：评估了 App 内本机渲染（CI 实测打开后常驻内存多 6–14 MB，超过 5 MB 预算），改为用系统浏览器打开网页版手册（官网手册页上线前指向 GitHub 上的 docs/desktop-manual.md）
-- 应用内更新沿用用户自选的安装目录：把「应用和功能」里记录的安装位置作为 INSTALLDIR 传给安装程序（以前会装回 C:\Program Files\MicMask）
+- 应用内更新沿用用户自选的安装目录：把「应用和功能」里记录的安装位置以 INSTALLDIR="…" 传给安装程序（以前会装回 C:\Program Files\MicMask，CI 实测）；安装程序改用原样命令行启动（CreateProcessW），避免 Java 把带空格的属性参数整体加引号、msiexec 不认
+- 更新镜像加速（与手机同一套）：GitHub API 不通时读 update-feed 里的 win-beta.json / win-stable.json；下载时直连与候选镜像（git.mxg.pub 列表 + 内置 5 个）并发测速，按速度逐个尝试，失败换下一个；设置里可选「始终直连」、填自定义镜像、一键测速；SHA-256 仍按 Release 的 SHA256SUMS 校验。发 win-v 标签时 CI 自动更新 update-feed 里的电脑版清单
+- 推广推荐位：关于页、传音页底部各一处（位置名 about / home_bottom，与手机同名；后台可用 platforms 限定平台），规则照手机：每次启动挑一条、曝光当天只报一次、关闭隐藏到当天结束、点击上报后用浏览器打开；上报受电脑版统计开关约束
+- USB 一键连接：用电脑上已装的 adb（不随包分发）做 adb reverse tcp:47310（手机发送填 127.0.0.1）和 adb forward tcp:47311→47310（电脑发送填 127.0.0.1:47311）；设置里「USB 自动连接」开着时新插上的已授权手机自动映射
 
 ## [0.1.0-alpha.2] - 2026-11-28
 

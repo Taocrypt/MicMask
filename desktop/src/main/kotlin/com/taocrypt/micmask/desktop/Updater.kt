@@ -9,11 +9,97 @@ import java.security.MessageDigest
 /**
  * 电脑版检查更新：读 GitHub Releases，只看 win-v 开头的标签（电脑版独立标签，Release 一律 make_latest=false，不影响安卓的 Latest）。
  * 资产：MicMask-<版本>-windows-x64.msi / .exe。比较规则同手机端 Updater（数字段 + alpha<beta<rc<正式）。
- * 镜像、update-feed（win-beta.json / win-stable.json）是下一步，接口与手机端一致。
+ * 镜像加速与手机端 app/.../update/Updater.kt 同一套逻辑：
+ *  - 检查：GitHub API 直连 → 不通时读滚动发布 update-feed 里的 win-beta.json / win-stable.json（用户镜像 → 直连 → 候选镜像并发）
+ *  - 下载：有用户镜像按顺序（最后直连）；「自动」模式下直连与候选镜像并发测速，直连够快（≥300 KB/s 或不慢于最快镜像）优先直连，失败换下一个
+ *  - 候选镜像 = git.mxg.pub 镜像列表（成功则缓存）+ 内置镜像，最多 10 个；设置项 upd_mode（0 自动 / 1 始终直连）、upd_mirrors（每行一个）
  */
 object Updater {
     const val API = "https://api.github.com/repos/Taocrypt/MicMask/releases?per_page=30"
     const val TAG_PREFIX = "win-v"
+    const val RELEASES = "https://github.com/Taocrypt/MicMask/releases"
+    /** 滚动发布 update-feed（与手机端共用这个 Release）里的电脑版通道清单 */
+    const val FEED_TAG = "update-feed"
+    fun feedJson(beta: Boolean) = "$RELEASES/download/$FEED_TAG/${if (beta) "win-beta" else "win-stable"}.json"
+    private const val MIRROR_LIST_API = "https://git.mxg.pub/api/github/list"
+    val BUILTIN_MIRRORS = listOf("https://gh-proxy.com", "https://fastgit.cc", "https://ghfile.geekertao.top", "https://tvv.tw", "https://git.yylx.win")
+
+    // ------------------------------------------------------------ 镜像设置（与手机端同名）
+    var mode: Int get() = Settings.getInt("upd_mode", 0); set(v) = Settings.setInt("upd_mode", v)   // 0 自动 1 始终直连
+    var userMirrors: List<String>
+        get() = Settings.get("upd_mirrors").split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() }
+        set(v) = Settings.set("upd_mirrors", v.joinToString("\n"))
+
+    /** 用户输入的镜像 → https://host[/path]，不合法返回 null */
+    fun normalizeMirror(input: String): String? {
+        var s = input.trim()
+        if (s.isEmpty() || s.contains(' ')) return null
+        if (!s.contains("://")) s = "https://$s"
+        val u = runCatching { java.net.URI(s) }.getOrNull() ?: return null
+        if (u.scheme != "http" && u.scheme != "https") return null
+        val host = u.host ?: return null
+        if (!host.contains('.') && host != "localhost") return null
+        if (u.rawQuery != null || u.rawFragment != null) return null
+        return s.trimEnd('/')
+    }
+    fun mirrorUrl(base: String?, gh: String) = if (base == null) gh else base.trimEnd('/') + "/" + gh
+    fun nameOf(base: String?) = if (base == null) tr("GitHub 直连") else (runCatching { java.net.URI(base).host }.getOrNull() ?: base)
+
+    private class HttpFail(val code: Int, msg: String) : Exception(msg)
+    private fun getText(url: String, timeout: Int, accept: String? = null): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = timeout; c.readTimeout = timeout; c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", "MicMask-Desktop/${BuildInfo.VERSION}")
+        if (accept != null) c.setRequestProperty("Accept", accept)
+        try {
+            val code = c.responseCode
+            if (code != 200) throw HttpFail(code, "HTTP $code")
+            if (c.contentType?.startsWith("text/html") == true) throw HttpFail(0, tr("返回网页而不是数据"))
+            return c.inputStream.bufferedReader().readText()
+        } finally { c.disconnect() }
+    }
+
+    private val pool = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "mm-upd").apply { isDaemon = true } }
+    /** 并发跑，返回第一个成功的结果；全失败返回 null */
+    private fun <T : Any> firstOf(blocks: List<() -> T>, timeoutMs: Long = 15000): T? =
+        if (blocks.isEmpty()) null else runCatching { pool.invokeAny(blocks.map { b -> java.util.concurrent.Callable { b() } }, timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
+
+    /** 候选镜像：git.mxg.pub 列表（成功缓存到 upd_mirror_cache）+ 内置，最多 10 个 */
+    fun mirrorCandidates(): List<String> {
+        val fetched = runCatching {
+            val j = org.json.JSONObject(getText(MIRROR_LIST_API, 6000))
+            val data = j.optJSONArray("data") ?: JSONArray()
+            (0 until data.length()).map { data.getJSONObject(it) }
+                .filter { it.optString("status") == "success" }
+                .mapNotNull { o -> normalizeMirror(o.optString("url"))?.takeIf { it.startsWith("https://") }?.let { it to o.optDouble("latency", 1e9) } }
+                .distinctBy { it.first }.sortedBy { it.second }.map { it.first }
+        }.getOrDefault(emptyList())
+        if (fetched.isNotEmpty()) Settings.set("upd_mirror_cache", fetched.joinToString("\n"))
+        val cached = Settings.get("upd_mirror_cache").lines().filter { it.isNotBlank() }
+        return ((fetched.ifEmpty { cached }) + BUILTIN_MIRRORS).distinct().take(10)
+    }
+
+    /** 解析通道清单（与手机端 update.json 同格式：tag / version / notes / assets[name,url,size]） */
+    fun fromFeed(text: String): Release {
+        val j = org.json.JSONObject(text)
+        val tag = j.optString("tag").ifEmpty { j.optString("version").takeIf { it.isNotEmpty() }?.let { TAG_PREFIX + it } ?: "" }
+        if (!tag.startsWith(TAG_PREFIX)) throw IllegalStateException(tr("清单为空"))
+        val a = j.optJSONArray("assets") ?: JSONArray()
+        val v = tag.removePrefix(TAG_PREFIX)
+        return Release(tag, v, isPre(v), j.optString("notes"), "$RELEASES/tag/$tag",
+            (0 until a.length()).map { a.getJSONObject(it) }.map { Asset(it.optString("name"), it.optString("url"), it.optLong("size")) })
+    }
+
+    /** GitHub API 不通时：读通道清单。用户镜像与直连按顺序，再（自动模式）并发试候选镜像 */
+    private fun fetchFeed(beta: Boolean): Release {
+        val u = feedJson(beta); var last: Exception = IllegalStateException(tr("网络不通"))
+        for (m in userMirrors + listOf<String?>(null)) {
+            try { return fromFeed(getText(mirrorUrl(m, u), 6000)) } catch (e: Exception) { last = e }
+        }
+        if (mode == 1) throw last
+        return firstOf(mirrorCandidates().map { m -> { fromFeed(getText(mirrorUrl(m, u), 8000)) } })
+            ?: throw IllegalStateException(tr("GitHub 和镜像都连不上"))
+    }
 
     data class Asset(val name: String, val url: String, val size: Long)
     data class Release(val tag: String, val version: String, val pre: Boolean, val notes: String, val page: String, val assets: List<Asset>) {
@@ -37,14 +123,17 @@ object Updater {
         return false
     }
 
-    /** 返回比当前新的最新 Release；没有返回 null；网络失败抛异常 */
+    /** 返回比当前新的最新 Release；没有返回 null；GitHub 与镜像都失败抛异常 */
     fun check(current: String = BuildInfo.VERSION, includePre: Boolean = isPre(BuildInfo.VERSION)): Release? {
-        val c = URL(API).openConnection() as HttpURLConnection
-        c.connectTimeout = 10000; c.readTimeout = 15000
-        c.setRequestProperty("Accept", "application/vnd.github+json")
-        c.setRequestProperty("User-Agent", "MicMask-Desktop/${BuildInfo.VERSION}")
-        if (c.responseCode != 200) throw IllegalStateException("GitHub 返回 ${c.responseCode}")
-        val arr = JSONArray(c.inputStream.bufferedReader().readText())
+        val best = try { checkApi(includePre) } catch (e: Exception) {
+            DeskLog.i("更新", "GitHub API 不通（${e.message}），改走通道清单（${if (includePre) "测试版" else "稳定版"}）")
+            fetchFeed(includePre)
+        }
+        return best?.takeIf { isNewer(it.version, current) && (includePre || !it.pre) }
+    }
+
+    private fun checkApi(includePre: Boolean): Release? {
+        val arr = JSONArray(getText(API, 10000, "application/vnd.github+json"))
         val rels = (0 until arr.length()).map { arr.getJSONObject(it) }
             .filter { !it.optBoolean("draft") && it.optString("tag_name").startsWith(TAG_PREFIX) }
             .map { j ->
@@ -53,7 +142,59 @@ object Updater {
                     (0 until a.length()).map { a.getJSONObject(it) }.map { Asset(it.optString("name"), it.optString("browser_download_url"), it.optLong("size")) })
             }
             .filter { includePre || !it.pre }
-        return rels.filter { isNewer(it.version, current) }.maxWithOrNull { x, y -> if (isNewer(x.version, y.version)) 1 else if (isNewer(y.version, x.version)) -1 else 0 }
+        return rels.maxWithOrNull { x, y -> if (isNewer(x.version, y.version)) 1 else if (isNewer(y.version, x.version)) -1 else 0 }
+    }
+
+    // ------------------------------------------------------------ 测速
+    data class Speed(val base: String?, val ok: Boolean, val bps: Double)
+
+    fun probe(base: String?, gh: String, limit: Int = 64 * 1024, timeoutMs: Int = 5000): Speed {
+        val t0 = System.nanoTime(); var got = 0
+        return try {
+            val c = URL(mirrorUrl(base, gh)).openConnection() as HttpURLConnection
+            c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs; c.instanceFollowRedirects = true
+            c.setRequestProperty("User-Agent", "MicMask-Desktop/${BuildInfo.VERSION}")
+            c.setRequestProperty("Range", "bytes=0-${limit - 1}")
+            val code = c.responseCode
+            if ((code != 200 && code != 206) || c.contentType?.startsWith("text/html") == true) return Speed(base, false, 0.0)
+            c.inputStream.use { ins ->
+                val buf = ByteArray(16384)
+                while (got < limit) {
+                    if ((System.nanoTime() - t0) / 1e6 > timeoutMs) break
+                    val n = ins.read(buf); if (n < 0) break; got += n
+                }
+            }
+            c.disconnect()
+            val sec = (System.nanoTime() - t0) / 1e9
+            Speed(base, got >= limit || (code == 206 && got > 0), got / sec.coerceAtLeast(1e-3))
+        } catch (_: Exception) { Speed(base, false, 0.0) }
+    }
+
+    private fun probeAll(bases: List<String?>, f: (String?) -> Speed): List<Speed> =
+        pool.invokeAll(bases.map { b -> java.util.concurrent.Callable { f(b) } }, 20, java.util.concurrent.TimeUnit.SECONDS)
+            .mapIndexed { i, fu -> runCatching { fu.get() }.getOrDefault(Speed(bases[i], false, 0.0)) }
+
+    /** 设置页「测速」：直连 + 用户镜像 + 候选镜像，各取 16 KB */
+    fun speedTestAll(gh: String = feedJson(true)): List<Speed> = probeAll((listOf<String?>(null) + userMirrors + mirrorCandidates()).distinct()) { probe(it, gh, 16 * 1024) }
+
+    /** 下载顺序（与手机端 plan() 一致） */
+    fun plan(gh: String): List<String?> {
+        val users = userMirrors
+        if (users.isNotEmpty()) return users + listOf(null)
+        if (mode == 1) return listOf(null)
+        val res = probeAll(listOf<String?>(null) + mirrorCandidates()) { probe(it, gh) }
+        DeskLog.i("更新", "测速 " + res.joinToString { "${nameOf(it.base)}=${if (it.ok) "%.0fKB/s".format(it.bps / 1024) else "×"}" })
+        return order(res)
+    }
+
+    /** 纯函数（自测覆盖）：res[0] 是直连。直连够快（≥300 KB/s 或不慢于最快镜像）放最前，否则可用镜像按速度在前 */
+    fun order(res: List<Speed>): List<String?> {
+        val direct = res.first()
+        val good = res.drop(1).filter { it.ok }.sortedByDescending { it.bps }
+        val bad = res.drop(1).filter { !it.ok }
+        return if (direct.ok && (good.isEmpty() || direct.bps >= 300 * 1024 || direct.bps >= good.first().bps))
+            listOf<String?>(null) + good.map { it.base } + bad.map { it.base }
+        else good.map { it.base } + listOf(null) + bad.map { it.base }
     }
 
     // ------------------------------------------------------------ 下载并安装（应用内更新）
@@ -85,14 +226,27 @@ object Updater {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /** 下载安装包并校验，返回本地文件；onProgress(已下载, 总大小) */
-    fun download(rel: Release, onProgress: (Long, Long) -> Unit = { _, _ -> }): File {
+    /** 下载安装包并校验，返回本地文件；onProgress(已下载, 总大小, 来源名)。按 [plan] 逐个来源尝试，失败换下一个 */
+    fun download(rel: Release, onProgress: (Long, Long, String) -> Unit = { _, _, _ -> }): File {
         val a = rel.installer() ?: throw IllegalStateException("这个版本没有 Windows 安装包")
+        onProgress(0, a.size, tr("测速中…"))
+        var err: Throwable = IllegalStateException("下载失败")
+        for (b in plan(a.url)) {
+            val name = nameOf(b)
+            try { return downloadFrom(rel, a, b) { got, total -> onProgress(got, total, name) } }
+            catch (t: Throwable) { err = t; DeskLog.w("更新", "从 $name 下载失败：${t.message}，换下一个") }
+        }
+        throw IllegalStateException(err.message ?: "下载失败", err)
+    }
+
+    private fun downloadFrom(rel: Release, a: Asset, base: String?, onProgress: (Long, Long) -> Unit): File {
         val dst = File(downloadDir, a.name)
         val part = File(downloadDir, a.name + ".part")
-        DeskLog.i("更新", "下载 ${a.name}（${a.size} 字节）← ${a.url}")
-        val c = open(a.url)
+        DeskLog.i("更新", "下载 ${a.name}（${a.size} 字节）← ${nameOf(base)} ${a.url}")
+        val c = open(mirrorUrl(base, a.url))
+        if (c.contentType?.startsWith("text/html") == true) { c.disconnect(); throw IllegalStateException("返回了网页") }
         val total = c.contentLengthLong.takeIf { it > 0 } ?: a.size
+        if (a.size > 0 && total != a.size) { c.disconnect(); throw IllegalStateException("大小不对：$total / ${a.size} 字节") }
         var got = 0L
         c.inputStream.use { i -> part.outputStream().use { o ->
             val b = ByteArray(1 shl 16); var last = 0L
@@ -101,10 +255,11 @@ object Updater {
         } }
         onProgress(got, total)
         if (a.size > 0 && got != a.size) { part.delete(); throw IllegalStateException("下载不完整：$got / ${a.size} 字节") }
-        val want = rel.sums()?.let { s -> runCatching {
-            open(s.url).inputStream.bufferedReader().readLines().map { it.trim().split(Regex("\\s+")) }
+        // SHA256SUMS：同一来源取，不通再直连（镜像只是加速，校验值必须来自同一 Release）
+        val want = rel.sums()?.let { s -> (listOf(base, null).distinct()).firstNotNullOfOrNull { sb -> runCatching {
+            open(mirrorUrl(sb, s.url)).inputStream.bufferedReader().readLines().map { it.trim().split(Regex("\\s+")) }
                 .firstOrNull { it.size >= 2 && it.last().removePrefix("*") == a.name }?.first()?.lowercase()
-        }.onFailure { DeskLog.w("更新", "取 SHA256SUMS 失败：${it.message}") }.getOrNull() }
+        }.onFailure { DeskLog.w("更新", "取 SHA256SUMS 失败（${nameOf(sb)}）：${it.message}") }.getOrNull() } }
         val have = sha256(part)
         if (want != null && want != have) { part.delete(); throw IllegalStateException("校验失败（SHA-256 不符），已删除下载文件") }
         dst.delete()
@@ -115,32 +270,38 @@ object Updater {
 
     /**
      * 启动安装程序（带界面）。MSI：msiexec /i 安装包 /l*v 日志；EXE（jpackage 外壳，参数原样转给 msiexec）：安装包 /l*v 日志。
-     * extra 只给自测用（如 /qn）；返回进程和日志文件。等 1.5 秒：安装程序已自己退出且退出码非 0/3010 时视为失败抛异常。
+     * extra 只给自测用（如 /qn）；返回日志文件。等 1.5 秒：安装程序已自己退出且退出码非 0/3010 时视为失败抛异常。
+     * Windows 上用 [WinProc] 原样拼命令行启动（属性参数要写成 INSTALLDIR="…"，ProcessBuilder 的整体加引号 msiexec 不认）。
      */
-    fun launchInstaller(f: File, extra: List<String> = emptyList()): Pair<Process, File> {
+    fun launchInstaller(f: File, extra: List<String> = emptyList()): File {
         val log = File(DeskLog.dir, "install-${f.nameWithoutExtension}-${System.currentTimeMillis() / 1000}.log")
         // 记住用户自选的安装目录：新版 MSI 是「先卸旧版再装新版」（MajorUpgrade），jpackage 只把目录记在带版本号的注册表键下，
-        // 不传 INSTALLDIR 会装回默认的 C:\Program Files\MicMask。这里把当前安装位置原样传给 msiexec（EXE 外壳也会转给它）。
+        // 不传 INSTALLDIR 会装回默认的 C:\Program Files\MicMask（CI 升级测试 G 实测）。这里把当前安装位置传给 msiexec（EXE 外壳也会转给它）。
         val dir = currentInstallDir()
         val keep = if (dir != null && extra.none { it.startsWith("INSTALLDIR=", true) }) listOf(installDirArg(dir)) else emptyList()
         if (dir != null) DeskLog.i("更新", "沿用当前安装目录：$dir")
-        val cmd = if (f.name.endsWith(".msi", true))
-            listOf(File(System.getenv("SystemRoot") ?: "C:\\Windows", "System32\\msiexec.exe").path, "/i", f.absolutePath, "/l*v", log.absolutePath) + keep + extra
-        else listOf(f.absolutePath, "/l*v", log.absolutePath) + keep + extra
-        DeskLog.i("更新", "启动安装：${cmd.joinToString(" ")}")
-        val p = ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
-        if (p.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-            val code = p.exitValue()
-            if (code != 0 && code != 3010) {
-                DeskLog.e("更新", "安装程序立即退出，退出码 $code（${msiError(code)}），日志 ${log.path}")
-                throw IllegalStateException("安装程序退出码 $code（${msiError(code)}），日志：${log.path}")
-            }
+        val head = if (f.name.endsWith(".msi", true))
+            listOf(File(System.getenv("SystemRoot") ?: "C:\\Windows", "System32\\msiexec.exe").path, "/i", f.absolutePath, "/l*v", log.absolutePath)
+        else listOf(f.absolutePath, "/l*v", log.absolutePath)
+        // 路径类参数按 Windows 规则加引号；属性参数（INSTALLDIR="…"）已按 msiexec 的写法拼好，原样放
+        val line = (head.map { WinProc.quote(it) } + keep + extra.map { if (it.contains('=')) it else WinProc.quote(it) }).joinToString(" ")
+        DeskLog.i("更新", "启动安装：$line")
+        val code: Int? = if (System.getProperty("os.name").startsWith("Windows")) {
+            val p = WinProc.start(line)
+            p.waitFor(1500).also { p.close() }
+        } else {
+            val p = ProcessBuilder(head + keep + extra).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+            if (p.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) p.exitValue() else null
         }
-        return p to log
+        if (code != null && code != 0 && code != 3010) {
+            DeskLog.e("更新", "安装程序立即退出，退出码 $code（${msiError(code)}），日志 ${log.path}")
+            throw IllegalStateException("安装程序退出码 $code（${msiError(code)}），日志：${log.path}")
+        }
+        return log
     }
 
-    /** msiexec 属性参数：去掉结尾的反斜杠（否则 Windows 引号规则会把结尾的 \" 当成转义）；含空格时由 ProcessBuilder 整体加引号 */
-    fun installDirArg(dir: String) = "INSTALLDIR=" + dir.trimEnd('\\', '/')
+    /** msiexec 属性参数：值整体加引号（INSTALLDIR="C:\Program Files\MicMask"），去掉结尾反斜杠（否则 \" 会被当成转义的引号） */
+    fun installDirArg(dir: String) = "INSTALLDIR=\"" + dir.trimEnd('\\', '/') + "\""
 
     /**
      * 当前已安装的 MicMask 目录：「应用和功能」里 DisplayName=MicMask 那一项的 InstallLocation（jpackage 写入 ARPINSTALLLOCATION）。
@@ -172,7 +333,7 @@ object Updater {
     }
 
     /** 关于页「下载并安装」：下载 → 启动带界面的安装 → 退出自身。失败抛异常（调用方显示 + 已写日志） */
-    fun downloadAndInstall(rel: Release, onProgress: (Long, Long) -> Unit) {
+    fun downloadAndInstall(rel: Release, onProgress: (Long, Long, String) -> Unit) {
         val f = try { download(rel, onProgress) } catch (t: Throwable) { DeskLog.e("更新", "下载失败：${t.message}"); throw t }
         launchInstaller(f)
         DeskLog.i("更新", "安装程序已启动，退出 MicMask 以便覆盖安装（${BuildInfo.VERSION} → ${rel.version}）")
