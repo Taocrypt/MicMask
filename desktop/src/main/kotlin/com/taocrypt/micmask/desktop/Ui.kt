@@ -648,7 +648,7 @@ private fun ConsentDialog() {
     var stats by remember { mutableStateOf(true) }
     Overlay({}) {
         Text(tr("帮助改进 MicMask"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        Hint(tr("电脑版和手机版用同一个后台：读取公告、赞赏墙。点「确定」后会上报基础统计：推荐位的曝光和点击，以及版本号、系统语言和随机安装 ID。"))
+        Hint(tr("电脑版和手机版用同一个后台：读取公告、赞赏墙。点「确定」后会上报基础统计：启动次数、公告和推荐位的曝光与点击，以及版本号、系统语言和随机安装 ID（不含 Windows 版本）。"))
         Hint(tr("勾选后还会上报匿名使用统计：Windows 版本、功能使用次数（开始接收/发送、用的输入类型）和崩溃类名。不含声音、设备名、IP、配对码或任何个人信息。随时可在「设置」里关闭。"))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { stats = !stats }.padding(vertical = 4.dp)) {
             top.yukonga.miuix.kmp.basic.Checkbox(state = androidx.compose.ui.state.ToggleableState(stats), onClick = { stats = !stats })
@@ -804,7 +804,7 @@ private fun SettingsPage() {
             if (DeskBeacon.enabled) {
                 SwitchPreference(checked = DeskBeacon.analytics, onCheckedChange = { DeskBeacon.enableAnalytics(it) }, title = tr("匿名使用统计"),
                     summary = if (DeskBeacon.analytics) tr("只上报随机安装 ID、版本、Windows 版本、功能使用次数和崩溃类名，不含声音、设备名、IP、配对码和个人信息")
-                        else tr("已关：只上报基础统计（推荐的曝光点击）"))
+                        else tr("已关：只上报基础统计（启动次数、公告和推荐的曝光点击）"))
             } else Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。")) }
         }
         Section(tr("数据与日志")) {

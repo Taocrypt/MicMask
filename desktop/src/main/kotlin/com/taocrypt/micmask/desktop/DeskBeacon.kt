@@ -26,9 +26,11 @@ import java.util.Locale
  * 开关：BEACON_URL / BEACON_APP_ID / BEACON_KEY 构建时注入（CI：secrets.BEACON_URL、secrets.BEACON_APP_ID、secrets.DESKTOP_BEACON_KEY）。
  * 任何一个为空 → [enabled]=false：不发任何请求，界面只显示「未启用」，不显示任何占位数据。
  * 统计（照手机 BeaconHub + beacon SDK 的 ESSENTIAL 机制）：
- *  - 基础统计：首启同意弹窗点「确定」（同意当前版本说明 [CONSENT_VERSION]）后就上报推荐位曝光 $slot_view / 点击 $slot_click，
- *    不受「匿名使用统计」开关限制（用户 2026-11-29 决定，与手机一致）；只带随机安装 ID、版本、系统语言，os/dev 留空。
- *    手机的 ESSENTIAL 还含 $launch、$notice_view、$notice_click —— 电脑版这三个仍只在打开匿名统计时上报（未获用户决定，不扩大）。
+ *  - 基础统计 = 手机 beacon SDK 的 ESSENTIAL 清单：$launch（启动）、$notice_view / $notice_click（公告曝光/点击）、
+ *    $slot_view / $slot_click（推荐位曝光/点击）。首启同意弹窗点「确定」（同意当前版本说明 [CONSENT_VERSION]）后就上报，
+ *    不受「匿名使用统计」开关限制（用户 2026-11-29 决定，与手机一致）；只带随机安装 ID、版本、系统语言，os/dev 留空，
+ *    事件属性里也不带 osv/arch（统计关时 $launch 只带 plat；以前排队的也在上报前去掉）。
+ *    $notice_ack（已读）/ $notice_mute（不再提示）不在手机 ESSENTIAL 里，同手机仍只在打开匿名统计时上报。
  *  - 完整统计：同意框里勾选（默认勾）或设置里打开「匿名使用统计」。
  *  - 公告、赞赏墙不需要统计同意（与手机一致）。
  * 赞助者（照手机 BeaconHub）：config.sponsor {until,iat,sig} 用内置公钥验签（签名内容含 appId 和本机 installId），
@@ -45,7 +47,7 @@ object DeskBeacon {
     private val base get() = url.trimEnd('/') + "/v1/" + appId
     const val CHANNEL = "windows"
     const val PLATFORM = "windows"
-    /** 同意框版本：2 = 加基础统计（推荐位曝光/点击，同意即开启）的说明，v1 同意过的用户重新确认一次（同手机 alpha94 做法） */
+    /** 同意框版本：2 = 加基础统计（启动、公告/推荐位曝光与点击，同意即开启）的说明，v1 同意过的用户重新确认一次（同手机 alpha94 做法） */
     const val CONSENT_VERSION = 2
 
     /** 请求计数（自测验证「未启用时不发任何请求」） */
@@ -64,12 +66,14 @@ object DeskBeacon {
     val consentNeeded get() = enabled && consentVer < CONSENT_VERSION
     fun acceptConsent(stats: Boolean) {
         Settings.setInt("beacon_consent", CONSENT_VERSION); consentVer = CONSENT_VERSION
-        enableAnalytics(stats); if (stats) track("\$launch", launchProps())
+        enableAnalytics(stats); track("\$launch", launchProps())
     }
-    /** 基础统计（推荐位曝光/点击）是否开启：同意过当前版本说明即开，不看统计开关 */
+    /** 基础统计（[ESSENTIAL]）是否开启：同意过当前版本说明即开，不看统计开关 */
     val essentialOn get() = enabled && consentVer >= CONSENT_VERSION
-    /** 同意即上报的基础事件（手机 ESSENTIAL 的子集，见文件头） */
-    val ESSENTIAL = setOf("\$slot_view", "\$slot_click")
+    /** 同意即上报的基础事件（与手机 beacon SDK 的 ESSENTIAL 相同，见文件头） */
+    val ESSENTIAL = setOf("\$launch", "\$notice_view", "\$notice_click", "\$slot_view", "\$slot_click")
+    /** 只有基础统计时要去掉的事件属性（系统版本 / 架构；同手机基础统计不带机型、系统版本） */
+    private val FULL_ONLY_PROPS = listOf("osv", "arch")
     private fun allowed(name: String) = analytics || (essentialOn && name in ESSENTIAL)
 
     val installId: String by lazy {
@@ -353,14 +357,15 @@ object DeskBeacon {
     private val queueFile get() = File(Settings.dir, "beacon_queue.json")
     @Volatile private var loaded = false
 
-    private fun launchProps() = mapOf("plat" to PLATFORM, "osv" to (System.getProperty("os.version") ?: ""), "arch" to (System.getProperty("os.arch") ?: ""))
+    /** 统计开时带 Windows 版本 / 架构；只有基础统计时只带 plat（track 会自动加） */
+    private fun launchProps(): Map<String, Any?> = if (analytics) mapOf("osv" to (System.getProperty("os.version") ?: ""), "arch" to (System.getProperty("os.arch") ?: "")) else emptyMap()
 
     /** 启动：拉公告、记 $launch、每 60 秒上报一次。未启用时什么都不做 */
     fun start() {
         if (!enabled) return
         Thread({
             runCatching { fetchConfig() }
-            if (analytics && !consentNeeded) track("\$launch", launchProps())
+            if (!consentNeeded) track("\$launch", launchProps())
             var n = 0
             while (true) {
                 try { Thread.sleep(60_000) } catch (_: InterruptedException) { break }
@@ -396,10 +401,15 @@ object DeskBeacon {
         while (true) {
             val batch = synchronized(queue) { loadQueue(); queue.take(50) }
             if (batch.isEmpty()) return
+            // 只有基础统计时去掉事件里的系统版本 / 架构（统计开时排进队列、后来关掉的 $launch）
+            val ev = if (full) JSONArray(batch) else JSONArray(batch.map { e ->
+                val p = e.optJSONObject("p"); if (p == null || FULL_ONLY_PROPS.none { p.has(it) }) e
+                else JSONObject(e.toString()).also { c -> FULL_ONLY_PROPS.forEach { c.getJSONObject("p").remove(it) } }
+            })
             // 只有基础统计时不带系统版本（同手机：os/dev 留空）
             val body = JSONObject().put("iid", installId).put("sid", sessionId).put("ver", 0).put("vn", BuildInfo.VERSION).put("ch", CHANNEL)
                 .put("os", if (full) ("Windows " + (System.getProperty("os.version") ?: "")).take(20) else "").put("dev", "").put("lang", Locale.getDefault().toLanguageTag())
-                .put("plat", PLATFORM).put("ev", JSONArray(batch))
+                .put("plat", PLATFORM).put("ev", ev)
             val code = runCatching { req("$base/events", "POST", body.toString()).code }.getOrDefault(-1)
             if (code in 200..299 || (code in 400..499 && code != 429)) synchronized(queue) { repeat(batch.size) { if (queue.isNotEmpty()) queue.removeAt(0) }; saveQueue() }
             else return

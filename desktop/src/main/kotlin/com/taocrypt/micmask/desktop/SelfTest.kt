@@ -685,26 +685,46 @@ object SelfTest {
         }
     }
 
-    /** 基础统计：同意过说明、统计开关关 → 只报 $slot_view/$slot_click（os 留空）；没同意 → 什么都不报 */
+    /** 基础统计：同意过说明、统计开关关 → 只报手机 ESSENTIAL 的 5 种事件（os/dev 空、不带 osv/arch）；ack/mute 等非基础事件不报；没同意 → 什么都不报 */
     private fun essentialTest(): String {
         val got = java.util.concurrent.CopyOnWriteArrayList<String>()
         val (port, close) = mockBeacon { first, body, _ -> if (first.contains("/events")) got += body; 200 to "{}" }
         val oldA = DeskBeacon.analytics; val oldC = DeskBeacon.consentVer
         DeskBeacon.testOverride = Triple("http://127.0.0.1:$port", "selftest", "k")
-        try {
-            DeskBeacon.enableAnalytics(false)
-            DeskBeacon.testSetConsent(0)
-            DeskBeacon.track("\$slot_view", mapOf("slot" to 1, "pos" to "about")); DeskBeacon.flush()
-            require(got.isEmpty()) { "没同意说明时上报了：$got" }
-            DeskBeacon.testSetConsent(DeskBeacon.CONSENT_VERSION)
+        val ess = listOf("\$launch", "\$notice_view", "\$notice_click", "\$slot_view", "\$slot_click")
+        val nonEss = listOf("\$notice_ack", "\$notice_mute", "link_rx_start", "\$crash")
+        fun names(): List<String> = got.flatMap { b -> org.json.JSONObject(b).getJSONArray("ev").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("n") } } }
+        fun trackAll() {
+            DeskBeacon.track("\$launch")
+            DeskBeacon.track("\$notice_view", mapOf("notice" to 1)); DeskBeacon.track("\$notice_click", mapOf("notice" to 1, "button" to "b"))
+            DeskBeacon.track("\$notice_ack", mapOf("notice" to 1)); DeskBeacon.track("\$notice_mute", mapOf("notice" to 1))
             DeskBeacon.track("\$slot_view", mapOf("slot" to 1, "pos" to "about")); DeskBeacon.track("\$slot_click", mapOf("slot" to 1, "pos" to "about"))
-            DeskBeacon.track("link_rx_start"); DeskBeacon.track("\$launch")
-            DeskBeacon.flush()
-            val all = got.joinToString("\n")
-            require(all.contains("\$slot_view") && all.contains("\$slot_click")) { "统计关时推荐位曝光/点击没上报：$all" }
-            require(!all.contains("link_rx_start") && !all.contains("\$launch")) { "统计关时上报了非基础事件：$all" }
-            require(all.contains("\"os\":\"\"")) { "只有基础统计时不应带系统版本：$all" }
-            return "统计关 + 已同意：报 \$slot_view/\$slot_click（os 空），不报 link_rx_start/\$launch；未同意：0 条"
+            DeskBeacon.track("link_rx_start"); DeskBeacon.track("\$crash", mapOf("cls" to "X"))
+        }
+        try {
+            require(DeskBeacon.ESSENTIAL == ess.toSet()) { "ESSENTIAL 与手机 SDK 不一致：${DeskBeacon.ESSENTIAL}" }
+            // 1) 没同意：什么都不报
+            DeskBeacon.enableAnalytics(false); DeskBeacon.testSetConsent(0)
+            trackAll(); DeskBeacon.flush()
+            require(got.isEmpty()) { "没同意说明时上报了：$got" }
+            // 2) 统计开时排进带 osv/arch 的 $launch，然后关统计 → 上报时应去掉 osv/arch
+            DeskBeacon.testSetConsent(DeskBeacon.CONSENT_VERSION)
+            DeskBeacon.enableAnalytics(true); DeskBeacon.track("\$launch", mapOf("osv" to "10.0", "arch" to "amd64"))
+            DeskBeacon.enableAnalytics(false)
+            // 3) 已同意 + 统计关：只报 ESSENTIAL
+            trackAll(); DeskBeacon.flush()
+            val n = names(); val all = got.joinToString("\n")
+            for (e in ess) require(e in n) { "统计关时基础事件 $e 没上报：$n" }
+            for (e in nonEss) require(e !in n) { "统计关时上报了非基础事件 $e：$n" }
+            require(got.all { org.json.JSONObject(it).let { o -> o.optString("os") == "" && o.optString("dev") == "" } }) { "只有基础统计时不应带系统版本/机型：$all" }
+            require(!all.contains("\"osv\"") && !all.contains("\"arch\"")) { "只有基础统计时事件里不应带 osv/arch：$all" }
+            // 4) 统计开：非基础事件也报，且带 Windows 版本
+            got.clear(); DeskBeacon.enableAnalytics(true)
+            trackAll(); DeskBeacon.flush()
+            val n2 = names()
+            for (e in ess + nonEss) require(e in n2) { "统计开时 $e 没上报：$n2" }
+            require(got.all { org.json.JSONObject(it).optString("os").startsWith("Windows") }) { "统计开时应带 Windows 版本：$got" }
+            return "未同意：0 条；已同意 + 统计关：报 ${ess.joinToString("/")}（os/dev 空、无 osv/arch），不报 ${nonEss.joinToString("/")}；统计开：全部上报"
         } finally {
             close(); DeskBeacon.testSetConsent(oldC); DeskBeacon.enableAnalytics(oldA); DeskBeacon.testOverride = null; DeskBeacon.testResetConfig(); cleanBeaconFiles()
         }
