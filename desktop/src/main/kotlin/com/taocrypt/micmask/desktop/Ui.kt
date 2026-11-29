@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.taocrypt.micmask.link.MmLink
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.produceState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -226,7 +227,8 @@ private fun LevelBar(src: () -> AudioIO.Level?, silentHint: String) {
 
 @Composable
 fun LinkPage() {
-    LaunchedEffect(Unit) { AudioIO.refresh() }
+    // 声卡枚举（javax.sound + 注册表）不在界面线程做：用户机器上它和其它启动工作叠在一起时首帧被拖到 20 s
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { AudioIO.refresh() } }
     Page(tr("传音"), tr("电脑和手机 MicMask 互传声音：左边把电脑的声音发到手机，右边把手机的声音收进电脑")) {
         NoticeBanners()
         if (DeskLink.devNotice.isNotEmpty()) Notice(DeskLink.devNotice) { DeskLink.devNotice = "" }
@@ -248,7 +250,7 @@ private fun inputChoices(ins: List<AudioIO.Dev>, apps: List<NativeAudio.AppSessi
     r += "pcmic" to (DeskLink.resolveInput("pcmic", ins)?.let { tr("电脑麦克风 · {0}", it.name) } ?: tr("电脑麦克风（未检测到）"))
     r += "headset" to (DeskLink.resolveInput("headset", ins)?.let { tr("耳机麦克风 · {0}", it.name) } ?: tr("耳机麦克风（未检测到）"))
     for (d in ins.filter { it.mixer != null }) r += ("dev:" + d.name) to AudioIO.label(d, ins, true)
-    if (NativeAudio.processLoopbackSupported) {
+    if (NativeAudio.ready && NativeAudio.processLoopbackSupported) {
         r += "sysmix" to tr("电脑播放的所有声音（除 MicMask，不用 VB-CABLE）")
         for (a in apps.distinctBy { it.exe.lowercase() }) r += ("app:" + a.exe) to tr("应用：{0}", a.title) + (if (a.active) tr("（正在出声）") else "")
     }
@@ -279,6 +281,7 @@ private fun SendCard() {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (key == "phone") {
                 Hint(tr("「手机麦克风」= 用右边「接收」收到的手机声音：它会播放到右边所选输出（默认 CABLE Input，系统里多出麦克风「CABLE Output」），这就是「手机当电脑麦克风」。在下面选另一台手机并开始发送，还可以把它再转发出去。"))
+                if (busy && DeskLink.relayLoop) Text(tr("手机麦克风不能回传给同一台手机，请选另一台设备。当前发送目标就是声音来源，已暂停转发（防回环）；在下面「手机」里连另一台设备，或换一个输入通道。"), fontSize = S13, color = errC())
                 if (!DeskLink.rxOn) TextButton(tr("开启接收（手机 → 电脑）"), onClick = { DeskLink.startReceive() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
             }
             if (key.startsWith("app:") || key == "sysmix") {
@@ -286,7 +289,7 @@ private fun SendCard() {
                 if (key.startsWith("app:")) WindowDropdownPreference(items = listOf(tr("只抓这个程序（含它启动的子进程）"), tr("抓除这个程序以外的所有声音")), selectedIndex = if (DeskLink.appExclude) 1 else 0,
                     title = tr("抓取范围"), enabled = !busy, onSelectedIndexChange = { DeskLink.changeAppExclude(it == 1) })
             }
-            if (!NativeAudio.available) Hint(tr("音频引擎：DirectSound（兼容模式）。{0}", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") }))
+            if (NativeAudio.ready && !NativeAudio.available) Hint(tr("音频引擎：DirectSound（兼容模式）。{0}", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") }))
             LevelBar({ DeskLink.meter() }, if (key == "phone") tr("没有收到手机的声音：确认手机已连上右边的「接收」并在说话") else tr("所选音源几乎没有信号：可能选到了静音/没在用的设备，或没有程序往这条虚拟线播放。换一个输入通道试试"))
             DeskLink.previewError()?.let { if (!busy) Hint(tr("打不开这个录音设备：{0}", it), errC()) }
             if (DeskLink.srcError.isNotEmpty()) Hint(DeskLink.srcError, errC())
@@ -531,8 +534,10 @@ private fun ReceiveCard() {
                 }
             }
             Text(tr("本机「{0}」· 监听 0.0.0.0:{1}（所有网卡，TCP/UDP）· 加密传输", DeskLink.deviceName, MmLink.DEFAULT_PORT), fontSize = S12, color = sub())
-            val addrs = remember(DeskLink.rxOn) { Discovery.addrs() }
-            if (addrs.isEmpty()) Hint(tr("没有可用的网络：请连上 Wi-Fi / 网线"), errC())
+            // 网卡枚举在虚拟网卡多的机器上可能慢：后台取
+            val addrs0 by produceState<List<LocalAddr>?>(null, DeskLink.rxOn) { value = withContext(Dispatchers.IO) { Discovery.addrs() } }
+            val addrs = addrs0 ?: emptyList()
+            if (addrs0 != null && addrs.isEmpty()) Hint(tr("没有可用的网络：请连上 Wi-Fi / 网线"), errC())
             SelectionContainer {
                 Column { addrs.forEach { a -> Text("${a.ip.hostAddress}  ·  ${a.ifName}" + (if (a.vpn) tr("（虚拟网卡 / 组网）") else ""), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) } }
             }
@@ -545,7 +550,10 @@ private fun ReceiveCard() {
 
 @Composable
 private fun CableCard() {
-    var has by remember { mutableStateOf(VbCable.installed()) }
+    // 是否装了 VB-CABLE：看后台刷新的播放设备列表（以前在界面线程里同步枚举声卡）；列表还没出来时先不显示安装按钮
+    val outs = AudioIO.outList
+    var hasOverride by remember { mutableStateOf<Boolean?>(null) }
+    val has = hasOverride ?: (outs.isEmpty() || outs.any { AudioIO.isCableInput(it.name) })
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -558,7 +566,7 @@ private fun CableCard() {
                     busy = true
                     scope.launch {
                         msg = withContext(Dispatchers.IO) { runCatching { VbCable.install(DeskLink::addLog) }.getOrElse { "安装出错：${it.message}" } }
-                        DeskLink.addLog("VB-CABLE：$msg"); has = VbCable.installed(); busy = false
+                        DeskLink.addLog("VB-CABLE：$msg"); hasOverride = withContext(Dispatchers.IO) { VbCable.installed() }; busy = false
                     }
                 })
             if (msg.isNotEmpty()) Text(msg, fontSize = S12, color = pri())
@@ -799,7 +807,7 @@ private fun SettingsPage() {
             SwitchPreference(checked = DeskLink.autoConnect, onCheckedChange = { DeskLink.setAuto(it) }, title = tr("自动连接"), summary = tr("已保存的手机出现时自动连接发送，断线自动重连"))
             var nat by remember { mutableStateOf(NativeAudio.enabledSetting) }
             SwitchPreference(checked = nat, onCheckedChange = { nat = it; NativeAudio.enabledSetting = it }, title = tr("低延迟音频引擎（WASAPI）"),
-                summary = if (NativeAudio.load() == null) tr("不可用：{0}。正在用 DirectSound（兼容模式）", NativeAudio.loadError)
+                summary = if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.load() == null) tr("不可用：{0}。正在用 DirectSound（兼容模式）", NativeAudio.loadError)
                     else tr("开：WASAPI 共享模式，延迟更低，并支持按应用抓声音；关：DirectSound（兼容模式）。打不开的设备会自动回退。下次开始收发时生效"))
             if (DeskBeacon.enabled) {
                 SwitchPreference(checked = DeskBeacon.analytics, onCheckedChange = { DeskBeacon.enableAnalytics(it) }, title = tr("匿名使用统计"),
@@ -927,7 +935,7 @@ private fun AboutPage() {
                     Link(tr("使用说明")) { Ui.openManual() }
                     Link(tr("问题反馈（GitHub Issues）")) { openUrl("https://github.com/Taocrypt/MicMask/issues") }
                 }
-                Hint(tr("音频引擎：{0}", if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })))
+                Hint(tr("音频引擎：{0}", if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })))
             }
         }
         SlotCard("about")

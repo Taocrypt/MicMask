@@ -81,6 +81,18 @@ val genBuildInfo = tasks.register("genBuildInfo") {
     }
 }
 
+// ---------------------------------------------------------------- JNA 本地库随安装包分发
+// JNA 默认每次启动把 jnidispatch.dll 解压到 %TEMP% 的新文件再加载；新文件每次都会被 Windows Defender 等完整扫描（未签名时更慢）。
+// 这里构建时从 JNA jar 原样取出放进 app 资源目录（resources/windows → 安装后 app\resources\jnidispatch.dll），
+// 启动时 main() 设 jna.boot.library.path 指向它（与 jar 同版本，JNA 会校验版本）。
+val jnaDispatch = tasks.register<Copy>("jnaDispatch") {
+    val jar = configurations.named("runtimeClasspath").map { c -> c.files.first { it.name.matches(Regex("jna-\\d.*\\.jar")) } }
+    from(jar.map { zipTree(it) }) { include("com/sun/jna/win32-x86-64/jnidispatch.dll"); eachFile { path = name } }
+    includeEmptyDirs = false
+    into(layout.projectDirectory.dir("resources/windows"))
+}
+tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(jnaDispatch) }
+
 tasks.register("printVersions") { doLast { println("appVersion=$appVersion"); println("msiVersion=$pkgVersion") } }
 
 sourceSets.main {

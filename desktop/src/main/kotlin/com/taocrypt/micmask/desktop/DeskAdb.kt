@@ -38,12 +38,7 @@ object DeskAdb {
         return c.firstOrNull { it.isFile }
     }
 
-    private fun run(adb: File, vararg a: String, timeoutS: Long = 8): Pair<Int, String> {
-        val p = ProcessBuilder(listOf(adb.path) + a).redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText()
-        if (!p.waitFor(timeoutS, TimeUnit.SECONDS)) { p.destroyForcibly(); return -1 to out }
-        return p.exitValue() to out
-    }
+    private fun run(adb: File, vararg a: String, timeoutS: Long = 8): Pair<Int, String> = execCapture(listOf(adb.path) + a, timeoutS)
 
     /** 解析 adb devices -l 的输出（纯函数，自测覆盖） */
     fun parseDevices(out: String): List<Dev> = out.lines().map { it.trim() }
@@ -97,4 +92,18 @@ object DeskAdb {
             }
         }, "mm-adb").apply { isDaemon = true; start() }
     }
+}
+
+/**
+ * 跑外部命令并收集输出，真正限时：旧写法先 readText() 再 waitFor(超时)，子进程（或它拉起的 adb server 继承了输出管道）不退出时
+ * readText 永远不返回，超时形同虚设。现在输出由读线程收集，主调用只等 [timeoutS] 秒，超时强杀并返回 -1 和已读到的部分。
+ */
+fun execCapture(cmd: List<String>, timeoutS: Long, cs: java.nio.charset.Charset = Charsets.UTF_8): Pair<Int, String> {
+    val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+    val buf = java.io.ByteArrayOutputStream()
+    val rd = Thread({ runCatching { p.inputStream.use { i -> val b = ByteArray(8192); while (true) { val n = i.read(b); if (n < 0) break; synchronized(buf) { buf.write(b, 0, n) } } } } }, "mm-exec-rd").apply { isDaemon = true; start() }
+    val ok = p.waitFor(timeoutS, TimeUnit.SECONDS)
+    if (!ok) { p.destroyForcibly(); rd.join(300) } else rd.join(2000)
+    val out = synchronized(buf) { String(buf.toByteArray(), cs) }
+    return (if (ok) p.exitValue() else -1) to out
 }

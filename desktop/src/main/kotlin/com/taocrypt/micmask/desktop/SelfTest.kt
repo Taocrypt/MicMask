@@ -35,7 +35,11 @@ object SelfTest {
 
     private fun line(s: String) { println(s); out.append(s).append('\n') }
 
+    /** --only=a,b：只跑这些检查（本地调试用；CI 跑全部） */
+    private var only: Set<String>? = null
+
     private fun check(name: String, block: () -> String) {
+        only?.let { if (name !in it) return }
         val t0 = System.nanoTime()
         try {
             val r = block()
@@ -57,6 +61,7 @@ object SelfTest {
         val outFile = args.firstOrNull { it.startsWith("--smoke-out=") }?.substringAfter('=')
             ?: File(System.getProperty("java.io.tmpdir"), "micmask-smoke.txt").path
         pngOut = args.firstOrNull { it.startsWith("--smoke-png=") }?.substringAfter('=')
+        only = args.firstOrNull { it.startsWith("--only=") }?.substringAfter('=')?.split(',')?.filter { it.isNotBlank() }?.toSet()
         line("MicMask 电脑版 ${BuildInfo.VERSION} 自测；${System.getProperty("os.name")} ${System.getProperty("os.arch")}，Java ${System.getProperty("java.version")}")
         line("modules: " + ModuleLayer.boot().modules().map { it.name }.sorted().joinToString(","))
 
@@ -262,6 +267,7 @@ object SelfTest {
         check("consent-offline") { consentOfflineTest(File(outFile).absoluteFile.parentFile ?: File(".")) }
         check("duplex-reuse") { duplexReuse() }
         check("auto-takeover") { autoTakeover() }
+        check("relay-loop") { relayLoop() }
         check("vbcable-bundled") { "bundled=${VbCable.bundled()} installed=${VbCable.installed()}" }
         check("link-loopback-opus") { loopback() }
         check("mdns") {
@@ -785,6 +791,74 @@ object SelfTest {
         } finally {
             DeskLink.stopSend(); phone?.close(); DeskLink.stopReceive(remember = false); DeskLink.setInput(oldKey)
             SavedDevices.list.filter { it.name == "selftest-duplex" }.forEach { SavedDevices.remove(it.id) }
+            Thread.sleep(500)
+        }
+    }
+
+    /**
+     * 输入通道 = 手机麦克风时的防回环（用户日志 2026-11-29 23:16）：
+     *  ① 发送复用来源手机的接收会话 → 不转发、提示；② 另开一条连接到同一台手机（设备 ID 相同）→ 不转发、提示；
+     *  ③ 发给另一台设备 → 正常转发，「已发」电平取转发的音频（不是 −120）。
+     */
+    private fun relayLoop(): String {
+        val oldKey = DeskLink.inputKey
+        val idA = MmCrypto.random(16)
+        val codeA = "135791"
+        val gotA = AtomicInteger(); val gotB = AtomicInteger()
+        var phone: MmSession? = null
+        var feeder: Thread? = null
+        val srvA = MmLinkServer(0, MmLinkConfig(idA, "selftest-relayA", "android", MmLink.CAP_RECV), { codeA },
+            { object : MmSessionListener { override fun onPcm(s: MmSession, pcm: ShortArray) { gotA.incrementAndGet() } } }, {})
+        val srvB = MmLinkServer(0, MmLinkConfig(MmCrypto.random(16), "selftest-relayB", "android", MmLink.CAP_RECV), { codeA },
+            { object : MmSessionListener { override fun onPcm(s: MmSession, pcm: ShortArray) { gotB.incrementAndGet() } } }, {})
+        srvA.start(); srvB.start()
+        DeskLink.startReceive()
+        val r = ArrayList<String>()
+        fun waitFor(ms: Long, c: () -> Boolean): Boolean { val end = System.currentTimeMillis() + ms; while (!c() && System.currentTimeMillis() < end) Thread.sleep(50); return c() }
+        try {
+            require(DeskLink.rxOn) { "接收没开起来：${DeskLink.rxStatus}" }
+            // 手机 A：往电脑「接收」发声音（双向能力，便于测①）
+            phone = MmLinkClient.connect("127.0.0.1", MmLink.DEFAULT_PORT, MmLinkConfig(idA, "selftest-relayA", "android", MmLink.CAP_SEND or MmLink.CAP_RECV), DeskLink.code, true,
+                object : MmSessionListener { override fun onPcm(s: MmSession, pcm: ShortArray) { gotA.incrementAndGet() } })
+            val ph = phone
+            feeder = Thread({ val f = ShortArray(MmLink.FRAME) { (6000 * Math.sin(it / 8.0)).toInt().toShort() }; try { while (!ph.closed) { ph.sendPcm(f); Thread.sleep(10) } } catch (_: InterruptedException) {} }, "relay-feed").apply { isDaemon = true; start() }
+            Thread.sleep(600)
+            DeskLink.setInput("phone")
+            // ① 复用同一条会话
+            DeskLink.startSend("127.0.0.1", MmLink.DEFAULT_PORT, "selftest-relayA", DeskLink.code)
+            require(waitFor(5000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "①没连上：${DeskLink.txError}" }
+            require(waitFor(3000) { DeskLink.relayLoop }) { "①复用来源会话时没标记回环" }
+            val a0 = gotA.get(); Thread.sleep(1000)
+            require(gotA.get() - a0 < 5) { "①仍在回传给来源手机：1 秒 ${gotA.get() - a0} 帧" }
+            r += "①复用会话：已暂停，1 秒回传 ${gotA.get() - a0} 帧"
+            DeskLink.stopSend(); Thread.sleep(300)
+            // ② 另开连接到同一台手机（同设备 ID 的另一个端口）：手机 A 的接收会话改成只发不收，电脑就会另开连接
+            feeder.interrupt(); ph.close(); Thread.sleep(300)
+            val ph2 = MmLinkClient.connect("127.0.0.1", MmLink.DEFAULT_PORT, MmLinkConfig(idA, "selftest-relayA", "android", MmLink.CAP_SEND), DeskLink.code, true, object : MmSessionListener {})
+            phone = ph2
+            feeder = Thread({ val f = ShortArray(MmLink.FRAME) { (6000 * Math.sin(it / 8.0)).toInt().toShort() }; try { while (!ph2.closed) { ph2.sendPcm(f); Thread.sleep(10) } } catch (_: InterruptedException) {} }, "relay-feed2").apply { isDaemon = true; start() }
+            Thread.sleep(600)
+            DeskLink.startSend("127.0.0.1", srvA.boundPort, "selftest-relayA2", codeA)
+            require(waitFor(9000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "②没连上：${DeskLink.txError}" }
+            require(waitFor(3000) { DeskLink.relayLoop }) { "②另开连接到同一手机时没标记回环" }
+            val a1 = gotA.get(); Thread.sleep(1000)
+            require(gotA.get() - a1 < 5) { "②仍在回传给来源手机：1 秒 ${gotA.get() - a1} 帧" }
+            r += "②另开连接：已暂停，1 秒回传 ${gotA.get() - a1} 帧"
+            DeskLink.stopSend(); Thread.sleep(300)
+            // ③ 发给另一台设备：正常转发，电平非静音
+            DeskLink.relayLevel.drain()
+            DeskLink.startSend("127.0.0.1", srvB.boundPort, "selftest-relayB", codeA)
+            require(waitFor(5000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "③没连上：${DeskLink.txError}" }
+            require(waitFor(4000) { gotB.get() >= 50 }) { "③另一台设备只收到 ${gotB.get()} 帧" }
+            require(!DeskLink.relayLoop) { "③误判为回环" }
+            val (avg, pk) = DeskLink.relayLevel.drain()
+            require(pk > -40f) { "③转发电平 $pk dBFS（应是转发的正弦）" }
+            r += "③转发到另一台：收到 ${gotB.get()} 帧，转发电平 平均 ${"%.1f".format(avg)} / 峰值 ${"%.1f".format(pk)} dBFS"
+            return r.joinToString("；")
+        } finally {
+            DeskLink.stopSend(); feeder?.interrupt(); phone?.close(); DeskLink.stopReceive(remember = false); DeskLink.setInput(oldKey)
+            srvA.stop(); srvB.stop()
+            SavedDevices.list.filter { it.name.startsWith("selftest-relay") }.forEach { SavedDevices.remove(it.id) }
             Thread.sleep(500)
         }
     }

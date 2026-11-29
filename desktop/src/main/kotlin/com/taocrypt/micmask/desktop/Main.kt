@@ -35,6 +35,10 @@ import top.yukonga.miuix.kmp.theme.ThemeController
  */
 
 fun main(args: Array<String>) {
+    StartupTimer.mark("main")
+    // JNA：安装包把 jnidispatch.dll 放在 app\resources（构建时从 JNA jar 原样取出），直接从这里加载，
+    // 不再每次启动解压到 %TEMP% 的随机文件名（新文件每次都会被杀毒软件完整扫描，可能拖慢启动数秒）。开发构建找不到时 JNA 照旧解压
+    System.getProperty("compose.application.resources.dir")?.let { d -> if (java.io.File(d, "jnidispatch.dll").isFile && System.getProperty("jna.boot.library.path") == null) System.setProperty("jna.boot.library.path", d) }
     // 界面渲染后端：设置里选「软件渲染」时用 Skia CPU 渲染（CI 实测比 DIRECT3D 少约 25–35 MB 工作集，CPU 略高），重启生效
     if (System.getProperty("skiko.renderApi") == null) Settings.get("render_api").takeIf { it == "SOFTWARE" || it == "OPENGL" }?.let { System.setProperty("skiko.renderApi", it) }
     // CI 升级测试用：--version-out=文件 写出显示版本后退出；--apply-update=安装包 [--update-args=/qn] 走应用内更新的「启动安装并退出」路径
@@ -42,9 +46,11 @@ fun main(args: Array<String>) {
     // CI 升级测试用：--iid-out=文件 写出 Beacon 安装 ID（赞助绑定用的设备 ID，存在 %APPDATA%\MicMask\desktop.properties 的 beacon_iid）后退出
     args.firstOrNull { it.startsWith("--iid-out=") }?.let { java.io.File(it.substringAfter('=')).writeText(DeskBeacon.installId); kotlin.system.exitProcess(0) }
     args.firstOrNull { it.startsWith("--apply-update=") }?.let { applyUpdateCli(java.io.File(it.substringAfter('=')), args.filter { a -> a.startsWith("--update-args=") }.map { a -> a.substringAfter('=') }) }
+    StartupTimer.mark("设置")
     if ("--smoke" in args) { smokeMain(args); return }
     // 单实例：已有实例时把参数和激活请求交给它（窗口前置，含从托盘恢复），本进程立即退出
     if (!SingleInstance().acquire(args.toList()) { a -> SwingUtilities.invokeLater { DeskLog.i("系统", "收到另一次启动的激活请求 ${a.joinToString(" ")}".trim()); Ui.show() } }) kotlin.system.exitProcess(0)
+    StartupTimer.mark("单实例锁")
     gui(startInTray = "--tray" in args)
 }
 
@@ -125,30 +131,54 @@ val appIcon: Painter? by lazy {
     runCatching { BitmapPainter(javax.imageio.ImageIO.read(Thread.currentThread().contextClassLoader.getResourceAsStream("micmask.png")).toComposeImageBitmap()) }.getOrNull()
 }
 
-/** 启动后台部分（设备监视、mDNS 发现、自动连接、恢复接收） */
-fun startBackground() {
-    DeskLink.addLog("MicMask 电脑版 ${BuildInfo.VERSION} 启动；${System.getProperty("os.name")} ${System.getProperty("os.version")}，Java ${System.getProperty("java.version")}；本机「${DeskLink.deviceName}」")
-    AudioIO.startWatch(DeskLink::onDevicesChanged)
-    DeskLink.startDiscovery()
-    DeskLink.startAuto()
-    if (Settings.getBool("rx_restore", true) && Settings.getBool("rx_on", false)) DeskLink.startReceive()
-    DeskBeacon.start()
+/** 后台初始化的一步：计时，异常只记日志；返回耗时毫秒 */
+private inline fun step(times: MutableList<String>, name: String, f: () -> Unit) {
+    val t = System.currentTimeMillis()
+    runCatching(f).onFailure { DeskLog.w("系统", "后台初始化「$name」出错：$it") }
+    times += "$name ${System.currentTimeMillis() - t}"
+}
+
+/** 带超时在独立线程里跑一步（可能卡住的外部调用：adb、注册表、字体扫描）；超时不等，线程自己跑完 */
+private fun stepAsync(times: MutableList<String>, name: String, timeoutMs: Long, f: () -> Unit) {
+    val t = System.currentTimeMillis()
+    val th = Thread({ runCatching(f).onFailure { DeskLog.w("系统", "后台初始化「$name」出错：$it") } }, "mm-init-$name").apply { isDaemon = true; start() }
+    th.join(timeoutMs)
+    times += if (th.isAlive) "$name >${timeoutMs}(超时，继续在后台)" else "$name ${System.currentTimeMillis() - t}"
+}
+
+/** 启动后台部分（设备监视、mDNS 发现、自动连接、恢复接收）；各步耗时写进 [times] */
+fun startBackground(times: MutableList<String> = ArrayList()) {
+    step(times, "本机名") { DeskLink.addLog("MicMask 电脑版 ${BuildInfo.VERSION} 启动；${System.getProperty("os.name")} ${System.getProperty("os.version")}，Java ${System.getProperty("java.version")}；本机「${DeskLink.deviceName}」") }
+    step(times, "声卡枚举") { AudioIO.startWatch(DeskLink::onDevicesChanged) }
+    step(times, "mDNS") { DeskLink.startDiscovery() }
+    step(times, "自动连接") { DeskLink.startAuto() }
+    if (Settings.getBool("rx_restore", true) && Settings.getBool("rx_on", false)) step(times, "恢复接收") { DeskLink.startReceive() }
+    step(times, "Beacon") { DeskBeacon.start() }
 }
 
 private fun gui(startInTray: Boolean) {
     DeskLog.start()
+    StartupTimer.mark("日志")
+    if (!startInTray) StartupTimer.startWatchdog()
     if (startInTray) Ui.windowShown = false
+    // native 音频库（JNA + mmaudio.dll）不等首帧，马上在后台加载：界面线程从不加载它（没加载完时界面按「还没就绪」显示，加载完自动刷新）
+    Thread({ val t = System.currentTimeMillis(); NativeAudio.preload(); DeskLog.i("音频", "native 音频库预加载 ${System.currentTimeMillis() - t} ms") }, "mm-native").apply { isDaemon = true; start() }
     // 冷启动：先把窗口显示出来，首帧之后（或 --tray 启动时立即）再在后台装托盘、枚举声卡、开 mDNS、恢复收发、Beacon
     Thread({
         if (!startInTray) StartupTimer.awaitFirstFrame(5000)
         val t0 = System.currentTimeMillis()
-        val tray = runCatching { AppTray.install() }.getOrDefault(false)
+        val times = ArrayList<String>()
+        var tray = false
+        step(times, "托盘") { tray = AppTray.install() }
         Ui.trayOk = tray
         if (startInTray && !tray) SwingUtilities.invokeLater { Ui.show() }   // 不支持托盘：只能显示窗口
-        runCatching { startBackground() }.onFailure { DeskLog.e("系统", "后台初始化失败：$it") }
-        runCatching { DeskAdb.startWatch() }.onFailure { DeskLog.w("系统", "USB 自动连接没启动：$it") }
-        DeskLog.i("系统", "后台初始化 ${System.currentTimeMillis() - t0} ms（托盘 ${if (tray) "已装" else "不支持"}，字体 ${AppTray.font.family}）")
+        runCatching { startBackground(times) }.onFailure { DeskLog.e("系统", "后台初始化失败：$it") }
+        // adb 探测（PATH 里逐个目录找 adb.exe）与托盘菜单字体（Java2D 字体扫描）都可能很慢：放独立线程、限时等
+        stepAsync(times, "adb探测", 3000) { DeskAdb.startWatch() }
+        stepAsync(times, "菜单字体", 3000) { AppTray.font }
+        DeskLog.i("系统", "后台初始化 ${System.currentTimeMillis() - t0} ms（托盘 ${if (tray) "已装" else "不支持"}，字体 ${AppTray.fontNameOrPending()}；${times.joinToString(" · ")} ms）")
     }, "mm-init").apply { isDaemon = true; start() }
+    StartupTimer.mark("Compose")
     application(exitProcessOnExit = false) { AppContent() }
     AppExit.quit()
 }
@@ -159,7 +189,7 @@ fun ApplicationScope.AppContent(title: String = "MicMask") {
     val state: WindowState = rememberWindowState(size = DpSize(1100.dp, 720.dp))
     if (!Ui.releaseOnTray || Ui.windowShown) {
         Window(onCloseRequest = { Ui.onCloseRequest() }, state = state, visible = Ui.windowShown, title = title, icon = appIcon) {
-            remember { window.minimumSize = java.awt.Dimension(900, 600); Ui.renderApi = runCatching { window.renderApi.toString() }.getOrDefault("?"); 0 }
+            remember { StartupTimer.mark("窗口创建"); window.minimumSize = java.awt.Dimension(900, 600); Ui.renderApi = runCatching { window.renderApi.toString() }.getOrDefault("?"); 0 }
             LaunchedEffect(Ui.activateTick) {
                 if (Ui.activateTick > 0 && Ui.windowShown) {
                     state.isMinimized = false
@@ -169,6 +199,7 @@ fun ApplicationScope.AppContent(title: String = "MicMask") {
             }
             MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.System) }) {
                 // 读 activateTick 让每次唤起都重绘一帧（StartupTimer 测首帧 / 恢复耗时）
+                remember { StartupTimer.mark("首组合"); 0 }
                 Box(Modifier.fillMaxSize().drawBehind { Ui.activateTick; StartupTimer.frame() }) { Root() }
             }
         }
@@ -201,6 +232,7 @@ private fun smokeMain(args: Array<String>) {
     Thread.setDefaultUncaughtExceptionHandler { _, e -> err.compareAndSet(null, e) }
     Thread({ Thread.sleep(90_000); runCatching { java.io.File(f).appendText("FAIL  window  timeout\nWINDOW FAILED\n") }; Runtime.getRuntime().halt(1) }, "smoke-watchdog").apply { isDaemon = true }.start()
     val t0 = System.currentTimeMillis()
+    Thread({ NativeAudio.preload() }, "mm-native").apply { isDaemon = true; start() }
     Ui.trayOk = runCatching { AppTray.install() }.getOrDefault(false)
     Ui.releaseOnTray = false
     val appNs = System.nanoTime()

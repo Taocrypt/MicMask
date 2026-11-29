@@ -404,9 +404,10 @@ object WinEndpoints {
     private fun load(which: String): Map<String, Ep> {
         if (!isWin) return emptyMap()
         val txt = runCatching {
-            val p = ProcessBuilder("reg", "query", ROOT + which, "/s").redirectErrorStream(true).start()
-            val out = p.inputStream.bufferedReader(java.nio.charset.Charset.forName(System.getProperty("sun.jnu.encoding") ?: "UTF-8")).readText()
-            if (!p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) p.destroyForcibly()
+            val t0 = System.currentTimeMillis()
+            val (code, out) = execCapture(listOf("reg", "query", ROOT + which, "/s"), 5, java.nio.charset.Charset.forName(System.getProperty("sun.jnu.encoding") ?: "UTF-8"))
+            val ms = System.currentTimeMillis() - t0
+            if (code < 0 || ms > 1500) DeskLog.w("音频", "读注册表设备属性（$which）${if (code < 0) "超时" else "较慢"}：$ms ms")
             out
         }.getOrNull() ?: return emptyMap()
         return parse(txt)

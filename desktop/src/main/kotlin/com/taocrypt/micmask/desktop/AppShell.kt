@@ -116,7 +116,10 @@ object AppTray {
     private val CANDIDATES = listOf("Microsoft YaHei UI", "Microsoft YaHei", "微软雅黑", "SimSun", "宋体", "DengXian", "Microsoft JhengHei UI", "Segoe UI")
 
     /** 选出的菜单字体（第一个真实存在且能显示 SAMPLE 全部字符的） */
-    val font: Font by lazy { pickFont(SAMPLE) }
+    val font: Font by lazy { pickFont(SAMPLE).also { fontPicked = it.family } }
+    @Volatile private var fontPicked: String? = null
+    /** 日志用：字体还在后台挑选（Java2D 字体扫描慢）时不等它 */
+    fun fontNameOrPending(): String = fontPicked ?: "挑选中"
 
     fun pickFont(sample: String, size: Int = 13): Font {
         for (n in CANDIDATES) {
@@ -204,12 +207,25 @@ object AppTray {
     }
 }
 
-/** 启动计时：JVM 启动 → 首帧；托盘恢复 → 首帧 */
+/**
+ * 启动计时：JVM 启动 → 首帧；托盘恢复 → 首帧。
+ * 分段（[mark]）：JVM 启动 → main → 设置 → 单实例锁 → 日志 → Compose application → 窗口创建 → 首组合 → 首帧，首帧时写一行「启动分段」。
+ * 用户实测 2026-11-29（alpha.3）：首帧 20 s、后台初始化 14.5 s（CI 1.3 s），连「启动」日志都在 20 s 后才写出 → 卡在很早的阶段。
+ * 为能区分卡在哪：首帧 3 s 还没出来时 [startWatchdog] 把 main / 界面线程 / 后台初始化线程的调用栈写进日志（3 s、8 s、15 s 各一次）。
+ */
 object StartupTimer {
     val jvmStartMs: Long = runCatching { java.lang.management.ManagementFactory.getRuntimeMXBean().startTime }.getOrDefault(System.currentTimeMillis())
     @Volatile var firstFrameMs = -1L; private set
     @Volatile var lastFrameNs = 0L; private set
     private val firstLatch = java.util.concurrent.CountDownLatch(1)
+    private val marks = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, Long>>()
+
+    /** 记一个启动分段点（从 JVM 启动算的毫秒）；首帧前的点在首帧时一起写进日志 */
+    fun mark(name: String) { marks.add(name to System.currentTimeMillis() - jvmStartMs) }
+    fun marksText(): String {
+        var prev = 0L
+        return marks.joinToString(" → ") { (n, t) -> "$n ${t} ms(+${t - prev})".also { prev = t } }
+    }
 
     /** 根布局每次真正绘制时调用 */
     fun frame() {
@@ -217,8 +233,31 @@ object StartupTimer {
         if (firstFrameMs < 0) {
             firstFrameMs = System.currentTimeMillis() - jvmStartMs
             firstLatch.countDown()
+            mark("首帧")
             DeskLog.i("系统", "首帧 $firstFrameMs ms（从 JVM 启动算）")
+            DeskLog.i("系统", "启动分段：${marksText()}")
         }
+    }
+
+    /** 首帧迟迟不出时把关键线程的调用栈写进日志（不影响启动；首帧出来后线程自动结束） */
+    fun startWatchdog() {
+        Thread({
+            for (at in longArrayOf(3000, 8000, 15000)) {
+                val wait = jvmStartMs + at - System.currentTimeMillis()
+                if (wait > 0 && firstLatch.await(wait, java.util.concurrent.TimeUnit.MILLISECONDS)) return@Thread
+                if (firstFrameMs >= 0) return@Thread
+                val sb = StringBuilder("启动慢诊断：JVM 启动后 ${System.currentTimeMillis() - jvmStartMs} ms 还没有首帧；已过分段：${marksText()}")
+                for ((t, st) in Thread.getAllStackTraces()) {
+                    val n = t.name
+                    if ((n == "main" || n.startsWith("AWT-EventQueue") || n.startsWith("mm-") || n.startsWith("AWT-Windows") || n.startsWith("DefaultDispatcher")) && n != "mm-start-watch") {
+                        if (st.isEmpty()) continue
+                        sb.append("\n  [").append(n).append("] ").append(t.state)
+                        st.take(28).forEach { sb.append("\n      at ").append(it) }
+                    }
+                }
+                DeskLog.w("系统", sb.toString())
+            }
+        }, "mm-start-watch").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     }
 
     fun awaitFirstFrame(ms: Long) = firstLatch.await(ms, java.util.concurrent.TimeUnit.MILLISECONDS)

@@ -198,6 +198,8 @@ jobs:
           if (Test-Path $log) { Get-Content $log -Encoding UTF8 } else { Write-Host '没有自测日志' }
           $mm = Get-ChildItem $dst -Recurse -Filter mmaudio.dll | Select-Object -First 1
           if (-not $mm) { throw '安装包里没有 mmaudio.dll' }
+          $jd = Get-ChildItem $dst -Recurse -Filter jnidispatch.dll | Select-Object -First 1
+          if (-not $jd) { throw '安装包里没有 jnidispatch.dll（JNA 本地库应随包分发，避免每次解压到 %TEMP%）' }
           $vb = Get-ChildItem $dst -Recurse -Filter VBCABLE_Driver_Pack46.zip | Select-Object -First 1
           if (-not $vb) { throw '安装包里没有 VB-CABLE 包' }
           $rt = (Get-ChildItem (Join-Path $exe.DirectoryName 'runtime') -Recurse -File | Measure-Object Length -Sum).Sum
@@ -224,6 +226,9 @@ jobs:
           Write-Host "冷启动：$($ff.Line)"
           for ($i = 0; $i -lt 20 -and -not (Find '后台初始化'); $i++) { Start-Sleep -Milliseconds 500 }
           $bg = Find '后台初始化'; Write-Host "后台：$($bg.Line)"
+          $seg = Find '启动分段'; Write-Host "分段：$($seg.Line)"
+          $na = Find 'native 音频库加载耗时'; Write-Host "native：$($na.Line)"
+          if ($na -and $na.Line -notmatch 'app\\resources') { Write-Host '::warning::jnidispatch 没从安装目录加载（仍在解压到 TEMP）' }
           Start-Sleep -Seconds 2
           $t0 = Get-Date
           $p2 = Start-Process $exe.FullName -ArgumentList '--from-ci' -PassThru; $null = $p2.Handle
@@ -235,7 +240,7 @@ jobs:
           Write-Host "第二次启动：退出码 $($p2.ExitCode)，$ms ms 后退出；第一个实例$(if ($alive) { '仍在运行' } else { '已退出' })；$($act.Line)"
           if ($alive) { $p1.Kill() }
           if ($p2.ExitCode -ne 0 -or -not $alive -or -not $act -or $act.Line -notmatch 'from-ci') { throw '单实例检查失败' }
-          "cold-start: $($ff.Line)`nbackground: $($bg.Line)`nsecond-instance: exit $($p2.ExitCode) in $ms ms; $($act.Line)" | Set-Content (Join-Path $env:RUNNER_TEMP 'single-instance.txt') -Encoding UTF8
+          "cold-start: $($ff.Line)`nsegments: $($seg.Line)`nnative: $($na.Line)`nbackground: $($bg.Line)`nsecond-instance: exit $($p2.ExitCode) in $ms ms; $($act.Line)" | Set-Content (Join-Path $env:RUNNER_TEMP 'single-instance.txt') -Encoding UTF8
 
       # 内存对比（不影响构建结果）：改解包目录里的 app/MicMask.cfg（jpackage 的 JVM 参数），逐个跑 --smoke --mem-only，
       # 打印各阶段（启动 / 开窗口 / 收发 10 秒 / 关到托盘 / 再开窗口）的工作集、私有字节、堆、Metaspace。

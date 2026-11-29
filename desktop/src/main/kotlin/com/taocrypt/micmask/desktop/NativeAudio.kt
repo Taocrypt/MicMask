@@ -1,5 +1,7 @@
 package com.taocrypt.micmask.desktop
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -49,9 +51,26 @@ object NativeAudio {
         return File("resources/windows/mmaudio.dll").takeIf { it.isFile }
     }
 
+    /** 加载尝试已结束（成功或失败）。Compose 可观察：界面在它变 true 后重组，显示按应用抓声音等选项 */
+    var ready by androidx.compose.runtime.mutableStateOf(false); private set
+    @Volatile private var done = false
+
+    /** 启动时在后台线程调用：加载 JNA + mmaudio.dll（含杀毒软件首次扫描），界面线程不再等它 */
+    fun preload() { load() }
+
     @Synchronized fun load(): Lib? {
         if (tried) return lib
         tried = true
+        val t0 = System.currentTimeMillis()
+        try { return load0() } finally {
+            done = true
+            val ms = System.currentTimeMillis() - t0
+            DeskLog.log('I', "音频", "native 音频库加载耗时 $ms ms（jnidispatch：${System.getProperty("jnidispatch.path") ?: "?"}）")
+            javax.swing.SwingUtilities.invokeLater { ready = true }
+        }
+    }
+
+    private fun load0(): Lib? {
         if (!System.getProperty("os.name").lowercase().contains("win")) { loadError = "not Windows"; return null }
         val f = dllFile() ?: run { loadError = "mmaudio.dll not found"; return null }
         if (!f.isFile) { loadError = "mmaudio.dll not found: ${f.path}"; return null }
@@ -69,9 +88,10 @@ object NativeAudio {
     }
 
     /** 自测：重新尝试加载（配合 overridePath） */
-    @Synchronized fun resetForTest() { tried = false; lib = null; loadError = ""; version = 0 }
+    @Synchronized fun resetForTest() { tried = false; done = false; lib = null; loadError = ""; version = 0 }
 
-    val available: Boolean get() = enabledSetting && load() != null
+    /** 界面线程上不阻塞：还没加载完时当作暂不可用（[ready] 变化后界面会重组）；其它线程照常等加载完 */
+    val available: Boolean get() = enabledSetting && (if (!done && javax.swing.SwingUtilities.isEventDispatchThread()) false else load() != null)
     /** 按进程抓声音要 Windows 10 2004（build 19041）+ */
     val processLoopbackSupported: Boolean get() = available && (winBuild == 0 || winBuild >= 19041)
 
