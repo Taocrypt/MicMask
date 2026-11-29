@@ -5,6 +5,8 @@
 
 ## [未发布]
 
+## [0.1.0-alpha.3] - 2026-11-29
+
 ### 升级修复（alpha.1 → alpha.2 装不上）
 - 根因：MSI 版本只取「0.1.0」，alpha.1、alpha.2 和所有测试构建的 ProductVersion 都是 0.1.0；jpackage 的 ProductCode 由名称 + 版本算出，于是各版 ProductCode 也相同，Windows Installer 认为「同一产品已安装」（错误 1638），新版装不上，打开仍是旧版
 - MSI / EXE 数字版本改为 MAJOR.MINOR.(PATCH×1000 + 阶段基数 + 序号)：dev 1–99、alpha 100+、beta 300+、rc 500+、正式 900（0.1.0-alpha.3 → 0.1.103）；单调递增且大于 alpha.1 / alpha.2 写入的 0.1.0。upgradeUuid 不变（alpha.1 起固定），新版用 MajorUpgrade 自动卸载旧版；设置（%APPDATA%\MicMask）与日志（%LOCALAPPDATA%\MicMask）保留。「应用和功能」里显示数字版本，关于页仍显示 0.1.0-alpha.N
