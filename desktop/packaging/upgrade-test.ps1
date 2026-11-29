@@ -2,6 +2,8 @@
 #   A 复现（只记录，不判失败）：装 alpha.1 → 再装 alpha.2（旧版本号方案，两版 ProductVersion 都是 0.1.0），看退出码 / 日志 / 截图
 #   B alpha.1 → 新 MSI          C alpha.2 → 新 MSI          D alpha.2 → 应用内更新路径（新版 MicMask.exe --apply-update=新 MSI）
 #   E alpha.1 → 新 EXE 安装包（参数经 jpackage 外壳转给 msiexec）
+#   F alpha.2 装在自选目录（带空格）→ 应用内更新路径：应沿用自选目录（程序把「应用和功能」里的 InstallLocation 作为 INSTALLDIR 传给 msiexec）
+#   G alpha.2 装在自选目录 → 直接装新 MSI（不传 INSTALLDIR）：只记录装到了哪里（验证「会装回默认目录」的推断）
 # 每个升级场景校验：退出码 0/3010、「应用和功能」里只剩一个 MicMask 且 DisplayVersion = 新 MSI 版本、安装目录里的程序报告新显示版本、%APPDATA%\MicMask 设置保留。
 param(
   [Parameter(Mandatory)] [string]$NewMsi,
@@ -65,7 +67,9 @@ function Msi([string[]]$argv, $name, $timeoutSec = 300) {
   if (-not $p.WaitForExit($timeoutSec * 1000)) { $p.Kill(); return -1 }
   return $p.ExitCode
 }
-function Install($msi, $name) { Msi @('/i', "`"$msi`"", '/qn') $name }
+function Install($msi, $name, $dir = $null) { $a = @('/i', "`"$msi`"", '/qn'); if ($dir) { $a += "INSTALLDIR=`"$dir`"" }; Msi $a $name }
+function InstallLocation() { $e = Entries | Select-Object -First 1; if ($e) { [string]$e.InstallLocation } else { '' } }
+function SameDir($a, $b) { $a.TrimEnd('\').ToLower() -eq $b.TrimEnd('\').ToLower() }
 function UninstallAll() {
   foreach ($e in Entries) { $c = Msi @('/x', $e.PSChildName, '/qn') "uninstall-$($e.PSChildName)"; Write-Host "卸载 $($e.PSChildName) -> $c" }
   Get-Process msiexec -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 } | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -139,25 +143,46 @@ $c = Install $a2 'C1-install-alpha2'; Marker 'C'
 $c = Install $NewMsi 'C2-new-over-alpha2'; Verify 'C' $c $newV
 
 # ------------------------------------------------------------ D 应用内更新路径：新版程序 --apply-update（测试时加 /qn）→ 启动 msiexec 后自己退出
+$logDir = Join-Path $env:LOCALAPPDATA 'MicMask\logs'
+function ApplyUpdate($scenario) {
+  $before = @(Get-ChildItem $logDir -Filter 'install-*.log' -ErrorAction SilentlyContinue | ForEach-Object FullName)
+  $t0 = Get-Date
+  $p = Start-Process $UpdaterExe -ArgumentList "--apply-update=$NewMsi", '--update-args=/qn' -PassThru; $null = $p.Handle
+  if (-not $p.WaitForExit(30000)) { $p.Kill(); Fail "[$scenario] --apply-update 30 秒没退出" }
+  Say "[$scenario] MicMask.exe --apply-update 退出码 $($p.ExitCode)，用时 $([int]((Get-Date) - $t0).TotalMilliseconds) ms（应在启动安装后立即退出）"
+  if ($p.ExitCode -ne 0) { Fail "[$scenario] --apply-update 退出码 $($p.ExitCode)" }
+  $ilog = $null; $done = $false
+  for ($i = 0; $i -lt 150 -and -not $done; $i++) {
+    Start-Sleep -Seconds 2
+    $ilog = Get-ChildItem $logDir -Filter 'install-*.log' -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.FullName } | Sort-Object LastWriteTime | Select-Object -Last 1
+    if ($ilog) { $done = [bool](Select-String -Path $ilog.FullName -Pattern 'MainEngineThread is returning' -SimpleMatch -Quiet) }
+  }
+  if (-not $done) { Fail "[$scenario] 安装日志 300 秒内没有完成标记" } else { Copy-Item $ilog.FullName (Join-Path $Out "$scenario-apply-update.log") }
+  if ($ilog) { Select-String -Path $ilog.FullName -Pattern 'Command Line:|PROPERTY CHANGE: Modifying INSTALLDIR' | Select-Object -First 3 | ForEach-Object { Say ('    ' + $_.Line.Trim()) } }
+  Start-Sleep -Seconds 3
+  Verify $scenario 0 $newV
+  Get-ChildItem $logDir -Filter 'micmask-desktop-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object { Select-String -Path $_.FullName -Encoding utf8 -Pattern '\[更新\]|更新' | Select-Object -Last 6 | ForEach-Object { Say "    $($_.Line)" } }
+}
 UninstallAll
 $c = Install $a2 'D1-install-alpha2'; Marker 'D'
-$logDir = Join-Path $env:LOCALAPPDATA 'MicMask\logs'
-$before = @(Get-ChildItem $logDir -Filter 'install-*.log' -ErrorAction SilentlyContinue | ForEach-Object FullName)
-$t0 = Get-Date
-$p = Start-Process $UpdaterExe -ArgumentList "--apply-update=$NewMsi", '--update-args=/qn' -PassThru; $null = $p.Handle
-if (-not $p.WaitForExit(30000)) { $p.Kill(); Fail '[D] --apply-update 30 秒没退出' }
-Say "[D] MicMask.exe --apply-update 退出码 $($p.ExitCode)，用时 $([int]((Get-Date) - $t0).TotalMilliseconds) ms（应在启动安装后立即退出）"
-if ($p.ExitCode -ne 0) { Fail "[D] --apply-update 退出码 $($p.ExitCode)" }
-$ilog = $null; $done = $false
-for ($i = 0; $i -lt 150 -and -not $done; $i++) {
-  Start-Sleep -Seconds 2
-  $ilog = Get-ChildItem $logDir -Filter 'install-*.log' -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.FullName } | Sort-Object LastWriteTime | Select-Object -Last 1
-  if ($ilog) { $done = [bool](Select-String -Path $ilog.FullName -Pattern 'MainEngineThread is returning' -SimpleMatch -Quiet) }
-}
-if (-not $done) { Fail '[D] 安装日志 300 秒内没有完成标记' } else { Copy-Item $ilog.FullName (Join-Path $Out 'D2-apply-update.log') }
-Start-Sleep -Seconds 3
-Verify 'D' 0 $newV
-Get-ChildItem $logDir -Filter 'micmask-desktop-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object { Select-String -Path $_.FullName -Encoding utf8 -Pattern '\[更新\]|更新' | Select-Object -Last 6 | ForEach-Object { Say "    $($_.Line)" } }
+ApplyUpdate 'D'
+if (-not (SameDir (InstallLocation) (Join-Path $env:ProgramFiles 'MicMask'))) { Fail "[D] 装到了 $(InstallLocation)，应为默认目录" }
+
+# ------------------------------------------------------------ F 自选目录（带空格）→ 应用内更新：应沿用
+$custom = 'C:\MicMask Custom Dir'
+UninstallAll
+$c = Install $a2 'F1-install-alpha2-custom' $custom; Marker 'F'
+Say "[F] alpha.2 装到：$(InstallLocation)（退出码 $c）"
+if (-not (SameDir (InstallLocation) $custom)) { Fail "[F] alpha.2 没装到自选目录：$(InstallLocation)" }
+ApplyUpdate 'F'
+Say "[F] 更新后安装目录：$(InstallLocation)"
+if (-not (SameDir (InstallLocation) $custom)) { Fail "[F] 应用内更新后装到了 $(InstallLocation)，应沿用 $custom" }
+
+# ------------------------------------------------------------ G 自选目录 → 直接装新 MSI（不传 INSTALLDIR）：只记录
+UninstallAll
+$c = Install $a2 'G1-install-alpha2-custom' $custom
+$c = Install $NewMsi 'G2-new-msi-no-installdir'
+Say "[G] 直接装新 MSI 退出码 $c；装到：$(InstallLocation)（自选目录 $custom）"
 
 # ------------------------------------------------------------ E alpha.1 → 新 EXE（/qn /l*v 经外壳转给 msiexec）
 UninstallAll

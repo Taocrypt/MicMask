@@ -119,9 +119,14 @@ object Updater {
      */
     fun launchInstaller(f: File, extra: List<String> = emptyList()): Pair<Process, File> {
         val log = File(DeskLog.dir, "install-${f.nameWithoutExtension}-${System.currentTimeMillis() / 1000}.log")
+        // 记住用户自选的安装目录：新版 MSI 是「先卸旧版再装新版」（MajorUpgrade），jpackage 只把目录记在带版本号的注册表键下，
+        // 不传 INSTALLDIR 会装回默认的 C:\Program Files\MicMask。这里把当前安装位置原样传给 msiexec（EXE 外壳也会转给它）。
+        val dir = currentInstallDir()
+        val keep = if (dir != null && extra.none { it.startsWith("INSTALLDIR=", true) }) listOf(installDirArg(dir)) else emptyList()
+        if (dir != null) DeskLog.i("更新", "沿用当前安装目录：$dir")
         val cmd = if (f.name.endsWith(".msi", true))
-            listOf(File(System.getenv("SystemRoot") ?: "C:\\Windows", "System32\\msiexec.exe").path, "/i", f.absolutePath, "/l*v", log.absolutePath) + extra
-        else listOf(f.absolutePath, "/l*v", log.absolutePath) + extra
+            listOf(File(System.getenv("SystemRoot") ?: "C:\\Windows", "System32\\msiexec.exe").path, "/i", f.absolutePath, "/l*v", log.absolutePath) + keep + extra
+        else listOf(f.absolutePath, "/l*v", log.absolutePath) + keep + extra
         DeskLog.i("更新", "启动安装：${cmd.joinToString(" ")}")
         val p = ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
         if (p.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
@@ -133,6 +138,33 @@ object Updater {
         }
         return p to log
     }
+
+    /** msiexec 属性参数：去掉结尾的反斜杠（否则 Windows 引号规则会把结尾的 \" 当成转义）；含空格时由 ProcessBuilder 整体加引号 */
+    fun installDirArg(dir: String) = "INSTALLDIR=" + dir.trimEnd('\\', '/')
+
+    /**
+     * 当前已安装的 MicMask 目录：「应用和功能」里 DisplayName=MicMask 那一项的 InstallLocation（jpackage 写入 ARPINSTALLLOCATION）。
+     * 不用本进程路径：自测/便携解包运行时那不是安装目录。找不到或不在 Windows 上返回 null（安装程序用默认目录）。
+     */
+    fun currentInstallDir(): String? = runCatching {
+        if (!System.getProperty("os.name").startsWith("Windows")) return null
+        val root = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+        val keys = reg(listOf("reg", "query", root, "/s", "/f", "MicMask", "/d", "/e")).lines().map { it.trim() }.filter { it.startsWith("HKEY_", true) }
+        keys.firstNotNullOfOrNull { k -> parseRegValue(reg(listOf("reg", "query", k, "/v", "InstallLocation")), "InstallLocation") }
+            ?.takeIf { it.isNotBlank() && File(it, "MicMask.exe").isFile }
+    }.onFailure { DeskLog.w("更新", "读取安装目录失败：${it.message}") }.getOrNull()
+
+    private fun reg(cmd: List<String>): String {
+        val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        val out = p.inputStream.readBytes().toString(runCatching { java.nio.charset.Charset.forName(System.getProperty("native.encoding")) }.getOrDefault(Charsets.UTF_8))
+        p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+        return out
+    }
+
+    /** 从 reg query 输出取某个值（「    名称    REG_SZ    数据」），纯函数，自测覆盖 */
+    fun parseRegValue(out: String, name: String): String? = out.lines().map { it.trim() }
+        .firstOrNull { it.startsWith("$name ", true) || it.startsWith("$name\t", true) }
+        ?.let { Regex("^\\S+\\s+REG_\\w+\\s+(.*)$").find(it)?.groupValues?.get(1)?.trim() }
 
     fun msiError(code: Int) = when (code) {
         0 -> "成功"; 1602 -> "用户取消"; 1603 -> "安装出错"; 1618 -> "另一个安装正在进行"; 1619 -> "安装包打不开"

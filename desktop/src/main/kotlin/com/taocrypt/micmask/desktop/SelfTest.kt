@@ -115,14 +115,12 @@ object SelfTest {
             require(again) { "第一个实例释放后重新获取失败" }
             "第二次启动被拦下并转交参数（${System.currentTimeMillis() - t0} ms）；释放后可重新获取"
         }
-        check("manual") {
-            val t = Manual.load() ?: error("资源 ${Manual.RES} 不在安装包里")
-            val bs = Md.parse(t)
-            val h = bs.count { it is Md.Block.Heading }; val tb = bs.count { it is Md.Block.Table }; val ls = bs.count { it is Md.Block.ListBlock }; val cd = bs.count { it is Md.Block.Code }
-            require(h >= 5 && ls >= 3) { "手册解析不对：标题 $h 列表 $ls" }
-            val a = Md.inline("**粗** `码` [链接](https://x.y) 普通", androidx.compose.ui.graphics.Color.Blue, androidx.compose.ui.graphics.Color.Gray) { }
-            require(a.text.contains("粗") && a.text.contains("链接") && !a.text.contains("**") && a.getLinkAnnotations(0, a.length).size == 1) { "行内解析不对：${a.text}" }
-            "${t.length} 字 → ${bs.size} 块（标题 $h、列表 $ls、表格 $tb、代码块 $cd）"
+        check("install-dir-arg") {
+            val o = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{X}\r\n    InstallLocation    REG_SZ    D:\\Apps\\Mic Mask\\\r\n"
+            val v = Updater.parseRegValue(o, "InstallLocation")
+            require(v == "D:\\Apps\\Mic Mask\\") { "解析 InstallLocation 不对：$v" }
+            require(Updater.installDirArg(v) == "INSTALLDIR=D:\\Apps\\Mic Mask") { "INSTALLDIR 参数不对：${Updater.installDirArg(v)}" }
+            "ok；本机安装目录 ${Updater.currentInstallDir() ?: "（未安装）"}"
         }
         check("msi-error-text") { require(Updater.msiError(1638).contains("另一版本")); "ok" }
         check("audio-enum") {
@@ -214,6 +212,8 @@ object SelfTest {
             val cq = LinkUri.buildQr(l)
             val pq = com.taocrypt.micmask.link.MmPairUri.parse(cq) ?: error("精简链接手机端解析失败：$cq")
             require(pq.hosts == l.hosts && pq.port == l.port && pq.code == l.code) { "精简链接解析不一致：$pq" }
+            require(LinkUri.buildQr(LinkUri.Link(listOf("192.168.139.150", "10.144.144.5"), 47310, "012345", "x", "y")) == "micmask://link?h=192.168.139.150,10.144.144.5&c=012345") { "精简规则与手机端不一致" }
+            require(LinkUri.buildQr(LinkUri.Link(listOf("1.1.1.1", "fe80::1", "2.2.2.2", "3.3.3.3", "4.4.4.4", "5.5.5.5"), 47310, "012345", "", "")).substringAfter("h=").substringBefore("&").split(",").size == 4) { "应只写最多 4 个 IPv4" }
             val cq2 = LinkUri.buildQr(l.copy(port = 50000))
             require(com.taocrypt.micmask.link.MmPairUri.parse(cq2)?.port == 50000) { "非默认端口丢了：$cq2" }
             val qq = LinkUri.qr(cq); val k = LinkUri.logoModules(qq.size)
@@ -234,7 +234,7 @@ object SelfTest {
             "ips=${Discovery.localIps().size} 关闭耗时 ${System.currentTimeMillis() - t} ms"
         }
         check("compose-miuix-render") { render() }
-        check("render-qr-manual-export") { renderExtras(File(outFile).absoluteFile.parentFile ?: File(".")) }
+        check("render-qr-export") { renderExtras(File(outFile).absoluteFile.parentFile ?: File(".")) }
         check("https") {
             // TLS 握手确认 jdk.crypto.ec 等在；纯网络不通（无网、DNS）只记警告，不算失败
             try {
@@ -313,14 +313,10 @@ object SelfTest {
             require(n > 100) { "二维码（$mode）没画出来" }
             res += "qr-$mode 深色点 $n"
         }
-        val mn = shot("manual", 1000, 900, frames = 20) {
-            MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) { ManualPage(onBack = {}) } }
-        }
-        require(mn > 200) { "使用说明页没渲染出文字" }
         shot("export-dialog", 900, 640) {
             MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) { ExportDialog() } }
         }
-        return res.joinToString("；") + "；manual 深色点 $mn；PNG 在 ${dir.path}"
+        return res.joinToString("；") + "；PNG 在 ${dir.path}"
     }
 
     /** 自适应抖动缓冲：手机时钟快 1%（每 100 次读写 101 帧）+ 随机突发，模拟 120 秒：水位要稳定、裁剪要发生、断流少 */

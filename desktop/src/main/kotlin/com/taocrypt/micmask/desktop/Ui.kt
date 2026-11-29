@@ -106,7 +106,7 @@ fun Root() {
         Row(Modifier.fillMaxSize()) {
             NavRail()
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                when (Ui.page) { 1 -> SettingsPage(); 2 -> AboutPage(); 3 -> LogPage(); 4 -> ManualPage(onBack = { Ui.page = Ui.manualFrom }); else -> LinkPage() }
+                when (Ui.page) { 1 -> SettingsPage(); 2 -> AboutPage(); 3 -> LogPage(); else -> LinkPage() }
             }
         }
         if (Dlg.codePeer != null || Dlg.codeSaved != null) CodeDialog()
@@ -861,7 +861,7 @@ private fun AboutPage() {
     }
 }
 
-/** 电脑版手册网页版（本机「使用说明」页右上角可在浏览器打开） */
+/** 电脑版手册网页版 */
 const val MANUAL_URL = Manual.WEB_URL
 
 // ================================================================ 日志
