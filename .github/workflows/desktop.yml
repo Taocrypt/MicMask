@@ -274,8 +274,11 @@ jobs:
           $exe = Get-ChildItem $dst -Recurse -Filter MicMask.exe | Select-Object -First 1
           $logDir = Join-Path $env:LOCALAPPDATA 'MicMask\logs'
           $since = Get-Date
+          # 同一天的日志文件里已有前面步骤（AppCDS 测速等）写的行：先记下每个日志文件现有行数，只在本步骤新写的行里找
+          $skip = @{}
+          Get-ChildItem $logDir -Filter 'micmask-desktop-*.log' -ErrorAction SilentlyContinue | ForEach-Object { $skip[$_.FullName] = @(Get-Content $_.FullName -Encoding utf8).Count }
           function NewLog { Get-ChildItem $logDir -Filter 'micmask-desktop-*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $since } | Sort-Object LastWriteTime | Select-Object -Last 1 }
-          function Find($pat) { $l = NewLog; if ($l) { Select-String -Path $l.FullName -Encoding utf8 -Pattern $pat | Where-Object { $_.Line -notmatch '^\s*$' } | Select-Object -Last 1 } }
+          function Find($pat) { $l = NewLog; if ($l) { $n = 0; if ($skip.ContainsKey($l.FullName)) { $n = $skip[$l.FullName] }; @(Get-Content $l.FullName -Encoding utf8) | Select-Object -Skip $n | Select-String -Pattern $pat | Where-Object { $_.Line -notmatch '^\s*$' } | Select-Object -Last 1 } }
           $p1 = Start-Process $exe.FullName -PassThru; $null = $p1.Handle
           $ff = $null
           for ($i = 0; $i -lt 120 -and -not $ff; $i++) { Start-Sleep -Milliseconds 500; $ff = Find '首帧' }
