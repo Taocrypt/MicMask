@@ -157,8 +157,12 @@ func doStart(o startOpts) error {
 	// store log state" (logpolicy.LogsDir): Android has no HOME / XDG dirs and
 	// the working directory is "/". Pull in the host's environment, then
 	// default every directory tailscale may look up to somewhere under stateDir.
+	// Android only: desktop OSes have these directories, and the env changes are
+	// process-wide (they broke the second test's t.TempDir via TMPDIR in CI).
 	importCEnv()
-	ensureDirEnv(o.StateDir)
+	if needDirEnv {
+		ensureDirEnv(o.StateDir)
+	}
 	if !o.UploadLogs {
 		envknob.SetNoLogsNoSupport()
 	}

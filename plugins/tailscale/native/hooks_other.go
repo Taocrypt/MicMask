@@ -10,3 +10,6 @@ func installPlatformHooks() {}
 
 // importCEnv is only needed on Android (see hooks_android.go).
 func importCEnv() {}
+
+// needDirEnv: desktop OSes already have HOME / cache / temp directories.
+const needDirEnv = false

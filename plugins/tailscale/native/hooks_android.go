@@ -18,6 +18,9 @@ import (
 	"tailscale.com/net/netmon"
 )
 
+// needDirEnv: Android app processes have no HOME / XDG dirs and cwd "/" (round 6).
+const needDirEnv = true
+
 // importCEnv copies the C environment into Go's (round 6). On Android a
 // c-shared Go runtime starts from rt0_android_lib's empty envp, so variables
 // the host process set with setenv (TS_LOGS_DIR, HOME, ...) are invisible to
