@@ -7,3 +7,6 @@ package main
 // Desktop OSes enumerate interfaces natively; a list passed in via
 // setInterfaces is kept but only used on Android.
 func installPlatformHooks() {}
+
+// importCEnv is only needed on Android (see hooks_android.go).
+func importCEnv() {}

@@ -32,6 +32,8 @@ static jbyteArray mm_newbytes(JNIEnv* env, const char* s, int n) {
 import "C"
 
 import (
+	"fmt"
+	"runtime/debug"
 	"time"
 	"unsafe"
 )
@@ -56,6 +58,22 @@ func jout(env *C.JNIEnv, s string) C.jbyteArray {
 
 func jbool(b C.jboolean) bool { return b != 0 }
 
+// guard turns a panic in the calling goroutine into rc = -1 + lastError
+// instead of killing the host process (Go aborts the whole process on an
+// unrecovered panic). Panics in tsnet's own goroutines cannot be caught here;
+// those still end the process, which is why the Android app hosts the plugin
+// in a separate process and SetCrashOutput records them.
+func guard(rc *C.jint) {
+	if r := recover(); r != nil {
+		msg := fmt.Sprintf("panic: %v", r)
+		logf("%s\n%s", msg, debug.Stack())
+		mu.Lock()
+		lastErr = msg
+		mu.Unlock()
+		*rc = -1
+	}
+}
+
 //export Java_com_taocrypt_micmask_ts_TsNative_abiVersion
 func Java_com_taocrypt_micmask_ts_TsNative_abiVersion(env *C.JNIEnv, _ C.jobject) C.jint {
 	return abiVersion
@@ -67,12 +85,14 @@ func Java_com_taocrypt_micmask_ts_TsNative_version(env *C.JNIEnv, _ C.jobject) C
 }
 
 //export Java_com_taocrypt_micmask_ts_TsNative_setLogFile
-func Java_com_taocrypt_micmask_ts_TsNative_setLogFile(env *C.JNIEnv, _ C.jobject, path C.jbyteArray) C.jint {
+func Java_com_taocrypt_micmask_ts_TsNative_setLogFile(env *C.JNIEnv, _ C.jobject, path C.jbyteArray) (rc C.jint) {
+	defer guard(&rc)
 	return C.jint(setErr(doSetLog(jb(env, path))))
 }
 
 //export Java_com_taocrypt_micmask_ts_TsNative_start
-func Java_com_taocrypt_micmask_ts_TsNative_start(env *C.JNIEnv, _ C.jobject, dir, host, key, ctrl C.jbyteArray, ephemeral, uploadLogs C.jboolean) C.jint {
+func Java_com_taocrypt_micmask_ts_TsNative_start(env *C.JNIEnv, _ C.jobject, dir, host, key, ctrl C.jbyteArray, ephemeral, uploadLogs C.jboolean) (rc C.jint) {
+	defer guard(&rc)
 	return C.jint(setErr(doStart(startOpts{jb(env, dir), jb(env, host), jb(env, key), jb(env, ctrl), jbool(ephemeral), jbool(uploadLogs)})))
 }
 
@@ -87,17 +107,20 @@ func Java_com_taocrypt_micmask_ts_TsNative_statusJson(env *C.JNIEnv, _ C.jobject
 }
 
 //export Java_com_taocrypt_micmask_ts_TsNative_expose
-func Java_com_taocrypt_micmask_ts_TsNative_expose(env *C.JNIEnv, _ C.jobject, port, localPort C.jint, udp C.jboolean) C.jint {
+func Java_com_taocrypt_micmask_ts_TsNative_expose(env *C.JNIEnv, _ C.jobject, port, localPort C.jint, udp C.jboolean) (rc C.jint) {
+	defer guard(&rc)
 	return C.jint(setErr(doExpose(int(port), int(localPort), jbool(udp))))
 }
 
 //export Java_com_taocrypt_micmask_ts_TsNative_unexpose
-func Java_com_taocrypt_micmask_ts_TsNative_unexpose(env *C.JNIEnv, _ C.jobject, port C.jint, udp C.jboolean) C.jint {
+func Java_com_taocrypt_micmask_ts_TsNative_unexpose(env *C.JNIEnv, _ C.jobject, port C.jint, udp C.jboolean) (rc C.jint) {
+	defer guard(&rc)
 	return C.jint(setErr(doUnexpose(int(port), jbool(udp))))
 }
 
 //export Java_com_taocrypt_micmask_ts_TsNative_dial
-func Java_com_taocrypt_micmask_ts_TsNative_dial(env *C.JNIEnv, _ C.jobject, host C.jbyteArray, port C.jint, udp C.jboolean) C.jint {
+func Java_com_taocrypt_micmask_ts_TsNative_dial(env *C.JNIEnv, _ C.jobject, host C.jbyteArray, port C.jint, udp C.jboolean) (rc C.jint) {
+	defer guard(&rc)
 	lp, err := doDial(jb(env, host), int(port), jbool(udp))
 	if setErr(err) != 0 {
 		return -1
@@ -106,22 +129,26 @@ func Java_com_taocrypt_micmask_ts_TsNative_dial(env *C.JNIEnv, _ C.jobject, host
 }
 
 //export Java_com_taocrypt_micmask_ts_TsNative_undial
-func Java_com_taocrypt_micmask_ts_TsNative_undial(env *C.JNIEnv, _ C.jobject, localPort C.jint, udp C.jboolean) C.jint {
+func Java_com_taocrypt_micmask_ts_TsNative_undial(env *C.JNIEnv, _ C.jobject, localPort C.jint, udp C.jboolean) (rc C.jint) {
+	defer guard(&rc)
 	return C.jint(setErr(doUndial(int(localPort), jbool(udp))))
 }
 
 //export Java_com_taocrypt_micmask_ts_TsNative_stop
-func Java_com_taocrypt_micmask_ts_TsNative_stop(env *C.JNIEnv, _ C.jobject) C.jint {
+func Java_com_taocrypt_micmask_ts_TsNative_stop(env *C.JNIEnv, _ C.jobject) (rc C.jint) {
+	defer guard(&rc)
 	return C.jint(setErr(doStop()))
 }
 
 //export Java_com_taocrypt_micmask_ts_TsNative_logout
-func Java_com_taocrypt_micmask_ts_TsNative_logout(env *C.JNIEnv, _ C.jobject, wipe C.jboolean) C.jint {
+func Java_com_taocrypt_micmask_ts_TsNative_logout(env *C.JNIEnv, _ C.jobject, wipe C.jboolean) (rc C.jint) {
+	defer guard(&rc)
 	return C.jint(setErr(doLogout(jbool(wipe))))
 }
 
 //export Java_com_taocrypt_micmask_ts_TsNative_setInterfaces
-func Java_com_taocrypt_micmask_ts_TsNative_setInterfaces(env *C.JNIEnv, _ C.jobject, js C.jbyteArray) C.jint {
+func Java_com_taocrypt_micmask_ts_TsNative_setInterfaces(env *C.JNIEnv, _ C.jobject, js C.jbyteArray) (rc C.jint) {
+	defer guard(&rc)
 	return C.jint(setErr(setInterfacesJSON(jb(env, js))))
 }
 

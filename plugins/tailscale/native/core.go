@@ -31,6 +31,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,6 +110,31 @@ type startOpts struct {
 	UploadLogs bool // false (default) = TS_NO_LOGS_NO_SUPPORT, nothing sent to log.tailscale.com
 }
 
+// ensureDirEnv makes sure logpolicy.LogsDir, os.UserCacheDir/UserConfigDir/
+// UserHomeDir and os.TempDir resolve to writable directories (only fills
+// variables that are unset or point at a missing directory).
+func ensureDirEnv(stateDir string) {
+	set := func(k, dir string) {
+		if v := os.Getenv(k); v != "" {
+			if fi, err := os.Stat(v); err == nil && fi.IsDir() {
+				return
+			}
+		}
+		if err := os.MkdirAll(dir, 0o700); err == nil {
+			os.Setenv(k, dir)
+			logf("env %s=%s", k, dir)
+		}
+	}
+	set("TS_LOGS_DIR", filepath.Join(stateDir, "logs"))
+	set("HOME", stateDir)
+	set("XDG_CACHE_HOME", filepath.Join(stateDir, "cache"))
+	set("XDG_CONFIG_HOME", filepath.Join(stateDir, "config"))
+	set("TMPDIR", filepath.Join(stateDir, "tmp"))
+	if wd, err := os.Getwd(); err != nil || wd == "/" {
+		_ = os.Chdir(filepath.Join(stateDir, "logs"))
+	}
+}
+
 func doStart(o startOpts) error {
 	if o.StateDir == "" {
 		return errors.New("stateDir is required")
@@ -127,6 +153,12 @@ func doStart(o startOpts) error {
 	}
 	mu.Unlock()
 
+	// Round 6: alpha.17 panicked on every start with "no safe place found to
+	// store log state" (logpolicy.LogsDir): Android has no HOME / XDG dirs and
+	// the working directory is "/". Pull in the host's environment, then
+	// default every directory tailscale may look up to somewhere under stateDir.
+	importCEnv()
+	ensureDirEnv(o.StateDir)
 	if !o.UploadLogs {
 		envknob.SetNoLogsNoSupport()
 	}
@@ -625,6 +657,11 @@ func doSetLog(path string) error {
 		return err
 	}
 	logFile, logOut = f, f
+	// Go 的 fatal error / 未恢复的 panic 只写 stderr，而 Android 上 App 进程的 stderr 是 /dev/null：
+	// 0.1.0 在手机上闪退时什么都没留下。把崩溃输出也写进插件日志（Go 1.23+；宿主再把 stderr 重定向也不冲突）。
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		fmt.Fprintf(f, "SetCrashOutput: %v\n", err)
+	}
 	return nil
 }
 

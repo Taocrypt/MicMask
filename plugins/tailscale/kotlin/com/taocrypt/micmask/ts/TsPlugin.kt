@@ -27,7 +27,7 @@ object TsPlugin {
 
     /** Manifest candidates, tried in order. Release asset of the latest ts-plugin-v* tag is pinned by the app build. */
     val DEFAULT_MANIFEST_URLS: List<String> = listOf(
-        "https://github.com/Taocrypt/MicMask/releases/download/ts-plugin-v0.1.0/manifest.json",
+        "https://github.com/Taocrypt/MicMask/releases/download/ts-plugin-v0.1.1/manifest.json",
     )
 
     data class Asset(val platform: String, val file: String, val urls: List<String>, val sha256: String, val size: Long)
