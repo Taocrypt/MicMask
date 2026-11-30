@@ -297,6 +297,10 @@ private fun SendCard() {
         }
         WindowDropdownPreference(items = listOf(tr("跟随手机（默认，手机选什么就用什么）"), tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
             selectedIndex = DeskLink.codecMode, title = tr("编码"), enabled = !busy, onSelectedIndexChange = { DeskLink.setCodec(it) })
+        // 第 6 轮：隧道内不加密（与手机同一协议，双方都开才生效；局域网 / 公网直连始终加密）
+        SwitchPreference(checked = DeskLink.plainInTunnel, onCheckedChange = { DeskLink.setPlain(it) }, title = tr("隧道内不加密"),
+            summary = tr("只对经 Tailscale / WireGuard / ZeroTier / EasyTier 等 VPN 隧道的连接生效（隧道本身已加密），省去音频加解密；局域网 / 公网直连始终加密。双方都打开才生效，下次连接起作用") +
+                if (DeskLink.plainInTunnel) "\n" + tr("⚠ 已打开：隧道里的音频只靠隧道保护（配对码认证与控制消息仍加密）") else "")
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when (DeskLink.txPhase) {
                 DeskLink.TxPhase.CONNECTING -> Text(DeskLink.txStatus, fontSize = S13, color = pri())

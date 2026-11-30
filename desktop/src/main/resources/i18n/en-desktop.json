@@ -404,5 +404,13 @@
  "（每位赞助者最多 {0} 台设备，已替换最早绑定的设备）": " (Each sponsor can link up to {0} devices; the oldest linked device was replaced.)",
  "（测试版）": " (beta)",
  "（自动连接）": " (auto-connect)",
- "（虚拟网卡 / 组网）": " (virtual adapter / VPN)"
+ "（虚拟网卡 / 组网）": " (virtual adapter / VPN)",
+ "未加密（{0} 隧道内）": "Not encrypted (inside {0} tunnel)",
+ "已加密（不经 VPN 隧道，不能关闭加密）": "Encrypted (not inside a VPN tunnel; encryption cannot be turned off)",
+ "已加密（经 {0} 隧道，可在设置里打开「隧道内不加密」）": "Encrypted (through a {0} tunnel; you can turn on \"No encryption inside tunnels\")",
+ "已加密": "Encrypted",
+ " · 回传耳返给手机": " · returning monitor audio to the phone",
+ "隧道内不加密": "No encryption inside tunnels",
+ "只对经 Tailscale / WireGuard / ZeroTier / EasyTier 等 VPN 隧道的连接生效（隧道本身已加密），省去音频加解密；局域网 / 公网直连始终加密。双方都打开才生效，下次连接起作用": "Only for connections inside a VPN tunnel such as Tailscale / WireGuard / ZeroTier / EasyTier (the tunnel is already encrypted); skips audio encryption. LAN and direct internet connections are always encrypted. Both sides must turn it on; applies from the next connection",
+ "⚠ 已打开：隧道里的音频只靠隧道保护（配对码认证与控制消息仍加密）": "⚠ On: audio inside the tunnel is protected only by the tunnel (pairing authentication and control messages stay encrypted)"
 }

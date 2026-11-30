@@ -62,7 +62,23 @@ object DeskLink {
     var code by mutableStateOf(Settings.get("link_code").takeIf { it.length == 6 } ?: MmCrypto.newPairingCode().also { Settings.set("link_code", it) }); private set
     fun regenCode() { code = MmCrypto.newPairingCode(); Settings.set("link_code", code); addLog("已更换配对码") }
 
-    private fun cfg(intent: Int, codec: Int, follow: Boolean = true) = MmLinkConfig(deviceId, deviceName, "windows", intent, codec, followPeerCodec = follow)
+    private fun cfg(intent: Int, codec: Int, follow: Boolean = true) = MmLinkConfig(deviceId, deviceName, "windows", intent, codec, followPeerCodec = follow,
+        plainInTunnel = plainInTunnel, extraCaps = MmLink.CAP_MON)
+
+    /**
+     * 隧道内不加密（第 6 轮，与手机共用协议）：只对经 VPN 隧道（Tailscale / WireGuard / ZeroTier / EasyTier …）的连接声明 CAP_PLAIN，
+     * 双方都开才走明文；局域网 / 公网直连始终加密。下次连接生效。
+     */
+    var plainInTunnel by mutableStateOf(Settings.getBool("plain_tunnel", false)); private set
+    fun setPlain(v: Boolean) { plainInTunnel = v; Settings.setBool("plain_tunnel", v); addLog("隧道内不加密 ${if (v) "开（只对经 VPN 隧道的连接生效，双方都开才明文）" else "关"}（下次连接生效）") }
+    /** 一条会话的加密状态（界面用） */
+    fun cryptoText(s: MmSession?): String = when {
+        s == null || s.closed -> ""
+        s.plain -> tr("未加密（{0} 隧道内）", s.tunnel)
+        plainInTunnel && s.tunnel.isEmpty() -> tr("已加密（不经 VPN 隧道，不能关闭加密）")
+        s.tunnel.isNotEmpty() && !plainInTunnel -> tr("已加密（经 {0} 隧道，可在设置里打开「隧道内不加密」）", s.tunnel)
+        else -> tr("已加密")
+    }
     /** 二维码 / 链接里的设备 ID（与 HELLO 里的 16 字节相同） */
     val deviceIdHex get() = hex(deviceId)
     private fun bg(name: String, f: () -> Unit) = Thread({ runCatching(f) }, name).apply { isDaemon = true; start() }
@@ -254,6 +270,8 @@ object DeskLink {
             if (s === txSession && s.isClient) { rxPeer = "${s.peerName}（${s.peerIp.hostAddress}）"; rxStatus = tr("已连接 {0}（双向：同一条连接）", s.peerName); addLog("接收：${s.peerName} 在发送会话上回传声音（双向）") }
         }
         playBuf.write(pcm); rxLevel.observe(pcm)
+        // 第 6 轮：手机请求了监听流（它本机没有变声结果可听）→ 把收到的声音低码率回传给它当耳返
+        if (s.peerWantsMonitor && pcm.size == MmLink.FRAME) s.sendMonitor(pcm, s.rxPos - MmLink.FRAME)
         if (txRelay) relay(s, pcm)
     }
 
@@ -309,7 +327,8 @@ object DeskLink {
                 s.rxPackets, s.rxLost, if (total > 0) "%.1f".format(s.rxLost * 100.0 / total) else "0.0", "%.1f".format(s.jitterMs), bufMs, playBuf.targetMs(),
                 if (s.rttMs >= 0) "${s.rttMs} ms" else "—",
                 when (s.rxCodec) { MmLink.CODEC_OPUS -> "Opus（FEC ${s.fecFrames} / PLC ${s.plcFrames}）"; MmLink.CODEC_PCM16 -> "PCM"; else -> tr("还没收到音频") },
-                playBuf.underruns, playBuf.trimmedMs)
+                playBuf.underruns, playBuf.trimmedMs) + cryptoText(s).let { if (it.isEmpty()) "" else " · $it" } +
+                (if (s.peerWantsMonitor) tr(" · 回传耳返给手机") else "")
             if (++n % 10 == 0) {
                 val (avg, pk) = rxLevel.drain()
                 addLog("接收 ← ${s.peerName}：包 ${s.rxPackets} · 丢包 ${s.rxLost} · 抖动 ${"%.1f".format(s.jitterMs)} ms · 缓冲 $bufMs/${playBuf.targetMs()} ms · ${if (s.rxViaUdp) "UDP" else "TCP"} · 最大到达间隔 ${playBuf.peakGapMs()} ms · RTT ${s.rttMs} ms · 心跳超时 ${s.heartbeatMs / 1000} s · ${if (duplex) "双向 · " else ""}" +
@@ -425,7 +444,8 @@ object DeskLink {
                         (ps?.let { tr(" · 对端丢包 {0}% · 手机缓冲 {1} ms · 延迟约 {2} ms", "%.1f".format(it.loss * 100), it.bufMs, it.latencyMs + (txSource?.let { 15 } ?: 0)) } ?: "") +
                         (if (drift.dropped > 0) tr(" · 追帧 {0}", drift.dropped) else "") +
                         (if (duplex) tr(" · 双向") else "") + (if (!s.peerWantsAudio) tr(" · 手机没在收（对方没打开接收）") else "") +
-                        (if (txRelay && relayLoop) tr(" · 已暂停转发（目标就是来源手机）") else "")
+                        (if (txRelay && relayLoop) tr(" · 已暂停转发（目标就是来源手机）") else "") +
+                        cryptoText(s).let { if (it.isEmpty()) "" else " · $it" }
                 }
                 if (System.currentTimeMillis() - lastLevelLog >= 10_000) {
                     lastLevelLog = System.currentTimeMillis()
