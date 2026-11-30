@@ -235,3 +235,7 @@ https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip 下载并
 须写明 VB-CABLE 的来源 www.vb-cable.com 以及「VB-CABLE 是捐赠软件，欢迎参与」。若在企业、机构等专业环境分发，须按数量向 VB-Audio 购买授权。
 VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件，不受 MicMask 的 GPL-3.0 约束；MicMask 与 VB-Audio 无关联。
 
+## Windows 安装程序模板（desktop/packaging/wix/main.wxs）
+
+`desktop/packaging/wix/main.wxs` 改自 OpenJDK jpackage 的 WiX 模板（JDK 21，src/jdk.jpackage/windows/classes/jdk/jpackage/internal/resources/main.wxs），
+按 GNU General Public License v2 + Classpath Exception 授权，文件头保留原版权与许可声明。它只在打包时由 WiX 使用，作为独立文件随源码分发。
