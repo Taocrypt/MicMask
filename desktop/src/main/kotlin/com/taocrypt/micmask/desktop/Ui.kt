@@ -235,9 +235,10 @@ fun LinkPage() {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth >= 760.dp) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { SendCard(); TargetsCard() }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { ReceiveCard(); CableCard() }
-            } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { SendCard(); TargetsCard(); ReceiveCard(); CableCard() }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { ReceiveCard(); MonitorCard(); CableCard() }
+            } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { SendCard(); TargetsCard(); ReceiveCard(); MonitorCard(); CableCard() }
         }
+        DeviceGraphCard()
         SlotCard("home_bottom")
     }
 }
@@ -295,6 +296,10 @@ private fun SendCard() {
             if (DeskLink.srcError.isNotEmpty()) Hint(DeskLink.srcError, errC())
             if (key != "phone") GainRow()
         }
+        // 0.1.0-alpha.6：请手机代为变声（电脑发原声，手机用它的音色变声后传回，播放到右边所选设备）
+        SwitchPreference(checked = DeskLink.vcReq, onCheckedChange = { DeskLink.changeVcReq(it) }, title = tr("请手机代为变声"),
+            summary = tr("电脑把「输入通道」的原声发给手机，手机（要在传音「高级」打开「为对方变声」）用它的音色变声后传回，电脑按右边「接收」播放到所选设备（默认 CABLE Input）。会自动打开接收") +
+                if (DeskLink.vcReq && !DeskLink.rxOn) "\n" + tr("⚠ 接收已关：传回的变声声音没地方放，请打开右边「接收」") else "")
         WindowDropdownPreference(items = listOf(tr("跟随手机（默认，手机选什么就用什么）"), tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
             selectedIndex = DeskLink.codecMode, title = tr("编码"), enabled = !busy, onSelectedIndexChange = { DeskLink.setCodec(it) })
         // 第 6 轮：隧道内不加密（与手机同一协议，双方都开才生效；局域网 / 公网直连始终加密）
@@ -552,6 +557,121 @@ private fun ReceiveCard() {
             if (DeskLink.rxOn) LevelBar({ if (DeskLink.rxPeer != null) DeskLink.rxLevel else null }, tr("连上了但没有声音：手机那边可能静音或没在说话"))
             if (DeskLink.rxPeer != null) Hint(tr("来自 {0}", DeskLink.rxPeer ?: "") + (if (DeskLink.duplex) tr("（双向：同一条连接）") else "") + "\n" + DeskLink.rxStats)
             Hint(tr("首次接收时 Windows 防火墙会询问是否允许 MicMask 访问网络，请勾选「专用网络」并允许。"))
+        }
+    }
+}
+
+/** 耳返（0.1.0-alpha.6）：放最终送出 / 送进目标应用的那一路 */
+@Composable
+private fun MonitorCard() {
+    val outs = AudioIO.outList
+    val names = listOf("") + outs.filter { it.mixer != null }.map { it.name }
+    val labels = listOf(tr("系统默认播放设备")) + outs.filter { it.mixer != null }.map { AudioIO.label(it, outs, false) }
+    Section(tr("耳返")) {
+        SwitchPreference(checked = DeskLink.monOn, onCheckedChange = { DeskLink.changeMon(it) }, title = tr("耳返"),
+            summary = tr("放最终送出去 / 送进目标应用的那一路：请手机代为变声或只接收时放收到的声音；只发送时放发出去的声音（例如变声软件的输出）。请戴耳机"))
+        if (DeskLink.monOn) {
+            WindowDropdownPreference(items = labels, selectedIndex = names.indexOf(DeskLink.monOut).coerceAtLeast(0), title = tr("耳返设备"),
+                summary = tr("选耳机；不要选「播放到」的那台设备（否则耳返会混进目标应用的麦克风）"), onSelectedIndexChange = { DeskLink.changeMonOut(names[it]) })
+            WindowDropdownPreference(items = listOf(tr("自动"), tr("收到的声音（播放到那路）"), tr("发出的声音（输入通道那路）")), selectedIndex = DeskLink.monSrcMode, title = tr("耳返来源"),
+                summary = tr("自动：收发都开时，输入通道是变声软件的输出（按应用抓、系统混音、虚拟声卡）就放发出的，否则放收到的"), onSelectedIndexChange = { DeskLink.changeMonSrc(it) })
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+                if (DeskLink.monClash()) Hint(tr("耳返设备和「播放到」是同一台，已暂停耳返：请换一个耳返设备"), errC())
+                else Hint(tr("当前：{0}", when (DeskLink.monNow) { "rx" -> tr("收到的声音（播放到那路）"); "tx" -> tr("发出的声音（输入通道那路）"); else -> tr("无（没有在收发）") }))
+            }
+        }
+    }
+}
+
+/** 声音设备参考图（0.1.0-alpha.6）：列出全部设备 + 用户手动添加的中间节点，标出建议的输入 / 输出。只作参考，不改任何设置 */
+@Composable
+private fun DeviceGraphCard() {
+    var open by remember { mutableStateOf(false) }
+    Section(tr("声音设备参考图")) {
+        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("电脑上用 RVC、机架等软件处理声音时，对照这张图接线"), Modifier.weight(1f), fontSize = S13, color = sub())
+            Text(if (open) tr("收起 ▴") else tr("展开 ▾"), fontSize = S13, color = pri())
+        }
+        if (open) DeviceGraph()
+    }
+}
+
+@Composable
+private fun GraphBox(title: String, body: String, accent: Boolean = false) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (accent) pri().copy(alpha = 0.10f) else MiuixTheme.colorScheme.secondaryContainer)
+        .padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Text(title, fontSize = S13, fontWeight = FontWeight.SemiBold, color = if (accent) pri() else MiuixTheme.colorScheme.onSurface)
+        if (body.isNotEmpty()) Text(body, fontSize = S12, color = sub())
+    }
+}
+
+@Composable
+private fun GraphArrow(text: String = "") {
+    Row(Modifier.padding(start = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("↓", fontSize = 16.sp, color = sub())
+        if (text.isNotEmpty()) Text("  $text", fontSize = S12, color = sub())
+    }
+}
+
+@Composable
+private fun DeviceGraph() {
+    val ins = AudioIO.inList.filter { it.mixer != null }
+    val outs = AudioIO.outList.filter { it.mixer != null }
+    val play = DeskLink.resolveOutput(AudioIO.outList.ifEmpty { listOf(AudioIO.Dev("", null, isDefault = true)) })
+    val playName = play?.name ?: ""
+    val playLabel = if (playName.isEmpty()) tr("系统默认播放设备") else playName
+    val m = DeskGraph.model(playName, ins.map { it.name }, DeskLink.inputKey, DeskLink.inputLabel(DeskLink.inputKey))
+    var newName by remember { mutableStateOf("") }
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Hint(tr("只作参考：MicMask 不会修改系统声音设置，也不会改任何第三方软件的设置，请在那些软件里自己选设备。"))
+        GraphBox(tr("对方设备（手机 / 另一台电脑）"), tr("原声或变声后的声音经传音发过来"))
+        GraphArrow(tr("MicMask「接收」"))
+        GraphBox(tr("播放到：{0}", playLabel), if (m.playToCapture.isNotEmpty()) tr("录音侧对应端：{0}", m.playToCapture) else "", accent = true)
+        if (m.nodes.isEmpty()) {
+            GraphArrow(tr("（没有中间节点：电脑上的聊天 / 游戏软件直接把麦克风选成上面的录音侧对应端）"))
+        } else m.nodes.forEachIndexed { i, n ->
+            GraphArrow(if (i == 0) tr("建议输入：{0}", m.playToCapture.ifEmpty { playLabel }) else tr("接上一个节点的输出"))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    GraphBox(n, when {
+                        m.nodes.size == 1 -> tr("输入 = {0}；输出 = {1}", m.playToCapture.ifEmpty { playLabel }, m.inputLabel)
+                        i == 0 -> tr("输入 = {0}；输出 → 下一个节点", m.playToCapture.ifEmpty { playLabel })
+                        i == m.nodes.lastIndex -> tr("输入 ← 上一个节点；输出 = {0}", m.inputLabel)
+                        else -> tr("输入 ← 上一个节点；输出 → 下一个节点")
+                    })
+                }
+                Link("↑", enabled = i > 0) { DeskGraph.move(n, true) }
+                Link("↓", enabled = i < m.nodes.lastIndex) { DeskGraph.move(n, false) }
+                Link(tr("删除")) { DeskGraph.remove(n) }
+            }
+            if (i == m.nodes.lastIndex) GraphArrow(tr("建议输出：{0}", m.inputLabel))
+        }
+        GraphBox(tr("输入通道：{0}", m.inputLabel), tr("MicMask「发送」把这里的声音发回对方"), accent = true)
+        GraphArrow(tr("MicMask「发送」"))
+        GraphBox(tr("对方设备"), tr("手机注入目标应用 / 另一台电脑播放到它的虚拟麦克风"))
+        m.warnings.forEach { Hint(it, errC()) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextField(value = newName, onValueChange = { newName = it.take(24) }, label = tr("添加中间节点（如 RVC、机架）"), singleLine = true, modifier = Modifier.weight(1f))
+            Link(tr("添加"), enabled = newName.isNotBlank() && DeskGraph.nodes.size < 8) { if (DeskGraph.add(newName)) newName = "" }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(tr("本机录音设备（{0}）", ins.size), fontSize = S13, fontWeight = FontWeight.SemiBold)
+        ins.forEach { d ->
+            val mark = when {
+                DeskLink.inputKey == "dev:" + d.name -> tr(" ← 输入通道")
+                d.name == m.playToCapture -> tr(" ← 「播放到」的录音侧对应端")
+                else -> ""
+            }
+            Text(AudioIO.label(d, AudioIO.inList, true) + mark, fontSize = S12, color = if (mark.isNotEmpty()) pri() else sub(), fontFamily = FontFamily.Monospace)
+        }
+        Text(tr("本机播放设备（{0}）", outs.size), fontSize = S13, fontWeight = FontWeight.SemiBold)
+        outs.forEach { d ->
+            val mark = when {
+                d.name == playName -> tr(" ← 播放到")
+                DeskLink.monOn && d.name == DeskLink.monOut -> tr(" ← 耳返")
+                else -> ""
+            }
+            Text(AudioIO.label(d, AudioIO.outList, false) + mark, fontSize = S12, color = if (mark.isNotEmpty()) pri() else sub(), fontFamily = FontFamily.Monospace)
         }
     }
 }

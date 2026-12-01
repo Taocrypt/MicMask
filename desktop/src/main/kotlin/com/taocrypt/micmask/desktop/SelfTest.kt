@@ -268,6 +268,44 @@ object SelfTest {
         check("duplex-reuse") { duplexReuse() }
         check("auto-takeover") { autoTakeover() }
         check("relay-loop") { relayLoop() }
+        // 0.1.0-alpha.6：共享 MmNet 按网卡显示名认隧道；请手机代为变声的意图位；耳返选路；声音设备参考图
+        check("kind-of-tunnel") {
+            val nm = com.taocrypt.micmask.link.MmNet
+            require(nm.kindOf("eth5", "10.126.126.3", "EasyTier") == ("vpn" to "EasyTier")) { "EasyTier 显示名没认出：${nm.kindOf("eth5", "10.126.126.3", "EasyTier")}" }
+            require(nm.kindOf("eth7", "10.147.17.5", "ZeroTier Virtual Port") == ("vpn" to "ZeroTier")) { "ZeroTier 没认出" }
+            require(nm.kindOf("net3", "10.0.0.2", "WireGuard Tunnel") == ("vpn" to "WireGuard")) { "WireGuard 没认出" }
+            require(nm.kindOf("eth9", "10.6.0.2", "Wintun Userspace Tunnel").first == "vpn") { "Wintun 没认出" }
+            require(nm.kindOf("ppp0", "10.9.0.2", "", p2p = true).first == "vpn" && nm.kindOf("eth0", "10.9.0.2", "", p2p = true).first == "vpn") { "点对点接口没算隧道" }
+            require(nm.kindOf("eth0", "192.168.1.5", "Intel(R) Ethernet").first == "ethernet") { "普通以太网误判：${nm.kindOf("eth0", "192.168.1.5", "Intel(R) Ethernet")}" }
+            "ok"
+        }
+        check("vc-req-intent") {
+            val i0 = DeskLink.txIntentOf(rx = false, vc = false); val i1 = DeskLink.txIntentOf(rx = false, vc = true); val i2 = DeskLink.txIntentOf(rx = true, vc = false)
+            require(i1 and MmLink.CAP_VC_REQ != 0 && i1 and MmLink.CAP_RECV != 0 && i1 and MmLink.CAP_SEND != 0) { "代为变声意图缺位：$i1" }
+            require(i0 == MmLink.CAP_SEND && i2 and MmLink.CAP_VC_REQ == 0 && i2 and MmLink.CAP_RECV != 0) { "意图不对：$i0 / $i2" }
+            "send=$i0 vcReq=$i1 duplex=$i2"
+        }
+        check("monitor-route") {
+            val c = listOf(
+                DeskLink.monPick(rx = true, tx = false, vc = false, mode = 0, processed = false) to "rx",
+                DeskLink.monPick(rx = false, tx = true, vc = false, mode = 0, processed = false) to "tx",
+                DeskLink.monPick(rx = true, tx = true, vc = false, mode = 0, processed = true) to "tx",
+                DeskLink.monPick(rx = true, tx = true, vc = false, mode = 0, processed = false) to "rx",
+                DeskLink.monPick(rx = true, tx = true, vc = true, mode = 0, processed = true) to "rx",
+                DeskLink.monPick(rx = true, tx = true, vc = false, mode = 2, processed = false) to "tx",
+                DeskLink.monPick(rx = false, tx = false, vc = false, mode = 0, processed = false) to "")
+            c.forEachIndexed { i, (got, want) -> require(got == want) { "第 $i 种情况耳返选 $got，应为 $want" } }
+            "${c.size} 种情况 ok"
+        }
+        check("device-graph") {
+            val ins = listOf("CABLE Output (VB-Audio Virtual Cable)", "麦克风 (Realtek(R) Audio)")
+            require(DeskGraph.captureSideOf("CABLE Input (VB-Audio Virtual Cable)", ins) == "CABLE Output (VB-Audio Virtual Cable)") { "VB-CABLE 对应端没找到" }
+            val loop = DeskGraph.model("CABLE Input (VB-Audio Virtual Cable)", ins, "dev:CABLE Output (VB-Audio Virtual Cable)", "CABLE Output", emptyList())
+            require(loop.warnings.isNotEmpty()) { "回环没提示" }
+            val ok = DeskGraph.model("CABLE Input (VB-Audio Virtual Cable)", ins, "app:rvc.exe", "应用：RVC", listOf("RVC"))
+            require(ok.warnings.isEmpty() && ok.playToCapture.startsWith("CABLE Output")) { "带节点的图不对：${ok.warnings}" }
+            "ok"
+        }
         check("tailscale-plugin") {
             require(DeskTailscale.hostName("MicMask-PC-GHOST") == "micmask-pc-ghost") { "主机名：${DeskTailscale.hostName("MicMask-PC-GHOST")}" }
             require(DeskTailscale.hostName("电脑 #1") == "1") { "主机名（中文）：${DeskTailscale.hostName("电脑 #1")}" }

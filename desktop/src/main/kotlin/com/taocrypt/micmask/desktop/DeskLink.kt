@@ -230,7 +230,7 @@ object DeskLink {
         player = AudioIO.Player(out, playBuf).start()
         rxOn = true; Settings.setBool("rx_on", true)
         // 发送会话开着：同一条会话也收（双向），手机新版会在这条会话上直接回传
-        txSession?.takeIf { !it.closed && !txReused }?.let { it.updateIntent(MmLink.CAP_SEND or MmLink.CAP_RECV) }
+        txSession?.takeIf { !it.closed && !txReused }?.let { it.updateIntent(txIntent()) }
         rxStatus = tr("等待手机连接…（手机「传音」页 → 发送 → 选本机 → 输入配对码）")
         val gen = ++rxGen
         bg("mdns-reg") { Discovery.register(deviceName, MmLink.DEFAULT_PORT, hex(deviceId.copyOf(4)), ::addLog) }
@@ -245,7 +245,7 @@ object DeskLink {
         rxOn = false; rxGen++
         if (remember) Settings.setBool("rx_on", false)
         val srv = server; server = null
-        txSession?.takeIf { !it.closed && !txReused }?.let { it.updateIntent(MmLink.CAP_SEND) }
+        txSession?.takeIf { !it.closed && !txReused }?.let { it.updateIntent(txIntent()) }
         val pl = player; player = null
         pl?.stop()
         rxPeer = null; rxStatus = tr("已关闭"); rxStats = ""
@@ -270,6 +270,7 @@ object DeskLink {
             if (s === txSession && s.isClient) { rxPeer = "${s.peerName}（${s.peerIp.hostAddress}）"; rxStatus = tr("已连接 {0}（双向：同一条连接）", s.peerName); addLog("接收：${s.peerName} 在发送会话上回传声音（双向）") }
         }
         playBuf.write(pcm); rxLevel.observe(pcm)
+        monFeed(pcm, rx = true)
         // 第 6 轮：手机请求了监听流（它本机没有变声结果可听）→ 把收到的声音低码率回传给它当耳返
         if (s.peerWantsMonitor && pcm.size == MmLink.FRAME) s.sendMonitor(pcm, s.rxPos - MmLink.FRAME)
         if (txRelay) relay(s, pcm)
@@ -386,14 +387,15 @@ object DeskLink {
         var peerId: String? = null
         try {
             val prefer = if (mode == 2) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS
-            val dup = duplexCandidate(host, savedId)
+            // 请手机代为变声：手机只在它自己的监听端（电脑当客户端连过去）上为对方变声，所以不复用手机连进来的会话
+            val dup = if (vcReq) null else duplexCandidate(host, savedId)
             val s = if (dup != null) {
                 reused = true
                 addLog("发送：${dup.peerName} 已连着「接收」且声明想收音频，复用这条会话双向收发（不另开连接）")
                 dup.updateIntent(MmLink.CAP_RECV or MmLink.CAP_SEND)
                 if (mode != 0) forceCodec(dup, mode)
                 dup
-            } else MmLinkClient.connect(host, port, cfg(MmLink.CAP_SEND or (if (rxOn) MmLink.CAP_RECV else 0), prefer, follow = mode == 0), code6, host == "127.0.0.1",
+            } else MmLinkClient.connect(host, port, cfg(txIntent(), prefer, follow = mode == 0), code6, host == "127.0.0.1",
                 object : MmSessionListener {
                     override fun onPcm(s: MmSession, pcm: ShortArray) = onRxPcm(s, pcm)
                     override fun onCaps(s: MmSession, peer: MmCaps) {
@@ -429,7 +431,7 @@ object DeskLink {
                     addLog("发送音源出错（${cur.error}），回退到系统默认录音设备")
                     devNotice = tr("录音设备不可用（{0}），已改用系统默认录音设备", cur.error ?: "")
                     cur.stop()
-                    txSource = AudioIO.Capturer(AudioIO.Dev("", null, isDefault = true), gain = gain) { f -> if (!drift.drop(f, s.peerStats)) s.sendPcm(f) }.start()
+                    txSource = AudioIO.Capturer(AudioIO.Dev("", null, isDefault = true), gain = gain) { f -> if (!drift.drop(f, s.peerStats)) { s.sendPcm(f); monFeed(f, rx = false) } }.start()
                 }
                 if (txRelay) {
                     // 来源手机断开后不再算回环（等新的来源出现时 relay() 重新判断）
@@ -445,6 +447,7 @@ object DeskLink {
                         (if (drift.dropped > 0) tr(" · 追帧 {0}", drift.dropped) else "") +
                         (if (duplex) tr(" · 双向") else "") + (if (!s.peerWantsAudio) tr(" · 手机没在收（对方没打开接收）") else "") +
                         (if (txRelay && relayLoop) tr(" · 已暂停转发（目标就是来源手机）") else "") +
+                        (if (vcReq) (if (s.peerCaps?.vcNode == true) tr(" · 手机正在代为变声") else if (s.peerCaps != null) tr(" · 手机没开「为对方变声」：发过去的原声不会被变声") else "") else "") +
                         cryptoText(s).let { if (it.isEmpty()) "" else " · $it" }
                 }
                 if (System.currentTimeMillis() - lastLevelLog >= 10_000) {
@@ -504,7 +507,7 @@ object DeskLink {
             txSource = null
             return null
         }
-        val sink: (ShortArray) -> Unit = { f -> if (!drift.drop(f, s.peerStats)) s.sendPcm(f) }
+        val sink: (ShortArray) -> Unit = { f -> if (!drift.drop(f, s.peerStats)) { s.sendPcm(f); monFeed(f, rx = false) } }
         srcError = ""
         srcIsDefault = true   // 按应用 / 系统混音出错时不回退到麦克风（避免意外把麦克风发出去）
         val src = makeSource(key, sink)
@@ -618,6 +621,84 @@ object DeskLink {
         else -> tr("连接失败：{0}", t.message ?: t.javaClass.simpleName)
     }
 
+    // ================================================================ 请手机代为变声（0.1.0-alpha.6）
+
+    /**
+     * 请手机代为变声：电脑发原声（「输入通道」，如电脑麦克风），发送意图带 CAP_VC_REQ；手机开着「为对方变声」时用它的音色变声，
+     * 在同一条连接上传回，电脑按「接收」播放到所选设备（默认 CABLE Input → 电脑上的软件选 CABLE Output 当麦克风）。
+     * 打开时自动开「接收」（回传要播放）；手机没开「为对方变声」时发过去的原声不会被注入（手机新版直接丢弃），发送卡上会提示。
+     */
+    var vcReq by mutableStateOf(Settings.getBool("vc_req", false)); private set
+    fun changeVcReq(v: Boolean) {
+        vcReq = v; Settings.setBool("vc_req", v)
+        addLog("请手机代为变声 ${if (v) "开" else "关"}")
+        if (v && inputKey == "phone") { setInput("default"); devNotice = tr("请手机代为变声时输入通道不能是「手机麦克风」，已改为系统默认录音设备") }
+        if (v && !rxOn) startReceive()
+        txSession?.takeIf { !it.closed && !txReused }?.updateIntent(txIntent())
+    }
+    /** 发送会话的意图：发；接收开着或请手机代为变声时同时收（同一条会话回传）；请代为变声时带 CAP_VC_REQ */
+    fun txIntent() = txIntentOf(rxOn, vcReq)
+    fun txIntentOf(rx: Boolean, vc: Boolean) = MmLink.CAP_SEND or (if (rx || vc) MmLink.CAP_RECV else 0) or (if (vc) MmLink.CAP_VC_REQ else 0)
+
+    // ================================================================ 耳返（0.1.0-alpha.6）
+
+    /**
+     * 耳返规则（与手机 2.1.1-alpha.25 一致）：耳返放「最终送出 / 送进目标应用的那一路」。
+     *  - 请手机代为变声：收到的（手机变声后传回、播放到「播放到」的那路）；
+     *  - 只接收：收到的（播放到 CABLE Input、给电脑上的软件当麦克风的那路）；
+     *  - 只发送：发出的（「输入通道」那路，例如变声软件的输出）；
+     *  - 收发都开：输入通道是变声软件的输出（按应用抓 / 系统混音 / 虚拟声卡）时 = 发出的（电脑在中间处理，最终送回对方）；否则 = 收到的（电脑麦克风发出去、处理结果传回来）。
+     * 也可在「耳返来源」里手动指定。耳返设备默认系统默认播放设备；和「播放到」是同一台设备时不放（否则耳返会混进目标应用的麦克风）。
+     */
+    var monOn by mutableStateOf(Settings.getBool("mon_on", false)); private set
+    /** 0 自动、1 收到的（播放到那路）、2 发出的（输入通道那路） */
+    var monSrcMode by mutableIntStateOf(Settings.getInt("mon_src", 0)); private set
+    var monOut by mutableStateOf(Settings.get("mon_dev")); private set
+    /** 当前耳返在放哪一路（界面）：""、"rx"、"tx" */
+    var monNow by mutableStateOf(""); private set
+    val monBuf = DeskPlayout()
+    @Volatile private var monPlayer: AudioIO.Player? = null
+    @Volatile private var monPicked = ""
+    fun changeMon(v: Boolean) { monOn = v; Settings.setBool("mon_on", v); if (!v) { monPlayer?.stop(); monPlayer = null; monNow = ""; monBuf.clear() }; addLog("耳返 ${if (v) "开" else "关"}") }
+    fun changeMonSrc(m: Int) { monSrcMode = m.coerceIn(0, 2); Settings.setInt("mon_src", monSrcMode); monBuf.clear() }
+    fun changeMonOut(name: String) { monOut = name; Settings.set("mon_dev", name); monPlayer?.stop(); monPlayer = null }
+    /** 耳返设备与「播放到」是同一台（耳返会混进目标应用的麦克风）：不放 */
+    fun monClash(): Boolean = rxOn && monOut == (resolveOutput()?.name ?: "")
+
+    /** 输入通道是不是变声软件 / 处理链的输出（按应用抓、系统混音、虚拟声卡），而不是麦克风 */
+    fun inputIsProcessed(key: String = inputKey): Boolean = key.startsWith("app:") || key == "sysmix" ||
+        (key.startsWith("dev:") && (resolveInput(key)?.kind == AudioIO.Kind.VIRTUAL || Regex("cable|voicemeeter|vb-audio|virtual|虚拟", RegexOption.IGNORE_CASE).containsMatchIn(key)))
+
+    /** 按规则选耳返放哪一路：返回 "rx" / "tx" / ""（自测可传入状态） */
+    fun monPick(rx: Boolean = rxOn && rxPeer != null, tx: Boolean = txPhase == TxPhase.ON && !txRelay, vc: Boolean = vcReq, mode: Int = monSrcMode, processed: Boolean = inputIsProcessed()): String = when {
+        mode == 1 -> if (rx) "rx" else ""
+        mode == 2 -> if (tx) "tx" else ""
+        vc -> if (rx) "rx" else ""
+        rx && tx -> if (processed) "tx" else "rx"
+        rx -> "rx"
+        tx -> "tx"
+        else -> ""
+    }
+
+    @Volatile private var monPickAt = 0L
+    private fun monFeed(pcm: ShortArray, rx: Boolean) {
+        if (!monOn) return
+        val now = System.currentTimeMillis()
+        if (now - monPickAt > 500) {
+            monPickAt = now
+            val p = if (monClash()) "" else monPick()
+            if (p != monPicked) { monPicked = p; monBuf.clear(); monNow = p; addLog("耳返来源 → ${when (p) { "rx" -> "收到的（播放到那路）"; "tx" -> "发出的（输入通道那路）"; else -> "无" }}") }
+        }
+        if (monPicked != (if (rx) "rx" else "tx")) return
+        if (monPlayer == null) {
+            val dev = if (monOut.isEmpty()) AudioIO.Dev("", null, isDefault = true) else AudioIO.outList.firstOrNull { it.name == monOut } ?: AudioIO.Dev("", null, isDefault = true)
+            monBuf.clear()
+            monPlayer = AudioIO.Player(dev, monBuf).start()
+            addLog("耳返开始：${dev.name.ifEmpty { "系统默认播放设备" }}")
+        }
+        monBuf.write(pcm)
+    }
+
     // ---------------------------------------------------------------- 自动连接 / 重连
 
     @Volatile private var autoThread: Thread? = null
@@ -689,6 +770,7 @@ object DeskLink {
             // JmDNS 关闭要发告别包、等内部任务，CI 实测单个实例 >1.5 秒；只给 300 ms，没关完就随进程结束（对方记录按 TTL 过期）
             "mdns" to { Discovery.stop(300) },
             "preview" to { stopPreview() },
+            "monitor" to { monPlayer?.stop(); monPlayer = null },
             "beacon" to { DeskBeacon.flush() },
         )
         val ts = parts.map { (n, f) -> Thread({ val a = System.currentTimeMillis(); runCatching(f); res[n] = System.currentTimeMillis() - a }, "exit-$n").apply { isDaemon = true; start() } }
