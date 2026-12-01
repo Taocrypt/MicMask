@@ -1177,6 +1177,10 @@ private fun AboutPage() {
                 }
                 Hint(tr("更新通道：{0}（在「设置」里切换）", if (Updater.beta) tr("测试版") else tr("正式版")))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Link(tr("QQ 交流群 {0}", "780988679")) { openUrl("https://qm.qq.com/q/WHDZb3bXws") }
+                    Link(tr("腾讯频道 {0}（QQ 群满了请加频道）", "MicMask001")) { openUrl("https://pd.qq.com/s/0u1o5c1sow?b=9") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Link(tr("使用说明")) { Ui.openManual() }
                     Link(tr("问题反馈（GitHub Issues）")) { openUrl("https://github.com/Taocrypt/MicMask/issues") }
                 }

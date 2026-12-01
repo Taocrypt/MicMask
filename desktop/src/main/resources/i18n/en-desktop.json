@@ -483,5 +483,7 @@
  "查看": "View",
  "更新通道：{0}（在「设置」里切换）": "Update channel: {0} (change it in Settings)",
  "（这个版本没有写更新说明）": "(No release notes for this version)",
- "（内容较长，完整说明见发布页）": "(Truncated — see the release page for the full notes)"
+ "（内容较长，完整说明见发布页）": "(Truncated — see the release page for the full notes)",
+ "QQ 交流群 {0}": "QQ group {0}",
+ "腾讯频道 {0}（QQ 群满了请加频道）": "Group full? Join our QQ Channel {0}"
 }
