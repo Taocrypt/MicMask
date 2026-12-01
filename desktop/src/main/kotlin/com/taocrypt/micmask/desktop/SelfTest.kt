@@ -268,6 +268,16 @@ object SelfTest {
         check("duplex-reuse") { duplexReuse() }
         check("auto-takeover") { autoTakeover() }
         check("relay-loop") { relayLoop() }
+        // alpha.6 之后：「播放到」与「输入通道」是同一根虚拟线两端时提示（原声会被录回去、与变声软件输出混在一起）
+        check("cable-clash") {
+            val ins = listOf("Microphone (Realtek(R) Audio)", "CABLE Output (VB-Audio Virtual Cable)", "CABLE-A Output (VB-Audio Cable A)")
+            val play = "CABLE Input (VB-Audio Virtual Cable)"
+            require(DeskLink.cableClash("dev:CABLE Output (VB-Audio Virtual Cable)", play, ins) == "CABLE Output (VB-Audio Virtual Cable)") { "同一根线没提示" }
+            require(DeskLink.cableClash("dev:CABLE-A Output (VB-Audio Cable A)", play, ins) == null) { "两根线误报" }
+            require(DeskLink.cableClash("app:rvc.exe", play, ins) == null && DeskLink.cableClash("phone", play, ins) == null) { "按应用抓 / 手机麦克风误报" }
+            require(DeskLink.cableClash("dev:CABLE Output (VB-Audio Virtual Cable)", "", ins) == null) { "接收没开时误报" }
+            "ok"
+        }
         // 0.1.0-alpha.6：共享 MmNet 按网卡显示名认隧道；请手机代为变声的意图位；耳返选路；声音设备参考图
         check("kind-of-tunnel") {
             val nm = com.taocrypt.micmask.link.MmNet
@@ -903,9 +913,9 @@ object SelfTest {
     }
 
     /**
-     * 输入通道 = 手机麦克风时的防回环（用户日志 2026-11-29 23:16）：
-     *  ① 发送复用来源手机的接收会话 → 不转发、提示；② 另开一条连接到同一台手机（设备 ID 相同）→ 不转发、提示；
-     *  ③ 发给另一台设备 → 正常转发，「已发」电平取转发的音频（不是 −120）。
+     * 输入通道 = 手机麦克风时回传给同一台手机（alpha.6 之后的版本不再阻断，只提示；alpha.3–alpha.6 是硬阻断）：
+     *  ① 发送复用来源手机的接收会话 → 照常回传、标记 relaySame；② 另开一条连接到同一台手机（设备 ID 相同）→ 照常回传、标记；
+     *  ③ 发给另一台设备 → 正常转发、不标记，「已发」电平取转发的音频（不是 −120）。
      */
     private fun relayLoop(): String {
         val oldKey = DeskLink.inputKey
@@ -934,10 +944,10 @@ object SelfTest {
             // ① 复用同一条会话
             DeskLink.startSend("127.0.0.1", MmLink.DEFAULT_PORT, "selftest-relayA", DeskLink.code)
             require(waitFor(5000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "①没连上：${DeskLink.txError}" }
-            require(waitFor(3000) { DeskLink.relayLoop }) { "①复用来源会话时没标记回环" }
+            require(waitFor(3000) { DeskLink.relaySame }) { "①复用来源会话时没标记「同一台手机」" }
             val a0 = gotA.get(); Thread.sleep(1000)
-            require(gotA.get() - a0 < 5) { "①仍在回传给来源手机：1 秒 ${gotA.get() - a0} 帧" }
-            r += "①复用会话：已暂停，1 秒回传 ${gotA.get() - a0} 帧"
+            require(gotA.get() - a0 >= 30) { "①没有回传给来源手机：1 秒 ${gotA.get() - a0} 帧（alpha.6 之后应照常回传）" }
+            r += "①复用会话：照常回传，1 秒 ${gotA.get() - a0} 帧"
             DeskLink.stopSend(); Thread.sleep(300)
             // ② 另开连接到同一台手机（同设备 ID 的另一个端口）：手机 A 的接收会话改成只发不收，电脑就会另开连接
             feeder.interrupt(); ph.close(); Thread.sleep(300)
@@ -947,17 +957,17 @@ object SelfTest {
             Thread.sleep(600)
             DeskLink.startSend("127.0.0.1", srvA.boundPort, "selftest-relayA2", codeA)
             require(waitFor(9000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "②没连上：${DeskLink.txError}" }
-            require(waitFor(3000) { DeskLink.relayLoop }) { "②另开连接到同一手机时没标记回环" }
+            require(waitFor(3000) { DeskLink.relaySame }) { "②另开连接到同一手机时没标记「同一台手机」" }
             val a1 = gotA.get(); Thread.sleep(1000)
-            require(gotA.get() - a1 < 5) { "②仍在回传给来源手机：1 秒 ${gotA.get() - a1} 帧" }
-            r += "②另开连接：已暂停，1 秒回传 ${gotA.get() - a1} 帧"
+            require(gotA.get() - a1 >= 30) { "②没有回传给来源手机：1 秒 ${gotA.get() - a1} 帧" }
+            r += "②另开连接：照常回传，1 秒 ${gotA.get() - a1} 帧"
             DeskLink.stopSend(); Thread.sleep(300)
             // ③ 发给另一台设备：正常转发，电平非静音
             DeskLink.relayLevel.drain()
             DeskLink.startSend("127.0.0.1", srvB.boundPort, "selftest-relayB", codeA)
             require(waitFor(5000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "③没连上：${DeskLink.txError}" }
             require(waitFor(4000) { gotB.get() >= 50 }) { "③另一台设备只收到 ${gotB.get()} 帧" }
-            require(!DeskLink.relayLoop) { "③误判为回环" }
+            require(!DeskLink.relaySame) { "③误判为同一台手机" }
             val (avg, pk) = DeskLink.relayLevel.drain()
             require(pk > -40f) { "③转发电平 $pk dBFS（应是转发的正弦）" }
             r += "③转发到另一台：收到 ${gotB.get()} 帧，转发电平 平均 ${"%.1f".format(avg)} / 峰值 ${"%.1f".format(pk)} dBFS"

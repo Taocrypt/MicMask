@@ -5,7 +5,6 @@
  " · 含配对码": " · includes pairing code",
  " · 对端丢包 {0}% · 手机缓冲 {1} ms · 延迟约 {2} ms": " · peer loss {0}% · phone buffer {1} ms · latency ≈ {2} ms",
  " · 已保存": " · saved",
- " · 已暂停转发（目标就是来源手机）": " · Relay paused (target is the source phone)",
  " · 已被其他设备或程序接管，自动连接已暂停（点「连接」接回）": " · Taken over by another device or app; auto-connect paused (click \"Connect\" to take it back)",
  " · 手机没在收（对方没打开接收）": " · phone isn't receiving (Receive is off on the phone)",
  " · 追帧 {0}": " · catch-up drops {0}",
@@ -46,7 +45,6 @@
  "「{0}」· {1} · 端口 {2}{3}": "\"{0}\" · {1} · port {2}{3}",
  "「{0}」现在没有在用声音：先让它开始出声（例如 RVC 开始变声），再选一次": "\"{0}\" isn't playing audio right now: make it produce sound first (e.g. start voice conversion in RVC), then select it again",
  "「{0}」的配对码已变，请点它重新输入配对码": "The pairing code of \"{0}\" has changed; click it to enter the new code",
- "「手机麦克风」= 用右边「接收」收到的手机声音：它会播放到右边所选输出（默认 CABLE Input，系统里多出麦克风「CABLE Output」），这就是「手机当电脑麦克风」。在下面选另一台手机并开始发送，还可以把它再转发出去。": "\"Phone mic\" = the phone audio received on the right: it plays to the output chosen on the right (default CABLE Input, which adds the microphone \"CABLE Output\" to Windows) — that's \"phone as PC mic\". Pick another phone below and start sending to relay it.",
  "一键安装 VB-CABLE（需要管理员权限）": "Install VB-CABLE (needs administrator)",
  "上次退出时开着「接收」，下次启动自动打开": "If Receive was on when you quit, turn it on at next start",
  "下载": "Download",
@@ -187,7 +185,6 @@
  "手机扫码连接": "Scan with the phone",
  "手机连着时不能换配对码": "Can't change the code while a phone is connected",
  "手机麦克风": "Phone mic",
- "手机麦克风不能回传给同一台手机，请选另一台设备。当前发送目标就是声音来源，已暂停转发（防回环）；在下面「手机」里连另一台设备，或换一个输入通道。": "The phone microphone can't be sent back to the same phone; please choose another device. The send target is the audio source, so relaying is paused (loop protection). Connect another device under \"Phones\" below, or pick a different input.",
  "手机麦克风（来自配对手机，= 接收到的声音）": "Phone mic (from the paired phone = received audio)",
  "打不开这个录音设备：{0}": "Can't open this recording device: {0}",
  "打开": "Open",
@@ -463,5 +460,11 @@
  "输入 ← 上一个节点；输出 → 下一个节点": "Input ← previous node; output → next node",
  "输入通道：{0}": "Input: {0}",
  "选耳机；不要选「播放到」的那台设备（否则耳返会混进目标应用的麦克风）": "Pick your headphones; don't pick the \"Play to\" device (the monitor would leak into the target app's mic)",
- "（没有中间节点：电脑上的聊天 / 游戏软件直接把麦克风选成上面的录音侧对应端）": "(No node in between: in chat / game software on the PC, set the mic to the recording side above)"
+ "（没有中间节点：电脑上的聊天 / 游戏软件直接把麦克风选成上面的录音侧对应端）": "(No node in between: in chat / game software on the PC, set the mic to the recording side above)",
+ "「手机麦克风」= 用右边「接收」收到的手机原声（解码后直接转发，不经过电脑上的任何软件）：它同时播放到右边所选输出（默认 CABLE Input，系统里多出麦克风「CABLE Output」），这就是「手机当电脑麦克风」。可以发给另一台手机，也可以回传给同一台手机。": "\"Phone microphone\" = the raw phone audio received on the right (relayed as decoded, not processed by any PC software). It is also played to the output selected on the right (CABLE Input by default, which adds the recording device \"CABLE Output\") — that is \"phone as PC microphone\". It can be sent to another phone or back to the same phone.",
+ "要用电脑上的第三方变声软件处理后再发回手机：变声软件输入选 CABLE Output、输出选扬声器 / 耳机（不要选 CABLE Input），这里的输入通道改选「应用：变声软件」（按进程只抓它的输出，不会混进原声）。": "To process it with a voice changer on the PC before sending it back: set the voice changer's input to CABLE Output and its output to speakers / headphones (not CABLE Input), and choose \"App: <voice changer>\" as the input here (captures only that program's output, so the raw voice is not mixed in).",
+ "正在把手机原声回传给同一台手机（手机接收注入时发送用真麦，不会回环）。回传的是原声，没经过电脑上的变声软件。": "Sending the raw phone audio back to the same phone (while the phone is injecting, it sends its real mic, so there is no loop). This is the raw voice, not processed by any voice changer on the PC.",
+ "改为抓「{0}」的输出": "Capture the output of \"{0}\" instead",
+ "「输入通道」{0} 正是右边「播放到」那根虚拟线的录音端：收到的手机原声会被直接录回来发出去；若变声软件也输出到这根线，原声和变声会混在一起（变声软件还会录到自己的输出）。只有一根 VB-CABLE 时：变声软件输出改到扬声器 / 耳机，输入通道选「应用：变声软件」。": "The input {0} is the recording end of the virtual cable selected under \"Play to\" on the right: the received raw phone audio is recorded straight back and sent out; if a voice changer also outputs to this cable, raw and converted voice get mixed (and the voice changer records its own output). With only one VB-CABLE: set the voice changer's output to speakers / headphones and choose \"App: <voice changer>\" as the input.",
+ " · 回传原声给来源手机": " · sending raw audio back to the source phone"
 }

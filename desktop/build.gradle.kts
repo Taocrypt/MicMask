@@ -113,6 +113,51 @@ tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageT
     }
 }
 
+// ---------------------------------------------------------------- 安装包瘦身（alpha.6 之后的版本；在 AppCDS 训练之前做，训练 / dump 用的就是瘦身后的文件）
+// 调查见交接 desk-size-report：alpha.6 安装包 68.2 MB。这里做报告建议 1b / 3 / 4（1a 的 LZX 压缩在 packaging/wix/main.wxs 的 <Media>）：
+//   1) 运行时：删 UCRT 转发库（api-ms-win-*.dll、ucrtbase.dll）—— JDK 21 只支持 Win10+，UCRT 是系统组件，且 Win10 起总是加载系统目录那份；
+//      删 lib\jvm.lib（JNI 链接用的导入库，运行时不用）。msvcp140 / vcruntime140* 不是系统自带，保留
+//   2) jar：去掉 JNA 自带的其它平台本地库（只留 win32-x86-64 兜底；实际从 app\resources\jnidispatch.dll 加载，见 jnaDispatch）
+//   3) jar 改为不压缩存储（STORED）：jar 里的 deflate 让 MSI 再也压不动；改存储后交给 MSI 整体（LZX）压缩，安装包更小，类加载也不用解压。
+//      必须在 AppCDS 之前：存档会校验 jar 的大小 / 修改时间
+// -PslimImage=false 关闭。只在走 createReleaseDistributable（--app-image）这条路时生效（Windows + appCds，CI 就是这样）。
+val slimImage = (findProperty("slimImage") as String?)?.toBoolean() ?: true
+fun slimAppImage(dist: File, say: (String) -> Unit) {
+    val exe = dist.walkTopDown().firstOrNull { it.name == "MicMask.exe" } ?: run { say("没找到 MicMask.exe，跳过"); return }
+    val root = exe.parentFile
+    val rt = root.resolve("runtime")
+    if (rt.isDirectory) {
+        val dead = Regex("api-ms-win-.*\\.dll|ucrtbase\\.dll", RegexOption.IGNORE_CASE)
+        val gone = rt.resolve("bin").listFiles().orEmpty().filter { it.isFile && dead.matches(it.name) } + listOf(rt.resolve("lib/jvm.lib")).filter { it.isFile }
+        val kb = gone.sumOf { it.length() } / 1024
+        gone.forEach { check(it.delete()) { "删不掉 $it" } }
+        say("运行时：删除 ${gone.size} 个文件（UCRT 转发库 + jvm.lib），$kb KB")
+    }
+    val drop = Regex("^com/sun/jna/(?!win32-x86-64/)[^/]+/[^/]*jnidispatch[^/]*$")
+    for (jar in root.resolve("app").listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".jar") }) {
+        val before = jar.length()
+        val tmp = File(jar.path + ".tmp")
+        var dropped = 0; var n = 0
+        java.util.zip.ZipFile(jar).use { zin ->
+            java.util.zip.ZipOutputStream(tmp.outputStream().buffered()).use { zout ->
+                for (e in zin.entries()) {
+                    if (drop.matches(e.name)) { dropped++; continue }
+                    val b = if (e.isDirectory) ByteArray(0) else zin.getInputStream(e).use { it.readBytes() }
+                    val ne = java.util.zip.ZipEntry(e.name).apply {
+                        method = java.util.zip.ZipEntry.STORED
+                        size = b.size.toLong(); compressedSize = size
+                        crc = java.util.zip.CRC32().apply { update(b) }.value
+                        time = e.time
+                    }
+                    zout.putNextEntry(ne); zout.write(b); zout.closeEntry(); n++
+                }
+            }
+        }
+        check(jar.delete() && tmp.renameTo(jar)) { "替换 ${jar.name} 失败" }
+        say("${jar.name}：去掉 JNA 其它平台本地库 $dropped 个，$n 条改为不压缩存储，${before / 1024} KB → ${jar.length() / 1024} KB")
+    }
+}
+
 // ---------------------------------------------------------------- 冷启动加速：AppCDS（静态存档）
 // 精简运行时（jlink --strip-native-commands，没有 bin\java.exe）不带 JDK 默认 CDS 存档，jlink 的 --generate-cds-archive 也因此用不了
 // （CI 46280950145：Cannot find java executable）。所以在 createReleaseDistributable 之后用安装目录里的 MicMask.exe 自己做静态 AppCDS：
@@ -123,9 +168,15 @@ tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageT
 //   JDK 20+ 允许 jar 换目录（JDK-8279366），装到别的目录也能映射（CI 在 MSI 解包目录再验一次）。安装目录不可写，所以只能构建期生成。
 // 结果写 build/compose/appcds.txt（CI 打印）。-PappCds=false 关闭。
 val appCds = (findProperty("appCds") as String?)?.toBoolean() ?: true
+/** alpha.6 之后：存档不打进安装包，安装时生成（见下方「启用 AppCDS」分支与 main.wxs 的 MmGenCds） */
+val appCdsAtInstall = (findProperty("appCdsAtInstall") as String?)?.toBoolean() ?: true
 val isWindowsHost = System.getProperty("os.name").startsWith("Windows")
 tasks.matching { it.name == "createReleaseDistributable" }.configureEach {
     doLast {
+        if (slimImage && isWindowsHost) {
+            val d = (this as org.jetbrains.compose.desktop.application.tasks.AbstractJvmToolOperationTask).destinationDir.get().asFile
+            slimAppImage(d) { println("[Slim] $it") }
+        }
         if (!appCds || !isWindowsHost) return@doLast
         val report = layout.buildDirectory.file("compose/appcds.txt").get().asFile
         val lines = ArrayList<String>()
@@ -173,6 +224,26 @@ tasks.matching { it.name == "createReleaseDistributable" }.configureEach {
             val i = t.indexOfFirst { it.trim() == "[JavaOptions]" }
             if (i >= 0) { t.add(i + 1, "java-options=-XX:SharedArchiveFile=\$APPDIR\\micmask.jsa"); cfg.writeText(t.joinToString("\r\n") + "\r\n") }
             say("启用 AppCDS：首帧中位数 $off → $on ms")
+            if (appCdsAtInstall) {
+                // 存档不进安装包（alpha.6 里它占约 12.8 MB）：带上类清单 + MicMaskCds.exe（同一个 jpackage 启动器，读 app\MicMaskCds.cfg），
+                // 安装时由 MSI 自定义动作运行它在安装目录生成 app\micmask.jsa（packaging/wix/main.wxs 的 MmGenCds；卸载时 MmCdsCleanup 删除）。
+                // dump 用的 cfg = 主 cfg 去掉 SharedArchiveFile、加三行：GC / -Xmx 等参数与运行时完全一致（压缩指针模式要匹配，否则存档被拒用）。
+                // 用独立启动器而不是 JAVA_TOOL_OPTIONS：Program Files 路径带空格，$APPDIR 由启动器展开，不用操心引号。
+                // 生成失败 / 被拦时主程序默认 -Xshare:auto 静默不用存档（启动约 1.3 s），不会起不来。
+                lst.copyTo(File(cfg.parentFile, "micmask.classlist"), overwrite = true)
+                exe.copyTo(File(exe.parentFile, "MicMaskCds.exe"), overwrite = true)
+                val d = cfg.readLines().filterNot { it.contains("SharedArchiveFile") }.toMutableList()
+                val k = d.indexOfFirst { it.trim() == "[JavaOptions]" }
+                d.addAll(k + 1, listOf(
+                    "java-options=-Xshare:dump",
+                    "java-options=-XX:SharedClassListFile=\$APPDIR\\micmask.classlist",
+                    "java-options=-XX:SharedArchiveFile=\$APPDIR\\micmask.jsa",
+                ))
+                File(cfg.parentFile, "MicMaskCds.cfg").writeText(d.joinToString("\r\n") + "\r\n")
+                val mb = jsa.length() / 1048576
+                jsa.delete()
+                say("存档改为安装时生成：包里不带 ${mb} MB 的 micmask.jsa，改带类清单 + MicMaskCds.exe（-PappCdsAtInstall=false 恢复打进包里）")
+            }
         } else {
             jsa.delete()
             say("不启用 AppCDS（${if (on == null) "带存档启动失败或无结果" else "没有变快：$off → $on ms"}）")

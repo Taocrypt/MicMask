@@ -8,7 +8,8 @@
 #   J 新 MSI 装在自选目录 → 再装同一个新 MSI 的 EXE 外壳（不传 INSTALLDIR，走修复/重装路径）：仍在自选目录
 # 每个升级场景校验：退出码 0/3010、「应用和功能」里只剩一个 MicMask 且 DisplayVersion = 新 MSI 版本、安装目录里的程序报告新显示版本、%APPDATA%\MicMask 设置保留，
 #   且新程序读到的 Beacon 安装 ID（赞助绑定用的设备 ID，--iid-out）= 升级前写入的值。
-#   H 卸载后重装（同一新 MSI）：安装 ID 不变（设置在 %APPDATA%，MSI 不删）。
+#   H 卸载后重装（同一新 MSI）：安装 ID 不变（设置在 %APPDATA%，MSI 不删）；卸载后 AppCDS 存档被删掉。
+# alpha.6 之后的版本每个升级场景还检查安装时生成了 app\micmask.jsa（CheckCds）。
 param(
   [Parameter(Mandatory)] [string]$NewMsi,
   [Parameter(Mandatory)] [string]$NewExe,
@@ -113,9 +114,18 @@ function Verify($scenario, $code, $expectMsiVer) {
   elseif ($es[0].DisplayVersion -ne $expectMsiVer) { Fail "[$scenario] DisplayVersion=$($es[0].DisplayVersion)，应为 $expectMsiVer" }
   if ($dv -ne $NewVersion) { Fail "[$scenario] 安装目录里的程序版本是 $dv，应为 $NewVersion" }
   if (-not (Select-String -Path $settings -Pattern "upgrade_marker_$scenario=1" -SimpleMatch -Quiet)) { Fail "[$scenario] 设置文件被清掉了" }
+  CheckCds $scenario
   $iid = InstalledIid
   Say "[$scenario] 安装 ID：$iid"
   if ($iid -ne "UpgradeIid${scenario}0123456789") { Fail "[$scenario] 安装 ID 变了：$iid，应为 UpgradeIid${scenario}0123456789" }
+}
+# alpha.6 之后：AppCDS 存档由 MSI 自定义动作 MmGenCds 在安装时生成（包里带 MicMaskCds.exe 时才检查）
+function CheckCds($scenario) {
+  $dir = InstallLocation
+  if (-not $dir -or -not (Test-Path (Join-Path $dir 'MicMaskCds.exe'))) { Say "[$scenario] 安装包不带 MicMaskCds.exe，跳过存档检查"; return }
+  $jsa = Join-Path $dir 'app\micmask.jsa'
+  if (Test-Path $jsa) { Say ("[$scenario] AppCDS 存档已在安装时生成：{0:N1} MB" -f ((Get-Item $jsa).Length / 1MB)) }
+  else { Fail "[$scenario] 安装后没有 app\micmask.jsa（MmGenCds 没生成存档）" }
 }
 function Marker($scenario) { New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null; Add-Content $settings "upgrade_marker_$scenario=1"; Add-Content $settings "beacon_iid=UpgradeIid${scenario}0123456789" }
 
@@ -236,8 +246,14 @@ Verify 'E' $p.ExitCode $newV
 # ------------------------------------------------------------ H 卸载后重装：安装 ID（设备 ID）不变
 UninstallAll
 $c = Install $NewMsi 'H1-install-new'
+CheckCds 'H'
+$hDir = InstallLocation
 $h1 = InstalledIid
 UninstallAll
+if ($hDir) {
+  $hJsa = Join-Path $hDir 'app\micmask.jsa'
+  if (Test-Path $hJsa) { Fail "[H] 卸载后 AppCDS 存档还在：$hJsa" } else { Say "[H] 卸载后存档已删除（$(if (Test-Path $hDir) { '安装目录仍在：' + ((Get-ChildItem $hDir -Recurse -File | ForEach-Object Name) -join ',') } else { '安装目录已删除' })）" }
+}
 $left = Test-Path $settings
 $c = Install $NewMsi 'H2-reinstall-new'
 $h2 = InstalledIid

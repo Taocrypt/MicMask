@@ -281,9 +281,19 @@ private fun SendCard() {
             enabled = !busy, onSelectedIndexChange = { DeskLink.setInput(choices[it].first) })
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (key == "phone") {
-                Hint(tr("「手机麦克风」= 用右边「接收」收到的手机声音：它会播放到右边所选输出（默认 CABLE Input，系统里多出麦克风「CABLE Output」），这就是「手机当电脑麦克风」。在下面选另一台手机并开始发送，还可以把它再转发出去。"))
-                if (busy && DeskLink.relayLoop) Text(tr("手机麦克风不能回传给同一台手机，请选另一台设备。当前发送目标就是声音来源，已暂停转发（防回环）；在下面「手机」里连另一台设备，或换一个输入通道。"), fontSize = S13, color = errC())
+                Hint(tr("「手机麦克风」= 用右边「接收」收到的手机原声（解码后直接转发，不经过电脑上的任何软件）：它同时播放到右边所选输出（默认 CABLE Input，系统里多出麦克风「CABLE Output」），这就是「手机当电脑麦克风」。可以发给另一台手机，也可以回传给同一台手机。"))
+                Hint(tr("要用电脑上的第三方变声软件处理后再发回手机：变声软件输入选 CABLE Output、输出选扬声器 / 耳机（不要选 CABLE Input），这里的输入通道改选「应用：变声软件」（按进程只抓它的输出，不会混进原声）。"), pri())
+                if (busy && DeskLink.relaySame) Hint(tr("正在把手机原声回传给同一台手机（手机接收注入时发送用真麦，不会回环）。回传的是原声，没经过电脑上的变声软件。"))
+                // 正在出声的其它程序（多半就是变声软件）：一键改成按应用抓它的输出
+                if (!busy && NativeAudio.ready && NativeAudio.processLoopbackSupported) {
+                    val me = ProcessHandle.current().pid()
+                    val act = apps.filter { it.active && it.pid.toLong() != me && !it.exe.equals("MicMask.exe", ignoreCase = true) }.distinctBy { it.exe.lowercase() }.take(3)
+                    for (a in act) TextButton(tr("改为抓「{0}」的输出", a.title), onClick = { DeskLink.setInput("app:" + a.exe) }, modifier = Modifier.fillMaxWidth())
+                }
                 if (!DeskLink.rxOn) TextButton(tr("开启接收（手机 → 电脑）"), onClick = { DeskLink.startReceive() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
+            }
+            DeskLink.cableClash()?.let { cap ->
+                Hint(tr("「输入通道」{0} 正是右边「播放到」那根虚拟线的录音端：收到的手机原声会被直接录回来发出去；若变声软件也输出到这根线，原声和变声会混在一起（变声软件还会录到自己的输出）。只有一根 VB-CABLE 时：变声软件输出改到扬声器 / 耳机，输入通道选「应用：变声软件」。", cap), errC())
             }
             if (key.startsWith("app:") || key == "sysmix") {
                 Hint(tr("按应用抓声音（Windows 10 2004 及以上）：直接把这个程序播放的声音发给手机，不占用 VB-CABLE。RVC / w-okada 里把输出设备选成任意扬声器即可；这个程序要先开始出声才会出现在列表里。"))

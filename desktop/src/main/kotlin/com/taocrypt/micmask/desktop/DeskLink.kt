@@ -277,23 +277,26 @@ object DeskLink {
     }
 
     /**
-     * 输入通道 = 手机麦克风：把收到的声音转发给发送目标。目标就是声音来源那台手机时不转发（防回环）：
-     * 不论是复用同一条会话（双向），还是另开了第二条连接到同一台手机（按握手里的设备 ID 判断），都暂停转发并在发送卡上提示。
-     * 用户日志 2026-11-29 23:16：复用会话时「已发 0 包」，另开会话时发了包但电平显示 −120（转发的音频没计电平）。
+     * 输入通道 = 手机麦克风：把收到的声音（解码后的接收流，原声，不经过电脑上的任何软件）原样转发给发送目标。
+     * alpha.6 之后：发送目标就是声音来源那台手机时**也转发**，只在发送卡上提示（[relaySame]）。
+     *   alpha.3（5d023a2，用户日志 2026-11-29 23:16）起这里硬阻断「回传给同一台手机」（防回环）。但手机端在「接收注入」时发送取的是
+     *   注入服务录到的真麦（tapmic，LinkHub.kt / InjectorService.kt），注入给目标应用的声音不会进它的发送，所以并不构成回环；
+     *   用户的主要场景「手机麦 → 电脑 → 回同一台手机注入」被这条阻断挡住了。要让电脑上的第三方变声软件处理，输入通道应选
+     *   「应用：变声软件」（按进程抓它的输出），见界面提示与手册「一根 VB-CABLE 用电脑变声软件」。
      */
     private fun relay(src: MmSession, pcm: ShortArray) {
         val t = txSession ?: return
-        if (isSameDevice(t, src)) { if (!relayLoop) setRelayLoop(true, src.peerName); return }
-        if (relayLoop) setRelayLoop(false, src.peerName)
+        val same = isSameDevice(t, src)
+        if (same != relaySame) setRelaySame(same, src.peerName)
         t.sendPcm(pcm); relayLevel.observe(pcm)
     }
     private fun isSameDevice(a: MmSession, b: MmSession) = a === b || a.peerHello.deviceId.contentEquals(b.peerHello.deviceId)
-    private fun setRelayLoop(v: Boolean, name: String) {
-        relayLoop = v
-        addLog(if (v) "发送：输入通道是手机麦克风，但发送目标就是声音来源 $name（同一台手机），暂停转发（防回环）" else "发送：声音来源换成 $name，与发送目标不同，恢复转发")
+    private fun setRelaySame(v: Boolean, name: String) {
+        relaySame = v
+        addLog(if (v) "发送：输入通道是手机麦克风，发送目标就是声音来源 $name（同一台手机），照常回传原声（手机接收注入时发送取真麦，不构成回环）" else "发送：声音来源换成 $name，与发送目标不同")
     }
-    /** 发送目标就是「手机麦克风」的来源手机：转发已暂停（界面提示） */
-    var relayLoop by mutableStateOf(false); private set
+    /** 发送目标就是「手机麦克风」的来源手机：照常转发（回传的是原声），界面提示 */
+    var relaySame by mutableStateOf(false); private set
     /** 实际转发出去的音频电平（日志「已发」行用） */
     val relayLevel = AudioIO.Level()
     /** 当前收声会话：接收服务端的；没有时用双向的发送会话 */
@@ -434,9 +437,9 @@ object DeskLink {
                     txSource = AudioIO.Capturer(AudioIO.Dev("", null, isDefault = true), gain = gain) { f -> if (!drift.drop(f, s.peerStats)) { s.sendPcm(f); monFeed(f, rx = false) } }.start()
                 }
                 if (txRelay) {
-                    // 来源手机断开后不再算回环（等新的来源出现时 relay() 重新判断）
+                    // 来源手机断开后不再算「同一台」（等新的来源出现时 relay() 重新判断）
                     val src = rxSession()
-                    if (relayLoop && (src == null || !isSameDevice(s, src))) relayLoop = false
+                    if (relaySame && (src == null || !isSameDevice(s, src))) relaySame = false
                 }
                 if (++n % 2 == 0) {
                     val ps = s.peerStats
@@ -446,7 +449,7 @@ object DeskLink {
                         (ps?.let { tr(" · 对端丢包 {0}% · 手机缓冲 {1} ms · 延迟约 {2} ms", "%.1f".format(it.loss * 100), it.bufMs, it.latencyMs + (txSource?.let { 15 } ?: 0)) } ?: "") +
                         (if (drift.dropped > 0) tr(" · 追帧 {0}", drift.dropped) else "") +
                         (if (duplex) tr(" · 双向") else "") + (if (!s.peerWantsAudio) tr(" · 手机没在收（对方没打开接收）") else "") +
-                        (if (txRelay && relayLoop) tr(" · 已暂停转发（目标就是来源手机）") else "") +
+                        (if (txRelay && relaySame) tr(" · 回传原声给来源手机") else "") +
                         (if (vcReq) (if (s.peerCaps?.vcNode == true) tr(" · 手机正在代为变声") else if (s.peerCaps != null) tr(" · 手机没开「为对方变声」：发过去的原声不会被变声") else "") else "") +
                         cryptoText(s).let { if (it.isEmpty()) "" else " · $it" }
                 }
@@ -459,7 +462,7 @@ object DeskLink {
                     addLog("发送 → ${s.peerName}：已发 ${s.txPackets} 包 · ${if (s.udpTx) "UDP" else "TCP"} · ${if (s.txCodec == MmLink.CODEC_OPUS) "Opus" else "PCM"} · RTT ${s.rttMs} ms" +
                         (ps?.let { " · 对端丢包 ${"%.1f".format(it.loss * 100)}% · 手机缓冲 ${it.bufMs} ms · 对端估计延迟 ${it.latencyMs} ms" } ?: "") +
                         " · 电平 增益前 平均 ${"%.1f".format(li.first)} / 峰值 ${"%.1f".format(li.second)} → 增益后 平均 ${"%.1f".format(lv.first)} / 峰值 ${"%.1f".format(lv.second)} dBFS" +
-                        " · 增益 ${gain.gainDb} dB${if (gain.agc) " AGC ${"%+.1f".format(gain.agcDb)} dB" else ""} · 限幅 ${gain.limited} · 引擎 ${if (txRelay) "转发" + (if (relayLoop) "（已暂停：目标即来源）" else "") else txSource?.backend ?: "-"} · 采集积压丢弃 ${(txSource?.dropped ?: 0) * 1000 / SR} ms · 追帧 ${drift.dropped}")
+                        " · 增益 ${gain.gainDb} dB${if (gain.agc) " AGC ${"%+.1f".format(gain.agcDb)} dB" else ""} · 限幅 ${gain.limited} · 引擎 ${if (txRelay) "转发" + (if (relaySame) "（回传给来源手机，原声）" else "") else txSource?.backend ?: "-"} · 采集积压丢弃 ${(txSource?.dropped ?: 0) * 1000 / SR} ms · 追帧 ${drift.dropped}")
                     if (li.second < -60f && !txRelay) addLog("提示：所选音源 10 秒内几乎没有信号（峰值 < -60 dBFS），可能选到了静音设备或没有程序往这条虚拟线播放")
                 }
             }
@@ -499,11 +502,11 @@ object DeskLink {
         stopPreview()
         val key = inputKey
         txRelay = key == "phone"
-        relayLoop = false; relayLevel.drain()
+        relaySame = false; relayLevel.drain()
         if (txRelay) {
             if (!rxOn) startReceive()
-            // 发送前就能判断：接收端当前连着的正是发送目标 → 一开始就标记暂停
-            server?.current?.takeIf { !it.closed && isSameDevice(it, s) }?.let { setRelayLoop(true, it.peerName) }
+            // 发送前就能判断：接收端当前连着的正是发送目标 → 一开始就提示（照常转发）
+            server?.current?.takeIf { !it.closed && isSameDevice(it, s) }?.let { setRelaySame(true, it.peerName) }
             txSource = null
             return null
         }
@@ -531,7 +534,7 @@ object DeskLink {
 
     private fun stopSendInternal() {
         txSource?.stop(); txSource = null
-        txRelay = false; relayLoop = false
+        txRelay = false; relaySame = false
         val s = txSession; txSession = null
         val reused = txReused; txReused = false
         if (s != null && !s.closed && !reused) bg("tx-close") { s.close(tr("电脑端已停止")) }
@@ -668,6 +671,17 @@ object DeskLink {
     /** 输入通道是不是变声软件 / 处理链的输出（按应用抓、系统混音、虚拟声卡），而不是麦克风 */
     fun inputIsProcessed(key: String = inputKey): Boolean = key.startsWith("app:") || key == "sysmix" ||
         (key.startsWith("dev:") && (resolveInput(key)?.kind == AudioIO.Kind.VIRTUAL || Regex("cable|voicemeeter|vb-audio|virtual|虚拟", RegexOption.IGNORE_CASE).containsMatchIn(key)))
+
+    /**
+     * alpha.6 之后：「播放到」和「输入通道」是同一根虚拟线的两端（如 CABLE Input ↔ CABLE Output）时返回该录音端名字，否则 null。
+     * 这时收到的手机原声会被直接录回来发出去；若电脑上的变声软件也输出到这根线，原声和变声会混在一起（变声软件还会录到自己的输出）。
+     * 一根 CABLE 的正确接法：接收播放到 CABLE Input → 变声软件输入 CABLE Output、输出到扬声器 / 耳机 → 输入通道选「应用：变声软件」。
+     */
+    fun cableClash(key: String = inputKey, playTo: String = if (rxOn) resolveOutput()?.name ?: "" else "", ins: List<String> = AudioIO.inList.map { it.name }): String? {
+        if (!key.startsWith("dev:") || playTo.isEmpty()) return null
+        val cap = DeskGraph.captureSideOf(playTo, ins) ?: return null
+        return cap.takeIf { it.equals(key.removePrefix("dev:"), ignoreCase = true) }
+    }
 
     /** 按规则选耳返放哪一路：返回 "rx" / "tx" / ""（自测可传入状态） */
     fun monPick(rx: Boolean = rxOn && rxPeer != null, tx: Boolean = txPhase == TxPhase.ON && !txRelay, vc: Boolean = vcReq, mode: Int = monSrcMode, processed: Boolean = inputIsProcessed()): String = when {

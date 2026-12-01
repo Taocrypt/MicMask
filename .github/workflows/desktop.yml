@@ -210,6 +210,30 @@ jobs:
           if (-not (Select-String -Path $log -Pattern 'SMOKE OK' -SimpleMatch -Quiet)) { throw '无界面自测没通过' }
           if (-not (Select-String -Path $log -Pattern 'WINDOW OK' -SimpleMatch -Quiet)) { throw '窗口自测没通过' }
 
+      # alpha.6 之后的版本存档不打进安装包，由 MSI 安装最后的自定义动作 MmGenCds 运行 MicMaskCds.exe 生成（main.wxs）。
+      # msiexec /a 管理员解包不执行自定义动作，所以这里在解包目录手动跑一次，等同安装时那一步（也顺带验证「换目录后 dump」）；
+      # 后面的 AppCDS 测速和冷启动都用这份存档。真实安装时生成 / 卸载时删除由升级测试检查。
+      - name: AppCDS archive (generate like the installer)
+        shell: pwsh
+        run: |
+          $dst = Join-Path $env:RUNNER_TEMP 'mm-msi'
+          $exe = Get-ChildItem $dst -Recurse -Filter MicMask.exe | Select-Object -First 1
+          $cds = Join-Path $exe.DirectoryName 'MicMaskCds.exe'
+          $jsa = Join-Path $exe.DirectoryName 'app\micmask.jsa'
+          if (-not (Test-Path $cds)) {
+            if (Test-Path $jsa) { Write-Host "安装包里直接带存档（-PappCdsAtInstall=false）：$([int]((Get-Item $jsa).Length / 1MB)) MB" } else { Write-Host '安装包里没有 MicMaskCds.exe，也没有存档（AppCDS 未启用，见构建报告）' }
+            exit 0
+          }
+          if (Test-Path $jsa) { throw '安装包里不该再带 micmask.jsa（应安装时生成）' }
+          Get-Content (Join-Path $exe.DirectoryName 'app\MicMaskCds.cfg') | Select-String 'java-options=-X' | ForEach-Object { Write-Host "  $_" }
+          $t0 = Get-Date
+          $p = Start-Process $cds -PassThru; $null = $p.Handle
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'MicMaskCds.exe 120 秒没结束' }
+          $ms = [int]((Get-Date) - $t0).TotalMilliseconds
+          if (-not (Test-Path $jsa)) { throw "MicMaskCds.exe 没生成存档（退出码 $($p.ExitCode)）" }
+          Write-Host ("MicMaskCds.exe 退出码 {0}，用时 {1} ms（= 安装多花的时间，不含 PowerShell 启动），存档 {2:N1} MB" -f $p.ExitCode, $ms, ((Get-Item $jsa).Length / 1MB))
+          "cds-dump: exit $($p.ExitCode) in $ms ms; $((Get-Item $jsa).Length) bytes" | Set-Content (Join-Path $env:RUNNER_TEMP 'cds-dump.txt') -Encoding UTF8
+
       # AppCDS：构建期训练与对比结果（build.gradle.kts，createReleaseDistributable 之后）；再在 MSI 解包目录（与训练时不同的路径）验证存档仍能映射
       - name: AppCDS (build report + relocated check)
         shell: pwsh
@@ -357,6 +381,7 @@ jobs:
           cp "$EXE" "dist/MicMask-$VER-windows-x64-setup.exe"
           ( cd dist && sha256sum * > SHA256SUMS.txt )
           ls -l dist
+          for f in dist/*.msi dist/*.exe; do n=$(stat -c %s "$f"); awk -v f="$(basename "$f")" -v n="$n" 'BEGIN { printf "安装包大小：%s %d 字节（%.1f MB）\n", f, n, n / 1000000 }'; done
 
       # 升级测试：装上一版 Release（alpha.1 / alpha.2）的 MSI → 装这次的 MSI / EXE / 走应用内更新路径，校验只剩一个条目、版本是新的、设置保留；
       # 另外复现旧版本号方案下 alpha.1 → alpha.2 装不上的情况（截图 + msiexec 日志，只记录）。详见 desktop/packaging/upgrade-test.ps1
@@ -384,6 +409,7 @@ jobs:
           path: |
             ${{ runner.temp }}/upgrade-test/
             ${{ runner.temp }}/single-instance.txt
+            ${{ runner.temp }}/cds-dump.txt
           if-no-files-found: ignore
 
       - name: Upload smoke log
