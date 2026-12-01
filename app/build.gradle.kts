@@ -11,7 +11,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.taocrypt.micmask"
+        applicationId = "com.taocrypt.micmask.v210"  // 2.1.0 对照包：与正式包并存、数据隔离（test/v210-side 分支）
         minSdk = 26
         targetSdk = 34
         versionCode = 150

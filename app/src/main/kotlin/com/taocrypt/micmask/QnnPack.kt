@@ -259,7 +259,7 @@ object QnnPack {
 
     // ------------------------------------------------------------ shell 侧
 
-    const val SHELL_ROOT = "/data/local/tmp/micmask-models"
+    const val SHELL_ROOT = "/data/local/tmp/micmask-v210-models"
 
     /**
      * 注入进程用：返回可加载的 QNN 目录（/data/local/tmp/micmask-models/qnn-<版本>-<架构>）。
@@ -269,7 +269,7 @@ object QnnPack {
         val arch = deviceArch() ?: return null
         val dst = File(SHELL_ROOT, dirName(arch))
         if (installed(dst, arch)) return dst
-        val srcs = listOfNotNull(pkg, "com.taocrypt.micmask").distinct().map { File("/storage/emulated/0/Android/data/$it/files", dirName(arch)) }
+        val srcs = listOfNotNull(pkg, BuildConfig.APPLICATION_ID).distinct().map { File("/storage/emulated/0/Android/data/$it/files", dirName(arch)) }
         val src = srcs.firstOrNull { installed(it, arch) } ?: return null
         return runCatching {
             dst.deleteRecursively(); dst.mkdirs()

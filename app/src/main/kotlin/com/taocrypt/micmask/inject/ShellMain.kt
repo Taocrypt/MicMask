@@ -16,7 +16,7 @@ import android.os.Looper
 object ShellMain {
     @JvmStatic
     fun main(args: Array<String>) {
-        val pkg = args.getOrNull(0) ?: "com.taocrypt.micmask"
+        val pkg = args.getOrNull(0) ?: com.taocrypt.micmask.BuildConfig.APPLICATION_ID
         println("ShellMain start uid=${android.os.Process.myUid()} pid=${android.os.Process.myPid()} pkg=$pkg")
         Thread.setDefaultUncaughtExceptionHandler { _, e -> println("ShellMain 崩溃: $e"); e.printStackTrace(); System.out.flush(); System.exit(3) }
         Runtime.getRuntime().addShutdownHook(Thread { println("ShellMain 退出"); System.out.flush() })

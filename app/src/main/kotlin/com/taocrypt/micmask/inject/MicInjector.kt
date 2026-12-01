@@ -172,7 +172,7 @@ object MicInjector {
                     selfLaunch(app)
                     Thread.sleep(8000)
                     if (binder?.pingBinder() != true) {
-                        L.w("MicInjector su 2000 自启没交回 binder：" + shell("tail -n 20 /data/local/tmp/micmask-models/shellmain.log"))
+                        L.w("MicInjector su 2000 自启没交回 binder：" + shell("tail -n 20 /data/local/tmp/micmask-v210-models/shellmain.log"))
                         rootAsShell = false; selfLaunched = false
                         main.post { doBind(app) }
                     }
@@ -244,7 +244,7 @@ object MicInjector {
             val waited = (android.os.SystemClock.elapsedRealtime() - t0) / 1000
             if (waited >= 8) {
                 L.w("MicInjector 快速自启 ${waited}s 没交回 binder，回退 Shizuku 用户服务")
-                Thread { L.w("MicInjector 自启日志：" + shell("tail -n 20 /data/local/tmp/micmask-models/shellmain.log")) }.start()
+                Thread { L.w("MicInjector 自启日志：" + shell("tail -n 20 /data/local/tmp/micmask-v210-models/shellmain.log")) }.start()
                 selfPref(app).edit().putBoolean("self_ok", false).apply()
                 selfLaunched = false
                 doBind(app)
@@ -274,7 +274,7 @@ object MicInjector {
             if (binder?.pingBinder() == true || bindAttempt != attempt) return
             val waited = (android.os.SystemClock.elapsedRealtime() - t0) / 1000
             if (waited < 12) { main.postDelayed({ check() }, 1000); return }
-            Thread { L.w("MicInjector Root 自启 ${waited}s 没交回 binder（降权=${rootAsShell}）：" + shell("tail -n 30 /data/local/tmp/micmask-models/shellmain.log")) }.start()
+            Thread { L.w("MicInjector Root 自启 ${waited}s 没交回 binder（降权=${rootAsShell}）：" + shell("tail -n 30 /data/local/tmp/micmask-v210-models/shellmain.log")) }.start()
             if (rootAsShell) {
                 L.w("MicInjector su 2000 降权失败，改用 root 身份启动注入进程（部分机型目标应用会被系统静音）")
                 rootAsShell = false
@@ -305,7 +305,7 @@ object MicInjector {
     private fun selfLaunch(app: Context) {
         val apk = app.applicationInfo.sourceDir
         val pkg = app.packageName
-        val dir = "/data/local/tmp/micmask-models"
+        val dir = "/data/local/tmp/micmask-v210-models"
         val logF = "$dir/shellmain.log"
         val run = "CLASSPATH='$apk' exec app_process -Djava.class.path='$apk' /system/bin --nice-name=$pkg:injector com.taocrypt.micmask.inject.ShellMain $pkg"
         // root 启动的 Shizuku：注入进程用 su 2000 降成真正的 shell 身份。
@@ -372,7 +372,7 @@ object MicInjector {
                             L.w("MicInjector 注入服务没连上（第${attempt}次，${waited}s）")
                             synchronized(pendingAfterBind) { pendingAfterBind.clear() }
                             setPhase(Phase.ERROR, tr("注入服务连不上：请在 Shizuku 里停止再启动服务后重试"))
-                            Thread { val sl = shell("tail -n 40 /data/local/tmp/micmask-models/shellmain.log"); L.w("MicInjector 自启日志：$sl"); val spid = Regex("pid=(\\d+)").find(sl)?.groupValues?.get(1); if (spid != null) L.w("MicInjector 自启进程系统日志：\n" + shell("logcat -d -t 2000 | grep -E ' $spid |$spid\\]|pid=$spid|pid $spid|\\($spid\\)' | tail -n 60")); L.w("MicInjector 系统日志：\n" + shell("logcat -d -t 400 | grep -i -E 'shizuku|micmask|injector|app_process|UserService|AndroidRuntime' | tail -n 80")) }.start()
+                            Thread { val sl = shell("tail -n 40 /data/local/tmp/micmask-v210-models/shellmain.log"); L.w("MicInjector 自启日志：$sl"); val spid = Regex("pid=(\\d+)").find(sl)?.groupValues?.get(1); if (spid != null) L.w("MicInjector 自启进程系统日志：\n" + shell("logcat -d -t 2000 | grep -E ' $spid |$spid\\]|pid=$spid|pid $spid|\\($spid\\)' | tail -n 60")); L.w("MicInjector 系统日志：\n" + shell("logcat -d -t 400 | grep -i -E 'shizuku|micmask|injector|app_process|UserService|AndroidRuntime' | tail -n 80")) }.start()
                         }
                         ps.isEmpty() && waited >= 4 && !selfLaunched -> {
                             L.w("MicInjector ${waited}s 内 Shizuku 没拉起注入进程，改为自启")

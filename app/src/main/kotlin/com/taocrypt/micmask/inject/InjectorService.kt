@@ -721,7 +721,7 @@ class InjectorService : Binder {
 
     // ------------------------------------------------------------ shell 内推理（不受 App 后台冻结/降频影响）
 
-    private val MODEL_DIR = "/data/local/tmp/micmask-models"
+    private val MODEL_DIR = "/data/local/tmp/micmask-v210-models"
     /** 抽样指纹：在 1/4、1/2、3/4 和末尾各读 64KB 算 CRC32（不移动流位置），用来识别大小相同的不同模型 */
     private fun sampleCrc(ch: java.nio.channels.FileChannel, size: Long): Long {
         val crc = java.util.zip.CRC32(); val buf = java.nio.ByteBuffer.allocate(64 * 1024)
