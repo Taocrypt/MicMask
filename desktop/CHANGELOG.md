@@ -12,7 +12,8 @@
 - 设置新增「更新通道」：正式版（只看非预发布的 win-v Release，清单 win-stable.json）/ 测试版（全部，win-beta.json）。默认按当前安装的版本：装的是 alpha / beta 就是测试版，否则正式版（与以前自动判定一致）
 - 「关于」页手动「检查」保留，不受「跳过此版本」影响，发现新版本直接弹窗；新增「查看」重新打开更新说明，显示当前更新通道
 - 正式版通道的清单不存在（还没发过电脑版正式版）时按「没有新版本」处理，不再报「连不上」
-- 自测新增 update-channel、update-dialog（截图 smoke-update-dialog.png）
+- 弹窗显示：三个按钮按文字实际宽度排布，放得下就一行（中文），放不下（英文「Skip version」「Download & install」或窗口窄）改为「下载并安装」一行、另两个一行，不再折字；更新说明框加浅灰底和细描边，浅色主题下和弹窗底色区分开（深色主题同样处理）
+- 自测新增 update-channel、update-dialog（截图 smoke-update-dialog-zh / -en，及 -dark）
 
 ## [0.1.0-alpha.7] - 2026-12-01
 

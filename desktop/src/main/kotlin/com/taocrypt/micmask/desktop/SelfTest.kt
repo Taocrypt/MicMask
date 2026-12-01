@@ -902,7 +902,7 @@ object SelfTest {
         }
     }
 
-    /** 新版本弹窗：空闲时显示；传音中（自动检查发现的）不显示、手动的照常显示；有别的弹框时排队；「跳过此版本」后关闭并记住。截图 smoke-update-dialog.png */
+    /** 新版本弹窗：空闲时显示；传音中（自动检查发现的）不显示、手动的照常显示；有别的弹框时排队；「跳过此版本」后关闭并记住。截图 smoke-update-dialog-{zh,en}[-dark].png */
     private fun updateDialogTest(dir: File): String {
         val busy = androidx.compose.runtime.mutableStateOf(false)
         val blocked = androidx.compose.runtime.mutableStateOf(false)
@@ -910,16 +910,30 @@ object SelfTest {
         AutoUpdate.busyProbe = { busy.value }
         val rel = Updater.Release("win-v9.9.9-alpha.1", "9.9.9-alpha.1", true, "### 新功能\n- **自动检查更新**：启动后台检查\n" + (1..40).joinToString("\n") { "- 第 $it 条说明" }, "https://github.com/Taocrypt/MicMask/releases", 
             listOf(Updater.Asset("MicMask-9.9.9-alpha.1-windows-x64.msi", "https://example.invalid/x.msi", 1)))
+        val darkMode = androidx.compose.runtime.mutableStateOf(false)
+        val oldLang = I18n.lang
         val scene = ImageComposeScene(900, 640, Density(1f)) {
-            MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) { UpdateOverlay(blocked.value) } }
+            val m = if (darkMode.value) ColorSchemeMode.Dark else ColorSchemeMode.Light
+            MiuixTheme(controller = remember(m) { ThemeController(m) }) { Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) { UpdateOverlay(blocked.value) } }
         }
         try {
             var t = 0L
             fun frames(n: Int = 2): org.jetbrains.skia.Image { var img = scene.render(t); repeat(n) { t += 16_000_000L; img = scene.render(t) }; return img }
+            fun shot(name: String) = frames(3).encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes?.let { File(dir, name).writeBytes(it) }
             AutoUpdate.testPrompt(rel, manual = false)
-            val img = frames(3)
+            I18n.set(1); frames(3)
             require(UpdateProbe.shown) { "空闲时自动检查发现的新版本没弹窗" }
-            img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes?.let { File(dir, "smoke-update-dialog.png").writeBytes(it) }
+            // 中英文 × 浅色 / 深色截图；按钮排法：中文应一行三个（与原来一致），英文放不下时改两行，均不折行
+            val rows = StringBuilder()
+            for ((lang, tag) in listOf(1 to "zh", 2 to "en")) for (dk in listOf(false, true)) {
+                I18n.set(lang); darkMode.value = dk
+                shot("smoke-update-dialog-$tag" + (if (dk) "-dark" else "") + ".png")
+                require(UpdateProbe.shown) { "切换语言 / 主题后弹窗消失" }
+                require(UpdateProbe.buttonRows in 1..3) { "按钮排法未记录" }
+                if (lang == 1) require(UpdateProbe.buttonRows == 1) { "中文下按钮应一行三个，实际排法 ${UpdateProbe.buttonRows}" }
+                rows.append("$tag${if (dk) "-dark" else ""}=${UpdateProbe.buttonRows} ")
+            }
+            I18n.set(oldLang); darkMode.value = false; frames()
             busy.value = true; frames()
             require(!UpdateProbe.shown) { "传音中不应弹自动检查的更新" }
             require(AutoUpdate.badge) { "传音中应在「关于」显示红点" }
@@ -932,9 +946,10 @@ object SelfTest {
             require(UpdateProbe.shown) { "手动检查不受传音影响" }
             AutoUpdate.skip(); frames()
             require(!UpdateProbe.shown && AutoUpdate.skipped == rel.version && !AutoUpdate.badge) { "跳过此版本后弹窗应关闭、红点消失" }
-            return "空闲弹 / 传音中延后 + 红点 / 空闲补弹 / 排队 / 手动不受影响 / 跳过 均正确；截图 smoke-update-dialog.png"
+            return "空闲弹 / 传音中延后 + 红点 / 空闲补弹 / 排队 / 手动不受影响 / 跳过 均正确；按钮排法 ${rows.trim()}；截图 smoke-update-dialog-{zh,en}[-dark].png"
         } finally {
             scene.close()
+            I18n.set(oldLang)
             AutoUpdate.busyProbe = oldProbe; AutoUpdate.testPrompt(null); AutoUpdate.testSkip(oldSkip)
         }
     }
