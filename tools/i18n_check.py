@@ -23,7 +23,7 @@ DATA = [
     re.compile(r'\bCH_NAME\s*=\s*' + LIT),
 ]
 LABELS = re.compile(r'val LABELS\s*=\s*mapOf\((.*?)\n\s*\)', re.S)
-DYNAMIC = ['自定义']  # fxPreset 的特殊值，显示时 tr(st.fxPreset)
+DYNAMIC = ['自定义', '发送原声', '接收注入', '发送变声', '请对方代为变声', '为对方变声', '暂不支持', '三台设备', '无效', '电脑软件变声', '为对方转给外部变声软件']  # console：MmRoute.roleName 经 tr() 显示  # fxPreset 的特殊值，显示时 tr(st.fxPreset)
 HAN = re.compile(r'[\u4e00-\u9fff]')
 
 

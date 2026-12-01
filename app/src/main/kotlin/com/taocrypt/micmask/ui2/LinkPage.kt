@@ -100,8 +100,9 @@ private val Amber = Color(0xFFF29A0C)
 
 internal fun LazyListScope.linkPage(vm: MainViewModel, st: UiState) {
     // round7：顶部四选一模式；下面只显示这个模式要用的卡片（发送类 → 发送卡，接收类 → 接收卡）
-    item(key = "link_mode_t") { SmallTitle(tr("模式")) }
-    item(key = "link_mode") { LinkModeCard() }
+    // console 分支：四选一模式换成三段式控制台（输入 → 处理 → 输出），四模式变成控制台里的一键预设
+    item(key = "link_mode_t") { SmallTitle(tr("控制台")) }
+    item(key = "link_mode") { LinkConsoleCard() }
     item(key = "link_main") { LinkMainCards(st) }
     item(key = "link_adv") { LinkAdvanced() }
     // 远程连接（Tailscale，实验）只在传音页（2.1.1-alpha.17 从设置挪来；第 6 轮删掉设置里的跳转）
@@ -113,6 +114,7 @@ internal fun LazyListScope.linkPage(vm: MainViewModel, st: UiState) {
 
 private class ModeItem(val mode: Int, val title: String, val desc: String)
 
+@Suppress("unused")
 @Composable
 private fun LinkModeCard() {
     val ls by LinkHub.state.collectAsStateWithLifecycle()

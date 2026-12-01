@@ -125,6 +125,15 @@ data class LinkState(
     val discovering: Boolean = false,
     /** round7 传音模式（四选一）：0 发送变声 1 接收注入 2 请对方代为变声 3 为对方变声 */
     val mode: Int = 0,
+    // console：三段式控制台（输入 → 处理 → 输出），设备 ID 32 位十六进制；proc 空 = 不处理
+    val routeIn: String = "",
+    val routeProc: String = "",
+    val routeOut: String = "",
+    /** 0 空闲 1 连接中 2 等待对方确认 3 已切换 4 失败 */
+    val routePhase: Int = 0,
+    val routeMsg: String = "",
+    /** 当前生效配置的控制者（显示名；本机 = 空） */
+    val routeBy: String = "",
 )
 
 /** 发送连接的统一外观：MicYou 兼容（MicYouClient）与 MicMask 自有（MmSession）各一个适配器 */
@@ -259,6 +268,7 @@ object LinkHub {
             plainOn = plainOn(), monMode = monMode(), overlay = prefs()?.getBoolean("link_overlay", false) ?: false,
             vcNodeDn = prefs()?.getInt("link_vc_dn", 0) ?: 0, vcNodeGate = prefs()?.getBoolean("link_vc_gate", true) ?: true, vcNodeVp = prefs()?.getBoolean("link_vc_vp", true) ?: true,
             mode = loadMode()) }
+        loadRoute()
         LinkMonitor.mode = monMode()
         // 远程连接（Tailscale，实验，第 5 轮）：上次开着且插件已下载 → 后台启动节点
         runCatching { LinkTailscale.init(ctx) }.onFailure { L.w("传音：Tailscale 初始化失败：${it.message}") }
@@ -471,7 +481,7 @@ object LinkHub {
     fun setCodecPref(v: Int) { prefs()?.edit()?.putInt("link_codec", v)?.apply() }
 
     private fun mmCfg(intent: Int) = MmLinkConfig(deviceId(), deviceName(), "android", intent,
-        if (codecPref() == 1) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS, followPeerCodec = true, plainInTunnel = plainOn(), extraCaps = MmLink.CAP_MON)
+        if (codecPref() == 1) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS, followPeerCodec = true, plainInTunnel = plainOn(), extraCaps = MmLink.CAP_MON or MmLink.CAP_ROUTE)
 
     /** 发送连接的意图：发；「接收」也开着（自有协议）时同时声明收——对端若也在发，可以直接在这条连接上回传（同一条会话双向） */
     private fun txIntent() = MmLink.CAP_SEND or (if ((rxRun && rxProto == PROTO_MM) || vcRemoteOn()) MmLink.CAP_RECV else 0) or (if (vcRemoteOn()) MmLink.CAP_VC_REQ else 0) or
@@ -816,6 +826,7 @@ object LinkHub {
                         }
                         override fun onVcMark(s: MmSession, m: MmVcMark) { if (m.kind == 1) vcTiming.onReply(m, System.currentTimeMillis()) }
                         override fun onMonitor(s: MmSession, pcm: ShortArray, originTs: Int) = LinkMonitor.remote(pcm, LinkMonitor.SRC_MON, s.monLatencyMs, s.jitterMs, !s.udpTx)
+                        override fun onRoute(s: MmSession, r: MmRoute) = onRouteMsg(s, r)
                     }, { L.i("传音：发送 $it") }, cto, if (remote) 8000 else 5000)
                     ses.localBufMs = { _state.value.rxBufMs }
                     onTxConnected(t, ses, p)
@@ -899,8 +910,9 @@ object LinkHub {
                 }
                 if (src != txSrcNow) { txSrcNow = src; LinkMonitor.shellActive(src == "tap"); syncTxIntent() }
                 // phone15：接收注入中、而这条发送是自动连接发起的 → 暂停（hold）：不取真麦、不开 App 麦，只发空帧保活（同一连接双向的回传还要靠这条连接）
-                val hold = rxLive && !txManual && !vcReq
-                val want = when { hold -> "hold"; vcReq && MicInjector.liveOn -> "tapmic"; rxLive && MicInjector.liveOn -> "tapmic"; MicInjector.liveOn && !rxLive -> "tap"; else -> "" }
+                // console：控制台为了下发配置临时连上（routeHold）→ 保活不发声；配置要求「发送原声」（routeRaw）→ 变声中也取真麦
+                val hold = (rxLive && !txManual && !vcReq) || routeHold
+                val want = when { hold -> "hold"; (vcReq || routeRaw) && MicInjector.liveOn -> "tapmic"; rxLive && MicInjector.liveOn -> "tapmic"; MicInjector.liveOn && !rxLive -> "tap"; else -> "" }
                 val bi = rxLive && !hold && src == "tapmic"
                 if (bi != _state.value.biDir) upd { it.copy(biDir = bi) }
                 if (want != lastWant) { lastWant = want; tapMiss = 0 }
@@ -936,8 +948,8 @@ object LinkHub {
                     if (p == null) { src = ""; tapOn = false; continue }
                     // App 被系统卡住后会一次拉到一大段：超过 120 ms 只发最新的 40 ms，不把积压变成延迟
                     val keep = SR * 40 / 1000
-                    if (p.size > SR * 120 / 1000) { txDropped += p.size - keep; cl.send(p, p.size - keep, keep) }
-                    else if (p.isNotEmpty()) cl.send(p) else cl.send(p, 0, 0)
+                    if (p.size > SR * 120 / 1000) { txDropped += p.size - keep; cl.send(p, p.size - keep, keep); meter(p, p.size - keep, keep) }
+                    else if (p.isNotEmpty()) { cl.send(p); meter(p, 0, p.size) } else cl.send(p, 0, 0)
                     if (src == "tapmic" && p.isNotEmpty()) LinkMonitor.local(p, maxOf(0, p.size - keep), minOf(p.size, keep))
                     Thread.sleep(10)
                 } else if (micYield) {
@@ -956,7 +968,7 @@ object LinkHub {
                         L.i("传音：音源 → 原始麦克风（App 录音，未开变声）")
                     }
                     val k = rec.read(buf, 0, buf.size)
-                    if (k > 0) { cl.send(buf, 0, k); LinkMonitor.local(buf, 0, k) } else Thread.sleep(5)
+                    if (k > 0) { cl.send(buf, 0, k); LinkMonitor.local(buf, 0, k); meter(buf, 0, k) } else Thread.sleep(5)
                 }
                 val now = System.currentTimeMillis()
                 if (now - lastStat >= (if (firstLog) 5000 else 10000)) {
@@ -1085,6 +1097,7 @@ object LinkHub {
                         override fun onClosed(s: MmSession, reason: String) { if (vcNode?.ses === s) stopVcNode(tr("对方已断开")); onRxPeer(null, reason) }
                         override fun onVcMark(s: MmSession, m: MmVcMark) { if (m.kind == 0) vcNode?.takeIf { it.ses === s }?.timing?.onReq(m, System.currentTimeMillis()) }
                         override fun onVcVp(s: MmSession, vp: MmVcVp) { peerVp = vp; vcNode?.takeIf { it.ses === s }?.let { applyNodeCfg(it) } }
+                        override fun onRoute(s: MmSession, r: MmRoute) = onRouteMsg(s, r)
                     } },
                     onSession = { ses -> ses.localBufMs = { _state.value.rxBufMs }; if (vcNodeOn()) ses.updateIntent(nodeIntent(ses)); onRxPeer("${rememberSender(ses)}（${ses.peerIp.hostAddress}）", "") },
                     log = { L.i("传音：接收 $it") })
@@ -1230,6 +1243,7 @@ object LinkHub {
             }
         }
         if (now - lastPushMs > 60) rxFadeIn = true
+        meter(pcm, 0, pcm.size)
         rxSrcMs = now
         lastPushMs = now
         // 变声正在运行（占着注入通道）：不能注入远端声音，改外放，免得「什么都听不到」
@@ -1757,6 +1771,233 @@ object LinkHub {
     fun loadText(): String { val (cpu, t, th) = sysLoad(); return tr("本机 CPU {0}% · {1}", cpu, tempText(t, th)) }
 
     /** 全部停止（App 退出、通知栏「停止」） */
+
+    // ================================================================= 三段式控制台（console）
+
+    /** 控制台里的一台设备：本机 / 已连接 / 在线可连 / 不可选 */
+    data class ConsoleDev(val id: String, val name: String, val phone: Boolean, val status: Int, val rttMs: Int = -1, val reason: String = "", val route: Boolean? = null) {
+        val selectable get() = status <= ST_ONLINE
+    }
+    const val ST_SELF = 0
+    const val ST_CONNECTED = 1
+    const val ST_ONLINE = 2
+    const val ST_OFFLINE = 3
+
+    /** 发送原声（配置里「处理 = 不处理」且本机是输入）：变声中也取真麦 */
+    @Volatile private var routeRaw = false
+    /** 控制台为了下发配置临时连上对端：发送线程只发空帧保活 */
+    @Volatile private var routeHold = false
+    @Volatile private var meterPeak = 0
+    @Volatile private var meterAt = 0L
+
+    private fun meter(s: ShortArray, off: Int, n: Int) { if (n > 0) { meterPeak = MmDsp.peak(s, off, n); meterAt = System.currentTimeMillis() } }
+    /** 最近的音频电平 0..1（300 ms 没有音频返回 0），界面跳线动画用 */
+    fun meterLevel(): Float = if (System.currentTimeMillis() - meterAt > 300) 0f else (meterPeak / 32768f).coerceIn(0f, 1f)
+
+    private val routeEngine by lazy {
+        MmRouteEngine(deviceId(), object : MmRouteEngine.Host {
+            override fun myCode() = pairCode()
+            override fun myPort() = MmLink.DEFAULT_PORT
+            override fun canTake(role: Int, r: MmRoute): String? = when {
+                proto != PROTO_MM -> "本机协议不是 MicMask 自有"
+                role == MmRoute.ROLE_EXT_NODE -> "手机不能当外部变声软件：「处理」选电脑时，电脑那一侧才转给软件"
+                else -> null
+            }
+            override fun apply(role: Int, ses: MmSession, peerCode: String, peerPort: Int, r: MmRoute, byMe: Boolean) {
+                val by = if (byMe) "" else ses.peerName
+                main.post { applyRole(role, ses, peerCode, peerPort, by); storeRoute(r, by) }
+            }
+            override fun log(s: String) = L.i("传音：$s")
+        }).also { e ->
+            prefs()?.let { sp -> e.restore(sp.getLong("link_route_seq", 0L), sp.getString("link_route_ctrl", "")?.takeIf { it.length == 32 }?.let { MmNet.hexToBytes(it) }) }
+        }
+    }
+
+    private fun onRouteMsg(s: MmSession, r: MmRoute) = routeEngine.onMsg(s, r)
+
+    /** 读回上次保存的三栏（console） */
+    fun loadRoute() {
+        val sp = prefs() ?: return
+        upd { it.copy(routeIn = sp.getString("link_route_in", "") ?: "", routeProc = sp.getString("link_route_proc", "") ?: "", routeOut = sp.getString("link_route_out", "") ?: "",
+            routeBy = sp.getString("link_route_by", "") ?: "") }
+        routeRaw = sp.getBoolean("link_route_raw", false)
+    }
+
+    private fun storeRoute(r: MmRoute, by: String) {
+        val h = { b: ByteArray? -> b?.let { MmNet.hex(it) } ?: "" }
+        prefs()?.edit()?.putString("link_route_in", h(r.input))?.putString("link_route_proc", h(r.proc))?.putString("link_route_out", h(r.output))
+            ?.putString("link_route_by", by)?.putLong("link_route_seq", routeEngine.lastSeq)?.putString("link_route_ctrl", h(routeEngine.lastCtrl))?.apply()
+        upd { it.copy(routeIn = h(r.input), routeProc = h(r.proc), routeOut = h(r.output), routeBy = by, routePhase = 3,
+            routeMsg = if (by.isEmpty()) tr("已切换") else tr("已按「{0}」的配置切换", by)) }
+    }
+
+    private fun txSes(): MmSession? = (client as? MmTx)?.s?.takeIf { !it.closed }
+    private fun rxSes(): MmSession? = (server as? MmRx)?.c?.takeIf { !it.closed }
+    private fun sesFor(id: String): MmSession? = listOfNotNull(txSes(), rxSes()).firstOrNull { it.peerId == id }
+
+    /** 控制台下拉的设备列表：本机、已连接的对端、已保存 / 附近的自有协议设备（离线 / 缺配对码的显示但不可选） */
+    fun consoleDevices(): List<ConsoleDev> {
+        val me = MmNet.hex(deviceId())
+        val out = LinkedHashMap<String, ConsoleDev>()
+        out[me] = ConsoleDev(me, deviceName(), true, ST_SELF)
+        for (ses in listOfNotNull(txSes(), rxSes())) {
+            if (out.containsKey(ses.peerId)) continue
+            val sv = _state.value.saved.firstOrNull { it.id == ses.peerId }
+            out[ses.peerId] = ConsoleDev(ses.peerId, sv?.label ?: ses.peerName, ses.peerPlatform == "android", ST_CONNECTED, ses.rttMs,
+                route = ses.peerCaps?.let { ses.peerRoute })
+        }
+        val st = _state.value
+        for (sv in st.saved) {
+            if (sv.proto != PROTO_MM || sv.id.length != 32 || out.containsKey(sv.id)) continue
+            val seen = st.devices.any { it.id.isNotEmpty() && sv.id.startsWith(it.id) }
+            val dev = when {
+                seen && sv.code.length == 6 -> ConsoleDev(sv.id, sv.label, sv.phone, ST_ONLINE)
+                seen -> ConsoleDev(sv.id, sv.label, sv.phone, ST_OFFLINE, reason = tr("需要先输入一次配对码"))
+                else -> ConsoleDev(sv.id, sv.label, sv.phone, ST_OFFLINE, reason = tr("离线"))
+            }
+            out[sv.id] = dev
+        }
+        for (d in st.devices) {
+            if (d.proto != PROTO_MM || d.id.isEmpty() || out.keys.any { it.startsWith(d.id) }) continue
+            out["nd:" + d.id] = ConsoleDev("nd:" + d.id, d.name, d.phone, ST_OFFLINE, reason = tr("先在下方连接一次"))
+        }
+        return out.values.toList()
+    }
+
+    /** 预设：0 发送变声 1 接收注入 2 为对方变声 3 请对方代为变声 4 电脑软件变声（[peer] 应为电脑）；返回 (in, proc, out) */
+    fun presetRoute(preset: Int, peer: String): Triple<String, String, String> {
+        val me = MmNet.hex(deviceId())
+        return when (preset) {
+            0 -> Triple(me, me, peer)
+            1 -> Triple(peer, "", me)
+            2 -> Triple(peer, me, peer)
+            else -> Triple(me, peer, me)
+        }
+    }
+
+    /** 校验三栏：返回 null = 合法；否则一句原因（界面置灰时显示） */
+    fun routeProblem(inp: String, proc: String, outp: String, devs: List<ConsoleDev> = consoleDevices()): String? {
+        if (inp.isEmpty() || outp.isEmpty()) return tr("请选择输入和输出")
+        val me = MmNet.hex(deviceId())
+        fun dev(id: String) = devs.firstOrNull { it.id == id }
+        listOf(inp, proc, outp).filter { it.isNotEmpty() }.forEach { id ->
+            val d = dev(id) ?: return tr("有设备已不在列表里，请重新选择")
+            if (!d.selectable) return tr("「{0}」{1}，暂时不能选", d.name, d.reason.ifEmpty { tr("不可用") })
+        }
+        // 「处理」选电脑 = 电脑上的外部变声软件（alpha.17 的双向用法）：电脑收原声播给软件、把软件输出发回
+        val ext = proc.isNotEmpty() && dev(proc)?.phone == false
+        val b = { s: String -> if (s.isEmpty()) null else MmNet.hexToBytes(s) }
+        return when (MmRoute.roleOf(MmNet.hexToBytes(me), b(inp), b(proc), b(outp), ext)) {
+            MmRoute.ROLE_SEND, MmRoute.ROLE_SEND_RAW, MmRoute.ROLE_RECV, MmRoute.ROLE_VC_REQ, MmRoute.ROLE_VC_NODE, MmRoute.ROLE_EXT_REQ -> null
+            MmRoute.ROLE_UNSUPPORTED -> if (inp == me) tr("对方收到后再变声注入：第一步暂不支持") else tr("收到对方的声音再在本机变声：第一步暂不支持")
+            MmRoute.ROLE_MULTI -> tr("涉及三台设备：第二步支持")
+            else -> if (listOf(inp, proc, outp).none { it == me }) tr("本机不在任何一栏：第二步支持本机只当遥控")
+                else tr("只有本机，不需要传音（直接在「变声」页开始即可）")
+        }
+    }
+
+    @Volatile private var routeThread: Thread? = null
+
+    /** 「保存」= 切换：把配置发给涉及的设备，全部确认才切换（后台线程） */
+    fun saveRoute(inp: String, proc: String, outp: String, preset: Int) {
+        if (routeThread?.isAlive == true) { upd { it.copy(routeMsg = tr("正在切换，请稍候")) }; return }
+        routeProblem(inp, proc, outp)?.let { p -> upd { it.copy(routePhase = 4, routeMsg = p) }; return }
+        routeThread = Thread({ runCatching { saveRouteBlocking(inp, proc, outp, preset) }.onFailure { e ->
+            L.w("传音：控制台 切换出错：${e.message}"); routeHold = false; upd { it.copy(routePhase = 4, routeMsg = tr("切换出错：{0}", e.message ?: "")) } } }, "link-route").apply { isDaemon = true; start() }
+    }
+
+    private fun saveRouteBlocking(inp: String, proc: String, outp: String, preset: Int) {
+        val me = MmNet.hex(deviceId())
+        val peer = listOf(inp, proc, outp).firstOrNull { it.isNotEmpty() && it != me } ?: return
+        val dev = consoleDevices().firstOrNull { it.id == peer }
+        val name = dev?.name ?: peer.take(8)
+        val b = { s: String -> if (s.isEmpty()) null else MmNet.hexToBytes(s) }
+        val ext = proc.isNotEmpty() && dev?.takeIf { it.id == proc }?.phone == false
+        val myRole = MmRoute.roleOf(MmNet.hexToBytes(me), b(inp), b(proc), b(outp), ext)
+        val peerRole = MmRoute.roleOf(MmNet.hexToBytes(peer), b(inp), b(proc), b(outp), ext)
+        L.i("传音：控制台 保存 输入=${inp.take(8)} 处理=${proc.take(8).ifEmpty { "不处理" }} 输出=${outp.take(8)} → 本机 ${MmRoute.roleName(myRole)} / 「$name」${MmRoute.roleName(peerRole)}")
+        var ses = sesFor(peer)
+        var temp = false
+        if (ses == null) {
+            val sv = _state.value.saved.firstOrNull { it.id == peer && it.code.length == 6 }
+                ?: run { upd { it.copy(routePhase = 4, routeMsg = tr("「{0}」没有连接，也没有保存配对码", name)) }; return }
+            val disc = _state.value.devices.firstOrNull { it.id.isNotEmpty() && peer.startsWith(it.id) }
+            upd { it.copy(routePhase = 1, routeMsg = tr("正在连接「{0}」…", name)) }
+            if (txRun) { stopSend(); val end = System.currentTimeMillis() + 2000; while (txRun && System.currentTimeMillis() < end) Thread.sleep(50) }
+            routeHold = true; temp = true; userStoppedTx = false
+            main.post { launchTx(listOf(TxTarget(disc?.host ?: sv.host, disc?.port ?: sv.port, sv.label, sv.code, sv.id)), auto = false) }
+            val end = System.currentTimeMillis() + 8000
+            while (System.currentTimeMillis() < end) { ses = sesFor(peer); if (ses?.peerCaps != null) break; Thread.sleep(100) }
+        }
+        val s = ses
+        if (s == null) { routeHold = false; if (temp) stopSend(); upd { it.copy(routePhase = 4, routeMsg = tr("连不上「{0}」", name)) }; return }
+        run { val end = System.currentTimeMillis() + 3000; while (s.peerCaps == null && !s.closed && System.currentTimeMillis() < end) Thread.sleep(50) }
+        if (!s.peerRoute) {
+            // 旧版对端：它现在的角色恰好就是新配置要它当的 → 只切本机；否则请对方升级
+            val cur = if (s.isClient) (if (s.peerCaps?.vcNode == true) MmRoute.ROLE_VC_NODE else MmRoute.ROLE_RECV)
+                else (if (s.peerCaps?.vcReq == true) MmRoute.ROLE_VC_REQ else -1)
+            val ok = cur == peerRole || (cur == -1 && (peerRole == MmRoute.ROLE_SEND || peerRole == MmRoute.ROLE_SEND_RAW)) ||
+                // 旧版电脑：开着接收、又在同一会话上发回（alpha.17 起的双向）就是「电脑软件变声」的电脑一侧
+                (peerRole == MmRoute.ROLE_EXT_NODE && s.isClient)
+            routeHold = false
+            if (!ok) { if (temp) stopSend(); upd { it.copy(routePhase = 4, routeMsg = tr("「{0}」版本过旧，不能自动切换：请把它更新到最新版，或在它上面手动选「{1}」", name, tr(MmRoute.roleName(peerRole)))) }; return }
+            L.i("传音：控制台 对端「$name」是旧版（没有 CAP_ROUTE），它当前角色已符合，只切本机")
+            val r = MmRoute(MmRoute.OP_PROPOSE, 0, b(inp), b(proc), b(outp), if (ext) MmRoute.tlvOf(MmRoute.procExtTlv()) else emptyMap())
+            val code = _state.value.saved.firstOrNull { it.id == peer }?.code ?: ""
+            main.post { applyRole(myRole, s, code, MmLink.DEFAULT_PORT, ""); storeRoute(r, "")
+                upd { it.copy(routeMsg = tr("已切换本机；「{0}」是旧版，没有同步（建议更新）", name)) } }
+            return
+        }
+        upd { it.copy(routePhase = 2, routeMsg = tr("等待「{0}」确认…", name)) }
+        val res = routeEngine.propose(s, b(inp), b(proc), b(outp), preset, ext)
+        routeHold = false
+        if (!res.ok) {
+            if (temp && txRun) stopSend()
+            upd { it.copy(routePhase = 4, routeMsg = tr("没有切换：{0}", tr(res.msg))) }
+        }
+    }
+
+    /** 切到配置给出的角色（主线程）。[by] = 控制者显示名（本机 = 空） */
+    private fun applyRole(role: Int, ses: MmSession, peerCode: String, peerPort: Int, by: String) {
+        val peerId = ses.peerId
+        val host = ses.peerIp.hostAddress ?: ""
+        val phone = ses.peerPlatform == "android"
+        routeHold = false
+        // 发原声：配置里「不处理」，或「电脑软件变声」（变声在电脑的外部软件里做，本机不跑推理也不取变声输出）
+        routeRaw = role == MmRoute.ROLE_SEND_RAW || role == MmRoute.ROLE_EXT_REQ
+        prefs()?.edit()?.putBoolean("link_route_raw", routeRaw)?.apply()
+        val mode = when (role) {
+            MmRoute.ROLE_SEND, MmRoute.ROLE_SEND_RAW, MmRoute.ROLE_EXT_REQ -> MODE_SEND
+            MmRoute.ROLE_RECV -> MODE_RECV
+            MmRoute.ROLE_VC_REQ -> MODE_VC_REQ
+            else -> MODE_VC_NODE
+        }
+        val note = if (by.isEmpty()) "" else tr("已按「{0}」的配置切换为「{1}」", by, tr(MmRoute.roleName(role)))
+        L.i("传音：控制台 应用角色 ${MmRoute.roleName(role)}（对端 ${ses.peerName}，${if (ses.isClient) "本机原是客户端" else "本机原是服务端"}）${if (by.isNotEmpty()) "，控制者 $by" else ""}")
+        if (MmRoute.isClient(role)) {
+            if (peerCode.length == 6) upsertSaved(peerId, ses.peerName, host, peerPort, peerCode, PROTO_MM, ROLE_TARGET, phone)
+            val keep = txSes()?.peerId == peerId
+            if (!keep) {
+                if (txRun) stopSend()
+                // 对端原来连着本机（本机是服务端）：它会自己断开；新方向由本机主动连
+            }
+            userStoppedTx = true   // 先挡住 setMode 里的自动连接（它可能连别的设备）
+            setMode(mode, note)
+            // 电脑软件变声：同一对端一发一收——发送会话声明 CAP_RECV（接收开着），电脑在这条会话上把软件输出发回，本机注入（发送用真麦，防回环）
+            if (role == MmRoute.ROLE_EXT_REQ) { startReceive(user = true); upd { it.copy(biDir = true) } }
+            if (!keep) {
+                val code = peerCode.ifEmpty { _state.value.saved.firstOrNull { it.id == peerId }?.code ?: "" }
+                Thread({
+                    val end = System.currentTimeMillis() + 2000; while (txRun && System.currentTimeMillis() < end) Thread.sleep(50)
+                    userStoppedTx = false
+                    main.post { launchTx(listOf(TxTarget(host, peerPort, ses.peerName, code, peerId)), auto = false) }
+                }, "link-route-tx").apply { isDaemon = true; start() }
+            } else { userStoppedTx = false; syncTxIntent() }
+        } else {
+            setMode(mode, note)   // 停发送、开接收；对端会以客户端连过来（或沿用它已有的连接）
+        }
+    }
+
     fun stopAll() { stopSend(); stopReceive(); stopDiscovery() }
 
     /** 剪贴板文字里找 6 位配对码（允许「123 456」「123-456」写法）；找不到返回空 */
