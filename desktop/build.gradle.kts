@@ -3,6 +3,11 @@
 // 自测：装好后 MicMask.exe --smoke（或 ./gradlew runReleaseDistributable --args=--smoke）。
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import java.util.concurrent.TimeUnit
+// 构建脚本里写全名 java.util.zip.… 会被解析成 java { } 扩展（Unresolved reference 'util'，CI 46667866247），所以用 import
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 plugins {
     id("org.jetbrains.kotlin.jvm") version "2.4.21"
@@ -138,15 +143,15 @@ fun slimAppImage(dist: File, say: (String) -> Unit) {
         val before = jar.length()
         val tmp = File(jar.path + ".tmp")
         var dropped = 0; var n = 0
-        java.util.zip.ZipFile(jar).use { zin ->
-            java.util.zip.ZipOutputStream(tmp.outputStream().buffered()).use { zout ->
-                for (e in zin.entries()) {
+        ZipFile(jar).use { zin ->
+            ZipOutputStream(tmp.outputStream().buffered()).use { zout ->
+                for (e in zin.entries().asSequence()) {
                     if (drop.matches(e.name)) { dropped++; continue }
                     val b = if (e.isDirectory) ByteArray(0) else zin.getInputStream(e).use { it.readBytes() }
-                    val ne = java.util.zip.ZipEntry(e.name).apply {
-                        method = java.util.zip.ZipEntry.STORED
+                    val ne = ZipEntry(e.name).apply {
+                        method = ZipEntry.STORED
                         size = b.size.toLong(); compressedSize = size
-                        crc = java.util.zip.CRC32().apply { update(b) }.value
+                        crc = CRC32().apply { update(b) }.value
                         time = e.time
                     }
                     zout.putNextEntry(ne); zout.write(b); zout.closeEntry(); n++
