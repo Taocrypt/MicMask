@@ -419,6 +419,8 @@ jobs:
           ' desktop/CHANGELOG.md > notes.md || true
           [ -s notes.md ] || echo "MicMask 电脑版 $VER（测试版）" > notes.md
           printf '\n---\nVB-CABLE 由 VB-Audio Software 提供，是捐赠软件，欢迎到 https://vb-cable.com 支持作者；安装包原样附带其官方驱动包。\n' >> notes.md
+          # 官网「全部版本」按此关键词筛选（GitHub 只搜标题和说明，不搜标签名），勿删
+          printf '\n版本系列：MicMaskWin\n' >> notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "MicMask 电脑版 $VER" --notes-file notes.md --prerelease --latest=false
             gh release upload "$TAG" dist/* --clobber
