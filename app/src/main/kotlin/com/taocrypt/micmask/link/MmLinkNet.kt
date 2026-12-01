@@ -84,6 +84,8 @@ interface MmSessionListener {
     fun onVcVp(s: MmSession, vp: MmVcVp) {}
     /** 对方回传的监听流（第 6 轮，AF_MON 帧，已解码 10 ms）：只当耳返，不注入 / 不外放。[originTs] = 本端当初发出时的样本位置 */
     fun onMonitor(s: MmSession, pcm: ShortArray, originTs: Int) {}
+    /** 三段式控制台配置（console，M_ROUTE）：在网络线程回调，不要阻塞 */
+    fun onRoute(s: MmSession, r: MmRoute) {}
     fun onClosed(s: MmSession, reason: String) {}
 }
 
@@ -256,6 +258,10 @@ class MmSession internal constructor(
     fun sendVcMark(m: MmVcMark) { if (!closed) runCatching { sendCtrl(m.encode()) } }
     /** 请求方声纹门限参数（第 6 轮） */
     fun sendVcVp(v: MmVcVp) { if (!closed) runCatching { sendCtrl(v.encode()) } }
+    /** 三段式控制台配置（console）。对方没声明 [MmLink.CAP_ROUTE] 时它会忽略；返回是否已排进发送队列 */
+    fun sendRoute(r: MmRoute): Boolean { if (closed) return false; log("发出控制台配置 $r"); return runCatching { sendCtrl(r.encode()) }.isSuccess }
+    /** 对方支持三段式控制台（CAPS 里有 CAP_ROUTE） */
+    val peerRoute: Boolean get() = (peerCaps?.flags ?: 0) and MmLink.CAP_ROUTE != 0
 
     /** 本端 CAPS：意图 + 编码能力 + 额外能力 + 允许不加密时 CAP_PLAIN */
     private fun myCaps(i: Int): MmCaps = cfg.capsFor(i).let { if (plainAllowed) it.copy(flags = it.flags or MmLink.CAP_PLAIN) else it }
@@ -302,6 +308,7 @@ class MmSession internal constructor(
             MmLink.M_VC -> { val v = MmVcStat.decode(i); peerVc = v; peerVcMs = nowMs(); listener.onVc(this, v) }
             MmLink.M_VC_MARK -> listener.onVcMark(this, MmVcMark.decode(i))
             MmLink.M_VC_VP -> listener.onVcVp(this, MmVcVp.decode(i))
+            MmLink.M_ROUTE -> { val r = MmRoute.decode(i); log("收到控制台配置 $r"); listener.onRoute(this, r) }
             MmLink.M_UDP_OK -> { if (!isClient && udpPeer != null && !udpTx) { udpTx = true; probesAfterOk = 0; lastProbeRxMs = nowMs(); log("UDP 双向已通，音频改走 UDP") } }
             else -> {}  // 未知消息忽略（向前兼容）
         }
@@ -557,7 +564,8 @@ class MmSession internal constructor(
     companion object {
         /** 意图 / 能力位的中文说明（日志用）：发、收、为对方变声（节点）、请对方代为变声 */
         fun intentText(f: Int): String = (if (f and MmLink.CAP_SEND != 0) "发" else "") + (if (f and MmLink.CAP_RECV != 0) "收" else "") +
-            (if (f and MmLink.CAP_VC_NODE != 0) "+为对方变声" else "") + (if (f and MmLink.CAP_VC_REQ != 0) "+请对方代为变声" else "")
+            (if (f and MmLink.CAP_VC_NODE != 0) "+为对方变声" else "") + (if (f and MmLink.CAP_VC_REQ != 0) "+请对方代为变声" else "") +
+            (if (f and MmLink.CAP_ROUTE != 0) "+控制台" else "")
         const val HEARTBEAT_MS = 5000L
         /** 单测钩子：强制把所有新会话当成在这个隧道里（null = 按地址判断） */
         @Volatile var testTunnel: String? = null

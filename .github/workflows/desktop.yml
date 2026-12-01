@@ -7,7 +7,7 @@ name: Desktop (Windows)
 # 安卓 build.yml 只认 main 分支与 v* 标签，这里的分支/标签都不会触发它。
 on:
   push:
-    branches: [feat/desktop-windows]
+    branches: [feat/desktop-windows, feat/link-console-desktop]
     tags: ['win-v*']
   workflow_dispatch:
 

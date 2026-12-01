@@ -28,7 +28,10 @@ fun msiVersionOf(v: String): String {
     val stage = m.groupValues[4].lowercase()
     val n = m.groupValues[5].toIntOrNull()
     require(maj <= 255 && min <= 255 && pat <= 64) { "版本 $v 超出 MSI 版本范围（MAJOR/MINOR ≤ 255，PATCH ≤ 64）" }
-    val build = pat * 1000 + when (stage) {
+    // console 内测（2.1.1 三段式控制台）：版本里带 console 时 BUILD +50，避免与同号正式 alpha 撞 ProductCode（错误 1638）；
+    // 代价：之后装正式版前要先卸载内测版（MSI 不允许降级）。只在 feat/link-console-desktop 分支用
+    val consoleBump = if (Regex("(?i)console").containsMatchIn(v)) 50 else 0
+    val build = consoleBump + pat * 1000 + when (stage) {
         "" -> 900
         "alpha", "a" -> 100 + (n ?: 0).also { require(it <= 199) { "alpha 序号 ≤ 199" } }
         "beta", "b" -> 300 + (n ?: 0).also { require(it <= 199) { "beta 序号 ≤ 199" } }

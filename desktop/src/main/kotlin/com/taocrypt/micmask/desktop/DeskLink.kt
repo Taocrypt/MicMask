@@ -11,6 +11,8 @@ import com.taocrypt.micmask.link.MmLinkClient
 import com.taocrypt.micmask.link.MmLinkConfig
 import com.taocrypt.micmask.link.MmLinkException
 import com.taocrypt.micmask.link.MmLinkServer
+import com.taocrypt.micmask.link.MmRoute
+import com.taocrypt.micmask.link.MmRouteEngine
 import com.taocrypt.micmask.link.MmSession
 import com.taocrypt.micmask.link.MmSessionListener
 import com.taocrypt.micmask.link.MmStats
@@ -63,7 +65,7 @@ object DeskLink {
     fun regenCode() { code = MmCrypto.newPairingCode(); Settings.set("link_code", code); addLog("已更换配对码") }
 
     private fun cfg(intent: Int, codec: Int, follow: Boolean = true) = MmLinkConfig(deviceId, deviceName, "windows", intent, codec, followPeerCodec = follow,
-        plainInTunnel = plainInTunnel, extraCaps = MmLink.CAP_MON)
+        plainInTunnel = plainInTunnel, extraCaps = MmLink.CAP_MON or MmLink.CAP_ROUTE)
 
     /**
      * 隧道内不加密（第 6 轮，与手机共用协议）：只对经 VPN 隧道（Tailscale / WireGuard / ZeroTier / EasyTier …）的连接声明 CAP_PLAIN，
@@ -214,6 +216,7 @@ object DeskLink {
             listenerFor = { object : MmSessionListener {
                 override fun onPcm(s: MmSession, pcm: ShortArray) = onRxPcm(s, pcm)
                 override fun onClosed(s: MmSession, reason: String) { if (server?.current === s || server?.current == null) { rxPeer = null; rxStatus = tr("手机已断开：{0}", reason) } }
+                override fun onRoute(s: MmSession, r: MmRoute) = routeEngine.onMsg(s, r)
             } },
             onSession = { ses ->
                 ses.localBufMs = { playBuf.lowWaterMs() }
@@ -230,7 +233,7 @@ object DeskLink {
         player = AudioIO.Player(out, playBuf).start()
         rxOn = true; Settings.setBool("rx_on", true)
         // 发送会话开着：同一条会话也收（双向），手机新版会在这条会话上直接回传
-        txSession?.takeIf { !it.closed && !txReused }?.let { it.updateIntent(MmLink.CAP_SEND or MmLink.CAP_RECV) }
+        txSession?.takeIf { !it.closed && !txReused }?.let { it.updateIntent(txIntent()) }
         rxStatus = tr("等待手机连接…（手机「传音」页 → 发送 → 选本机 → 输入配对码）")
         val gen = ++rxGen
         bg("mdns-reg") { Discovery.register(deviceName, MmLink.DEFAULT_PORT, hex(deviceId.copyOf(4)), ::addLog) }
@@ -245,7 +248,7 @@ object DeskLink {
         rxOn = false; rxGen++
         if (remember) Settings.setBool("rx_on", false)
         val srv = server; server = null
-        txSession?.takeIf { !it.closed && !txReused }?.let { it.updateIntent(MmLink.CAP_SEND) }
+        txSession?.takeIf { !it.closed && !txReused }?.let { it.updateIntent(txIntent()) }
         val pl = player; player = null
         pl?.stop()
         rxPeer = null; rxStatus = tr("已关闭"); rxStats = ""
@@ -390,10 +393,10 @@ object DeskLink {
             val s = if (dup != null) {
                 reused = true
                 addLog("发送：${dup.peerName} 已连着「接收」且声明想收音频，复用这条会话双向收发（不另开连接）")
-                dup.updateIntent(MmLink.CAP_RECV or MmLink.CAP_SEND)
+                dup.updateIntent(MmLink.CAP_RECV or txIntent())
                 if (mode != 0) forceCodec(dup, mode)
                 dup
-            } else MmLinkClient.connect(host, port, cfg(MmLink.CAP_SEND or (if (rxOn) MmLink.CAP_RECV else 0), prefer, follow = mode == 0), code6, host == "127.0.0.1",
+            } else MmLinkClient.connect(host, port, cfg(txIntent(), prefer, follow = mode == 0), code6, host == "127.0.0.1",
                 object : MmSessionListener {
                     override fun onPcm(s: MmSession, pcm: ShortArray) = onRxPcm(s, pcm)
                     override fun onCaps(s: MmSession, peer: MmCaps) {
@@ -401,6 +404,7 @@ object DeskLink {
                         addLog("发送：编码 ${if (mode == 0) (if (peer.prefRx) "跟随手机偏好" else "手机是旧版（未声明接收偏好），按电脑偏好") else "固定"} → ${if (s.txCodec == MmLink.CODEC_OPUS) "Opus" else "PCM"}")
                     }
                     override fun onClosed(s: MmSession, reason: String) { if (txSession === s) { txStatus = tr("连接已断开：{0}", reason) } }
+                    override fun onRoute(s: MmSession, r: MmRoute) = routeEngine.onMsg(s, r)
                 },
                 { addLog("发送：$it") }, timeoutMs = if (auto) 1500 else 3000)
             ses = s
@@ -672,6 +676,96 @@ object DeskLink {
     }
     @Synchronized fun stopPreview() { preview?.stop(); preview = null; previewKey = "" }
     fun previewError(): String? = preview?.error
+
+    // ================================================================ 三段式控制台（console）
+
+    /** 请手机代为变声（电脑 / 手机 / 电脑）：发送意图加 CAP_VC_REQ，手机变声后在同一会话回传，播到所选输出 */
+    @Volatile var vcReq = false; private set
+    /** 发送会话的意图：发；接收开着或请代为变声时同时收 */
+    private fun txIntent() = MmLink.CAP_SEND or (if (rxOn || vcReq) MmLink.CAP_RECV else 0) or (if (vcReq) MmLink.CAP_VC_REQ else 0)
+
+    /**
+     * 控制权：0 = 跟随（默认，收到配置自动切换，界面只显示状态）；1 = 本机控制（电脑当控制台；三栏界面第二步提供）。
+     * 两种模式都按「后保存的生效」接受更新的配置（MmRouteEngine），区别是本机控制时被别的设备接管会醒目提示。
+     */
+    var routeCtl by mutableIntStateOf(Settings.getInt("route_ctl", 0)); private set
+    fun changeRouteCtl(v: Int) { routeCtl = v.coerceIn(0, 1); Settings.setInt("route_ctl", routeCtl); addLog("控制台：控制权 → ${if (routeCtl == 0) "跟随" else "本机控制"}") }
+    /** 当前生效配置里本机的角色（MmRoute.ROLE_*，0 = 没有；界面据此显示设备选择提示） */
+    var routeRole by mutableIntStateOf(Settings.getInt("route_role", 0)); private set
+    /** 当前生效配置一行（界面） */
+    var routeLine by mutableStateOf(Settings.get("route_line")); private set
+    /** 本机控制时被其他设备接管的提示（界面，点「知道了」清掉） */
+    var routeNotice by mutableStateOf("")
+
+    val routeEngine: MmRouteEngine by lazy {
+        MmRouteEngine(deviceId, object : MmRouteEngine.Host {
+            override fun myCode() = code
+            override fun myPort() = MmLink.DEFAULT_PORT
+            override fun canTake(role: Int, r: MmRoute): String? = when (role) {
+                MmRoute.ROLE_SEND_RAW, MmRoute.ROLE_RECV, MmRoute.ROLE_VC_REQ, MmRoute.ROLE_EXT_NODE -> null
+                MmRoute.ROLE_EXT_REQ -> "电脑请另一台电脑的外部软件变声：第一步不支持"
+                MmRoute.ROLE_SEND -> "电脑不能用 MicMask 变声：「处理」选电脑时按外部变声软件处理，请更新手机端"
+                MmRoute.ROLE_VC_NODE -> "电脑不能当推理节点：「处理」只能选手机"
+                else -> "电脑在这份配置里没有可用的角色"
+            }
+            override fun apply(role: Int, ses: MmSession, peerCode: String, peerPort: Int, r: MmRoute, byMe: Boolean) {
+                bg("route-apply") { applyRole(role, ses, peerCode, peerPort, if (byMe) "" else ses.peerName) }
+            }
+            override fun log(s: String) = addLog(s)
+        }).also { e -> e.restore(Settings.get("route_seq").toLongOrNull() ?: 0L, Settings.get("route_ctrl").takeIf { it.length == 32 }?.let { P256.hex(it) }) }
+    }
+
+    /** 切到配置给出的角色（后台线程）。[by] = 控制者名（本机 = 空） */
+    private fun applyRole(role: Int, ses: MmSession, peerCode: String, peerPort: Int, by: String) {
+        val peerId = ses.peerId
+        val host = ses.peerIp.hostAddress ?: ""
+        addLog("控制台：切到「${MmRoute.roleName(role)}」（对端 ${ses.peerName}${if (by.isNotEmpty()) "，由 $by 设置" else ""}）")
+        routeRole = role; Settings.setInt("route_role", role)
+        when (role) {
+            MmRoute.ROLE_RECV -> {
+                vcReq = false
+                if (txOn) stopSend()
+                if (!rxOn) startReceive()
+            }
+            MmRoute.ROLE_EXT_NODE -> {
+                // 电脑软件变声（alpha.17 的双向）：接收（播到「播放到」的设备 = 外部软件的输入）+ 发送（「输入通道」= 外部软件的输出）同时开，
+                // 发送复用手机连进来的那条会话（duplexCandidate），手机注入回传的声音
+                vcReq = false
+                if (!rxOn) startReceive()
+                if (inputKey == "phone") { setInput("default"); addLog("控制台：输入通道原是「手机麦克风」，改为系统默认录音设备（请改成外部变声软件的输出）") }
+                val cur = txSession
+                if (cur != null && !cur.closed && cur.peerId != peerId) { stopSend(); Thread.sleep(300) }
+                if (txSession?.let { !it.closed && it.peerId == peerId } != true) {
+                    // 等手机以客户端连进来（最多 8 秒），这样发送能复用同一条会话；等不到就另开一条连到手机的接收
+                    val end = System.currentTimeMillis() + 8000
+                    while (server?.current?.let { !it.closed && it.peerId == peerId && it.peerWantsAudio } != true && System.currentTimeMillis() < end) Thread.sleep(100)
+                    val c6 = peerCode.ifEmpty { SavedDevices.byId(peerId)?.code ?: "" }
+                    if (c6.length == 6) SavedDevices.remember(peerId, ses.peerName, host, peerPort, c6)
+                    startSend(host, peerPort, SavedDevices.byId(peerId)?.title ?: ses.peerName, c6, savedId = peerId)
+                }
+            }
+            else -> {   // 发送原声 / 请手机代为变声：电脑当客户端
+                vcReq = role == MmRoute.ROLE_VC_REQ
+                if (vcReq && !rxOn) startReceive()
+                if (inputKey == "phone") { setInput("default"); addLog("控制台：输入通道原是「手机麦克风」，改为系统默认录音设备（防回环）") }
+                val cur = txSession
+                if (cur != null && !cur.closed && cur.peerId == peerId) cur.updateIntent(if (txReused) MmLink.CAP_RECV or txIntent() else txIntent())
+                else {
+                    if (txOn) { stopSend(); Thread.sleep(300) }
+                    // 手机原来连着电脑（电脑是服务端）：它切成服务端时会自己断开；等一下再连，免得复用到将要关闭的会话
+                    val end = System.currentTimeMillis() + 1500
+                    while (server?.current?.let { !it.closed && it.peerId == peerId } == true && System.currentTimeMillis() < end) Thread.sleep(50)
+                    val c6 = peerCode.ifEmpty { SavedDevices.byId(peerId)?.code ?: "" }
+                    if (c6.length == 6) SavedDevices.remember(peerId, ses.peerName, host, peerPort, c6)
+                    startSend(host, peerPort, SavedDevices.byId(peerId)?.title ?: ses.peerName, c6, savedId = peerId)
+                }
+            }
+        }
+        val line = tr("{0}：本机「{1}」，对端 {2}", if (by.isEmpty()) tr("本机设置") else tr("跟随 {0}", by), tr(MmRoute.roleName(role)), ses.peerName)
+        routeLine = line; Settings.set("route_line", line)
+        Settings.set("route_seq", routeEngine.lastSeq.toString()); Settings.set("route_ctrl", routeEngine.lastCtrl?.let { hex(it) } ?: "")
+        if (routeCtl == 1 && by.isNotEmpty()) routeNotice = tr("配置已被「{0}」更改（后保存的生效）：{1}", by, tr(MmRoute.roleName(role)))
+    }
 
     // ---------------------------------------------------------------- 退出
 

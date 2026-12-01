@@ -266,6 +266,8 @@ object SelfTest {
         check("beacon-essential") { essentialTest() }
         check("consent-offline") { consentOfflineTest(File(outFile).absoluteFile.parentFile ?: File(".")) }
         check("duplex-reuse") { duplexReuse() }
+        check("route-codec") { routeCodec() }
+        check("kind-of-tunnel") { kindOfTunnel() }
         check("auto-takeover") { autoTakeover() }
         check("relay-loop") { relayLoop() }
         check("tailscale-plugin") {
@@ -349,6 +351,51 @@ object SelfTest {
     }
 
     /** 本机回环：模拟手机（发送端）连本机接收端，SPAKE2 配对 + AES-GCM + Opus，收到 ≥80/100 帧算通过 */
+    /** console：M_ROUTE 编解码往返、未知 TLV 跳过、两台设备的角色表、冲突比较 */
+    private fun routeCodec(): String {
+        val A = ByteArray(16) { 1 }; val B = ByteArray(16) { 2 }
+        val r = com.taocrypt.micmask.link.MmRoute(com.taocrypt.micmask.link.MmRoute.OP_PROPOSE, 0x12345678, A, null, B,
+            com.taocrypt.micmask.link.MmRoute.tlvOf(com.taocrypt.micmask.link.MmRoute.codeTlv("123456"), com.taocrypt.micmask.link.MmRoute.portTlv(47310),
+                com.taocrypt.micmask.link.MmRoute.seqTlv(99L), 200 to byteArrayOf(9, 9, 9)))
+        val e = r.encode()
+        val i = com.taocrypt.micmask.link.BIn(e); require(i.u8() == com.taocrypt.micmask.link.MmLink.M_ROUTE)
+        val d = com.taocrypt.micmask.link.MmRoute.decode(i)
+        require(d.txid == 0x12345678 && d.input!!.contentEquals(A) && d.proc == null && d.output!!.contentEquals(B) && d.code == "123456" && d.port == 47310 && d.seq == 99L) { "往返不一致" }
+        val R = com.taocrypt.micmask.link.MmRoute
+        val table = listOf(
+            Triple(Triple(A, A, B), R.ROLE_SEND, R.ROLE_RECV), Triple(Triple(A, null, B), R.ROLE_SEND_RAW, R.ROLE_RECV),
+            Triple(Triple(A, B, A), R.ROLE_VC_REQ, R.ROLE_VC_NODE), Triple(Triple(B, A, B), R.ROLE_VC_NODE, R.ROLE_VC_REQ),
+            Triple(Triple(B, null, A), R.ROLE_RECV, R.ROLE_SEND_RAW), Triple(Triple(B, B, A), R.ROLE_RECV, R.ROLE_SEND),
+            Triple(Triple(A, B, B), R.ROLE_UNSUPPORTED, R.ROLE_UNSUPPORTED), Triple(Triple(A, A, A), R.ROLE_INVALID, R.ROLE_INVALID))
+        for ((t, ra, rb) in table) {
+            val (x, y, z) = t
+            val ga = R.roleOf(A, x, y, z); val gb = R.roleOf(B, x, y, z)
+            require(ga == ra && gb == rb) { "角色表不符：${R.roleName(ga)}/${R.roleName(gb)}，应为 ${R.roleName(ra)}/${R.roleName(rb)}" }
+        }
+        require(R.roleOf(A, A, null, ByteArray(16) { 3 }).let { it == R.ROLE_SEND_RAW } && R.roleOf(A, B, A, ByteArray(16) { 3 }) == R.ROLE_MULTI) { "三台设备判断不符" }
+        // 「处理」= 电脑外部变声软件（procExt）：本机 / 电脑 / 本机 → 手机发原声并收回、电脑收发同开；其余退化成普通收发
+        require(R.roleOf(A, A, B, A, true) == R.ROLE_EXT_REQ && R.roleOf(B, A, B, A, true) == R.ROLE_EXT_NODE) { "电脑软件变声角色不符" }
+        require(R.roleOf(A, A, B, B, true) == R.ROLE_SEND_RAW && R.roleOf(B, A, B, B, true) == R.ROLE_RECV) { "手机 → 电脑软件 角色不符" }
+        require(R.roleOf(B, B, B, A, true) == R.ROLE_SEND_RAW && R.roleOf(A, B, B, A, true) == R.ROLE_RECV) { "电脑软件 → 手机 角色不符" }
+        val ext = com.taocrypt.micmask.link.MmRoute(R.OP_PROPOSE, 1, A, B, A, R.tlvOf(R.procExtTlv())).encode().let { b -> val q = com.taocrypt.micmask.link.BIn(b); q.u8(); R.decode(q) }
+        require(ext.procExt) { "procExt 往返" }
+        require(R.newer(5, A, 4, B) && !R.newer(4, B, 5, A) && R.newer(5, B, 5, A)) { "冲突比较不符" }
+        return "ok（${e.size} 字节，角色表 ${table.size} 项）"
+    }
+
+    /** console：Windows 虚拟网卡按显示名识别为隧道（EasyTier / ZeroTier / WireGuard / Wintun） */
+    private fun kindOfTunnel(): String {
+        val N = com.taocrypt.micmask.link.MmNet
+        require(N.kindOf("eth7", "10.126.126.2", "EasyTier") == ("vpn" to "EasyTier")) { "EasyTier 显示名" }
+        require(N.kindOf("eth9", "172.25.1.2", "ZeroTier Virtual Port") == ("vpn" to "ZeroTier")) { "ZeroTier 显示名" }
+        require(N.kindOf("net3", "10.0.0.2", "WireGuard Tunnel") == ("vpn" to "WireGuard")) { "WireGuard 显示名" }
+        require(N.kindOf("eth3", "10.0.0.3", "Wintun Userspace Tunnel").first == "vpn") { "Wintun 显示名" }
+        require(N.kindOf("eth0", "192.168.1.5", "Intel(R) Ethernet Connection").first == "ethernet") { "普通以太网被误判" }
+        require(N.kindOf("tun0", "10.147.17.5").first == "vpn") { "Android tun" }
+        val live = N.localAddrs().filter { it.kind == "vpn" }.joinToString { "${it.iface}=${it.vpn.ifEmpty { "VPN" }}" }
+        return "ok" + if (live.isNotEmpty()) "（本机隧道：$live）" else ""
+    }
+
     private fun loopback(): String {
         val got = AtomicInteger()
         val code = "246810"

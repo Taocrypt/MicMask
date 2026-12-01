@@ -232,6 +232,8 @@ fun LinkPage() {
     Page(tr("传音"), tr("电脑和手机 MicMask 互传声音：左边把电脑的声音发到手机，右边把手机的声音收进电脑")) {
         NoticeBanners()
         if (DeskLink.devNotice.isNotEmpty()) Notice(DeskLink.devNotice) { DeskLink.devNotice = "" }
+        if (DeskLink.routeNotice.isNotEmpty()) Notice(DeskLink.routeNotice) { DeskLink.routeNotice = "" }
+        ConsoleCard()
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth >= 760.dp) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { SendCard(); TargetsCard() }
@@ -239,6 +241,28 @@ fun LinkPage() {
             } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { SendCard(); TargetsCard(); ReceiveCard(); CableCard() }
         }
         SlotCard("home_bottom")
+    }
+}
+
+/**
+ * 三段式控制台（console）：控制权「跟随（默认）/ 本机控制」+ 当前生效配置一行。
+ * 跟随：手机等其他设备保存的配置自动生效，这里只显示状态。本机控制：电脑当控制台的三栏界面第二步提供；
+ * 两种模式都按「后保存的生效」接受其他设备更新的配置（本机控制时会提示被谁更改）。
+ */
+@Composable
+private fun ConsoleCard() {
+    Section(tr("控制台")) {
+        WindowDropdownPreference(items = listOf(tr("跟随（默认）"), tr("本机控制")), selectedIndex = DeskLink.routeCtl, title = tr("控制权"),
+            summary = if (DeskLink.routeCtl == 0) tr("手机上保存的「输入 → 处理 → 输出」配置会自动在电脑上生效") else tr("电脑当控制台：三栏界面将在下一版提供；其他设备保存的更新配置仍会生效并提示"),
+            onSelectedIndexChange = { DeskLink.changeRouteCtl(it) })
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Hint(DeskLink.routeLine.ifEmpty { tr("还没有收到控制台配置（可以照旧用下面的发送 / 接收）") })
+            // 电脑软件变声：电脑收发同时开，两个设备都要对上外部变声软件
+            if (DeskLink.routeRole == com.taocrypt.micmask.link.MmRoute.ROLE_EXT_NODE) {
+                Hint(tr("① 播放到「{0}」：在外部变声软件里把它的另一端选为输入（例如 CABLE Output）", DeskLink.resolveOutput()?.name?.ifEmpty { null } ?: tr("系统默认播放设备")), pri())
+                Hint(tr("② 输入通道「{0}」：改成外部变声软件的输出（软件输出到哪条虚拟线 / 设备，这里就选它的录音端）", DeskLink.inputLabel(DeskLink.inputKey)), pri())
+            }
+        }
     }
 }
 

@@ -46,6 +46,7 @@ object MmLink {
     const val M_VC = 0x27            // 推理节点状态（第 5 轮）：u8 状态 | u16 CPU% | u16 温度×10+1000 | u16 推理耗时 ms | u16 节点侧缓冲 ms | str8 音色
     const val M_VC_MARK = 0x28       // 推理节点延迟打点（第 6 轮）：见 [MmVcMark]
     const val M_VC_VP = 0x29         // 请求方的声纹门限参数（第 6 轮）：见 [MmVcVp]
+    const val M_ROUTE = 0x2A         // 三段式控制台配置（console）：见 [MmRoute]
 
     // 错误码
     const val E_VERSION = 1
@@ -87,6 +88,11 @@ object MmLink {
     const val CAP_MON_REQ = 256
     /** 本端支持回传监听流（收到对方 [CAP_MON_REQ] 时按 [AF_MON] 帧回传） */
     const val CAP_MON = 512
+    /**
+     * 三段式控制台（2.1.1 console）：本端支持 [M_ROUTE] 配置消息（输入 → 处理 → 输出，两阶段切换）。
+     * 旧版不认识这一位、也忽略 M_ROUTE（未知消息一律忽略），所以线格式与互通性不变。
+     */
+    const val CAP_ROUTE = 1024
 
     /** 音频帧 flags：监听流（独立 seq，ts = 原始发送端的样本位置），不进注入 / 外放，只给发送方当耳返 */
     const val AF_MON = 1
@@ -366,18 +372,31 @@ object MmNet {
     data class LocalAddr(val iface: String, val ip: String, val kind: String, val vpn: String, val v6: Boolean)
 
     fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    /** 十六进制 → 字节（console；长度为奇数或含非法字符时按能解析的部分，非法位记 0） */
+    fun hexToBytes(h: String): ByteArray = ByteArray(h.length / 2) { i -> (h.substring(2 * i, 2 * i + 2).toIntOrNull(16) ?: 0).toByte() }
 
-    /** 按接口名与地址推断类型。Android 上第三方 VPN 一律是 tunN，只能按网段猜（EasyTier 默认 10.144.144.0/24，Tailscale 100.64.0.0/10） */
-    fun kindOf(iface: String, ip: String): Pair<String, String> {
+    /** Windows 等平台的虚拟网卡显示名关键字 → 隧道名（Windows 上接口名是 ethN / netN，只有显示名能认出 EasyTier / ZeroTier / WireGuard） */
+    private val VPN_DISPLAY = listOf("easytier" to "EasyTier", "zerotier" to "ZeroTier", "tailscale" to "Tailscale", "wireguard" to "WireGuard",
+        "wintun" to "", "openvpn" to "", "tap-windows" to "", "radmin" to "", "hamachi" to "", "sakura" to "", "n2n" to "")
+
+    /**
+     * 按接口名、显示名与地址推断类型。Android 上第三方 VPN 一律是 tunN，只能按网段猜（EasyTier 默认 10.144.144.0/24，Tailscale 100.64.0.0/10）；
+     * Windows 上 EasyTier / ZeroTier 的网卡名是 ethN，靠 [display]（NetworkInterface.displayName）识别（console 分支加）。[p2p] = 点对点接口。
+     */
+    fun kindOf(iface: String, ip: String, display: String = "", p2p: Boolean = false): Pair<String, String> {
         val n = iface.lowercase()
+        val d = display.lowercase()
+        val byDisplay = VPN_DISPLAY.firstOrNull { (k, _) -> d.contains(k) || n.contains(k) }
         val vpn = when {
             n.startsWith("tailscale") || n.startsWith("utun") && ip.startsWith("100.") || isCgnat(ip) || ip.lowercase().startsWith("fd7a:115c:a1e0") -> "Tailscale"
             n.startsWith("zt") -> "ZeroTier"
             Regex("^et(\\d+|_.*)?$").matches(n) || n.contains("easytier") || ip.startsWith("10.144.144.") -> "EasyTier"
+            byDisplay != null -> byDisplay.second
             else -> ""
         }
         val kind = when {
-            vpn.isNotEmpty() || n.startsWith("tun") || n.startsWith("tap") || n.startsWith("ppp") || n.startsWith("wg") || n.startsWith("ipsec") || n.startsWith("utun") -> "vpn"
+            vpn.isNotEmpty() || byDisplay != null || n.startsWith("tun") || n.startsWith("tap") || n.startsWith("ppp") || n.startsWith("wg") || n.startsWith("ipsec") || n.startsWith("utun") -> "vpn"
+            p2p && !n.startsWith("rmnet") && !n.startsWith("ccmni") && !n.startsWith("pdp") && !n.startsWith("v4-rmnet") -> "vpn"
             n.startsWith("wlan") && n != "wlan1" || n.startsWith("wifi") -> "wifi"
             n.startsWith("ap") || n.startsWith("swlan") || n == "wlan1" || n.startsWith("softap") -> "hotspot"
             n.startsWith("rndis") || n.startsWith("usb") || n.startsWith("ncm") -> "usb"
@@ -423,7 +442,7 @@ object MmNet {
                 if (v6 && !includeV6) return@mapNotNull null
                 val ip = (a.hostAddress ?: return@mapNotNull null).substringBefore('%')
                 if (ip.startsWith("169.254.")) return@mapNotNull null
-                val (k, v) = kindOf(ni.name, ip)
+                val (k, v) = kindOf(ni.name, ip, runCatching { ni.displayName ?: "" }.getOrDefault(""), runCatching { ni.isPointToPoint }.getOrDefault(false))
                 LocalAddr(ni.name, ip, k, v, v6)
             } }
             .let { l -> l + TsBridge.current.tailnetAddrs().filter { ip -> l.none { it.ip == ip } }.map { ip -> LocalAddr("tailscale", ip, "vpn", "Tailscale", ip.contains(':')) } }
@@ -1008,5 +1027,274 @@ class MmVcNodeTiming(private val now: () -> Long = { System.currentTimeMillis() 
             }
         }
         return out
+    }
+}
+
+/**
+ * 三段式控制台配置（console，内层消息 [MmLink.M_ROUTE]）：输入 → 处理 → 输出，每栏是一台设备（按 HELLO 里的 16 字节设备 ID）或空。
+ * 线格式：u8 op | u32 txid | u8 routeVer | [PROPOSE：3 个槽位，各 u8 kind(0 空 / 1 设备) + kind=1 时 16 字节设备 ID] | TLV*（u8 tag | u8 len | value，未知 tag 跳过）。
+ * 两阶段：发起方 PROPOSE → 应答方 ACK / NACK → 发起方 COMMIT（双方各自切到 [roleOf] 给出的角色）。规范见 docs/link-protocol.md「console」一节。
+ */
+class MmRoute(
+    val op: Int,
+    val txid: Int,
+    val input: ByteArray? = null,
+    val proc: ByteArray? = null,
+    val output: ByteArray? = null,
+    val tlv: Map<Int, ByteArray> = emptyMap(),
+    val routeVer: Int = VER,
+) {
+    val code: String get() = tlv[T_CODE]?.let { String(it, Charsets.US_ASCII) } ?: ""
+    val port: Int get() = tlv[T_PORT]?.takeIf { it.size == 2 }?.let { ((it[0].toInt() and 0xff) shl 8) or (it[1].toInt() and 0xff) } ?: MmLink.DEFAULT_PORT
+    val reason: Int get() = tlv[T_REASON]?.firstOrNull()?.toInt()?.and(0xff) ?: 0
+    val text: String get() = tlv[T_TEXT]?.let { String(it, Charsets.UTF_8) } ?: ""
+    val preset: Int get() = tlv[T_PRESET]?.firstOrNull()?.toInt()?.and(0xff) ?: -1
+    val ctrl: ByteArray? get() = tlv[T_CTRL]?.takeIf { it.size == 16 }
+    val seq: Long get() = tlv[T_SEQ]?.takeIf { it.size == 8 }?.let { BIn(it).u64() } ?: 0L
+    val procExt: Boolean get() = tlv[T_PROC_EXT]?.firstOrNull()?.toInt() == 1
+
+    fun encode(): ByteArray {
+        val o = BOut().u8(MmLink.M_ROUTE).u8(op).u32(txid).u8(routeVer)
+        if (op == OP_PROPOSE) for (slot in listOf(input, proc, output)) {
+            if (slot == null) o.u8(0) else { require(slot.size == 16); o.u8(1).raw(slot) }
+        }
+        for ((t, v) in tlv) { require(v.size <= 255); o.u8(t).u8(v.size).raw(v) }
+        return o.toBytes()
+    }
+
+    override fun toString(): String = "route(op=$op tx=$txid in=${input?.let { MmNet.hex(it).take(8) }} proc=${proc?.let { MmNet.hex(it).take(8) }} out=${output?.let { MmNet.hex(it).take(8) }}" +
+        (if (reason != 0) " reason=$reason" else "") + ")"
+
+    companion object {
+        const val VER = 1
+        const val OP_PROPOSE = 1
+        const val OP_ACK = 2
+        const val OP_NACK = 3
+        const val OP_COMMIT = 4
+        const val OP_ABORT = 5
+        /** 提交后通知其他相关设备「配置已由某控制台改为…」（第二步多设备用；第一步只有一个对端，COMMIT 即通知） */
+        const val OP_NOTIFY = 6
+
+        const val T_CODE = 1
+        const val T_PORT = 2
+        /** 第二步（三台设备）：地址列表（逗号分隔，给第三台设备用） */
+        const val T_HOSTS = 3
+        const val T_REASON = 4
+        const val T_TEXT = 5
+        const val T_PRESET = 6
+        /** 第二步：设备名 */
+        const val T_NAME = 7
+        /** 控制者（点「保存」的那台设备）的 16 字节设备 ID */
+        const val T_CTRL = 8
+        /** 配置序号 u64（发起方取 max(见过的最大序号 + 1, 当前毫秒)）；ACK / NACK 里是应答方已生效的序号 */
+        const val T_SEQ = 9
+        /** u8 1 = 「处理」是电脑上的外部变声软件（电脑收原声播给软件、再把软件输出发回；不是 MicMask 推理） */
+        const val T_PROC_EXT = 10
+
+        /** NACK 原因码 */
+        const val R_ROLE = 1        // 本端不能担任该角色（例如电脑被放进「处理」）
+        const val R_FOLLOW_OFF = 2  // 电脑端关了「跟随手机」
+        const val R_BUSY = 3        // 正在切换另一份配置
+        const val R_VERSION = 4     // routeVer 不认识
+        const val R_OTHER = 5
+        const val R_STALE = 6       // 对方已生效 / 在途的配置更新（后保存的生效），本次作废
+
+        /** 应答方收到 PROPOSE 后等 COMMIT 的时限；发起方等 ACK 的时限 */
+        const val PENDING_MS = 8000L
+        const val ACK_WAIT_MS = 6000L
+
+        fun tlvOf(vararg kv: Pair<Int, ByteArray>): Map<Int, ByteArray> = linkedMapOf(*kv)
+        fun codeTlv(code: String) = T_CODE to code.toByteArray(Charsets.US_ASCII)
+        fun portTlv(port: Int) = T_PORT to byteArrayOf(((port ushr 8) and 0xff).toByte(), (port and 0xff).toByte())
+        fun reasonTlv(r: Int) = T_REASON to byteArrayOf(r.toByte())
+        fun textTlv(s: String) = T_TEXT to s.toByteArray(Charsets.UTF_8).let { if (it.size > 255) it.copyOf(255) else it }
+        fun presetTlv(p: Int) = T_PRESET to byteArrayOf(p.toByte())
+        fun ctrlTlv(id: ByteArray) = T_CTRL to id.copyOf()
+        fun seqTlv(seq: Long) = T_SEQ to BOut().u64(seq).toBytes()
+        fun procExtTlv() = T_PROC_EXT to byteArrayOf(1)
+
+        /** 冲突规则的比较键：先比序号，再比控制者 ID（十六进制字典序），大者为「后保存」，生效 */
+        fun newer(seqA: Long, ctrlA: ByteArray?, seqB: Long, ctrlB: ByteArray?): Boolean =
+            if (seqA != seqB) seqA > seqB else MmNet.hex(ctrlA ?: ByteArray(0)) > MmNet.hex(ctrlB ?: ByteArray(0))
+
+        /** 解码（[i] 已读过消息类型字节）。routeVer 不认识时只解出头（op / txid / ver），调用方回 NACK(R_VERSION) */
+        fun decode(i: BIn): MmRoute {
+            val op = i.u8(); val tx = i.u32(); val ver = i.u8()
+            if (ver != VER) return MmRoute(op, tx, routeVer = ver)
+            var a: ByteArray? = null; var b: ByteArray? = null; var c: ByteArray? = null
+            if (op == OP_PROPOSE) {
+                fun slot(): ByteArray? = if (i.u8() == 1) i.raw(16) else null
+                a = slot(); b = slot(); c = slot()
+            }
+            val m = LinkedHashMap<Int, ByteArray>()
+            while (i.left() >= 2) { val t = i.u8(); val n = i.u8(); val v = i.raw(n); m[t] = v }
+            return MmRoute(op, tx, a, b, c, m, ver)
+        }
+
+        // ------------------------------------------------------------ 角色
+
+        /** 本机在一份配置里的角色（第一步只有两台设备；音频链路复用现有四个角色） */
+        const val ROLE_INVALID = 0      // 不合法（没有传音 / 本机不在其中）
+        const val ROLE_SEND = 1         // 发送变声（本机变声结果 → 对端）
+        const val ROLE_SEND_RAW = 2     // 发送原声
+        const val ROLE_RECV = 3         // 接收注入 / 播放
+        const val ROLE_VC_REQ = 4       // 请对方代为变声（本机发原声，结果回本机）
+        const val ROLE_VC_NODE = 5      // 为对方变声（收原声，变声后传回）
+        const val ROLE_UNSUPPORTED = 6  // 合法但第一步不支持（对方收到后再变声 / 本机收到后变声再注入本机）
+        const val ROLE_MULTI = 7        // 涉及第三台设备（第二步）
+        /** 电脑软件变声（本机 / 电脑 / 本机，alpha.17 的双向用法）：本机发原声 + 同一对端回传的结果注入本机 */
+        const val ROLE_EXT_REQ = 8
+        /** 电脑软件变声的电脑一侧：接收（播给外部变声软件当输入）+ 发送（采外部软件的输出）同时开，复用同一条会话 */
+        const val ROLE_EXT_NODE = 9
+
+        /** 能切换过去的角色（第一步） */
+        fun usable(role: Int) = role in ROLE_SEND..ROLE_VC_NODE || role == ROLE_EXT_REQ || role == ROLE_EXT_NODE
+
+        /** 角色对应的连接方向：true = 本端当客户端（主动连对方） */
+        fun isClient(role: Int) = role == ROLE_SEND || role == ROLE_SEND_RAW || role == ROLE_VC_REQ || role == ROLE_EXT_REQ
+
+        /**
+         * 本机 [me] 的角色。[input]/[proc]/[output]：设备 ID（16 字节）或 null（proc 为 null = 不处理；input / output 不能为 null）。
+         * 两台设备的完整表见 docs/link-protocol.md；第一步表外的组合返回 ROLE_UNSUPPORTED / ROLE_MULTI / ROLE_INVALID。
+         */
+        fun roleOf(me: ByteArray, input: ByteArray?, proc: ByteArray?, output: ByteArray?, procExt: Boolean = false): Int {
+            if (input == null || output == null) return ROLE_INVALID
+            val devs = listOfNotNull(input, proc, output).distinctBy { MmNet.hex(it) }
+            if (devs.none { it.contentEquals(me) }) return ROLE_INVALID
+            if (devs.size > 2) return ROLE_MULTI
+            if (devs.size < 2) return ROLE_INVALID   // 只有本机：不需要传音
+            val inMe = input.contentEquals(me); val outMe = output.contentEquals(me)
+            val procMe = proc?.contentEquals(me) == true
+            // procExt = 「处理」是电脑上的外部变声软件：电脑只是收 / 发，变声在软件里做，所以相应组合退化成普通收发
+            return when {
+                inMe && !outMe && proc == null -> ROLE_SEND_RAW
+                inMe && !outMe && procMe -> if (procExt) ROLE_SEND_RAW else ROLE_SEND   // 电脑：发外部软件的输出
+                inMe && !outMe -> if (procExt) ROLE_SEND_RAW else ROLE_UNSUPPORTED      // 本机原声 → 电脑软件（在电脑上听 / 用）
+                !inMe && outMe && procMe -> if (procExt) ROLE_RECV else ROLE_UNSUPPORTED // 电脑：收原声播给外部软件
+                !inMe && outMe -> ROLE_RECV                  // 对方（原声或对方自己变声）→ 本机
+                inMe && outMe -> if (procExt) ROLE_EXT_REQ else ROLE_VC_REQ   // 本机 → 对方变声（手机推理 / 电脑软件）→ 本机
+                procMe -> if (procExt) ROLE_EXT_NODE else ROLE_VC_NODE        // 对方 → 本机变声 → 对方
+                else -> ROLE_INVALID
+            }
+        }
+
+        fun roleName(r: Int) = when (r) {
+            ROLE_SEND -> "发送变声"; ROLE_SEND_RAW -> "发送原声"; ROLE_RECV -> "接收注入"; ROLE_VC_REQ -> "请对方代为变声"; ROLE_VC_NODE -> "为对方变声"
+            ROLE_EXT_REQ -> "电脑软件变声"; ROLE_EXT_NODE -> "为对方转给外部变声软件"
+            ROLE_UNSUPPORTED -> "暂不支持"; ROLE_MULTI -> "三台设备"; else -> "无效"
+        }
+    }
+}
+
+
+/**
+ * 三段式控制台的两阶段切换状态机（console；纯 Kotlin，手机端与电脑端共用一份）。
+ * 任何设备都可以当控制台（发起方）；同一组设备同一时刻只认一份配置：每份配置带控制者 ID 与序号，**后保存的生效**（[MmRoute.newer]）。
+ *  - 发起方 [propose]（阻塞，后台线程调用）：PROPOSE → 等 ACK（[MmRoute.ACK_WAIT_MS]）→ COMMIT → 300 ms 后本机 [Host.apply]。
+ *  - 应答方 [onMsg]：PROPOSE 校验（版本 / 能否担任角色 / 新旧）→ ACK 并记「待提交」（[MmRoute.PENDING_MS]）→ COMMIT 到达后 [Host.apply]。
+ *  - 冲突：两台同时保存时，各自收到对方的 PROPOSE 按 (序号, 控制者 ID) 比：对方更新 → 放弃自己在途的（发起方返回「被取代」）并 ACK 对方；
+ *    对方更旧 → NACK(R_STALE)。比本机已生效配置更旧的 PROPOSE 一律 NACK(R_STALE)。本机「本机控制」时收到更新的配置同样生效（界面提示被谁接管）。
+ */
+class MmRouteEngine(private val myId: ByteArray, private val host: Host) {
+    interface Host {
+        fun myCode(): String
+        fun myPort(): Int
+        /** 本机能否担任 [role]；能返回 null，否则返回一句原因（会进 NACK 说明） */
+        fun canTake(role: Int, r: MmRoute): String?
+        /** 切到 [role]（已确认）。[peerCode] / [peerPort] = 对端的配对码与端口（换连接方向时新客户端要用）。不要阻塞调用线程太久 */
+        fun apply(role: Int, ses: MmSession, peerCode: String, peerPort: Int, r: MmRoute, byMe: Boolean)
+        fun log(s: String)
+    }
+
+    /** 本机已生效配置的序号与控制者 */
+    @Volatile var lastSeq = 0L; private set
+    @Volatile var lastCtrl: ByteArray? = null; private set
+    /** 见过的最大序号（含被拒的），发起时在它之上取号 */
+    @Volatile private var maxSeen = 0L
+
+    private class Out(val txid: Int, val seq: Long, val ses: MmSession, val latch: java.util.concurrent.CountDownLatch) { @Volatile var reply: MmRoute? = null; @Volatile var superseded: String? = null }
+    private class Pend(val r: MmRoute, val ses: MmSession, val role: Int, val until: Long)
+    @Volatile private var out: Out? = null
+    @Volatile private var pend: Pend? = null
+
+    fun restore(seq: Long, ctrl: ByteArray?) { lastSeq = seq; lastCtrl = ctrl; maxSeen = maxOf(maxSeen, seq) }
+    val busy get() = out != null
+
+    /** 结果：ok = 已切换；msg = 一句给人看的说明（失败原因 / 旧版提示） */
+    data class Result(val ok: Boolean, val msg: String, val reason: Int = 0)
+
+    /**
+     * 发起（阻塞）：[ses] = 与对端的会话（第一步只有一个对端），对端必须已收到 CAPS 且声明了 CAP_ROUTE（调用方先判断旧版）。
+     */
+    fun propose(ses: MmSession, input: ByteArray?, proc: ByteArray?, output: ByteArray?, preset: Int, procExt: Boolean = false): Result {
+        val myRole = MmRoute.roleOf(myId, input, proc, output, procExt)
+        if (!MmRoute.usable(myRole)) return Result(false, "本机在这份配置里没有可用的角色（${MmRoute.roleName(myRole)}）")
+        host.canTake(myRole, MmRoute(MmRoute.OP_PROPOSE, 0, input, proc, output, if (procExt) MmRoute.tlvOf(MmRoute.procExtTlv()) else emptyMap()))?.let { return Result(false, it) }
+        val o = synchronized(this) {
+            if (out != null) return Result(false, "正在切换另一份配置", MmRoute.R_BUSY)
+            val seq = maxOf(maxSeen + 1, lastSeq + 1, System.currentTimeMillis())
+            maxSeen = seq
+            Out(java.security.SecureRandom().nextInt(), seq, ses, java.util.concurrent.CountDownLatch(1)).also { out = it }
+        }
+        try {
+            val prop = MmRoute(MmRoute.OP_PROPOSE, o.txid, input, proc, output, MmRoute.tlvOf(MmRoute.codeTlv(host.myCode()), MmRoute.portTlv(host.myPort()),
+                MmRoute.presetTlv(preset.coerceIn(0, 255)), MmRoute.ctrlTlv(myId), MmRoute.seqTlv(o.seq)).let { if (procExt) it + MmRoute.procExtTlv() else it })
+            if (!ses.sendRoute(prop)) return Result(false, "连接已断开")
+            val got = o.latch.await(MmRoute.ACK_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            o.superseded?.let { return Result(false, it, MmRoute.R_STALE) }
+            val rep = o.reply
+            if (!got || rep == null) { ses.sendRoute(MmRoute(MmRoute.OP_ABORT, o.txid)); return Result(false, if (ses.closed) "连接已断开" else "对方没有回应（超时）") }
+            if (rep.op == MmRoute.OP_NACK) {
+                maxSeen = maxOf(maxSeen, rep.seq)
+                return Result(false, rep.text.ifEmpty { "对方拒绝了配置" }, rep.reason)
+            }
+            if (!ses.sendRoute(MmRoute(MmRoute.OP_COMMIT, o.txid, tlv = MmRoute.tlvOf(MmRoute.ctrlTlv(myId), MmRoute.seqTlv(o.seq))))) return Result(false, "连接已断开")
+            lastSeq = o.seq; lastCtrl = myId.copyOf()
+            Thread.sleep(300)   // 让 COMMIT 刷出去再动本机连接
+            host.log("控制台：配置 #${o.seq} 已确认，本机切到「${MmRoute.roleName(myRole)}」")
+            host.apply(myRole, ses, rep.code, rep.port, prop, true)
+            return Result(true, "")
+        } finally { synchronized(this) { if (out === o) out = null } }
+    }
+
+    /** 网络线程回调：会话收到 M_ROUTE */
+    fun onMsg(ses: MmSession, r: MmRoute) {
+        when (r.op) {
+            MmRoute.OP_PROPOSE -> onPropose(ses, r)
+            MmRoute.OP_ACK, MmRoute.OP_NACK -> { val o = out; if (o != null && o.txid == r.txid && o.ses === ses) { o.reply = r; o.latch.countDown() } }
+            MmRoute.OP_COMMIT -> {
+                val p = pend
+                if (p == null || p.r.txid != r.txid || p.ses !== ses) { host.log("控制台：收到未知 / 过期的提交 tx=${r.txid}，忽略"); return }
+                pend = null
+                if (System.currentTimeMillis() > p.until) { host.log("控制台：提交来得太晚（超过 ${MmRoute.PENDING_MS} ms），忽略"); return }
+                lastSeq = p.r.seq; lastCtrl = p.r.ctrl; maxSeen = maxOf(maxSeen, p.r.seq)
+                host.log("控制台：按「${ses.peerName}」的配置 #${p.r.seq} 切到「${MmRoute.roleName(p.role)}」")
+                host.apply(p.role, ses, p.r.code, p.r.port, p.r, false)
+            }
+            MmRoute.OP_ABORT -> { val p = pend; if (p != null && p.r.txid == r.txid) { pend = null; host.log("控制台：对方取消了配置 tx=${r.txid}") } }
+            else -> {}
+        }
+    }
+
+    private fun nack(ses: MmSession, r: MmRoute, reason: Int, text: String) {
+        host.log("控制台：拒绝「${ses.peerName}」的配置（$text）")
+        ses.sendRoute(MmRoute(MmRoute.OP_NACK, r.txid, tlv = MmRoute.tlvOf(MmRoute.reasonTlv(reason), MmRoute.textTlv(text), MmRoute.seqTlv(lastSeq))))
+    }
+
+    private fun onPropose(ses: MmSession, r: MmRoute) {
+        if (r.routeVer != MmRoute.VER) return nack(ses, r, MmRoute.R_VERSION, "配置格式版本 ${r.routeVer} 不认识，请把两边都更新到最新版")
+        maxSeen = maxOf(maxSeen, r.seq)
+        // 后保存的生效：比本机已生效的旧 → 拒绝
+        if (lastCtrl != null && !MmRoute.newer(r.seq, r.ctrl, lastSeq, lastCtrl)) return nack(ses, r, MmRoute.R_STALE, "已有更新的配置生效（后保存的生效），请刷新后再保存")
+        // 本机也在发起：比较两份在途配置
+        out?.let { o ->
+            if (MmRoute.newer(r.seq, r.ctrl, o.seq, myId)) { o.superseded = "「${ses.peerName}」同时保存了更新的配置，以它为准"; o.latch.countDown() }
+            else return nack(ses, r, MmRoute.R_STALE, "本机同时保存了更新的配置，以本机为准")
+        }
+        val role = MmRoute.roleOf(myId, r.input, r.proc, r.output, r.procExt)
+        if (!MmRoute.usable(role)) return nack(ses, r, MmRoute.R_ROLE, "本机在这份配置里不能担任角色（${MmRoute.roleName(role)}）")
+        host.canTake(role, r)?.let { return nack(ses, r, MmRoute.R_ROLE, it) }
+        pend = Pend(r, ses, role, System.currentTimeMillis() + MmRoute.PENDING_MS)
+        ses.sendRoute(MmRoute(MmRoute.OP_ACK, r.txid, tlv = MmRoute.tlvOf(MmRoute.codeTlv(host.myCode()), MmRoute.portTlv(host.myPort()), MmRoute.seqTlv(lastSeq))))
     }
 }
