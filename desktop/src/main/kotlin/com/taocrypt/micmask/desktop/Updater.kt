@@ -13,6 +13,9 @@ import java.security.MessageDigest
  *  - 检查：GitHub API 直连 → 不通时读滚动发布 update-feed 里的 win-beta.json / win-stable.json（用户镜像 → 直连 → 候选镜像并发）
  *  - 下载：有用户镜像按顺序（最后直连）；「自动」模式下直连与候选镜像并发测速，直连够快（≥300 KB/s 或不慢于最快镜像）优先直连，失败换下一个
  *  - 候选镜像 = git.mxg.pub 镜像列表（成功则缓存）+ 内置镜像，最多 10 个；设置项 upd_mode（0 自动 / 1 始终直连）、upd_mirrors（每行一个）
+ * 更新通道（设置项 upd_channel = beta / stable，没设过时按当前版本：装的是 alpha/beta/rc/dev 就是测试版，否则正式版）：
+ *  - 正式版只看 prerelease=false 的 win-v Release（通道清单 win-stable.json）；测试版看全部（win-beta.json）
+ * 启动时 / 定时自动检查与弹窗见 AutoUpdate.kt；「跳过此版本」记在 upd_skip，只影响自动检查。
  */
 object Updater {
     const val API = "https://api.github.com/repos/Taocrypt/MicMask/releases?per_page=30"
@@ -23,6 +26,16 @@ object Updater {
     fun feedJson(beta: Boolean) = "$RELEASES/download/$FEED_TAG/${if (beta) "win-beta" else "win-stable"}.json"
     private const val MIRROR_LIST_API = "https://git.mxg.pub/api/github/list"
     val BUILTIN_MIRRORS = listOf("https://gh-proxy.com", "https://fastgit.cc", "https://ghfile.geekertao.top", "https://tvv.tw", "https://git.yylx.win")
+
+    // ------------------------------------------------------------ 通道 / 跳过
+    /** 没选过通道时的默认值：当前装的是测试版（alpha/beta/rc/dev）→ 测试版，否则正式版（与以前按版本号自动判定一致） */
+    fun defaultBeta(v: String = BuildInfo.VERSION) = isPre(v)
+    /** 更新通道：true 测试版（看全部 win-v）/ false 正式版（只看 prerelease=false） */
+    var beta: Boolean
+        get() = when (Settings.get("upd_channel")) { "beta" -> true; "stable" -> false; else -> defaultBeta() }
+        set(v) = Settings.set("upd_channel", if (v) "beta" else "stable")
+    /** 自动检查时是否提示这个版本：没跳过过，或比「跳过此版本」记下的更新（纯函数，自测覆盖） */
+    fun shouldPrompt(v: String, skipped: String) = skipped.isBlank() || isNewer(v, skipped)
 
     // ------------------------------------------------------------ 镜像设置（与手机端同名）
     var mode: Int get() = Settings.getInt("upd_mode", 0); set(v) = Settings.setInt("upd_mode", v)   // 0 自动 1 始终直连
@@ -90,11 +103,17 @@ object Updater {
             (0 until a.length()).map { a.getJSONObject(it) }.map { Asset(it.optString("name"), it.optString("url"), it.optLong("size")) })
     }
 
-    /** GitHub API 不通时：读通道清单。用户镜像与直连按顺序，再（自动模式）并发试候选镜像 */
-    private fun fetchFeed(beta: Boolean): Release {
+    /**
+     * GitHub API 不通时：读通道清单。用户镜像与直连按顺序，再（自动模式）并发试候选镜像。
+     * 直连返回 404 = 这个通道还没有清单（例如电脑版还没发过正式版，win-stable.json 不存在）→ 返回 null（没有新版本），不当成失败
+     */
+    private fun fetchFeed(beta: Boolean): Release? {
         val u = feedJson(beta); var last: Exception = IllegalStateException(tr("网络不通"))
         for (m in userMirrors + listOf<String?>(null)) {
-            try { return fromFeed(getText(mirrorUrl(m, u), 6000)) } catch (e: Exception) { last = e }
+            try { return fromFeed(getText(mirrorUrl(m, u), 6000)) } catch (e: Exception) {
+                last = e
+                if (m == null && e is HttpFail && e.code == 404) { DeskLog.i("更新", "通道清单 ${u.substringAfterLast('/')} 不存在（该通道还没有发布）"); return null }
+            }
         }
         if (mode == 1) throw last
         return firstOf(mirrorCandidates().map { m -> { fromFeed(getText(mirrorUrl(m, u), 8000)) } })
@@ -123,10 +142,10 @@ object Updater {
         return false
     }
 
-    /** 返回比当前新的最新 Release；没有返回 null；GitHub 与镜像都失败抛异常 */
-    fun check(current: String = BuildInfo.VERSION, includePre: Boolean = isPre(BuildInfo.VERSION)): Release? {
+    /** 返回比当前新的最新 Release；没有返回 null；GitHub 与镜像都失败抛异常。includePre 默认按设置里的更新通道 */
+    fun check(current: String = BuildInfo.VERSION, includePre: Boolean = beta): Release? {
         val best = try { checkApi(includePre) } catch (e: Exception) {
-            DeskLog.i("更新", "GitHub API 不通（${e.message}），改走通道清单（${if (includePre) "测试版" else "稳定版"}）")
+            DeskLog.i("更新", "GitHub API 不通（${e.message}），改走通道清单（${if (includePre) "测试版" else "正式版"}）")
             fetchFeed(includePre)
         }
         return best?.takeIf { isNewer(it.version, current) && (includePre || !it.pre) }
@@ -141,8 +160,17 @@ object Updater {
                 Release(j.optString("tag_name"), j.optString("tag_name").removePrefix(TAG_PREFIX), j.optBoolean("prerelease"), j.optString("body"), j.optString("html_url"),
                     (0 until a.length()).map { a.getJSONObject(it) }.map { Asset(it.optString("name"), it.optString("browser_download_url"), it.optLong("size")) })
             }
-            .filter { includePre || !it.pre }
-        return rels.maxWithOrNull { x, y -> if (isNewer(x.version, y.version)) 1 else if (isNewer(y.version, x.version)) -1 else 0 }
+        return pickBest(rels, includePre)
+    }
+
+    /** 纯函数（自测覆盖）：正式版通道只取 pre=false（GitHub prerelease 标记），测试版通道取全部，返回版本最高的 */
+    fun pickBest(rels: List<Release>, includePre: Boolean): Release? = rels.filter { includePre || !it.pre }
+        .maxWithOrNull { x, y -> if (isNewer(x.version, y.version)) 1 else if (isNewer(y.version, x.version)) -1 else 0 }
+
+    /** 弹窗里的更新说明：去掉 Markdown 标题 / 粗体记号，超过 [max] 字截断（全文在发布页） */
+    fun notesForDialog(notes: String, max: Int = 4000): String {
+        val t = notes.replace("\r", "").lines().joinToString("\n") { l -> l.replace(Regex("^#{1,6}\\s+"), "").replace("**", "") }.trim()
+        return when { t.isEmpty() -> tr("（这个版本没有写更新说明）"); t.length > max -> t.take(max).trimEnd() + "\n…" + tr("（内容较长，完整说明见发布页）"); else -> t }
     }
 
     // ------------------------------------------------------------ 测速

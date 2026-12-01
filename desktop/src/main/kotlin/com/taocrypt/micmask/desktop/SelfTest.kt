@@ -149,6 +149,24 @@ object SelfTest {
             val live = runCatching { Updater.check("0.0.1", true) }
             "规则 ok；在线检查：" + live.fold({ it?.let { x -> "${x.tag}（${x.installer()?.name}）" } ?: "无" }, { "失败 ${it.message}" }) + "；候选镜像 ${Updater.mirrorCandidates().size} 个"
         }
+        check("update-channel") {
+            require(Updater.defaultBeta("0.1.0-alpha.7") && Updater.defaultBeta("0.2.0-beta.1") && !Updater.defaultBeta("0.1.0") && !Updater.defaultBeta("1.2.3")) { "默认通道判断不对" }
+            require(Updater.feedJson(false).endsWith("/update-feed/win-stable.json") && Updater.feedJson(true).endsWith("/update-feed/win-beta.json")) { "通道清单地址不对" }
+            fun R(v: String, pre: Boolean) = Updater.Release("win-v$v", v, pre, "", "", emptyList())
+            val rels = listOf(R("0.1.0-alpha.9", true), R("0.1.0", false), R("0.2.0-alpha.1", true), R("0.0.9", false))
+            require(Updater.pickBest(rels, true)?.version == "0.2.0-alpha.1") { "测试版通道应取全部中最新的" }
+            require(Updater.pickBest(rels, false)?.version == "0.1.0") { "正式版通道只看 prerelease=false" }
+            require(Updater.pickBest(rels.filter { it.pre }, false) == null) { "正式版通道没有正式版时应为空" }
+            require(Updater.shouldPrompt("0.1.0-alpha.8", "") && !Updater.shouldPrompt("0.1.0-alpha.8", "0.1.0-alpha.8")) { "跳过此版本：同版本不应再提示" }
+            require(Updater.shouldPrompt("0.1.0-alpha.9", "0.1.0-alpha.8") && !Updater.shouldPrompt("0.1.0-alpha.7", "0.1.0-alpha.8")) { "跳过此版本：只提示更新的" }
+            val long = Updater.notesForDialog("## [x]\n### 标题\n- **粗** 一条\n" + "很长".repeat(3000))
+            require(long.startsWith("[x]\n标题\n- 粗 一条") && long.length < 4100) { "更新说明处理不对：${long.take(40)}" }
+            require(Updater.notesForDialog(" ").isNotBlank()) { "空说明应有占位文字" }
+            val live = runCatching { Updater.check("0.0.1", false) }
+            "默认通道 ${if (Updater.defaultBeta()) "测试版" else "正式版"}（当前设置 ${if (Updater.beta) "测试版" else "正式版"}）；正式版通道在线：" +
+                live.fold({ it?.tag ?: "无（还没有正式版）" }, { "失败 ${it.message}" })
+        }
+        check("update-dialog") { updateDialogTest(File(outFile).absoluteFile.parentFile ?: File(".")) }
         check("adb-parse") {
             val d = DeskAdb.parseDevices("* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\nR5CT1234 device usb:1-1 product:x model:SM_S9180 device:y transport_id:1\nemulator-5554\tunauthorized\n\n")
             require(d.size == 2 && d[0].serial == "R5CT1234" && d[0].state == "device" && d[0].model == "SM S9180" && d[1].state == "unauthorized") { "adb devices 解析不对：$d" }
@@ -881,6 +899,43 @@ object SelfTest {
             scene.close()
             Settings.setInt("beacon_consent", oldC); DeskBeacon.testSetConsent(oldC); DeskBeacon.enableAnalytics(oldA)
             DeskBeacon.testOverride = null; DeskBeacon.testResetConfig(); cleanBeaconFiles()
+        }
+    }
+
+    /** 新版本弹窗：空闲时显示；传音中（自动检查发现的）不显示、手动的照常显示；有别的弹框时排队；「跳过此版本」后关闭并记住。截图 smoke-update-dialog.png */
+    private fun updateDialogTest(dir: File): String {
+        val busy = androidx.compose.runtime.mutableStateOf(false)
+        val blocked = androidx.compose.runtime.mutableStateOf(false)
+        val oldProbe = AutoUpdate.busyProbe; val oldSkip = Settings.get("upd_skip")
+        AutoUpdate.busyProbe = { busy.value }
+        val rel = Updater.Release("win-v9.9.9-alpha.1", "9.9.9-alpha.1", true, "### 新功能\n- **自动检查更新**：启动后台检查\n" + (1..40).joinToString("\n") { "- 第 $it 条说明" }, "https://github.com/Taocrypt/MicMask/releases", 
+            listOf(Updater.Asset("MicMask-9.9.9-alpha.1-windows-x64.msi", "https://example.invalid/x.msi", 1)))
+        val scene = ImageComposeScene(900, 640, Density(1f)) {
+            MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) { UpdateOverlay(blocked.value) } }
+        }
+        try {
+            var t = 0L
+            fun frames(n: Int = 2): org.jetbrains.skia.Image { var img = scene.render(t); repeat(n) { t += 16_000_000L; img = scene.render(t) }; return img }
+            AutoUpdate.testPrompt(rel, manual = false)
+            val img = frames(3)
+            require(UpdateProbe.shown) { "空闲时自动检查发现的新版本没弹窗" }
+            img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes?.let { File(dir, "smoke-update-dialog.png").writeBytes(it) }
+            busy.value = true; frames()
+            require(!UpdateProbe.shown) { "传音中不应弹自动检查的更新" }
+            require(AutoUpdate.badge) { "传音中应在「关于」显示红点" }
+            busy.value = false; frames()
+            require(UpdateProbe.shown) { "传音停了应补弹" }
+            blocked.value = true; frames()
+            require(!UpdateProbe.shown) { "有公告 / 同意框时应排队" }
+            blocked.value = false
+            busy.value = true; AutoUpdate.testPrompt(rel, manual = true); frames()
+            require(UpdateProbe.shown) { "手动检查不受传音影响" }
+            AutoUpdate.skip(); frames()
+            require(!UpdateProbe.shown && AutoUpdate.skipped == rel.version && !AutoUpdate.badge) { "跳过此版本后弹窗应关闭、红点消失" }
+            return "空闲弹 / 传音中延后 + 红点 / 空闲补弹 / 排队 / 手动不受影响 / 跳过 均正确；截图 smoke-update-dialog.png"
+        } finally {
+            scene.close()
+            AutoUpdate.busyProbe = oldProbe; AutoUpdate.testPrompt(null); AutoUpdate.testSkip(oldSkip)
         }
     }
 

@@ -176,6 +176,8 @@ private fun gui(startInTray: Boolean) {
         Ui.trayOk = tray
         if (startInTray && !tray) SwingUtilities.invokeLater { Ui.show() }   // 不支持托盘：只能显示窗口
         runCatching { startBackground(times) }.onFailure { DeskLog.e("系统", "后台初始化失败：$it") }
+        // 自动检查更新：后台线程，再等几秒才查（不和启动抢网络 / CPU），之后约每 12 小时一次；构建期首帧测量不查
+        if (StartupTimer.probeOut == null) step(times, "更新检查") { AutoUpdate.start() }
         // adb 探测（PATH 里逐个目录找 adb.exe）与托盘菜单字体（Java2D 字体扫描）都可能很慢：放独立线程、限时等
         stepAsync(times, "adb探测", 3000) { DeskAdb.startWatch() }
         stepAsync(times, "菜单字体", 3000) { AppTray.font }

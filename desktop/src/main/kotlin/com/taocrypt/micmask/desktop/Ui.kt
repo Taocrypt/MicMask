@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -116,7 +117,10 @@ fun Root() {
         Dlg.linkCode?.let { LinkCodeDialog(it) }
         if (Ui.closePrompt) ClosePrompt()
         if (ExportUi.open) ExportDialog()
-        BeaconOverlays()
+        // 弹窗排队：同意框 / 公告 / 其它对话框优先，更新弹窗等它们关掉；正在下载安装时更新弹窗在最上，公告先不弹
+        val otherDlg = Dlg.codePeer != null || Dlg.codeSaved != null || Dlg.rename != null || Dlg.linkCode != null || Ui.closePrompt || ExportUi.open
+        val beacon = BeaconOverlays(hold = AutoUpdate.installing && AutoUpdate.prompt != null)
+        UpdateOverlay(blocked = beacon || otherDlg)
     }
 }
 
@@ -154,6 +158,8 @@ private fun NavItem(idx: Int, icon: ImageVector, label: String) {
         .clickable { Ui.page = idx }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, label, Modifier.size(20.dp), tint = if (sel) pri() else MiuixTheme.colorScheme.onSurface)
         Text(label, Modifier.padding(start = 12.dp), fontSize = S14, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, color = if (sel) pri() else MiuixTheme.colorScheme.onSurface)
+        // 「关于」红点：发现了新版本（被跳过的除外）
+        if (idx == 2 && AutoUpdate.badge) Box(Modifier.padding(start = 6.dp).size(8.dp).clip(RoundedCornerShape(4.dp)).background(errC()))
     }
 }
 
@@ -768,9 +774,10 @@ private fun LinkCodeDialog(l: LinkUri.Link) {
 /** 自测探针：同意框当前是否在显示（--smoke 的 consent-offline 用） */
 internal object OverlayProbe { @Volatile var consent = false }
 
+/** 公告 / 同意框；返回这一帧是否显示了弹框（更新弹窗据此排队）。hold = 更新正在下载安装，先不弹（阻断公告除外） */
 @Composable
-internal fun BeaconOverlays() {
-    if (!DeskBeacon.enabled) return
+internal fun BeaconOverlays(hold: Boolean = false): Boolean {
+    if (!DeskBeacon.enabled) return false
     val rev = DeskBeacon.configRev
     LaunchedEffect(rev) {
         if (rev > 0 && !Dlg.noticesQueued) { Dlg.noticesQueued = true; Dlg.noticeQueue = DeskBeacon.pending().filter { it.force != "block" && (it.style == "dialog" || it.force == "ack") } }
@@ -782,10 +789,67 @@ internal fun BeaconOverlays() {
     // consentNeeded 读 DeskBeacon.consentVer（Compose 状态）：点「确定」立即关框，不依赖 config 拉取 / 网络
     val showConsent = block == null && DeskBeacon.consentNeeded
     SideEffect { OverlayProbe.consent = showConsent }
-    when {
-        block != null -> NoticeDialog(block, blocking = true)
-        DeskBeacon.consentNeeded -> ConsentDialog()
-        Dlg.noticeQueue.isNotEmpty() -> NoticeDialog(Dlg.noticeQueue.first(), blocking = false)
+    return when {
+        block != null -> { NoticeDialog(block, blocking = true); true }
+        hold -> false
+        DeskBeacon.consentNeeded -> { ConsentDialog(); true }
+        Dlg.noticeQueue.isNotEmpty() -> { NoticeDialog(Dlg.noticeQueue.first(), blocking = false); true }
+        else -> false
+    }
+}
+
+// ---------------------------------------------------------------- 新版本弹窗（状态见 AutoUpdate.kt）
+
+/** 自测探针：更新弹窗当前是否在显示 */
+internal object UpdateProbe { @Volatile var shown = false }
+
+/**
+ * blocked = 已有别的弹框（同意框 / 公告 / 配对码等），等它们关掉再弹。
+ * 自动检查发现的版本在传音中（手机连着接收端或正在发送）不弹，只在「关于」显示红点；传音停了（Compose 状态变化）自动弹出。
+ * 手动检查 / 关于页「查看」/ 正在下载安装时不受传音影响。
+ */
+@Composable
+internal fun UpdateOverlay(blocked: Boolean) {
+    val r = AutoUpdate.prompt
+    val show = r != null && (AutoUpdate.installing || (!blocked && (AutoUpdate.promptManual || !AutoUpdate.busy())))
+    SideEffect { UpdateProbe.shown = show }
+    if (show) UpdateDialog(r)
+}
+
+@Composable
+private fun UpdateDialog(rel: Updater.Release) {
+    val inst = AutoUpdate.installing
+    Overlay({ if (!inst) AutoUpdate.later() }) {
+        Text(tr("发现新版本"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("MicMask ${rel.version}", fontSize = S14, fontWeight = FontWeight.SemiBold)
+            val tagC = if (rel.pre) errC() else pri()
+            Text(if (rel.pre) tr("测试版") else tr("正式版"), Modifier.padding(start = 8.dp).clip(RoundedCornerShape(6.dp)).background(tagC.copy(alpha = 0.12f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                fontSize = S12, color = tagC)
+        }
+        Hint(tr("当前版本 {0}", BuildInfo.VERSION))
+        val notes = remember(rel.tag) { Updater.notesForDialog(rel.notes) }
+        Box(Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.surfaceContainer)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) { SelectionContainer { Text(notes, fontSize = S13, color = MiuixTheme.colorScheme.onSurface) } }
+        }
+        if (AutoUpdate.progress.isNotEmpty()) {
+            Hint(AutoUpdate.progress, if (AutoUpdate.installError) errC() else sub())
+            val f = AutoUpdate.fraction
+            if (inst && f >= 0f) Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(pri().copy(alpha = 0.15f))) {
+                Box(Modifier.fillMaxWidth(f).fillMaxHeight().background(pri()))
+            }
+        }
+        if (rel.installer() == null) Hint(tr("这个版本没有 Windows 安装包，请到发布页下载"), errC())
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TextButton(tr("跳过此版本"), enabled = !inst, modifier = Modifier.weight(1f), onClick = { AutoUpdate.skip() })
+            TextButton(tr("稍后"), enabled = !inst, modifier = Modifier.weight(1f), onClick = { AutoUpdate.later() })
+            TextButton(if (inst) tr("下载中…") else tr("下载并安装"), enabled = !inst && rel.installer() != null, modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.textButtonColorsPrimary(), onClick = { AutoUpdate.install(rel) })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Link(tr("发布页")) { openUrl(rel.page) }
+            Hint(tr("安装时 MicMask 会退出，设置和已保存设备保留"))
+        }
     }
 }
 
@@ -923,7 +987,12 @@ private fun SettingsPage() {
                 summary = tr("软件渲染约少占 30 MB 内存，界面动画时 CPU 略高；重启 MicMask 后生效。当前：{0}", Ui.renderApi),
                 onSelectedIndexChange = { render = it; Settings.set("render_api", if (it == 1) "SOFTWARE" else "") })
             var upd by remember { mutableStateOf(Settings.getBool("upd_auto", true)) }
-            SwitchPreference(checked = upd, onCheckedChange = { upd = it; Settings.setBool("upd_auto", it) }, title = tr("启动时检查更新"), summary = tr("只查 GitHub Release 的电脑版标签，不自动下载"))
+            SwitchPreference(checked = upd, onCheckedChange = { upd = it; Settings.setBool("upd_auto", it) }, title = tr("自动检查更新"),
+                summary = tr("启动几秒后在后台检查一次，之后每 12 小时检查一次；发现新版本弹窗提示（正在传音时等空闲再弹），不会自动下载。关掉后只在「关于」页手动检查"))
+            var chan by remember { mutableStateOf(if (Updater.beta) 1 else 0) }
+            WindowDropdownPreference(items = listOf(tr("正式版"), tr("测试版")), selectedIndex = chan, title = tr("更新通道"),
+                summary = if (chan == 1) tr("测试版：提示所有电脑版新版本（含 alpha / beta 测试版）") else tr("正式版：只提示正式发布的版本，不提示测试版"),
+                onSelectedIndexChange = { chan = it; Updater.beta = it == 1 })
             UpdateMirrorSettings()
             var usbAuto by remember { mutableStateOf(DeskAdb.auto) }
             SwitchPreference(checked = usbAuto, onCheckedChange = { usbAuto = it; DeskAdb.auto = it }, title = tr("USB 自动连接"),
@@ -1022,23 +1091,12 @@ private fun SlotCard(position: String) {
 
 @Composable
 private fun AboutPage() {
-    val scope = rememberCoroutineScope()
-    var upd by remember { mutableStateOf("") }
-    var updUrl by remember { mutableStateOf<String?>(null) }
-    var updRel by remember { mutableStateOf<Updater.Release?>(null) }
-    var updBusy by remember { mutableStateOf(false) }
     var wall by remember { mutableStateOf<DeskBeacon.Wall?>(null) }
     var wallState by remember { mutableStateOf(0) }   // 0 加载中 1 成功 2 失败
-    fun check() {
-        upd = tr("正在检查更新…"); updUrl = null; updRel = null
-        scope.launch {
-            val r = withContext(Dispatchers.IO) { runCatching { Updater.check() } }
-            r.onSuccess { rel -> if (rel == null) upd = tr("已是最新版本（{0}）", BuildInfo.VERSION) else { upd = tr("发现新版本 {0}", rel.version) + (if (rel.pre) tr("（测试版）") else ""); updUrl = rel.page; updRel = rel.takeIf { it.installer() != null } } }
-                .onFailure { upd = tr("检查更新失败：{0}", it.message ?: "") }
-        }
-    }
     LaunchedEffect(Unit) {
-        if (Settings.getBool("upd_auto", true)) check()
+        // 打开关于页：开着自动检查且 10 分钟内没查过时补查一次（按自动检查处理：失败不提示、跳过的版本不弹窗）
+        if (Settings.getBool("upd_auto", true) && !AutoUpdate.checking && System.currentTimeMillis() - AutoUpdate.lastCheckAt > 10 * 60_000L)
+            launch(Dispatchers.IO) { AutoUpdate.check(manual = false) }
         if (DeskBeacon.enabled) {
             // 打开关于页时配置超过 10 分钟就重拉：网页付款后不用重启就能看到赞助生效、推广隐藏
             launch(Dispatchers.IO) { DeskBeacon.refreshIfStale(10 * 60_000L) }
@@ -1054,22 +1112,19 @@ private fun AboutPage() {
                 Text(tr("MicMask 电脑版 {0}", BuildInfo.VERSION), fontWeight = FontWeight.SemiBold)
                 Hint(tr("测试版，未在真机上完整验证。开源（GPL-3.0）：github.com/Taocrypt/MicMask"))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(upd.ifEmpty { tr("检查更新（GitHub Release，电脑版标签 win-v…）") }, Modifier.weight(1f), fontSize = S13, color = sub())
-                    if (updBusy) Unit
-                    else if (updRel != null) Link(tr("下载并安装")) {
-                        val rel = updRel!!
-                        updBusy = true
-                        scope.launch {
-                            val r = withContext(Dispatchers.IO) {
-                                runCatching { Updater.downloadAndInstall(rel) { got, total, src -> upd = tr("正在下载 {0}：{1} / {2} MB（{3}）", rel.version, "%.1f".format(got / 1048576.0), "%.1f".format(total / 1048576.0), src) } }
-                            }
-                            r.onSuccess { upd = tr("安装程序已启动，MicMask 将退出") }
-                                .onFailure { upd = tr("自动安装失败：{0}。可点「发布页」手动下载安装", it.message ?: it.javaClass.simpleName); updBusy = false }
-                        }
+                    val rel = AutoUpdate.found
+                    Text(AutoUpdate.status.ifEmpty { tr("检查更新（GitHub Release，电脑版标签 win-v…）") }, Modifier.weight(1f), fontSize = S13,
+                        color = if (rel != null && !AutoUpdate.installing) errC() else sub())
+                    if (AutoUpdate.installing || AutoUpdate.checking) Unit
+                    else if (rel != null) {
+                        if (rel.installer() != null) Link(tr("下载并安装")) { AutoUpdate.install(rel) }
+                        Link(tr("查看")) { AutoUpdate.reopen() }
+                        Link(tr("发布页")) { openUrl(rel.page) }
+                        Link(tr("检查")) { Thread({ AutoUpdate.check(manual = true) }, "mm-upd-check").apply { isDaemon = true; start() } }
                     }
-                    else Link(tr("检查")) { check() }
-                    if (updUrl != null && !updBusy) Link(tr("发布页")) { openUrl(updUrl!!) }
+                    else Link(tr("检查")) { Thread({ AutoUpdate.check(manual = true) }, "mm-upd-check").apply { isDaemon = true; start() } }
                 }
+                Hint(tr("更新通道：{0}（在「设置」里切换）", if (Updater.beta) tr("测试版") else tr("正式版")))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Link(tr("使用说明")) { Ui.openManual() }
                     Link(tr("问题反馈（GitHub Issues）")) { openUrl("https://github.com/Taocrypt/MicMask/issues") }
