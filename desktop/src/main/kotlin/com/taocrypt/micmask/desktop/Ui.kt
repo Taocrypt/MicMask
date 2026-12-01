@@ -805,6 +805,8 @@ internal object UpdateProbe {
     @Volatile var shown = false
     /** 按钮排法：1 = 一行三个，2 = 「下载并安装」一行 + 另两个一行，3 = 竖排三行 */
     @Volatile var buttonRows = 0
+    /** 量出的各按钮单行宽度（px），自测结果里打印 */
+    @Volatile var buttonInfo = ""
 }
 
 /**
@@ -858,37 +860,47 @@ private fun UpdateDialog(rel: Updater.Release) {
 }
 
 /**
- * 更新弹窗的三个按钮。按当前语言实际量文字宽度：三个都能单行放下（等宽）就排一行（中文一般如此，与原来一样）；
- * 放不下（英文「Skip version」「Download & install」，或窗口很窄）就把「下载并安装」放第一行占满，「跳过此版本」「稍后」放第二行；
- * 还放不下再全部竖排。判断时「下载并安装」与「下载中…」取较宽的，下载开始时布局不跳。
+ * 更新弹窗的三个按钮。先用真实按钮量出各自单行所需宽度（固有宽度，字体与实际绘制一致）：三个都放得进等宽三格就排一行（中文一般如此，与原来一样）；
+ * 放不下（英文「Skip version」「Download & install」，或窗口很窄）就把「下载并安装」放第一行占满，「跳过此版本」「稍后」放第二行；还放不下再全部竖排。
+ * 「下载并安装」与「下载中…」取较宽的，下载开始时布局不跳。
  */
 @Composable
 private fun UpdateButtons(rel: Updater.Release, inst: Boolean) {
     val skip = tr("跳过此版本"); val later = tr("稍后"); val primary = if (inst) tr("下载中…") else tr("下载并安装")
-    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    val style = MiuixTheme.textStyles.button
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    // 按钮内边距左右各 16dp（miuix 默认 insideMargin），再留 6dp 余量防字体差异
-    fun need(t: String) = with(density) { measurer.measure(t, style, maxLines = 1, softWrap = false).size.width.toDp() } + 38.dp
-    val gap = 10.dp
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val wSkip = need(skip); val wLater = need(later); val wPri = maxOf(need(tr("下载并安装")), need(tr("下载中…")))
-        val oneRow = maxOf(wSkip, wLater, wPri) * 3 + gap * 2 <= maxWidth
-        val twoRows = maxOf(wSkip, wLater) * 2 + gap <= maxWidth
-        val mode = if (oneRow) 1 else if (twoRows) 2 else 3
-        SideEffect { UpdateProbe.buttonRows = mode }
-        @Composable fun bSkip(m: Modifier) = TextButton(skip, enabled = !inst, modifier = m, onClick = { AutoUpdate.skip() })
-        @Composable fun bLater(m: Modifier) = TextButton(later, enabled = !inst, modifier = m, onClick = { AutoUpdate.later() })
-        @Composable fun bPri(m: Modifier) = TextButton(primary, enabled = !inst && rel.installer() != null, modifier = m,
-            colors = ButtonDefaults.textButtonColorsPrimary(), onClick = { AutoUpdate.install(rel) })
-        when (mode) {
-            1 -> Row(horizontalArrangement = Arrangement.spacedBy(gap)) { bSkip(Modifier.weight(1f)); bLater(Modifier.weight(1f)); bPri(Modifier.weight(1f)) }
-            2 -> Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                bPri(Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) { bSkip(Modifier.weight(1f)); bLater(Modifier.weight(1f)) }
-            }
-            else -> Column(verticalArrangement = Arrangement.spacedBy(gap)) { bPri(Modifier.fillMaxWidth()); bSkip(Modifier.fillMaxWidth()); bLater(Modifier.fillMaxWidth()) }
+    val priColors = ButtonDefaults.textButtonColorsPrimary()
+    // 左右内边距 12dp（miuix 默认 16dp）：中文在 460dp 卡片里一行三个时留出余量，Windows 雅黑下也不贴边
+    val pad = PaddingValues(horizontal = 12.dp, vertical = 13.dp)
+    androidx.compose.ui.layout.SubcomposeLayout(Modifier.fillMaxWidth()) { c ->
+        val gap = 10.dp.roundToPx()
+        val w = c.maxWidth
+        fun natural(key: String, text: String, colors: top.yukonga.miuix.kmp.basic.TextButtonColors? = null) =
+            subcompose(key) { if (colors != null) TextButton(text, onClick = {}, colors = colors, insideMargin = pad) else TextButton(text, onClick = {}, insideMargin = pad) }
+                .maxOf { it.maxIntrinsicWidth(androidx.compose.ui.unit.Constraints.Infinity) }
+        val wS = natural("m-skip", skip); val wL = natural("m-later", later)
+        val wP = maxOf(natural("m-pri", tr("下载并安装"), priColors), natural("m-pri2", tr("下载中…"), priColors))
+        val mode = when {
+            maxOf(wS, wL, wP) <= (w - gap * 2) / 3 -> 1
+            maxOf(wS, wL) <= (w - gap) / 2 && wP <= w -> 2
+            else -> 3
         }
+        UpdateProbe.buttonRows = mode
+        UpdateProbe.buttonInfo = "skip=$wS later=$wL main=$wP / 宽 $w"
+        val real = subcompose("real-$mode") {
+            val gapDp = 10.dp
+            @Composable fun bSkip(m: Modifier) = TextButton(skip, enabled = !inst, modifier = m, insideMargin = pad, onClick = { AutoUpdate.skip() })
+            @Composable fun bLater(m: Modifier) = TextButton(later, enabled = !inst, modifier = m, insideMargin = pad, onClick = { AutoUpdate.later() })
+            @Composable fun bPri(m: Modifier) = TextButton(primary, enabled = !inst && rel.installer() != null, modifier = m, colors = priColors, insideMargin = pad, onClick = { AutoUpdate.install(rel) })
+            when (mode) {
+                1 -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gapDp)) { bSkip(Modifier.weight(1f)); bLater(Modifier.weight(1f)); bPri(Modifier.weight(1f)) }
+                2 -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gapDp)) {
+                    bPri(Modifier.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gapDp)) { bSkip(Modifier.weight(1f)); bLater(Modifier.weight(1f)) }
+                }
+                else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gapDp)) { bPri(Modifier.fillMaxWidth()); bSkip(Modifier.fillMaxWidth()); bLater(Modifier.fillMaxWidth()) }
+            }
+        }.map { it.measure(c.copy(minHeight = 0)) }
+        val h = real.maxOfOrNull { it.height } ?: 0
+        layout(w, h) { real.forEach { it.place(0, 0) } }
     }
 }
 

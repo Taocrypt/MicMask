@@ -930,8 +930,8 @@ object SelfTest {
                 shot("smoke-update-dialog-$tag" + (if (dk) "-dark" else "") + ".png")
                 require(UpdateProbe.shown) { "切换语言 / 主题后弹窗消失" }
                 require(UpdateProbe.buttonRows in 1..3) { "按钮排法未记录" }
-                if (lang == 1) require(UpdateProbe.buttonRows == 1) { "中文下按钮应一行三个，实际排法 ${UpdateProbe.buttonRows}" }
-                rows.append("$tag${if (dk) "-dark" else ""}=${UpdateProbe.buttonRows} ")
+                if (lang == 1) require(UpdateProbe.buttonRows == 1) { "中文下按钮应一行三个，实际排法 ${UpdateProbe.buttonRows}（${UpdateProbe.buttonInfo}）" }
+                rows.append("$tag${if (dk) "-dark" else ""}=${UpdateProbe.buttonRows}" + (if (!dk) "（${UpdateProbe.buttonInfo}）" else "") + " ")
             }
             I18n.set(oldLang); darkMode.value = false; frames()
             busy.value = true; frames()
