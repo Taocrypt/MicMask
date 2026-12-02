@@ -32,12 +32,16 @@ class PerfHint(private val ctx: () -> Context?) {
         helpers = null
     }
 
-    fun start(stages: List<Int>, helpers: List<Int>, target: Long) {
+    /** [mode] 只写日志：当前目标的取法（rt-overload：默认「块长×60%」，高级开关关掉为「整块」） */
+    fun start(stages: List<Int>, helpers: List<Int>, target: Long, mode: String = "") {
         closeGroup()
         reports = 0
         disabled = Build.VERSION.SDK_INT < 31
         if (disabled) L.i("ADPF：系统 API ${Build.VERSION.SDK_INT} < 31，跳过 PerformanceHint")
-        else update(stages, helpers, target)
+        else {
+            L.i("ADPF：本次目标 ${target / 1_000_000}ms（$mode）")
+            update(stages, helpers, target)
+        }
     }
 
     fun report(actualNs: Long, target: Long, stages: List<Int>, helpers: List<Int>) {
@@ -47,6 +51,7 @@ class PerfHint(private val ctx: () -> Context?) {
             val session = current as? PerformanceHintManager.Session ?: return
             if (target != targetNs) {
                 session.updateTargetWorkDuration(target)
+                if (targetNs != 0L) L.i("ADPF：目标 ${targetNs / 1_000_000}ms → ${target / 1_000_000}ms")
                 targetNs = target
             }
             session.reportActualWorkDuration(actualNs)

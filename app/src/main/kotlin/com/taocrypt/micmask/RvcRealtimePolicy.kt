@@ -213,3 +213,86 @@ internal fun fitRvcOutput(wave: FloatArray, needed: Int): FloatArray = when {
     wave.size > needed -> wave.copyOfRange(wave.size - needed, wave.size)
     else -> FloatArray(needed).also { wave.copyInto(it, needed - wave.size) }
 }
+
+/**
+ * 输入排队上限（rt-overload，2026-12-03）：PR #3 把「在途满就丢块补静音」换成了 [RvcBlockOrder] 背压 + 录音 FIFO 排队，
+ * 热限频时排队一路涨到 1.5–3 s，最后录音环（3 s）被覆盖、随机吞掉约 300 ms 原声（RVC_CAPTURE_OVERRUN）。
+ * 这里在每块凑齐、拿到在途名额之后看还没取走的录音积压：超过 [MAX_QUEUE_PERMILLE]‰ 块长就从积压最前面（最旧）
+ * 整块丢掉，接缝两边各 [FADE_MS] ms 淡出 / 淡入，绝不等到录音环被覆盖。
+ *
+ * 上限取 1.5 块（300 ms 块 = 450 ms，500 ms 块 = 750 ms）的理由：
+ *  - 流水线正常时拉取几乎不等，块凑齐时积压只有一次录音回调（10–20 ms）；在途 3 块的背压偶尔让拉取多等一块，积压 ≤ 1 块属正常；
+ *  - 1 块就丢会把单次尖峰（GC、抢核，日志里合成偶发 466 ms）也变成断句；2 块以上用户已能明显听出「慢半拍」；
+ *  - 1.5 块 + 在途最多约 2 块 ≈ 1.1–1.4 s 的最坏延迟，低于 alpha.28/29 实测 p95 1.5–1.8 s，且远离 3 s 录音环。
+ * 开始后 [GRACE_MS] ms 内不丢（冷启动首块常慢，与 alpha.26 的「开始 2 s 内多容 1 块」一致）。
+ * 每次丢整块：一次把延迟拉回上限以内，又不会一点点地反复切小段（每次都是一处接缝）。
+ */
+internal object RvcInputCap {
+    const val MAX_QUEUE_PERMILLE = 1500
+    const val FADE_MS = 10
+    const val GRACE_MS = 2000L
+
+    fun limitSamples(block: Int) = (block.toLong() * MAX_QUEUE_PERMILLE / 1000).toInt()
+
+    /** 返回要丢的样本数（整块的倍数），0 = 不丢。[queued] = 录音 FIFO 里还没取走的样本 */
+    fun drop(queued: Int, block: Int, rate: Int, sinceStartMs: Long): Int {
+        if (block <= 0 || rate <= 0 || sinceStartMs < GRACE_MS) return 0
+        val limit = limitSamples(block)
+        if (queued <= limit) return 0
+        val fade = rate * FADE_MS / 1000
+        var k = ((queued - limit + block - 1) / block).coerceAtLeast(1)
+        // 接缝前要留 fade 个样本做淡出、之后至少 fade 个做淡入
+        while (k > 0 && queued - k.toLong() * block < 2L * fade) k--
+        return k * block
+    }
+}
+
+/**
+ * NPU 声码器校验灰区（rt-overload）：QnnVocoder 的 SNR 落在 [LOW_DB, HIGH_DB) 且判为不可用时，
+ * 不再直接退到 ORT int8 整图（主机实测 QDQ dec 与 fp32 只有 0.2–13.5 dB），先试 NEON fp16（与 fp32 约 51–55 dB）：
+ * 加载时测得的 NEON 合成耗时在预算内才用，否则仍是 ORT。低于 [LOW_DB] 维持原逻辑（自动按测速、指定 NPU 落 ORT）。
+ */
+internal object RvcNpuGrey {
+    const val LOW_DB = 15.0
+    const val HIGH_DB = 20.0
+    /** 并行：合成 ≤ 块长 × 75%；串行：特征 + 合成 ≤ 块长 × 90%。加载时测速偏乐观（冷机、独占），所以留 25% 余量 */
+    const val NEON_PARALLEL_PERMILLE = 750
+    const val NEON_SERIAL_PERMILLE = 900
+
+    enum class Choice { NOT_GREY, NEON, ORT }
+
+    fun grey(snr: Double?) = snr != null && !snr.isNaN() && snr >= LOW_DB && snr < HIGH_DB
+
+    fun keepsUp(neonMs: Long?, featMs: Long, blockMs: Int, serial: Boolean): Boolean {
+        if (neonMs == null || neonMs <= 0 || blockMs <= 0) return false
+        return if (serial) (featMs + neonMs) * 1000 <= blockMs.toLong() * NEON_SERIAL_PERMILLE
+               else neonMs * 1000 <= blockMs.toLong() * NEON_PARALLEL_PERMILLE
+    }
+
+    fun choose(snr: Double?, neonMs: Long?, featMs: Long, blockMs: Int, serial: Boolean): Choice = when {
+        !grey(snr) -> Choice.NOT_GREY
+        keepsUp(neonMs, featMs, blockMs, serial) -> Choice.NEON
+        else -> Choice.ORT
+    }
+}
+
+/**
+ * ADPF（PerformanceHint）目标（rt-overload）：alpha.27/PR #3 把目标设成整块（300 ms），而实际关键路径只有约 190 ms，
+ * 系统看到「还有 1/3 余量」可能主动降频，热限频时余量先被吃掉。默认改成块长 × [TIGHT_PERMILLE]‰：
+ * 实测特征耗时 p95/p50 ≈ 1.7（170/294 ms），p50 落在 60% 块长时 p95 才刚好在块长内，所以用 60%（审查报告建议的 0.6）。
+ * 没有真机 A/B，做成可回退：高级里的开关关掉 = 旧行为（目标 = 整块）。
+ */
+internal object RvcAdpf {
+    const val TIGHT_PERMILLE = 600
+    fun targetNs(blockMs: Int, tight: Boolean): Long =
+        if (blockMs <= 0) 0L else blockMs * 1_000_000L * (if (tight) TIGHT_PERMILLE else 1000) / 1000
+    fun label(tight: Boolean) = if (tight) "块长×${TIGHT_PERMILLE / 10}%" else "整块"
+}
+
+/** 每 20 块汇总里的「声码器实际后端」（rt-overload）：NPU / NEON fp16 / ORT int8 整图（qdq）/ ORT 整图（fp32、d8、兼容） */
+internal fun rvcBackendLabel(vocKind: String?, residentOrt: Boolean, graph: String?): String = when {
+    vocKind == "NPU" && !residentOrt -> "NPU"
+    vocKind == "NEON" && !residentOrt -> "NEON fp16"
+    graph != null && graph.endsWith("_qdq.onnx") -> "ORT int8 整图"
+    else -> "ORT 整图"
+}

@@ -459,6 +459,11 @@ private fun HeroCard(vm: MainViewModel, st: UiState, mode: Int) {
             if (ai) Text(tr("音色 {0}", if (st.liveVoice.isEmpty()) tr("未安装") else vm.voiceLabel(st.liveVoice)) +
                 (if (st.voicePending.isNotEmpty()) " · " + tr("正在切换到 {0}…", vm.voiceLabel(st.voicePending))
                  else if (st.liveBench.isNotEmpty()) " · ${st.liveBench}" else ""), fontSize = 13.sp, color = fg2, maxLines = 2)
+            // rt-overload：NPU 声码器校验在灰区没通过（摘要里带「NPU 校验 … 未过」）时单独提示一行
+            if (ai && st.voicePending.isEmpty() && st.liveBench.contains("NPU 校验")) Text(
+                if (st.liveBench.contains("音质可能下降")) tr("该音色的 NPU 声码器校验未通过，已改用 CPU 整图声码器，音质可能下降。可以在「高级」里把声码器设为 NEON fp16 试试")
+                else tr("该音色的 NPU 声码器校验未通过，已改用 NEON fp16 声码器（CPU 负载更高）。若出现卡顿，把档位改成省电"),
+                fontSize = 12.sp, color = fg2)
             if (st.speakerMode && !st.liveOn && mode < 2) {
                 Text(tr("普通模式（录播）：按住下方按钮录一句，松手自动转换并从扬声器播放；悬浮窗里也能按住录音。"),
                     fontSize = 12.sp, color = fg2)
@@ -836,6 +841,9 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     var pin by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPin()) }
     SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it) }, title = tr("允许测速比较核心分配"),
         summary = tr("原「推理绑大核」，开关状态已沿用。平时：开着就把推理固定在大核上，和以前一样（天玑机型平时仍交给系统安排）；关掉就交给系统安排。测速时：开着才允许比较几种核心分配（固定在较快的核心上，或特征、合成分开用不同核心），更稳就采用，测出的配置优先。改后原有测速结果不再适用"))
+    var adpf by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiAdpfTight()) }
+    SwitchPreference(checked = adpf, onCheckedChange = { adpf = it; vm.setAiAdpfTight(it) }, title = tr("性能提示收紧目标（ADPF）"),
+        summary = tr("开（默认）：告诉系统每块推理要在块长的 60% 内做完，系统更少主动降频，留出发热时的余量；关：目标为整块（旧版行为），更省电但更容易跟不上。即时生效，不影响测速配置"))
     if (!com.taocrypt.micmask.CpuPin.mediaTek) {
         Text(tr("实验：CPU／NEON 联合测速（默认不需要）"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
         Text(tr("用一段内置人声把线程数、核心分配和声码器的几种组合都试一遍，挑最不卡的一组。只在你点按钮时运行，结果只对当前音色和当前设置有效；需要先停止变声。用了反而更卡，就点「清除当前测速配置」回到原来的自动方式"),

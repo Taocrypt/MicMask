@@ -1132,6 +1132,8 @@ object MicInjector {
     @Volatile var tuneFocusPrint: String? = null
     /** 通话时自动重新接管（2.1.1-alpha.3 的 cyclePolicy）：默认开 */
     @Volatile var tuneCallRecycle = true
+    /** ADPF 目标（rt-overload）：true = 块长 × 60%（默认），false = 整块（alpha.27/28 行为） */
+    @Volatile var tuneAdpf = true
     private fun writeTune(d: android.os.Parcel) { d.writeInt(tuneTier); d.writeFloat(tuneGate); d.writeInt(tuneFeat); d.writeInt(tuneSyn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(tuneVoc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(if (tuneDnIn) 1 else 0); d.writeInt(if (tuneDnOut) 1 else 0); d.writeInt(tuneMic)
         // 声纹门限（追加在末尾，旧版 shell 读到 tuneMic 就停，兼容）
         val e = tuneVpEmb
@@ -1144,6 +1146,8 @@ object MicInjector {
         d.writeInt(if (tuneCallRecycle) 1 else 0)
         // 无声段保护：追加在通话接管之后；旧版 shell 读完通话接管就停，忽略此字段
         d.writeFloat(tuneProtect)
+        // ADPF 目标（rt-overload）：追加在无声段保护之后；旧版 shell 读完保护就停，忽略此字段
+        d.writeInt(if (tuneAdpf) 1 else 0)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,

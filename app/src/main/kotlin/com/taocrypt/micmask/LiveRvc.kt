@@ -65,6 +65,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         fun queuedInputSamples(): Int
         fun overwrittenInputSamples(): Long
         fun silencePaceCredit(blockSamples: Int): Int = 0
+        /** 输入排队上限（[RvcInputCap]）：保留积压最前面 keepHead 个，丢掉其后 drop 个，接缝淡出/淡入 fade 个；返回实际丢掉的样本数 */
+        fun dropQueuedInput(keepHead: Int, drop: Int, fade: Int): Int = 0
     }
     @Volatile var io: Io? = null
     /**
@@ -99,6 +101,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     companion object {
         private val v1Checks = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        /** 热切换时等新音色 NPU 声码器准备好的上限（rt-overload）：已有 QNN 缓存时约 1 s，首次编译 5–9 s，日志见过 36 s；
+         *  界面等热切换出声的超时是 60 s，留出加载合成器与试跑的时间，取 20 s。超时就先 ORT 出声，准备好再换上（原逻辑） */
+        const val HOT_PREBUILD_WAIT_MS = 20_000L
         const val FEAT_THREADS = 3
         const val SYN_THREADS = 4
         /** setVocoder 位域：低 2 位声码器、4 = HuBERT NPU、8 = 音高 FCPE（alpha.27）、16 = NEON 合并计算（PR #3 原为 8，合并时让给 FCPE） */
@@ -286,7 +291,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             blockMs != BLOCK * 10) return
         val source = io as? BufferedIo ?: return
         if (!noB50Logged && (blockMs == 300 || tierTrial.testing)) {
-            val lost = source.overwrittenInputSamples()
+            val lost = source.overwrittenInputSamples() + capDroppedSamples
             val decision = synchronized(trouble) {
                 if (!running || shifting) return
                 tierTrial.observe(id, finishedNs, blockMs, lost)?.also {
@@ -312,7 +317,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             val synthPressure = pressure && lastSynMs > blockMs && lastSynMs >= lastFeatMs
             val inTrial = layoutTrial?.separateTrial ?: useResidentOrt
             val result = backend.observe(id, finishedNs / 1_000_000L, blockMs, inTrial,
-                source.overwrittenInputSamples(), synthPressure)
+                source.overwrittenInputSamples() + capDroppedSamples, synthPressure)
             if (result != null) {
                 val candidate = result.action != RvcScheduleTrial.Action.RESTORE
                 if (layoutTrial != null) layoutTrial.separateTrial = candidate else {
@@ -328,7 +333,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
         if (effF <= 1 || effS <= 1) return
         val result = scheduleTrial.observe(id, finishedNs / 1_000_000L, blockMs, serialBlock,
-            source.overwrittenInputSamples(), pressure) ?: return
+            source.overwrittenInputSamples() + capDroppedSamples, pressure) ?: return
         serial = result.action != RvcScheduleTrial.Action.RESTORE
         val action = when (result.action) {
             RvcScheduleTrial.Action.TRY -> "TRY_SERIAL"
@@ -427,7 +432,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private fun activeHintHelpers() = if (voc == null || useResidentOrt) hintPools.ort else hintPools.split
     private fun bindHintPools(pools: HintPools = hintPools) {
         hintPools = pools
-        hint.update(affinity.stageTids, activeHintHelpers(), BLOCK * 10_000_000L)
+        hint.update(affinity.stageTids, activeHintHelpers(), RvcAdpf.targetNs(BLOCK * 10, adpfTight))
     }
     /** 声纹门限判为他人时的输出增益（渐变），只在合成线程读写 */
     private var outGain = 1f
@@ -505,6 +510,16 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile var lastFeatMs = 0L; private set
     @Volatile var lastSynMs = 0L; private set
     @Volatile var dropped = 0L; private set
+    /** 输入排队上限丢掉的块数 / 样本数（本次运行累计，[RvcInputCap]）；样本数也算进各试跑的「丢失」 */
+    @Volatile private var capDrops = 0L
+    @Volatile private var capDroppedSamples = 0L
+    /** 本次 start() 的时刻（输入上限的开局宽限用；startT 会在换档 / 热切换时重置，这个不会） */
+    @Volatile private var runStartNs = 0L
+    /** 每 20 块汇总：块凑齐时的录音积压（ms）、拉取等在途名额的时间（ms）、本窗口里上限丢弃的块数与毫秒、含输入排队的延迟 */
+    private val stQueue = ArrayList<Long>(); private val stWait = ArrayList<Long>(); private val stLagIn = ArrayList<Long>()
+    private var stCapDrops = 0L; private var stCapMs = 0L
+    /** ADPF 目标：true = 块长 × 60%（默认，[RvcAdpf]），false = 整块（alpha.27/28 行为）。高级里的开关，即时生效 */
+    @Volatile var adpfTight = true
     /** 最近一块从就绪到输出队列写入的时间，静音块按它延后送出 */
     @Volatile private var lastLagMs = 0L
     /** 最近一块从收齐输入到写入输出队列的毫秒数，传音推理节点上报用。 */
@@ -529,17 +544,23 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return "blk:${BLOCK * 10};feat:${pct(wFeat.toList(), .5)};syn:${pct(wSyn.toList(), .5)};lag:${pct(wLag.toList(), .5)};" +
             "fp95:${pct(wFeat.toList(), .95)};sp95:${pct(wSyn.toList(), .95)};lp95:${pct(wLag.toList(), .95)};work:${pct(wWork.toList(), .5)};over:$nOver;n:$nBlocks;drop:$dropped;gated:$gated"
     }
-    @Synchronized private fun record(feat: Long, syn: Long, lag: Long, blockMs: Int, work: Long) {
+    @Synchronized private fun record(feat: Long, syn: Long, lag: Long, blockMs: Int, work: Long, lagIn: Long = lag) {
         wWork.addLast(work); wFeat.addLast(feat); wSyn.addLast(syn); wLag.addLast(lag)
         while (wLag.size > 30) { wWork.removeFirst(); wFeat.removeFirst(); wSyn.removeFirst(); wLag.removeFirst() }
         nBlocks++; if (work > blockMs) nOver++
-        stFeat.add(feat); stSyn.add(syn); stLag.add(lag)
+        stFeat.add(feat); stSyn.add(syn); stLag.add(lag); stLagIn.add(lagIn)
         if (stLag.size >= 20) {
             L.i("live 汇总(20块) 特征 p50=${pct(stFeat, .5)} p95=${pct(stFeat, .95)} max=${stFeat.max()}ms | 合成 p50=${pct(stSyn, .5)} p95=${pct(stSyn, .95)} max=${stSyn.max()}ms | " +
                 "就绪到推送 p50=${pct(stLag, .5)} p95=${pct(stLag, .95)}ms | 预算 ${BLOCK * 10}ms | 丢块累计 $dropped 静音块累计 $gated" +
                 (if (spk.active) " 声纹压低累计 ${spk.blocked}" else "") +
-                (if (stDec.isNotEmpty()) " | 声码器 ${voc?.kind ?: "?"} 前半图 p50=${pct(stPre, .5)} 声码器 p50=${pct(stDec, .5)} p95=${pct(stDec, .95)} max=${stDec.max()}ms" else " | 声码器 ORT 整图"))
-            stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear()
+                (if (stDec.isNotEmpty()) " | 声码器 ${voc?.kind ?: "?"} 前半图 p50=${pct(stPre, .5)} 声码器 p50=${pct(stDec, .5)} p95=${pct(stDec, .95)} max=${stDec.max()}ms" else " | 声码器 ORT 整图") +
+                // rt-overload：实际后端、输入排队与上限丢弃、含输入排队的延迟、大核频率、ADPF 目标
+                " | 后端 ${rvcBackendLabel(voc?.kind, useResidentOrt, curName)}" +
+                (if (stQueue.isNotEmpty()) " | 输入排队 p50=${pct(stQueue, .5)} p95=${pct(stQueue, .95)} max=${stQueue.max()}ms 等名额 max=${stWait.max()}ms" else "") +
+                " 上限丢弃 ${stCapDrops} 块/${stCapMs}ms（累计 $capDrops 块/${capDroppedSamples * 1000 / SR}ms，上限 ${RvcInputCap.limitSamples(BLOCK_S) * 1000 / SR}ms）" +
+                " | 含输入排队 p50=${pct(stLagIn, .5)} p95=${pct(stLagIn, .95)}ms" +
+                " | 大核MHz(当前/上限) ${CpuFreq.bigLine()} | ADPF 目标 ${RvcAdpf.targetNs(BLOCK * 10, adpfTight) / 1_000_000}ms（${RvcAdpf.label(adpfTight)}）")
+            stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0
         }
     }
 
@@ -861,13 +882,30 @@ class LiveRvc(private val open0: (String) -> Any?) {
         if (vocoder == 0 || vocoder == 3) runCatching { buildNpu(open(pick.name), netG!!, ph0, pi, pf) }.onFailure { vocTrialFailed = true; L.e("live NPU 声码器准备失败", it) }.getOrNull()
             ?.let { vp -> bench(vp, ph0, LEN)?.let { cands += vp to it } ?: vp.close() }
         if (ortMs >= 0) L.i("live 声码器测速：ORT 整图 ${ortMs}ms")
-        val forced = cands.firstOrNull { (vocoder == 2 && it.first.kind == "NEON") || (vocoder == 3 && it.first.kind == "NPU") }
+        // rt-overload：NPU 校验 SNR 落在灰区（15–20 dB）没通过 → 先试 NEON fp16（测得跟得上就用），跟不上才 ORT int8 整图
+        val grey = if (fixed == null && (vocoder == 0 || vocoder == 3) && cands.none { it.first.kind == "NPU" })
+            npuGrey.get()?.takeIf { RvcNpuGrey.grey(it) } else null
+        var greyPick: VocPath? = null
+        if (grey != null) {
+            var neon = cands.firstOrNull { it.first.kind == "NEON" }
+            if (neon == null) runCatching { buildVoc(open(pick.name), netG!!) }.onFailure { L.e("live NEON 声码器准备失败（NPU 灰区退路）", it) }.getOrNull()
+                ?.let { vp -> bench(vp, ph0, LEN)?.let { ms -> neon = vp to ms; cands += vp to ms } ?: vp.close() }
+            val choice = RvcNpuGrey.choose(grey, neon?.second, featMs, BLOCK * 10, serial)
+            L.w("RVC_NPU_GREY snr=${"%.1f".format(grey)} neonMs=${neon?.second ?: "-"} featMs=$featMs blockMs=${BLOCK * 10} serial=$serial choice=$choice" +
+                "（NPU 声码器校验在 ${RvcNpuGrey.LOW_DB.toInt()}–${RvcNpuGrey.HIGH_DB.toInt()} dB 灰区未通过：${if (choice == RvcNpuGrey.Choice.NEON) "改用 NEON fp16" else "NEON 跟不上，按原逻辑，音质可能下降"}）")
+            if (choice == RvcNpuGrey.Choice.NEON) greyPick = neon?.first
+        }
+        val forced = cands.firstOrNull { it.first === greyPick } ?: cands.firstOrNull { (vocoder == 2 && it.first.kind == "NEON") || (vocoder == 3 && it.first.kind == "NPU") }
         val best = forced ?: cands.minByOrNull { it.second }?.takeIf { ortMs < 0 || it.second * 100 < ortMs * 95 }
         for ((vp, _) in cands) if (vp !== best?.first) vp.close()
         if (best != null) {
             voc = best.first; synMs = best.second; vocNote = if (best.first.kind == "NPU") " · NPU 声码器" else " · NEON 声码器"
-            L.i("live 声码器：用 ${best.first.kind}${if (forced != null) "（设置指定）" else "（${best.second}ms，ORT 整图 ${ortMs}ms）"}")
-        } else if (vocoder != 1) L.i("live 声码器：用 ORT 整图（${ortMs}ms）${if (cands.isNotEmpty()) "，拆分通路不更快" else ""}")
+            if (grey != null) vocNote += greyNote(grey, best.first.kind)
+            L.i("live 声码器：用 ${best.first.kind}${if (greyPick != null && best.first === greyPick) "（NPU 灰区退路）" else if (forced != null) "（设置指定）" else "（${best.second}ms，ORT 整图 ${ortMs}ms）"}")
+        } else if (vocoder != 1) {
+            if (grey != null) vocNote = " · ORT 整图" + greyNote(grey, "ORT")
+            L.i("live 声码器：用 ORT 整图（${ortMs}ms）${if (cands.isNotEmpty()) "，拆分通路不更快" else ""}")
+        }
         if (fixed == null) runCatching {
             val f = pickCache ?: return@runCatching
             val old = pickRows().filter { it[0] != key }
@@ -975,7 +1013,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** 当前在用的合成器（标准名） */
     @Volatile private var curName: String? = null
 
+    /** prepareLargerGraph 返回 null 的原因（日志用；rt-overload 前一律写成「没有可用的更大块长」，与「保留 NPU 声码器」混在一起） */
+    @Volatile private var largerMiss = ""
+
     private fun prepareLargerGraph(): TierGraph? {
+        largerMiss = "没有块长更大的合成器"
         var best: OrtSession? = null
         var prepared: VocPath? = null
         try {
@@ -1004,7 +1046,16 @@ class LiveRvc(private val open0: (String) -> Any?) {
             }
             val newSynth = best ?: return null
             if (running && voc != null) {
-                prepared = runCatching { buildVoc(bestFile, newSynth) }
+                // rt-overload：当前是 NPU 声码器时，先给更大块长的合成器准备 NPU 声码器（QNN 图按块长固定形状，换档要另一张图，
+                // 首次约 5–9 s 编译，之后读缓存）。以前这里只准备 NEON，再拿 NEON 与正在用的 NPU 比 → 永远「保留 NPU」，
+                // 日志却写成「本音色没有可用的更大块长」（小米 14 日志 7 次），b50 + NPU（负载 27–31%）从没被当成候选
+                if (voc?.kind == "NPU" && (vocoder == 0 || vocoder == 3)) {
+                    prepared = runCatching { buildNpu(bestFile, newSynth, ph, pi, pf) }
+                        .onFailure { L.e("live 换档：更大块长的 NPU 声码器准备失败", it) }.getOrNull()
+                    if (prepared == null) L.w("live 换档：块长 ${(bestLen - XF_FR) * 10}ms 的 NPU 声码器不可用，改试 NEON")
+                    else L.i("live 换档：块长 ${(bestLen - XF_FR) * 10}ms 的 NPU 声码器已就绪（旧档一直出声）")
+                }
+                if (prepared == null) prepared = runCatching { buildVoc(bestFile, newSynth) }
                     .onFailure { L.e("live 换档后声码器准备失败，用 ORT 整图", it) }.getOrNull()
                 prepared?.let { v ->
                     if (runCatching { check(runSplit(v, ph, pi, pf, rec = false).size == bestLen * UPP) }.isFailure) {
@@ -1031,9 +1082,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 repeat(2) { infer() }
                 val ms = (System.nanoTime() - start) / 2_000_000.0
                 if (currentSynMs <= 0 || ms > nextBlockMs * 0.6 || ms * currentBlockMs >= currentSynMs * nextBlockMs.toDouble()) {
-                    L.w("live 保留 NPU 声码器：当前 ${currentSynMs}ms/${currentBlockMs}ms，候选 ${"%.0f".format(ms)}ms/${nextBlockMs}ms")
+                    L.w("live 保留 NPU 声码器：当前 ${currentSynMs}ms/${currentBlockMs}ms，候选（${split?.kind ?: "ORT 整图"}）${"%.0f".format(ms)}ms/${nextBlockMs}ms")
+                    largerMiss = "块长 ${nextBlockMs}ms 的候选（${split?.kind ?: "ORT 整图"}）不比当前 NPU 划算"
                     return null
                 }
+                L.i("live 换档候选：块长 ${nextBlockMs}ms ${split?.kind ?: "ORT 整图"} 合成 ${"%.0f".format(ms)}ms（负载 ${"%.0f".format(ms * 100 / nextBlockMs)}%），当前 ${currentSynMs}ms/${currentBlockMs}ms")
             }
             return TierGraph(newSynth, prepared, bestName, bestLen, snapshotHintPools(newSynth, prepared)).also {
                 best = null; prepared = null
@@ -1080,7 +1133,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 } else {
                     prepared = prepareLargerGraph()
                     if (prepared == null) {
-                        if (running) { noB50Logged = true; L.w("live 本音色没有可用的更大块长，本次保留当前档位") }
+                        if (running) { noB50Logged = true; L.w("live 更大块长不可用（$largerMiss），本次保留当前档位") }
                         return@Thread
                     }
                     synExec.measure { commit() }
@@ -1113,9 +1166,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
         startT = System.nanoTime(); synchronized(trouble) { trouble.clear() }
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if (tier == 3 && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
-        history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0 }
+        history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
+            stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0 }
+        runStartNs = System.nanoTime()
         spk.reset(); focus?.reset()
-        synExec.execute { outGain = 1f; hint.start(affinity.stageTids, activeHintHelpers(), BLOCK * 10_000_000L) }
+        synExec.execute { outGain = 1f; hint.start(affinity.stageTids, activeHintHelpers(), RvcAdpf.targetNs(BLOCK * 10, adpfTight), RvcAdpf.label(adpfTight)) }
         // 停了一阵再开始（没重新 load）：首块到来前在特征线程上先跑一遍热身，与首块录音并行
         if (hubert != null && f0 != null && System.nanoTime() - lastFeatT > 10_000_000_000L) featExec.execute {
             if (running) runCatching { L.i("live 开始前预热特征模型（闲置 ${(System.nanoTime() - lastFeatT) / 1_000_000_000}s）：${warmFeat(1)}") }
@@ -1335,17 +1390,57 @@ class LiveRvc(private val open0: (String) -> Any?) {
             if (fixed != null && nl != LEN) return "新音色块长与测速配置不同"
             val ix = loadIndex(ne)
             if (stale()) { L.i("live 热切换：已被新的切换取代，不换 $pick"); return "" }
+            // The live capture clock keeps advancing while shadow benchmarks compete with actual speech.
+            val liveBackend = if (adaptiveCpu) RvcGraphScreen.liveBackend(vocoder, savedPick, (nl - XF_FR) * 10) else null
+            val wantVoc = vocoder != 1 && liveBackend != "ORT" && cp == null && f is File
+            fun bench(vp: VocPath): Long? = runCatching {
+                val runs = if (liveBackend == null) 3 else 1
+                if (liveBackend == null) runSplit(vp, ph, pi, pf, rec = false)
+                val m = LongArray(2)
+                repeat(runs) { runSplit(vp, ph, pi, pf, rec = false, ms = m) }
+                L.i("live 声码器试跑：${vp.kind} 前半图 ${m[0] / runs}ms + 声码器 ${m[1] / runs}ms，次数=$runs")
+                (m[0] + m[1]) / runs
+            }.onFailure { L.e("live 声码器 ${vp.kind} 试跑失败", it) }.getOrNull()
+            // rt-overload：设置为 NPU（或天玑缓存选中 NPU）时，先在后台给新音色准备 NPU 声码器，准备期间旧音色照常出声，
+            // 好了再把合成器和 NPU 声码器一起换上，不再先切 ORT int8 整图出声（以前 1–36 s 的发糙过渡）。
+            // 最多等 HOT_PREBUILD_WAIT_MS（界面切换超时 60 s）；超时就按原来的先 ORT 出声，准备好了再换上。NPU 灰区退 NEON 也在这里做
+            val npuFirst = wantVoc && (vocoder == 3 || (vocoder == 0 && liveBackend == "NPU"))
+            val prep = if (npuFirst) java.util.concurrent.CompletableFuture<HotVoc>().also { fut ->
+                Thread({
+                    fut.complete(runCatching { prepareHotNpu(f, ns, ph, pi, pf, nl, ::bench) }
+                        .onFailure { L.e("live 热切换：后台准备 NPU 声码器出错", it) }.getOrDefault(HotVoc(null, 0, null)))
+                }, "live-hot-voc").start()
+            } else null
+            var early: HotVoc? = null
+            if (prep != null) {
+                onLog("准备新音色的 NPU 声码器 …")
+                val tp = System.nanoTime()
+                val until = tp + HOT_PREBUILD_WAIT_MS * 1_000_000L
+                while (!prep.isDone && !stale() && System.nanoTime() < until) runCatching { prep.get(200, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                if (stale()) {
+                    prep.thenAccept { it.vp?.close() }
+                    L.i("live 热切换：准备 NPU 声码器时被新的切换/停止取代，不换 $pick"); return ""
+                }
+                if (prep.isDone) {
+                    val got = prep.get()
+                    early = got
+                    val gv = got.vp
+                    if (gv == null) L.i("live 热切换：新音色 NPU 声码器不可用（${ms(tp)}ms），按原逻辑先用 ORT 整图")
+                    else L.i("live 热切换：新音色 ${gv.kind} 声码器已在后台准备好（${ms(tp)}ms，期间旧音色一直出声）")
+                } else L.w("live 热切换：NPU 声码器 ${HOT_PREBUILD_WAIT_MS}ms 内没准备好，先用 ORT 整图出声，准备好再换上")
+            }
+            val earlyVoc = early?.vp
             // 换上：特征线程先切维度/索引（之后的块按新维度抽特征），再排到合成线程（排在之前各块的合成之后）
             val st = java.util.concurrent.atomic.AtomicInteger(0)   // 0 等待 1 已换 2 调用方已放弃等待
             val done = java.util.concurrent.CountDownLatch(1)
             var oldS: OrtSession? = null; var oldV: VocPath? = null
-            val ortHints = snapshotHintPools(ns, null, newHub ?: hubert)
+            val ortHints = snapshotHintPools(ns, earlyVoc, newHub ?: hubert)
             featExec.execute {
                 if (newHub != null) { oldHub = hubert; hubert = newHub; hubertNpu = false; benchFeatMs = 0 }
                 emb = ne; index = ix
                 synExec.execute {
                     val os = netG; val ov = voc
-                    netG = ns; voc = null; curName = pick; noB50Logged = false
+                    netG = ns; voc = earlyVoc; curName = pick; noB50Logged = false
                     if (previousVoiceStandard != null) temporaryTier = false
                     discardStandard(); originalStandard = null; tierTrial.reset()
                     resetRuntimeSchedule()
@@ -1369,39 +1464,56 @@ class LiveRvc(private val open0: (String) -> Any?) {
             runCatching { oldV?.close() }; runCatching { oldS?.closeOwned() }; runCatching { oldHub?.closeOwned() }
             if (index != null) L.i("live 检索索引：${ix?.ntotal} 条 × ${ix?.d} 维，${ix?.nlist} 簇，比例 $indexRate")
             L.i("live 特征维度 $emb（${if (emb == 256) "RVC v1" else "RVC v2"}）${if (cp != null) " 兼容模式" else ""}")
-            // The live capture clock keeps advancing while shadow benchmarks compete with actual speech.
-            val liveBackend = if (adaptiveCpu) RvcGraphScreen.liveBackend(vocoder, savedPick, (nl - XF_FR) * 10) else null
-            val wantVoc = vocoder != 1 && liveBackend != "ORT" && cp == null && f is File
             if (adaptiveCpu) L.i("RVC_HOT_BACKEND requested=$vocoder cached=${savedPick?.preparedBackend} selected=${if (wantVoc) liveBackend else "ORT"}")
-            benchSummary = hotSummary(ortMs1, cp != null, "") + if (wantVoc) " · 声码器准备中" else ""
+            if (earlyVoc != null) {
+                val e = checkNotNull(early)
+                val note = (if (earlyVoc.kind == "NPU") " · NPU 声码器" else " · NEON 声码器") + (e.grey?.let { greyNote(it, earlyVoc.kind) } ?: "")
+                benchSummary = hotSummary(e.ms, false, note)
+                benchCfg = "${earlyVoc.kind};${if (hubertNpu) 1 else 0}"
+                L.i("live 热切换：已换上 $pick + ${earlyVoc.kind} 声码器（块长 ${BLOCK * 10}ms，没有 ORT 过渡），从开始切换到出声 ${ms(t0)}ms，旧音色一直出声到换上为止")
+                onLive()
+                return null
+            }
+            benchSummary = hotSummary(ortMs1, cp != null, early?.grey?.let { greyNote(it, "ORT") } ?: "") + if (wantVoc && early == null) " · 声码器准备中" else ""
             benchCfg = "ORT;${if (hubertNpu) 1 else 0}"
             L.i("live 热切换：已换上 $pick（ORT 整图出声，块长 ${BLOCK * 10}ms），从开始切换到出声 ${ms(t0)}ms，旧音色一直出声到换上为止")
             onLive()
             if (!wantVoc) return null
+            // 已在后台准备过（npuFirst）且结果是「不可用」：原逻辑就是留在 ORT 整图，不再重试一遍
+            if (early != null) return null
             // ---- 阶段 2：后台准备 NEON / NPU 声码器（与推理并行，测速偏慢但两边同样偏慢）
             val tv = System.nanoTime()
             val ortMs = if (liveBackend == null && vocoder == 0 && !stale()) runCatching {
                 runOrt(ns, ph, pi, pf); val t = System.nanoTime(); repeat(3) { runOrt(ns, ph, pi, pf) }; (System.nanoTime() - t) / 3_000_000
             }.getOrDefault(-1L) else ortMs1
-            fun bench(vp: VocPath): Long? = runCatching {
-                val runs = if (liveBackend == null) 3 else 1
-                if (liveBackend == null) runSplit(vp, ph, pi, pf, rec = false)
-                val m = LongArray(2)
-                repeat(runs) { runSplit(vp, ph, pi, pf, rec = false, ms = m) }
-                L.i("live 声码器试跑：${vp.kind} 前半图 ${m[0] / runs}ms + 声码器 ${m[1] / runs}ms，次数=$runs")
-                (m[0] + m[1]) / runs
-            }.onFailure { L.e("live 声码器 ${vp.kind} 试跑失败", it) }.getOrNull()
             val cands = ArrayList<Pair<VocPath, Long>>()
-            if ((vocoder == 0 || vocoder == 2) && (liveBackend == null || liveBackend == "NEON") && !stale()) runCatching { buildVoc(f, ns) }.onFailure { L.e("live NEON 声码器准备失败", it) }.getOrNull()
-                ?.let { vp -> bench(vp)?.let { cands += vp to it } ?: vp.close() }
-            if ((vocoder == 0 || vocoder == 3) && (liveBackend == null || liveBackend == "NPU") && !stale()) runCatching { buildNpu(f, ns, ph, pi, pf) }.onFailure { L.e("live NPU 声码器准备失败", it) }.getOrNull()
-                ?.let { vp -> bench(vp)?.let { cands += vp to it } ?: vp.close() }
-            val forced = cands.firstOrNull { it.first.kind == liveBackend || (vocoder == 2 && it.first.kind == "NEON") || (vocoder == 3 && it.first.kind == "NPU") }
+            var grey: Double? = null
+            var greyPick: VocPath? = null
+            if (prep != null) {
+                // 超时没等到的后台准备：等它做完再按原来的方式换上（期间 ORT 整图出声）
+                val r = awaitNativeWork { prep.get() }
+                r.vp?.let { vp -> cands += vp to r.ms; if (r.grey != null) greyPick = vp }
+                grey = r.grey
+            } else {
+                if ((vocoder == 0 || vocoder == 2) && (liveBackend == null || liveBackend == "NEON") && !stale()) runCatching { buildVoc(f, ns) }.onFailure { L.e("live NEON 声码器准备失败", it) }.getOrNull()
+                    ?.let { vp -> bench(vp)?.let { cands += vp to it } ?: vp.close() }
+                if ((vocoder == 0 || vocoder == 3) && (liveBackend == null || liveBackend == "NPU") && !stale()) runCatching { buildNpu(f, ns, ph, pi, pf) }.onFailure { L.e("live NPU 声码器准备失败", it) }.getOrNull()
+                    ?.let { vp -> bench(vp)?.let { cands += vp to it } ?: vp.close() }
+                // 自动：NPU 灰区没通过且 NEON 跟得上 → 用 NEON（rt-overload）
+                if (vocoder == 0 && cands.none { it.first.kind == "NPU" }) npuGrey.get()?.takeIf { RvcNpuGrey.grey(it) }?.let { snr ->
+                    grey = snr
+                    val neon = cands.firstOrNull { it.first.kind == "NEON" }
+                    val choice = RvcNpuGrey.choose(snr, neon?.second, lastFeatMs.takeIf { it > 0 } ?: benchFeatMs, (nl - XF_FR) * 10, serial)
+                    L.w("RVC_NPU_GREY snr=${"%.1f".format(snr)} neonMs=${neon?.second ?: "-"} blockMs=${(nl - XF_FR) * 10} choice=$choice（热切换）")
+                    if (choice == RvcNpuGrey.Choice.NEON) greyPick = neon?.first
+                }
+            }
+            val forced = cands.firstOrNull { it.first === greyPick } ?: cands.firstOrNull { it.first.kind == liveBackend || (vocoder == 2 && it.first.kind == "NEON") || (vocoder == 3 && it.first.kind == "NPU") }
             val best = forced ?: cands.minByOrNull { it.second }?.takeIf { ortMs < 0 || it.second * 100 < ortMs * 95 }
             for ((vp, _) in cands) if (vp !== best?.first) vp.close()
             if (best == null || stale()) {
                 best?.first?.close()
-                benchSummary = hotSummary(ortMs, false, "")
+                benchSummary = hotSummary(ortMs, false, grey?.let { greyNote(it, "ORT") } ?: "")
                 L.i(if (stale()) "live 热切换：声码器准备被新的切换/停止取代，留在 ORT 整图" else "live 声码器：用 ORT 整图（${ortMs}ms）${if (cands.isNotEmpty()) "，拆分通路不更快" else ""}")
                 return null
             }
@@ -1417,12 +1529,37 @@ class LiveRvc(private val open0: (String) -> Any?) {
             }
             runCatching { ok.await(5, java.util.concurrent.TimeUnit.SECONDS) }
             if (put.compareAndSet(0, 2)) { best.first.close(); benchSummary = hotSummary(ortMs, false, ""); L.i("live 热切换：新声码器已作废"); return null }
-            val note = if (best.first.kind == "NPU") " · NPU 声码器" else " · NEON 声码器"
+            val note = (if (best.first.kind == "NPU") " · NPU 声码器" else " · NEON 声码器") + (grey?.let { greyNote(it, best.first.kind) } ?: "")
             benchSummary = hotSummary(best.second, false, note)
             benchCfg = "${best.first.kind};${if (hubertNpu) 1 else 0}"
             L.i("live 热切换：声码器换成 ${best.first.kind}${if (liveBackend != null && vocoder == 0) "（复用准备结果）" else if (forced != null) "（设置指定）" else "（${best.second}ms，ORT 整图 ${ortMs}ms）"}，后台准备用时 ${ms(tv)}ms（期间 ORT 整图出声）")
             return null
         } finally { if (!owned) { runCatching { newHub?.closeOwned() }; runCatching { ns.closeOwned() } } }
+    }
+
+    /** 热切换后台准备的声码器（rt-overload）：[vp] = null 表示不可用；[grey] = NPU 灰区退到 NEON / ORT 时的校验 SNR */
+    private class HotVoc(val vp: VocPath?, val ms: Long, val grey: Double?)
+
+    /**
+     * 热切换前在后台（live-hot-voc 线程）给新音色准备 NPU 声码器并试跑；NPU 校验落在灰区时改试 NEON fp16，跟得上才用。
+     * 旧音色在这期间照常推理（两个 QNN 会话同时存在，真机未验证）。
+     */
+    private fun prepareHotNpu(f: Any?, ns: OrtSession, ph: FloatArray, pi: LongArray, pf: FloatArray, frames: Int,
+                              bench: (VocPath) -> Long?): HotVoc {
+        val blockMs = (frames - XF_FR) * 10
+        val npu = runCatching { buildNpu(f, ns, ph, pi, pf) }.onFailure { L.e("live NPU 声码器准备失败", it) }.getOrNull()
+        if (npu != null) {
+            val ms = bench(npu) ?: run { npu.close(); return HotVoc(null, 0, null) }
+            return HotVoc(npu, ms, null)
+        }
+        val snr = npuGrey.get()?.takeIf { RvcNpuGrey.grey(it) } ?: return HotVoc(null, 0, null)
+        val neon = runCatching { buildVoc(f, ns) }.onFailure { L.e("live NEON 声码器准备失败（NPU 灰区退路）", it) }.getOrNull()
+        val neonMs = neon?.let(bench)
+        val choice = RvcNpuGrey.choose(snr, neonMs, lastFeatMs.takeIf { it > 0 } ?: benchFeatMs, blockMs, serial)
+        L.w("RVC_NPU_GREY snr=${"%.1f".format(snr)} neonMs=${neonMs ?: "-"} blockMs=$blockMs serial=$serial choice=$choice（热切换，后台准备）")
+        if (choice == RvcNpuGrey.Choice.NEON && neon != null && neonMs != null) return HotVoc(neon, neonMs, snr)
+        neon?.close()
+        return HotVoc(null, 0, snr)
     }
 
     /** 与 [load] 末尾同格式的测速摘要（热切换用；特征耗时沿用上次测速） */
@@ -1551,9 +1688,32 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     L.w("RVC_CAPTURE_OVERRUN block=$id lostSamples=${overwrite - previousOverwrite} totalSamples=$overwrite")
                 }
                 previousOverwrite = overwrite
+                // 输入排队上限（rt-overload）：积压超过 1.5 块就从最旧处整块丢掉（带淡入淡出），不等录音环被覆盖。
+                // 测速回放 / 离线 / 档位切换的边界块不丢（回放要量的就是真实积压；边界块的块长与采集不一致）
+                var capDrop = 0
+                if (buffered != null && replay == null && !offlineMode && step == BLOCK_S) {
+                    val want = RvcInputCap.drop(queued, step, SR, (System.nanoTime() - runStartNs) / 1_000_000)
+                    if (want > 0) {
+                        val fade = SR * RvcInputCap.FADE_MS / 1000
+                        capDrop = buffered.dropQueuedInput(fade, want, fade)
+                        if (capDrop > 0) {
+                            val blocks = (capDrop + step - 1) / step
+                            synchronized(this) { dropped += blocks; capDrops += blocks; capDroppedSamples += capDrop; stCapDrops += blocks; stCapMs += capDrop * 1000L / SR }
+                            L.w("RVC_INPUT_CAP block=$id droppedMs=${capDrop * 1000 / SR} queuedMs=${queued * 1000 / SR} limitMs=${RvcInputCap.limitSamples(step) * 1000 / SR} " +
+                                "fadeMs=${RvcInputCap.FADE_MS} inFlight=${blockOrder.pending} totalDrops=$capDrops totalDroppedMs=${capDroppedSamples * 1000 / SR}" +
+                                "（输入积压超过上限，丢掉最旧 ${capDrop * 1000 / SR}ms 录音）")
+                            // 无测速配置时与 alpha.26 的「丢块」一样计入 10 s 内三次的降负判断（considerRecovery → 换更大块长）。
+                            // 有测速配置（天玑）时不计：配置的停用仍按它原来的健康判断，不因这里新增的丢块提前停用
+                            if (profile == null) noteTrouble("输入积压超上限丢块")
+                        }
+                    }
+                }
+                val qMs = (queued - capDrop).coerceAtLeast(0) * 1000L / SR
+                synchronized(this) { stQueue.add(queued * 1000L / SR); stWait.add(block.waitNs / 1_000_000) }
                 if (buffered != null && replay == null && !offlineMode && step == BLOCK_S) {
                     val now = System.nanoTime()
-                    if (inputPace.slowing(step, queued, overwrite, now)) {
+                    // 丢掉的录音和被覆盖的一样算「丢失」：否则上限把积压压住后，持续过载就不再触发降档
+                    if (inputPace.slowing(step, queued - capDrop, overwrite + capDroppedSamples, now)) {
                         lastInputOverloadNs = now
                         L.m("RVC_INPUT_PRESSURE block=$id blockMs=$blockMs admittedMs=${3 * blockMs} " +
                             "elapsedMs=${inputPace.elapsedMs} queuedMs=${queued * 1000 / SR} " +
@@ -1564,7 +1724,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 }
                 val win = history.snapshot()
                 val adv = sinceSub; sinceSub = 0
-                submit(block, win, id, readyNs, adv, voiceEnd - (got.size - pos), pulledTotal)
+                submit(block, win, id, readyNs, adv, voiceEnd - (got.size - pos), pulledTotal, qMs)
             }
         }
     }
@@ -1613,7 +1773,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     /** [vpEnd] = 该块在声纹门限缓冲里的结束位置（SpeakerGate.mark） */
-    private fun submit(block: RvcBlockOrder.Block, win48raw: FloatArray, id: Long, tAvail: Long, adv: Int, vpEnd: Long, inEnd: Long) {
+    private fun submit(block: RvcBlockOrder.Block, win48raw: FloatArray, id: Long, tAvail: Long, adv: Int, vpEnd: Long, inEnd: Long, inQueueMs: Long = 0L) {
         val blockMs = block.samples * 1000 / SR
         val sh = semis
         featExec.execute {
@@ -1707,7 +1867,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                             else L.w("live 块#$id 延迟偏高：就绪到推送 ${lag}ms（块长 ${blockMs}ms）")
                         }
                         lastLagMs = lag
-                        record(featMs, lastSynMs, lag, blockMs, slow)
+                        record(featMs, lastSynMs, lag, blockMs, slow, lag + inQueueMs)
                         if (replay != null) {
                             replaySamples += ReplaySample(lag, featMs, lastSynMs, waitFeat, (t1 - tQ) / 1_000_000,
                                 (tH - t0) / 1_000_000, (tR - tH) / 1_000_000, (tE - tR) / 1_000_000,
@@ -1715,8 +1875,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         } else if (blockMs == BLOCK * 10 && t3 - startT >= 5_000_000_000L && health.overBudget(slow > blockMs)) {
                             considerRecovery("暖机后连续五块超预算", sustained = true)
                         }
-                        // ADPF：关键路径（串行看两段之和，并行看较慢一段），目标 = 块长
-                        hint.report(slow * 1_000_000L, blockMs * 1_000_000L, affinity.stageTids, activeHintHelpers())
+                        // ADPF：关键路径（串行看两段之和，并行看较慢一段），目标默认 = 块长 × 60%（RvcAdpf；开关关掉 = 整块）
+                        hint.report(slow * 1_000_000L, RvcAdpf.targetNs(blockMs, adpfTight), affinity.stageTids, activeHintHelpers())
                         if (decision == RvcSpeechGate.Decision.TAIL) expireRuntimeTrial(blockMs)
                         else observeRuntimeSchedule(id, t3, blockMs, serialBlock)
                     } catch (t: Throwable) {
@@ -2062,6 +2222,13 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return sp to pre
     }
 
+    /** 本线程最近一次 [buildNpu] 因校验 SNR 不够被拒时的 SNR（灰区退路用，rt-overload） */
+    private val npuGrey = ThreadLocal<Double?>()
+
+    /** 摘要里的灰区提示。界面按「NPU 校验」识别并显示一行说明（V2App） */
+    private fun greyNote(snr: Double, kind: String) =
+        "（NPU 校验 ${"%.1f".format(snr)} dB 未过" + (if (kind == "NEON") "，已改用 NEON fp16）" else "，音质可能下降）")
+
     /** NEON fp16 声码器通路 */
     private fun buildVoc(f: Any?, owner: OrtSession): VocPath? {
         if (f !is File) return null
@@ -2075,6 +2242,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     /** 骁龙 NPU 声码器通路：QNN 库在注入进程里才有（qnnDir） */
     private fun buildNpu(f: Any?, owner: OrtSession, ph: FloatArray, pi: LongArray, pf: FloatArray): VocPath? {
+        npuGrey.set(null)
         val dir = runCatching { qnnDirProvider?.invoke() }.onFailure { L.e("live NPU：取 QNN 组件失败", it) }.getOrNull() ?: run { if (vocoder == 3) L.w("live NPU 声码器：没有 QNN 组件（在 AI 页「高级」里下载）或本机不支持"); return null }
         if (f !is File) return null
         if (!QnnVocoder.init(dir)) return null
@@ -2095,7 +2263,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     (ref ?: NeonVocoder.open(sp.blob, effS, false).also { ref = it }).run(a, b, c, d)
                 }
             } finally { runCatching { ref?.close() } }
-            if (dec == null) { pre.closeOwned(); return null }
+            if (dec == null) { npuGrey.set(QnnVocoder.lastRejectSnr()); pre.closeOwned(); return null }
             L.i("live NPU 声码器就绪 ${f.name}：${dec.desc}，用时 ${(System.nanoTime() - t) / 1_000_000}ms")
             return VocPath(owner, pre, sp, dec.desc, "NPU", { a, b, c, d -> dec.run(a, b, c, d) }, { dec.close() })
         } catch (e: Throwable) { pre.closeOwned(); throw e }

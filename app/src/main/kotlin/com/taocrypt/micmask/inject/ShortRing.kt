@@ -72,6 +72,27 @@ class ShortRing(cap: Int) {
         return if (discard < minDrop) 0 else trimTo(keep, discard)
     }
 
+    /**
+     * 输入排队上限（rt-overload）：保留最前面 [keepHead] 个样本，丢掉其后的 [drop] 个（积压里最旧的一段），
+     * 接缝前 [fade] 个样本线性淡出、接缝后 [fade] 个淡入。计入 [trimmedSamples]（录制预览按它对齐）。返回实际丢掉的样本数
+     */
+    @Synchronized fun spliceOut(keepHead: Int, drop: Int, fade: Int): Int {
+        require(keepHead >= 0 && drop >= 0 && fade >= 0)
+        if (drop == 0 || n < keepHead + drop + fade || fade > keepHead) return 0
+        val cap = buf.size
+        for (i in 0 until fade) {
+            val outPos = (r + keepHead - fade + i) % cap
+            buf[outPos] = (buf[outPos] * (fade - i) / (fade + 1)).toShort()
+            val inPos = (r + keepHead + drop + i) % cap
+            buf[inPos] = (buf[inPos] * (i + 1) / (fade + 1)).toShort()
+        }
+        for (i in keepHead - 1 downTo 0) buf[(r + drop + i) % cap] = buf[(r + i) % cap]
+        r = (r + drop) % cap
+        n -= drop
+        trimmedSamples += drop
+        return drop
+    }
+
     /** Remove at most the excess observed by the consumer. */
     @Synchronized fun trimTo(keep: Int, maxDrop: Int = Int.MAX_VALUE): Int {
         require(keep >= 0 && maxDrop >= 0)

@@ -1375,6 +1375,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tunePin = prefs.getBoolean("ai_pin", true)
         inj.tuneIdx = aiIndex()
         inj.tuneProtect = aiProtect()
+        inj.tuneAdpf = aiAdpfTight()
         inj.tuneVoc = aiTuneVoc()
         inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnOut = aiDnOut()
         inj.tuneMic = aiMic()
@@ -1797,6 +1798,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun btConnectGranted(): Boolean = android.os.Build.VERSION.SDK_INT < 31 ||
         ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
     fun aiPin(): Boolean = prefs.getBoolean("ai_pin", true)
+    /** ADPF 目标收紧（rt-overload）：开 = 块长 × 60%（默认），关 = 整块（alpha.27/28 行为）；即时生效，不影响测速配置 */
+    fun aiAdpfTight(): Boolean = prefs.getBoolean("ai_adpf_tight", true)
+    fun setAiAdpfTight(on: Boolean) {
+        if (on == aiAdpfTight()) return
+        prefs.edit().putBoolean("ai_adpf_tight", on).apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneAdpf = on
+        L.i("ADPF 目标收紧 → $on")
+        commitAiTune()
+    }
     fun setAiPin(on: Boolean) {
         if (on == aiPin()) return
         prefs.edit().putBoolean("ai_pin", on).apply()
@@ -1807,7 +1817,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 高级页「恢复默认」后自增，界面据此刷新本地开关状态 */
     val aiResetGen = androidx.compose.runtime.mutableIntStateOf(0)
     fun resetAiTune() {
-        setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiIndex(0.3f); setAiProtect(0.33f); setAiVocoder(0); setAiHubNpu(false); setAiF0(false); setAiFusedNeon(false)
+        setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiIndex(0.3f); setAiProtect(0.33f); setAiVocoder(0); setAiHubNpu(false); setAiF0(false); setAiFusedNeon(false); setAiAdpfTight(true)
         setAiRms(0f); setAiFormant(0f); setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_phase_lock", false).putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).apply()
         com.taocrypt.micmask.inject.MicInjector.tunePl = false; com.taocrypt.micmask.inject.MicInjector.tuneDnIn = false; com.taocrypt.micmask.inject.MicInjector.tuneDnOut = false
@@ -2718,6 +2728,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         val es = inj.engState
                         val stage = when {
                             es.contains("测速") -> tr("首次使用，测速中…")
+                            es.contains("声码器") -> tr("准备声码器…")
                             es.contains("合成器") -> tr("加载合成器…")
                             es.contains("HuBERT") || es.contains("RMVPE") -> tr("加载特征模型…")
                             es.contains("加载模型") -> tr("加载模型…")

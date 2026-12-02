@@ -46,6 +46,11 @@ object QnnVocoder {
 
     @Volatile private var loadedDir: String? = null
 
+    /** 本线程最近一次 [open] 因校验 SNR 不够而返回 null 时的 SNR（其他原因或通过时为 null）。调用方据此判断灰区（rt-overload） */
+    private val rejectSnr = ThreadLocal<Double?>()
+    fun lastRejectSnr(): Double? = rejectSnr.get()
+    fun clearReject() = rejectSnr.set(null)
+
     /** 预加载 QNN 库并设置 DSP 搜索路径；同进程只做一次 */
     @Synchronized fun init(dir: File): Boolean {
         if (loadedDir == dir.absolutePath) return true
@@ -317,6 +322,7 @@ object QnnVocoder {
      */
     fun open(env: OrtEnvironment, dir: File, split: NeonVocoder.Split, t: Int, samples: List<Triple<FloatArray, FloatArray, FloatArray?>>?,
              ref: ((FloatArray, Int, FloatArray, FloatArray?) -> FloatArray)?): Dec? {
+        rejectSnr.set(null)
         val arch = QnnPack.deviceArch() ?: return null
         val stem = split.blob.name.removeSuffix(".mmvoc")
         val base = File(split.blob.parentFile, "$stem.qnn${t}_${arch}_${QnnPack.VERSION}")
@@ -329,7 +335,8 @@ object QnnVocoder {
         val recheck = mj != null && prevOk == false && mj.optInt("rule", 1) < RULE && prevSnr != null && prevSnr >= FAIL_SNR_DB
         val sessionNo = verdicts[base.path] == false
         if (sessionNo || (prevOk == false && !recheck)) {
-            L.w("NPU 声码器：之前判定不可用（${mj?.optString("why") ?: "本次运行已判定"}）"); return null
+            L.w("NPU 声码器：之前判定不可用（${mj?.optString("why") ?: "本次运行已判定"}）")
+            rejectSnr.set(prevSnr); return null
         }
         if (recheck) L.i("NPU 声码器：旧结论 SNR ${"%.1f".format(prevSnr)} dB 在灰区（${FAIL_SNR_DB}–${CHECK_SNR_DB}），按新规则（固定样本 + 滞回）重判一次")
         val sp = parse(split.blob)
@@ -377,7 +384,7 @@ object QnnVocoder {
             meta.writeText(org.json.JSONObject().put("ok", ok).put("why", why).put("snr", snr).put("rule", RULE)
                 .put("arch", arch).put("qnn", QnnPack.VERSION).toString())
             verdicts[base.path] = ok
-            if (!ok) { dec.close(); ctx.delete(); return null }
+            if (!ok) { dec.close(); ctx.delete(); rejectSnr.set(snr); return null }
         }
         verdicts.putIfAbsent(base.path, true)
         return dec
