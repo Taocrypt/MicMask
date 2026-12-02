@@ -462,6 +462,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** 取 QNN 库目录（只在注入进程里设置；返回 null = 不用 NPU） */
     @Volatile var qnnDirProvider: (() -> File?)? = null
     /** 应用调参；返回 true 表示要重新加载模型才生效（档位/线程变了） */
+    /** 只改静音门限（有测速配置时用：档位 / 线程归配置管，门限即时生效） */
+    fun setGate(gate: Float) { gateDb = gate.coerceIn(-80f, GATE_MAX) }
     fun tune(t: Int, gate: Float, fth: Int, sth: Int): Boolean {
         gateDb = gate.coerceIn(-80f, GATE_MAX)
         val nt = t.coerceIn(0, 3); val nf = fth.coerceIn(1, 8); val ns = sth.coerceIn(1, 8)
@@ -530,9 +532,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private val streamMel = Mel.Sliding()
     private val fadeIn = FloatArray(XF_FR * UPP) { i -> (0.5 - 0.5 * cos(PI * (i + 0.5) / (XF_FR * UPP))).toFloat() }
 
+    /** 选择缓存键：模型文件 + 系统指纹 + ORT 版本 + CPU 拓扑 + 设置。v4 起不含 versionCode（升级 App 不再重测；改选择口径时手动改 v 号） */
     private fun pickKey() = (NETG_FILES + listOf(ModelStore.HUBERT, ModelStore.RMVPE, ModelStore.LIVE_INDEX)).joinToString(",") { n ->
         "$n:" + ((open(n) as? File)?.let { "${it.absolutePath}/${it.length()}@${it.lastModified()}" } ?: "-")
-    } + "|v3/${BuildConfig.VERSION_CODE}/${android.os.Build.FINGERPRINT}/${env.version}/${CpuPin.topology().key}" +
+    } + "|v4/${android.os.Build.FINGERPRINT}/${env.version}/${CpuPin.topology().key}" +
         "|t$tier f$effF s$effS serial=$serial voc=$vocoder fused=$fusedNeon hub=$hubWant pl=$phaseLock" + (if (f0Want == 1) "|fcpe" else "")
 
     private fun pickRows() = pickCache?.takeIf { it.isFile && it.length() <= 256 * 1024 }
@@ -1235,7 +1238,6 @@ class LiveRvc(private val open0: (String) -> Any?) {
      */
     fun hotSwap(onLog: (String) -> Unit, onLive: () -> Unit, stale: () -> Boolean): String? {
         if (!running || netG == null || hubert == null || f0 == null) return "推理没在运行"
-        if (profile != null) return "测速配置属于上一个音色，需按新音色重载"
         val deadline = System.nanoTime() + 8_000_000_000L
         while (true) {
             if (stale() || !running) return ""
@@ -1253,9 +1255,12 @@ class LiveRvc(private val open0: (String) -> Any?) {
         fun opts() = sessionOptions(effS)
         val key = pickKey()
         val previousVoiceStandard = originalStandard
-        val savedPick = cachedPick(key)
-        var name = savedPick?.name
-        val cached = name != null
+        // 有测速配置时（sidefx 修正）：沿用当前配置的合成器槽位、块长、线程与后端，不查按音色的选择缓存
+        val fixed = profile
+        val savedPick = if (fixed != null) null else cachedPick(key)
+        var name = fixed?.model?.takeIf { open(it) != null } ?: savedPick?.name
+        if (fixed != null && name == null) return "测速配置的合成器 ${fixed.model} 新音色没有"
+        val cached = savedPick != null
         if (name == null) name = (previousVoiceStandard?.name ?: curName)?.takeIf { open(it) != null }
             ?: NETG_FILES.firstOrNull { !it.endsWith("_compat.onnx") && open(it) != null } ?: NETG_FILES.firstOrNull { open(it) != null }
         val pick = name ?: return "缺流式合成器模型"
@@ -1268,7 +1273,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         var newHub: OrtSession? = null
         var oldHub: OrtSession? = null
         try {
-            L.i("live 热切换：加载 $pick ${((f as? File)?.length() ?: 0L) shr 20}MB 用时 ${ms(tl)}ms（${if (cached) "测速缓存" else "无测速缓存，沿用当前块长对应文件"}）")
+            L.i("live 热切换：加载 $pick ${((f as? File)?.length() ?: 0L) shr 20}MB 用时 ${ms(tl)}ms（${if (fixed != null) "沿用当前测速配置 ${fixed.label()}" else if (cached) "测速缓存" else "无测速缓存，沿用当前块长对应文件"}）")
             val ne = embOf(ns)
             val wanted = if (ne == 256) "feat9" else "feat"
             if (ne != emb && ne == 256 && !hubWant) newHub = openV1Head()
@@ -1293,6 +1298,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             val ortMs1 = ms(tr)
             if (nl <= XF_FR) return "试跑新合成器失败"
             if (previousVoiceStandard != null && nl != previousVoiceStandard.frames) return "新音色需要按手动标准档重载"
+            if (fixed != null && nl != LEN) return "新音色块长与测速配置不同"
             val ix = loadIndex(ne)
             if (stale()) { L.i("live 热切换：已被新的切换取代，不换 $pick"); return "" }
             // 换上：特征线程先切维度/索引（之后的块按新维度抽特征），再排到合成线程（排在之前各块的合成之后）

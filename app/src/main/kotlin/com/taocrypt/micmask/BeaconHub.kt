@@ -350,5 +350,8 @@ class MicMaskApp : Application() {
         // 崩溃守护最先装：未捕获异常记录器 + 整理上次的原生崩溃 / ANR（只用框架 API，不会拖垮启动）
         runCatching { CrashGuard.onAppCreate(this) }
         runCatching { BeaconHub.init(this) }.onFailure { android.util.Log.w("MicMask", "Beacon init", it) }
+        // 模型目录里 alpha.28 随机名原子写的残留（profile-*.tmp），后台清一次
+        val app = this
+        Thread({ runCatching { sweepAtomicLeftovers(ModelStore.internalDir(app)) } }, "sweep-tmp").start()
     }
 }

@@ -11,9 +11,15 @@ import java.util.concurrent.CancellationException
 object RvcTuner {
     data class Result(val winner: RvcProfile?, val report: String)
 
+    /**
+     * 测速 / 推理代码的口径版本：只有改了会让旧测速结果不再适用的代码（调度、声码器、块处理、测速方法）时才加 1。
+     * 以前键里带 versionName / versionCode，每次升级 App 都要整套重测（sidefx 修正，2.1.1-alpha.28 之后）。
+     */
+    const val CAL_LOGIC = "cal-logic-1"
+
     fun cacheKey(models: Map<String, File>, topology: CpuTopology, settings: String): String {
         val parts = mutableListOf(Build.FINGERPRINT, Build.HARDWARE, Build.MODEL, Build.SUPPORTED_ABIS.joinToString(),
-            BuildConfig.APPLICATION_ID, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toString(),
+            BuildConfig.APPLICATION_ID, CAL_LOGIC,
             OrtEnvironment.getEnvironment().version, "fp16=${NeonVocoder.fp16Supported()}",
             topology.key,
             Runtime.getRuntime().availableProcessors().toString())

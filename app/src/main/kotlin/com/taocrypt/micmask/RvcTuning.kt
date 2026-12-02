@@ -368,14 +368,41 @@ class RvcTrialProgress internal constructor(private val file: File, pitch: Float
     }
 }
 
+private val atomicLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+private val sweptDirs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+/**
+ * 原子写：先写同目录固定名「目标名.part」，写完改名覆盖目标（sidefx 修正：PR #3 原用随机名 profile-*.tmp，
+ * 进程在写大模型时被杀会留下永远不清的随机名文件；固定名下次写同一目标时直接覆盖）。同一目标在进程内串行。
+ */
 internal fun writeAtomic(target: File, write: (File) -> Unit) {
-    val path = target.toPath()
+    val path = target.absoluteFile.toPath()
     Files.createDirectories(path.parent)
-    val tmp = Files.createTempFile(path.parent, "profile-", ".tmp")
-    try {
-        write(tmp.toFile())
-        Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-    } finally { Files.deleteIfExists(tmp) }
+    sweepAtomicLeftovers(path.parent.toFile())
+    synchronized(atomicLocks.computeIfAbsent(path.toString()) { Any() }) {
+        val tmp = path.resolveSibling(path.fileName.toString() + ".part")
+        Files.deleteIfExists(tmp)
+        Files.createFile(tmp)
+        try {
+            write(tmp.toFile())
+            Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally { Files.deleteIfExists(tmp) }
+    }
+}
+
+/**
+ * 清掉 2.1.1-alpha.28 随机名原子写留下的 profile-*.tmp（[dir] 和其下 .ortcache），每个目录每进程只扫一次；
+ * 只删 10 分钟以前的，避免碰到别的进程（App / 注入进程）正在写的旧版临时文件。返回删掉的个数。
+ */
+internal fun sweepAtomicLeftovers(dir: File): Int {
+    if (!sweptDirs.add(dir.absolutePath)) return 0
+    val old = System.currentTimeMillis() - 10 * 60_000L
+    var n = 0
+    for (d in listOf(dir, File(dir, ".ortcache"))) d.listFiles()?.forEach { f ->
+        if (f.isFile && f.name.startsWith("profile-") && f.name.endsWith(".tmp") && f.lastModified() < old && f.delete()) n++
+    }
+    if (n > 0) runCatching { L.i("清理原子写遗留临时文件 $n 个（${dir.name}）") }
+    return n
 }
 
 /** Keys hash small identity fields, never the model weights. Each replacement is same-filesystem atomic. */

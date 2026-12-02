@@ -1682,5 +1682,7 @@
   "输入排队 {0} ms · 本次采集覆盖 {1} ms": "Capture queue {0} ms · Input overwritten this session {1} ms",
   "待播时长来自本次采集与混音器的采样进度。目标应用收声时间需另测。": "Pending audio is measured from capture and mixer sample positions. Receiving-app latency requires a separate measurement.",
   "当前服务版本不支持人声测速，请重新启动服务": "Restart the audio service to enable speech calibration.",
-  "{0} 文件长度不符": "{0}: file length mismatch"
+  "{0} 文件长度不符": "{0}: file length mismatch",
+  "实验：CPU／NEON 联合测速": "Experimental: CPU/NEON calibration",
+  "用同一段人声比较线程、核心分配和声码器组合，测出的配置只对当前音色和设置生效。默认不需要，只在你点时运行；效果不好可清除，恢复原来的自动方式。": "Compares thread counts, core placement and vocoder options on the same speech sample. The result applies only to the current voice and settings. Not needed by default and runs only when you tap it. If it does not help, clear it to return to the automatic method."
 }

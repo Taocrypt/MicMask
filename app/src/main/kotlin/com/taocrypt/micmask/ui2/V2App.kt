@@ -820,6 +820,17 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     var pin by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPin()) }
     SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it) }, title = tr("允许测速比较核心分配"),
         summary = tr("默认由系统调度。性能测试可比较较快核心与分阶段分配；关闭后使用系统调度。"))
+    if (!com.taocrypt.micmask.CpuPin.mediaTek) {
+        Text(tr("实验：CPU／NEON 联合测速"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
+        Text(tr("用同一段人声比较线程、核心分配和声码器组合，测出的配置只对当前音色和设置生效。默认不需要，只在你点时运行；效果不好可清除，恢复原来的自动方式。"),
+            fontSize = 12.sp, color = Summary)
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(tr("CPU／NEON 实验测速"), onClick = { vm.calibrateVoice(false) }, enabled = !st.liveBenching && !st.liveOn,
+                modifier = Modifier.weight(1f))
+            TextButton(tr("清除当前测速配置"), onClick = { vm.calibrateVoice(true) }, enabled = !st.liveBenching && !st.liveOn,
+                modifier = Modifier.weight(1f))
+        }
+    }
     var voc by remember(st.liveBench, vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiVocoder()) }
     var hubNpu by remember(st.liveBench, vm.aiResetGen.intValue) { mutableStateOf(vm.aiHubNpu()) }
     val neonOk = remember { vm.neonVocoderSupported() }
@@ -1142,11 +1153,8 @@ private fun ImportRow(vm: MainViewModel, st: UiState) {
         TextButton(if (st.liveBenching) tr("测试中…") else tr("性能测试"), onClick = { vm.runLiveBench() },
             enabled = !st.liveBenching && !st.liveOn, modifier = Modifier.weight(1f))
     }
-    Row(Modifier.fillMaxWidth().padding(PagePad), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!com.taocrypt.micmask.CpuPin.mediaTek) {
-            TextButton(tr("CPU／NEON 实验测速"), onClick = { vm.calibrateVoice(false) }, enabled = !st.liveBenching && !st.liveOn,
-                modifier = Modifier.weight(1f))
-        }
+    // 非联发科机型：实验测速和清除配置放在「高级 → 实验」里（sidefx 修正），这里只给天玑机型（性能测试即联合测速）留清除按钮
+    if (com.taocrypt.micmask.CpuPin.mediaTek) Row(Modifier.fillMaxWidth().padding(PagePad), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(tr("清除当前测速配置"), onClick = { vm.calibrateVoice(true) }, enabled = !st.liveBenching && !st.liveOn,
             modifier = Modifier.weight(1f))
     }

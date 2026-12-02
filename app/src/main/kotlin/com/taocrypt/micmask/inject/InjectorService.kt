@@ -1740,16 +1740,21 @@ class InjectorService : Binder {
         e?.setPitch(tuneVoc and LiveRvc.FCPE_FLAG != 0)
         val vocChanged = !measured && e?.setVocoder(tuneVoc) == true
         val threadsChanged = !measured && e?.tune(tuneTier, tuneGate, tuneFeat, tuneSyn) == true
+        // 有测速配置时档位 / 线程由配置决定（改了会走下面的 rebuild），静音门限仍即时生效
+        if (measured) e?.setGate(tuneGate)
         if (plChanged) synthDirty = true
         if (previousPin != tunePin || vocChanged || threadsChanged ||
             (measured && previousSettings != calibrationSettings())) rebuildEngine = true
         return rebuildEngine
     }
 
-    /** 测速配置的身份。音高算法位（FCPE_FLAG）与无声段保护不在内：二者变声中即时生效，不作废已测配置 */
-    private fun calibrationSettings() = listOf(tuneTier, tuneGate, tuneFeat, tuneSyn, tunePin, tuneIdx, tuneVoc and LiveRvc.FCPE_FLAG.inv(),
-        tuneRms, tuneFormant, tunePl, tuneDnIn, tuneDnOut, tuneVpOn, tuneVpThr, tuneVpEmb.contentHashCode(),
-        tuneFocus, tuneAec, tuneMic, installedRevision).joinToString("|")
+    /**
+     * 测速配置的身份：只含真正决定算力分配的项——档位（块长）、线程、绑核、声码器 / HuBERT NPU / 合并计算位、检索开或关、模型版本。
+     * 不含（sidefx 修正）：静音门限、检索比例、响度跟随、共振峰、相位锁定、降噪、声纹门限 / 声纹聚焦、AEC、录音源，
+     * 以及音高算法位（FCPE_FLAG）与无声段保护——这些变声中直接套到引擎，不作废已测配置、不重建引擎。
+     */
+    private fun calibrationSettings() = listOf("s2", tuneTier, tuneFeat, tuneSyn, tunePin, if (tuneIdx > 0.01f) "idx" else "noidx",
+        tuneVoc and LiveRvc.FCPE_FLAG.inv(), installedRevision).joinToString("|")
 
     private fun calibrate(clear: Boolean, epoch: Long, semitones: Float): String {
         val snapshot = models.toMap()
@@ -1793,6 +1798,7 @@ class InjectorService : Binder {
     }
 
     private fun newEngine(resolve: (String) -> File?): LiveRvc {
+        runCatching { com.taocrypt.micmask.sweepAtomicLeftovers(File(MODEL_DIR)) }
         if (!inApp) com.taocrypt.micmask.L.sink = { lv, m -> slog(lv, m) }   // App 进程里 L 本来就写 App 日志，不接管
         return LiveRvc { n -> resolve(n)?.takeIf(File::isFile) }.also {
             it.tune(tuneTier, tuneGate, tuneFeat, tuneSyn)
@@ -1838,9 +1844,10 @@ class InjectorService : Binder {
                 val e = engine
                 if (!running) return@withEngineLock
                 val why = if (e == null || !e.isRunning || engineState != "运行") "推理没在运行"
-                    else if (rebuildEngine || profileKey != null || safeKey != null || measuredProfile(calibrationKey()) != null) "音色或测速配置需要重新加载"
-                    else try {
+                    else if (rebuildEngine) "音色或测速配置需要重新加载"
+                    else hotSwapProfileBlocker() ?: try {
                         runCatching { android.os.Process.setThreadPriority(-16) }
+                        if (profileKey != null) slog('I', "热切换音色：沿用当前测速配置（新音色没有自己的配置或与当前相同）")
                         e.hotSwap({ msg -> engineState = msg; engineProgress() },
                             onLive = { engineState = "运行"; engGen++; slog('I', "热切换音色：新音色已出声（引擎代数 $engGen）") },
                             stale = { my != startSeq.get() || !running })
@@ -1853,6 +1860,17 @@ class InjectorService : Binder {
                 coldStart(my)
             }
         }, "engine-start").start()
+    }
+
+    /**
+     * 有测速配置时也热切换音色（sidefx 修正，PR #3 原来一律停下重载）：新音色没有自己的测速配置 → 沿用当前引擎的配置（或未测速参数）不停流；
+     * 新音色有配置且与正在用的运行参数（合成器槽位 / 块长 / 后端 / 线程 / 串行 / 核心分配）相同 → 也热切换；不同才停下按新配置重载。
+     * 返回 null = 可以热切换。热切换后 profileKey 仍指向原配置：运行中出错时停用的是原配置，下次启动按新音色重新匹配。
+     */
+    private fun hotSwapProfileBlocker(): String? {
+        val next = measuredProfile(calibrationKey())?.second ?: return null
+        val cur = profileKey?.let { RvcTuner.readCache(File(MODEL_DIR), it) } ?: return "新音色有自己的测速配置，按它重载"
+        return if (next.copy(startupHoldMs = null) == cur.copy(startupHoldMs = null)) null else "新音色的测速配置与当前不同，按它重载"
     }
 
     private fun calibrationKey(semitones: Float = liveSemis): String? {
