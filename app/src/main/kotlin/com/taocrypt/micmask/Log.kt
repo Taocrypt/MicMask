@@ -362,6 +362,8 @@ object L {
         val base = safeExportName(title) ?: "micmask-logs-$ts"
         val name = "$base.zip"
         val t = title.trim(); val pb = problem.trim()
+        // callfail：先把注入进程留在 shell 目录的崩溃 / 异常结束记录导入日志（Shizuku / Root 不可用时直接跳过）
+        runCatching { com.taocrypt.micmask.inject.MicInjector.importGuardLog(ctx.applicationContext) }
         // 标记行进当前日志（末尾），方便在长日志里找到用户描述问题的时刻
         i("===== 用户导出日志：标题=${t.ifEmpty { "（未填）" }} 问题=${pb.replace('\n', ' ').take(200).ifEmpty { "（未填）" }} =====")
         flushQueue()

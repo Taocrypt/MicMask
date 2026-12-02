@@ -518,7 +518,7 @@ object Beacon {
             val head = JSONObject()
                 .put("iid", installId()).put("sid", sessionId.ifEmpty { "s" + installId() })
                 .put("ver", o.versionCode).put("vn", versionName(o)).put("ch", o.channel)
-                .put("os", if (full) Build.VERSION.RELEASE ?: "" else "").put("dev", if (full) Build.MODEL ?: "" else "")
+                .put("os", if (full) "Android " + (Build.VERSION.RELEASE ?: "") else "Android").put("dev", if (full) Build.MODEL ?: "" else "")
                 .put("lang", Locale.getDefault().toLanguageTag())
             val batch = takeBatch(MAX_BODY - head.toString().length - 8)
             if (batch.isEmpty()) return

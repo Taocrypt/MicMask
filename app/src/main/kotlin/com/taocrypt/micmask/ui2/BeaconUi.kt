@@ -86,7 +86,7 @@ import java.net.URL
 
 /*
  * Beacon 相关界面：首启同意弹窗、dialog 公告、横幅、推荐位卡片、反馈页、隐私说明页。
- * BeaconHub.enabled=false（源码 / 本地构建）时：同意弹窗只剩免责声明，公告/横幅/推荐位不显示，反馈页换成 QQ 群与 GitHub Issues。
+ * BeaconHub.enabled=false（源码 / 本地构建）时：同意弹窗只剩免责声明，公告/横幅/推荐位不显示，反馈页换成 QQ 群、腾讯频道与 GitHub Issues。
  */
 
 
@@ -695,6 +695,7 @@ fun FeedbackPage(liveTier: Int, speakerMode: Boolean) {
             SmallTitle(tr("反馈渠道"))
             Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 ArrowPreference(title = tr("加群交流"), summary = tr("QQ 群 {0}", AboutLinks.QQ_GROUP_NO), onClick = { openQqGroup(ctx) })
+                ArrowPreference(title = tr("加入频道"), summary = tr("QQ 群满了请加入频道 {0}", AboutLinks.QQ_CHANNEL_NO), onClick = { openQqChannel(ctx) })
                 ArrowPreference(title = tr("提交问题"), summary = tr("GitHub Issues，附上日志更快定位"), onClick = { openUrl(ctx, AboutLinks.ISSUES) })
             }
             Text(tr("当前版本未启用 App 内反馈（源码或本地构建），请通过以上渠道反馈。日志可在 设置 → 日志 导出。"), fontSize = 12.sp, color = Dim,

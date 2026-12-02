@@ -585,9 +585,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var compatErr: String? = null
     private var pthOk = 0
     private var idxOk = 0
+    /** 本次导入每个 .index 实际保留的条数，拼进导入完成提示 */
+    private val idxNotes = mutableListOf<String>()
     fun importModelFiles(uris: List<Uri>) {
         if (uris.isEmpty() || _state.value.importing) return
-        val known0 = (ModelStore.required + ModelStore.optional).toSet()
+        val known0 = (ModelStore.required + ModelStore.optional + ModelStore.FCPE).toSet()
         // phone15：音色的检索索引（<音色>_stream_index.bin）也认，导出包里带着它（以前只能经 .index 转换得到）
         val known = object : AbstractSet<String>() { override val size get() = known0.size; override fun iterator() = known0.iterator(); override fun contains(element: String) = element in known0 || ModelStore.VOICE_RE.matches(element) || ModelStore.INDEX_RE.matches(element) }
         // 浏览器/网盘重复下载会把文件改名成「hubert_dyn8 (1).onnx」「rmvpe_q8-1.onnx」等，按基础文件名认回来
@@ -607,7 +609,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching {
                     val dir = ModelStore.internalDir(ctx).also { it.mkdirs() }
                     var n = 0
-                    compat = 0; compatErr = null; pthOk = 0; idxOk = 0; importAliases.clear()
+                    compat = 0; compatErr = null; pthOk = 0; idxOk = 0; idxNotes.clear(); importAliases.clear()
                     val pthVids = ArrayList<String>(); val indexUris = ArrayList<Pair<Uri, String>>(); var pthTried = 0
                     fun save(name: String, input: java.io.InputStream) {
                         _state.value = _state.value.copy(importName = name)
@@ -680,7 +682,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         if (v == null) { compatErr = listOfNotNull(compatErr, tr("{0}：不知道属于哪个音色，请和 .pth 一起导入，或把文件名改成含音色名", base)).joinToString("；"); continue }
                         _state.value = _state.value.copy(importName = tr("{0} · 转换检索索引", base))
                         runCatching { IndexConvert.run(ctx, u, v) }
-                            .onSuccess { n++; idxOk++; _state.value = _state.value.copy(importDone = n) }
+                            .onSuccess { inf -> n++; idxOk++; _state.value = _state.value.copy(importDone = n)
+                                idxNotes += if (inf.memCapped) tr("{0} 保留 {1} / {2} 条（本机内存只够这么多）", base, inf.kept, inf.ntotal)
+                                    else tr("{0} 保留 {1} / {2} 条", base, inf.kept, inf.ntotal) }
                             .onFailure { L.e("index 导入 $base 失败", it); compatErr = listOfNotNull(compatErr, "$base：${it.message}").joinToString("；") }
                     }
                     n
@@ -696,8 +700,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = _state.value.copy(
                 toast = result.fold(
                     { when {
-                        idxOk > 0 && pthOk == 0 -> tr("已导入 {0} 个检索索引，在 AI 页「高级」可调检索比例", idxOk) + (compatErr?.let { "；" + tr("无法导入：{0}", it) } ?: "")
-                        pthOk > 0 -> (if (idxOk > 0) tr("已从 .pth 生成 {0} 个音色（含检索索引）", pthOk) else tr("已从 .pth 生成 {0} 个音色（标准档+省电档）；没带 .index，检索功能不可用", pthOk)) + (compatErr?.let { "；" + tr("无法导入：{0}", it) } ?: "")
+                        idxOk > 0 && pthOk == 0 -> tr("已导入 {0} 个检索索引，在 AI 页「高级」可调检索比例", idxOk) + idxNotes.joinToString("") { "；$it" } + (compatErr?.let { "；" + tr("无法导入：{0}", it) } ?: "")
+                        pthOk > 0 -> (if (idxOk > 0) tr("已从 .pth 生成 {0} 个音色（含检索索引）", pthOk) + idxNotes.joinToString("") { "；$it" } else tr("已从 .pth 生成 {0} 个音色（标准档+省电档）；没带 .index，检索功能不可用", pthOk)) + (compatErr?.let { "；" + tr("无法导入：{0}", it) } ?: "")
                         compat > 0 -> tr("已按兼容模式导入 {0} 个音色：录音变声可用，实时较慢只建议高性能机；用 convert_rvc.py 转成流式版会快很多", compat)
                         it > 0 -> tr("已导入 {0} 个模型文件", it)
                         compatErr != null -> tr("无法导入：{0}", compatErr)
@@ -886,7 +890,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val e = LiveRvc { canon -> ModelStore.locate(ctx, if (canon.startsWith(ModelStore.DEFAULT_VOICE + "_stream")) ModelStore.voiceFile(voice, canon) else canon) }
         e.pickCache = File(ctx.filesDir, "pick_node_$voice.txt")
         e.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); e.setVocoder(aiTuneVoc())
-        e.indexRate = aiIndex(); e.rmsFollow = aiRms(); e.formant = aiFormant(); e.phaseLock = aiPhaseLock()
+        e.indexRate = aiIndex(); e.protect = aiProtect(); e.rmsFollow = aiRms(); e.formant = aiFormant(); e.phaseLock = aiPhaseLock()
         e.semis = prefs.getFloat("ai_semis", 0f)
         return object : com.taocrypt.micmask.link.LinkHub.VcEngine {
             private val inq = java.util.ArrayDeque<ShortArray>()
@@ -1023,7 +1027,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             LiveRvc { canon -> ModelStore.locate(ctx, if (canon.startsWith(ModelStore.DEFAULT_VOICE + "_stream")) ModelStore.voiceFile(voice, canon) else canon) }
                                 .also { it.pickCache = File(ctx.filesDir, "pick_clip_$voice.txt"); it.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); it.setVocoder(aiTuneVoc()); clipEngine = it; clipEngineVoice = voice }
                         }
-                        e.indexRate = aiIndex()
+                        e.indexRate = aiIndex(); e.protect = aiProtect(); e.setVocoder(aiTuneVoc())
                         e.rmsFollow = aiRms(); e.formant = aiFormant()
                         if (e.phaseLock != aiPhaseLock()) { e.phaseLock = aiPhaseLock(); e.release() }
                         e.semis = prefs.getFloat("ai_semis", 0f)
@@ -1357,6 +1361,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneTier = st.aiTier; inj.tuneGate = st.aiGate; inj.tuneFeat = st.aiFeatTh; inj.tuneSyn = st.aiSynTh
         inj.tunePin = prefs.getBoolean("ai_pin", true)
         inj.tuneIdx = aiIndex()
+        inj.tuneProtect = aiProtect()
         inj.tuneVoc = aiTuneVoc()
         inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnOut = aiDnOut()
         inj.tuneMic = aiMic()
@@ -1586,8 +1591,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.inject.MicInjector.tuneVoc = aiTuneVoc()
         L.i("AI HuBERT NPU → $on")
     }
-    /** 发给推理引擎的值：声码器 0..3，HuBERT 上 NPU 再加 4 */
-    fun aiTuneVoc(): Int = aiVocoder() or (if (aiHubNpu()) 4 else 0)
+    /** 发给推理引擎的值：声码器 0..3，HuBERT 上 NPU 再加 4，音高用 FCPE（且模型已下载）再加 8 */
+    fun aiTuneVoc(): Int = aiVocoder() or (if (aiHubNpu()) 4 else 0) or (if (aiF0Fcpe() && FcpeStore.ready(ctx)) 8 else 0)
+    // ---- 音高算法（2.1.1-alpha.27）：pref ai_f0 = "rmvpe"（默认）/ "fcpe"
+    fun aiF0Fcpe(): Boolean = prefs.getString("ai_f0", "rmvpe") == "fcpe"
+    fun fcpeReady(): Boolean = FcpeStore.ready(ctx)
+    val fcpeProgress = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    @Volatile private var fcpeJob: kotlinx.coroutines.Job? = null
+    /** 切换音高算法：变声中只换音高会话（不停流）；刚下载的模型先补交给注入进程 */
+    fun setAiF0(fcpe: Boolean) {
+        val k = if (fcpe) "fcpe" else "rmvpe"
+        if (k == prefs.getString("ai_f0", "rmvpe")) return
+        prefs.edit().putString("ai_f0", k).apply()
+        val v = aiTuneVoc()
+        com.taocrypt.micmask.inject.MicInjector.tuneVoc = v
+        clipEngine?.setVocoder(v)
+        L.i("AI 音高算法 → $k${if (fcpe && !FcpeStore.ready(ctx)) "（模型未下载，仍用 RMVPE）" else ""}")
+        if (_state.value.liveOn && _state.value.liveMode == 0) Thread {
+            val inj = com.taocrypt.micmask.inject.MicInjector
+            if (fcpe) inj.sendLiveModels(ctx, ModelStore.liveNames(ctx))?.let { L.w("FCPE 模型交给注入进程失败：$it") }
+            inj.pushTune()
+        }.start()
+    }
+    /** 下载 FCPE 模型（约 15 MB，前台服务保活）；[onDone] 在主线程回调是否成功 */
+    fun fcpeDownload(onDone: (Boolean) -> Unit) {
+        if (fcpeJob?.isActive == true) return
+        fcpeJob = viewModelScope.launch(Dispatchers.IO) {
+            com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("FCPE 音高模型"))
+            val ok = try {
+                fcpeProgress.value = tr("准备下载…")
+                FcpeStore.download(ctx) { p ->
+                    fcpeProgress.value = tr("下载中 {0}%", (p * 100).toInt()); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, FcpeStore.FILE)
+                }
+                L.i("FCPE 音高模型已下载"); fcpeProgress.value = null; true
+            } catch (t: Throwable) {
+                L.e("FCPE 音高模型下载失败", t)
+                fcpeProgress.value = tr("下载失败：{0}", t.message ?: t.javaClass.simpleName); false
+            } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
+            withContext(Dispatchers.Main) { onDone(ok) }
+        }
+    }
+    fun fcpeDelete() {
+        if (aiF0Fcpe()) setAiF0(false)
+        FcpeStore.delete(ctx); fcpeProgress.value = null
+        L.i("FCPE 音高模型已删除")
+    }
+    // ---- 无声段保护（实时，2.1.1-alpha.27）：pref ai_protect，0..0.5，0.5 = 关；与文件变声的 protect 分开存
+    fun aiProtect(): Float = prefs.getFloat("ai_protect", 0.33f).coerceIn(0f, 0.5f)
+    /** 不重载模型：拖动时更新字段，松手后 commitAiTune 推给运行中的引擎 */
+    fun setAiProtect(v: Float) {
+        val n = v.coerceIn(0f, 0.5f)
+        prefs.edit().putFloat("ai_protect", n).apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneProtect = n
+        clipEngine?.protect = n
+    }
     /** 改声码器：运行中推给注入进程（会重新加载合成器，停顿 1~3 秒；首次用 NEON 还要拆分模型） */
     fun setAiVocoder(v: Int) {
         val k = when (v) { 1 -> "ort"; 2 -> "neon16"; 3 -> "npu"; else -> "auto" }
@@ -1627,6 +1684,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.inject.MicInjector.tuneIdx = v
         clipEngine?.indexRate = v
     }
+    /** 导入 .index 时保留的检索条数上限：1 万（默认）/ 3 万 / 全部（Int.MAX_VALUE，按内存自动限制）；只影响之后的导入 */
+    fun indexCap(): Int = IndexConvert.cap(ctx)
+    fun setIndexCap(v: Int) {
+        val n = if (v in IndexConvert.CAPS) v else IndexConvert.CAP_DEFAULT
+        prefs.edit().putInt(IndexConvert.CAP_KEY, n).apply()
+        L.i("检索条数上限 → ${if (n == Int.MAX_VALUE) "全部（本机最多约 ${IndexConvert.maxKeepV2()} 条 v2）" else "$n"}，重新导入 .index 后生效")
+    }
+    fun indexCapMaxV2(): Int = IndexConvert.maxKeepV2()
     fun voiceHasIndex(): Boolean = ModelStore.currentVoice(ctx)?.let { ModelStore.hasIndex(ctx, it) } == true
     /** AI 实时高级参数；运行中会推给注入进程（档位/线程变了会重载模型，约停顿 1~3 秒） */
     fun setAiTune(tier: Int = _state.value.aiTier, gate: Float = _state.value.aiGate, feat: Int = _state.value.aiFeatTh, syn: Int = _state.value.aiSynTh) {
@@ -1694,8 +1759,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 高级页「恢复默认」后自增，界面据此刷新本地开关状态 */
     val aiResetGen = androidx.compose.runtime.mutableIntStateOf(0)
     fun resetAiTune() {
-        setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiIndex(0.3f); setAiVocoder(0); setAiHubNpu(false)
-        setAiRms(0f); setAiFormant(0f); setAiPin(true); setAiMic(0)
+        setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiIndex(0.3f); setAiProtect(0.33f); setAiVocoder(0); setAiHubNpu(false); setAiF0(false)
+        setAiRms(0f); setAiFormant(0f); setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_phase_lock", false).putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).apply()
         com.taocrypt.micmask.inject.MicInjector.tunePl = false; com.taocrypt.micmask.inject.MicInjector.tuneDnIn = false; com.taocrypt.micmask.inject.MicInjector.tuneDnOut = false
         commitAiTune(); aiResetGen.intValue++
@@ -3352,7 +3417,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 分享 / 打开方式进来的文件（round10：分享菜单合并为一个「导入到 MicMask」，App 内按后缀分流）：
      *  .mim3 → 导入音效包；模型文件（zip / pth / onnx / index / bin）→ 模型导入；
-     *  普通音频（mp3 / wav / m4a / ogg / flac 等，或 MIME 以 audio/ 开头）→ 弹窗二选一「文件变声 / 加入音效包」；其余提示无法识别。
+     *  普通音频（mp3 / wav / m4a / ogg / flac 等，或 MIME 以 audio/ 开头）→ 弹窗选「文件变声 / 导入本地音频 / 加入音效包」；其余提示无法识别。
      * toSfx：旧版 .SfxImport 别名（已删除）的入口标记，保留兼容：为 true 时音频直接加入音效包不再询问。
      * 返回要打开的页面（"@sfx" = 音效页，"file" = 文件变声），null = 不跳转（含等待用户在弹窗里选择）
      */
@@ -3391,6 +3456,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pickAudio(audio.first())
         if (audio.size > 1) _state.value = _state.value.copy(toast = tr("一次只能变声一段，已打开第一个"))
         return "file"
+    }
+
+    /** 分享进来的普通音频 → 导入「本地音频」（2.1.1-alpha.27）：拷到私有目录再解码，名字取文件名；返回要打开的页面 */
+    fun shareAudioToLocal(): String? {
+        val audio = _state.value.shareAudioAsk
+        _state.value = _state.value.copy(shareAudioAsk = emptyList())
+        if (audio.isEmpty()) return null
+        if (_state.value.sfxBusy.isNotEmpty()) { _state.value = _state.value.copy(toast = tr("正在导入，完成后再分享过来")); return null }
+        L.i("分享音频 ${audio.size} 个 → 本地音频")
+        setSfxTab(1)
+        viewModelScope.launch {
+            var ok = 0; val fails = ArrayList<String>()
+            audio.forEachIndexed { i, u ->
+                _state.value = _state.value.copy(sfxBusy = tr("正在导入 {0}/{1}…", i + 1, audio.size))
+                kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { SoundBoard.importShared(ctx, u, SoundBoard.PACK_LOCAL) } }
+                    .onSuccess { ok++ }.onFailure { L.e("分享音频导入本地音频失败", it); fails += it.message ?: it.javaClass.simpleName }
+            }
+            _state.value = _state.value.copy(sfxBusy = "", sounds = SoundBoard.list(ctx),
+                toast = if (ok == 0) tr("导入失败：{0}", fails.firstOrNull() ?: tr("未知错误"))
+                        else tr("已导入 {0} 个到本地音频", ok) + if (fails.isNotEmpty()) tr("，{0} 个失败：{1}", fails.size, fails.first()) else "")
+        }
+        return "@sfx"
     }
 
     /** QQ / 微信语音是 SILK 编码（文件头 #!SILK_V3，微信前面多一个 0x02），系统解码器不认 */

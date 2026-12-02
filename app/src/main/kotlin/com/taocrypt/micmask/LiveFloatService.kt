@@ -77,6 +77,8 @@ class LiveFloatService : Service() {
     private lateinit var playBtn: TextView
     private lateinit var recRow: LinearLayout
     private lateinit var sfxRow: LinearLayout
+    /** 「音效包」小标题和上下间隔：音效包全部关闭（且没在放音效）时连同 sfxRow 一起隐藏，不留空白（2.1.1-alpha.27） */
+    private val sfxHead = ArrayList<View>()
     private var lastSfxKey = ""
     private var lastPresetKey = ""
     private var lastStatT = 0L
@@ -167,8 +169,10 @@ class LiveFloatService : Service() {
             addView(modeRow)
             addView(recRow)
             addView(space(8)); addView(HorizontalScrollView(this@LiveFloatService).apply { isHorizontalScrollBarEnabled = false; addView(presetRow) })
-            addView(space(8)); addView(TextView(this@LiveFloatService).apply { text = tr("音效包"); setTextColor(0xFF999999.toInt()); textSize = 11f * ps })
-            addView(space(2)); addView(sfxRow)
+            sfxHead.clear()
+            listOf(space(8), TextView(this@LiveFloatService).apply { text = tr("音效包"); setTextColor(0xFF999999.toInt()); textSize = 11f * ps }, space(2))
+                .forEach { v -> sfxHead += v; addView(v) }
+            addView(sfxRow)
         }
         bodyScroll = android.widget.ScrollView(this).apply { isVerticalScrollBarEnabled = false; isFillViewport = false; addView(body) }
         panel = LinearLayout(this).apply {
@@ -479,9 +483,13 @@ class LiveFloatService : Service() {
         if (force || sk != lastSfxKey) {
             lastSfxKey = sk
             sfxRow.removeAllViews()
+            sfxHead.forEach { it.visibility = View.VISIBLE }; sfxRow.visibility = View.VISIBLE
             if (vm != null && st != null) {
                 val shown = st.sounds.filter { it.pack !in st.packsOff }
-                if (st.sounds.isNotEmpty() && shown.isEmpty()) sfxRow.addView(chip(tr("音效包都已关闭，去 App 开启"), 0x33FFFFFF) { openApp() })
+                // 音效包全部关闭：整栏（小标题 + 间隔 + 内容）隐藏；开任一包或正在放音效时恢复显示
+                val hide = st.sounds.isNotEmpty() && shown.isEmpty() && st.sfxPlaying == null
+                sfxHead.forEach { it.visibility = if (hide) View.GONE else View.VISIBLE }
+                sfxRow.visibility = if (hide) View.GONE else View.VISIBLE
                 if (st.sounds.isEmpty()) sfxRow.addView(chip(tr("去 App 导入素材"), 0x33FFFFFF) { openApp() })
                 if (st.sfxPlaying != null) sfxRow.addView(LinearLayout(this).apply { setPadding(0, sdp(2), 0, sdp(2)); addView(chip(tr("■ 停止音效"), 0xFFE5484D.toInt()) { vm.stopSound() }) })
                 // 按分组展示：每组一个小标题 + 一行横向滚动

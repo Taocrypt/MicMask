@@ -151,37 +151,45 @@ class FaissIvfIndex private constructor(
     companion object {
         private val MAGIC = "ATRIIDX1".toByteArray(Charsets.US_ASCII)
 
+        /**
+         * 分块读：不再把整个文件读进一个 ByteBuffer 再拷一遍（峰值约 2× 文件大小，且文件 > 2 GB 时 size.toInt() 溢出），
+         * 改为每块 ≤ 1 MB 直接填进各数组，峰值 ≈ 向量本身 + ||v||²。
+         */
         fun load(file: File): FaissIvfIndex {
             FileChannel.open(file.toPath(), StandardOpenOption.READ).use { ch ->
-                val size = ch.size()
-                val bb = ByteBuffer.allocate(size.toInt()).order(ByteOrder.LITTLE_ENDIAN)
-                while (bb.hasRemaining()) {
-                    if (ch.read(bb) < 0) break
+                val buf = ByteBuffer.allocate(1 shl 20).order(ByteOrder.LITTLE_ENDIAN)
+                fun fill(n: Int) {
+                    buf.clear(); buf.limit(n)
+                    while (buf.hasRemaining()) { if (ch.read(buf) < 0) throw IllegalArgumentException("检索索引文件不完整: ${file.name}") }
+                    buf.flip()
                 }
-                bb.flip()
+                fun ints(a: IntArray) { var p = 0; while (p < a.size) { val n = minOf(a.size - p, buf.capacity() / 4); fill(n * 4); buf.asIntBuffer().get(a, p, n); p += n } }
+                fun floats(a: FloatArray) { var p = 0; while (p < a.size) { val n = minOf(a.size - p, buf.capacity() / 4); fill(n * 4); buf.asFloatBuffer().get(a, p, n); p += n } }
 
+                fill(8 + 12)
                 val magic = ByteArray(8)
-                bb.get(magic)
+                buf.get(magic)
                 require(magic.contentEquals(MAGIC)) { "不是 ATRIIDX1 格式: ${file.name}" }
 
-                val nlist = bb.int
-                val d = bb.int
-                val ntotal = bb.int
+                val nlist = buf.int
+                val d = buf.int
+                val ntotal = buf.int
+                require(nlist > 0 && d > 0 && ntotal >= 0 && nlist.toLong() * d < Int.MAX_VALUE && ntotal.toLong() * d < Int.MAX_VALUE) {
+                    "检索索引尺寸异常（nlist=$nlist d=$d ntotal=$ntotal）: ${file.name}" }
+                val expect = 20L + (nlist + 1) * 4L + nlist.toLong() * d * 4 + ntotal * 4L + ntotal.toLong() * d * 4
+                require(ch.size() >= expect) { "检索索引文件不完整（${ch.size()} < $expect）: ${file.name}" }
 
                 val starts = IntArray(nlist + 1)
-                bb.asIntBuffer().get(starts)
-                bb.position(bb.position() + (nlist + 1) * 4)
+                ints(starts)
 
                 val centroids = FloatArray(nlist * d)
-                bb.asFloatBuffer().get(centroids)
-                bb.position(bb.position() + nlist * d * 4)
+                floats(centroids)
 
                 val ids = IntArray(ntotal)
-                bb.asIntBuffer().get(ids)
-                bb.position(bb.position() + ntotal * 4)
+                ints(ids)
 
                 val vectors = FloatArray(ntotal * d)
-                bb.asFloatBuffer().get(vectors)
+                floats(vectors)
 
                 return FaissIvfIndex(nlist, d, ntotal, starts, centroids, ids, vectors)
             }

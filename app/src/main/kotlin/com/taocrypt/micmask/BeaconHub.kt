@@ -51,7 +51,7 @@ object BeaconHub {
             appId = BuildConfig.BEACON_APP_ID,
             clientKey = BuildConfig.BEACON_KEY,
             versionCode = BuildConfig.VERSION_CODE.toLong(),
-            channel = "github",
+            channel = "android",
             track = if (Regex("alpha|beta", RegexOption.IGNORE_CASE).containsMatchIn(BuildConfig.VERSION_NAME)) "beta" else "stable",
             debug = BuildConfig.DEBUG,
         )

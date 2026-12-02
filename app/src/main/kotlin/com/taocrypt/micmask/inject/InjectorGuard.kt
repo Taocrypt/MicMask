@@ -117,6 +117,99 @@ object InjectorGuard {
         return null
     }
 
+    // ------------------------------------------------------------ callfail 诊断：注入进程崩溃 / 被杀后能留下线索
+
+    /** 启动登记：DIR/inj.<pid>.start（内容 = 启动墙钟 ms）。自清理退出时删掉；下次启动发现「登记在、进程不在」= 上次异常结束 */
+    private fun startMark(pid: Int) = File(DIR, "inj.$pid.start")
+    /** 本进程 stdout/stderr（含原生库直接写 fd 2 的输出）落地文件 */
+    fun stdioFile(pid: Int) = File(DIR, "stdio.$pid.log")
+    /** 崩溃 / 异常结束记录（Java 未捕获异常 + 上次进程的 shell 侧 logcat 片段），App 连上 / 启动 / 导出日志时导入后删除 */
+    fun crashFile(pid: Int) = File(DIR, "crash-$pid.txt")
+
+    fun markStart() { runCatching { File(DIR).mkdirs(); startMark(Process.myPid()).writeText("$startWallMs\n") } }
+    /** 正常自清理退出：删登记和 stdio（没有异常，不必留） */
+    fun markCleanExit() { runCatching { startMark(Process.myPid()).delete() }; runCatching { stdioFile(Process.myPid()).delete() } }
+
+    /** 把 fd 1/2 重定向到 [stdioFile]（已经是普通文件时不动，如 ROOT 自启已写 shellmain.log）；返回说明（日志用） */
+    fun redirectStdio(): String = runCatching {
+        val cur = runCatching { android.system.Os.readlink("/proc/self/fd/2") }.getOrDefault("?")
+        if (cur.startsWith("/data/")) return "保持 $cur"
+        val f = stdioFile(Process.myPid()); f.parentFile?.mkdirs()
+        val fd = android.system.Os.open(f.path, android.system.OsConstants.O_WRONLY or android.system.OsConstants.O_CREAT or android.system.OsConstants.O_APPEND, "644".toInt(8))
+        android.system.Os.dup2(fd, 1); android.system.Os.dup2(fd, 2); android.system.Os.close(fd)
+        System.setOut(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true))
+        System.setErr(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.err), true))
+        "原 $cur → ${f.path}"
+    }.getOrElse { "失败：${it.javaClass.simpleName} ${it.message}" }
+
+    /** Java 未捕获异常：追加到 [crashFile]（进程马上要死，App 之后导入） */
+    fun writeJavaCrash(thread: String, stack: String) {
+        runCatching {
+            crashFile(Process.myPid()).appendText(synchronized(fmt) { fmt.format(java.util.Date()) } +
+                " 注入进程 pid=${Process.myPid()} uid=${Process.myUid()} 未捕获异常（线程 $thread）：\n$stack\n")
+        }
+    }
+
+    /**
+     * 抓某个注入进程相关 logcat 的 shell 命令（注入进程 uid 2000 / App 经 Shizuku、su 都能跑；shell 有 READ_LOGS）。
+     * 取 [sinceWallMs] 之后 main/system/crash/events 缓冲，按 pid 或关键词过滤：tombstone（DEBUG / crash_dump）、libc Fatal、
+     * AndroidRuntime FATAL、lmkd 查杀、shell 域的 avc denied、Shizuku 用户服务、kill 信号。[pid] ≤ 0 时只按关键词。
+     */
+    fun crashLogCmd(pid: Int, sinceWallMs: Long, maxLines: Int = 300): String {
+        val t = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date(sinceWallMs))
+        val byPid = if (pid > 0) "(^|[^0-9.:])$pid([^0-9]|\$)|" else ""
+        val re = byPid + "crash_dump|tombstone|DEBUG +:|libc +:.*(Fatal|abort|FORTIFY)|AndroidRuntime|FATAL EXCEPTION|lowmemorykiller|lmkd|killinfo|" +
+            "avc: +denied.*u:r:(shell|su|magisk)|ShizukuServer|UserService|micmask:injector|SIGKILL|SIGSEGV|SIGABRT|SIGBUS"
+        return "logcat -d -b main,system,crash,events -v threadtime -T '$t' 2>&1 | grep -E '$re' | tail -n $maxLines"
+    }
+
+    private fun exec(cmd: String, timeoutMs: Long = 6000): String = runCatching {
+        val p = ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start()
+        val out = StringBuilder()
+        val r = Thread { runCatching { p.inputStream.bufferedReader().use { br -> br.forEachLine { if (out.length < 96 * 1024) out.append(it).append('\n') } } } }
+        r.start(); r.join(timeoutMs)
+        if (r.isAlive) { p.destroy(); out.append("（超时 ${timeoutMs}ms，已截断）\n") }
+        out.toString().trimEnd()
+    }.getOrElse { "ERR ${it.javaClass.simpleName}: ${it.message}" }
+
+    /**
+     * 注入进程启动时（后台线程）：找上一次没自清理就结束的注入进程（崩溃 / 被系统或用户 kill -9 / 被 Shizuku 杀），
+     * 把它那段 shell 侧 logcat 与 stdout/stderr 尾部写进 [crashFile]，App 连上时导入自己的日志。返回找到的 pid。
+     */
+    fun capturePrevious(log: (Char, String) -> Unit): List<Int> {
+        val me = Process.myPid()
+        val found = ArrayList<Int>()
+        val files = File(DIR).listFiles() ?: return found
+        for (f in files) {
+            val m = Regex("inj\\.(\\d+)\\.start").matchEntire(f.name) ?: continue
+            val pid = m.groupValues[1].toInt()
+            if (pid == me || alive(pid)) continue
+            val started = runCatching { f.readText().trim().toLong() }.getOrDefault(f.lastModified())
+            val lc = exec(crashLogCmd(pid, started - 1000))
+            val so = stdioFile(pid).takeIf { it.exists() }?.let { s -> runCatching { s.readLines().takeLast(80).joinToString("\n") }.getOrDefault("") }.orEmpty()
+            val n = lc.lines().count { it.isNotBlank() }
+            runCatching {
+                crashFile(pid).appendText(buildString {
+                    append(synchronized(fmt) { fmt.format(java.util.Date()) }).append(" 上次注入进程 pid=").append(pid)
+                    append(" 启动于 ").append(synchronized(fmt) { fmt.format(java.util.Date(started)) })
+                    append(" 没有经过自清理就结束（崩溃 / 被 kill -9 / 被系统查杀；由新注入进程 pid=").append(me).append(" 发现）\n")
+                    append("--- shell 侧 logcat（pid 或关键词，").append(n).append(" 行）---\n").append(lc.ifBlank { "（无匹配，可能日志缓冲已滚动）" }).append('\n')
+                    if (so.isNotBlank()) append("--- stdout/stderr 尾部 ---\n").append(so).append('\n')
+                })
+            }
+            runCatching { f.delete() }; runCatching { stdioFile(pid).delete() }
+            log('W', "上次注入进程 pid=$pid 异常结束（未自清理），已抓取 shell 侧 logcat $n 行 → ${crashFile(pid).name}（App 连上后导入日志）")
+            record("发现上次注入进程 pid=$pid 异常结束，logcat $n 行已存 ${crashFile(pid).name}")
+            found += pid
+        }
+        // 正常退出（没有登记）的旧 stdio 文件顺手删掉
+        files.filter { it.name.startsWith("stdio.") }.forEach { s ->
+            val pid = s.name.removePrefix("stdio.").removeSuffix(".log").toIntOrNull() ?: return@forEach
+            if (pid != me && !alive(pid) && !startMark(pid).exists()) runCatching { s.delete() }
+        }
+        return found
+    }
+
     /** App 主进程还在不在：/proc/<pid> 存在且进程名就是包名 */
     fun appAlive(pid: Int, pkg: String): Boolean = runCatching {
         File("/proc/$pid/cmdline").readBytes().takeWhile { it != 0.toByte() }.toByteArray().toString(Charsets.UTF_8) == pkg

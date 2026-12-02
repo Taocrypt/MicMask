@@ -1283,15 +1283,41 @@ class InjectorService : Binder {
     private fun guardStart(pkg0: String?) {
         val pkg = pkg0 ?: "com.taocrypt.micmask"
         slog('I', "注入进程启动：pid=${Process.myPid()} uid=${Process.myUid()}")
+        // callfail 诊断：登记本进程（正常自清理退出时删）、stdout/stderr 落文件、Java 未捕获异常落文件
+        InjectorGuard.markStart()
+        slog('I', "注入进程 stdio：${InjectorGuard.redirectStdio()}")
+        installCrashHandler()
         if (!InjectorGuard.acquire(pkg) { lv, m -> slog(lv, m) }) {
             // 已有更新的注入进程：本进程还没注册任何注入，直接结束
+            InjectorGuard.markCleanExit()
             Process.killProcess(Process.myPid())
         }
+        // 上一次注入进程若没经过自清理就没了（崩溃 / 被杀），抓它的 shell 侧 logcat（后台线程，不拖慢启动）
+        Thread({ runCatching { InjectorGuard.capturePrevious { lv, m -> slog(lv, m) } }.onFailure { slog('W', "抓取上次注入进程日志失败：${describe(it)}") } },
+            "injector-postmortem").apply { isDaemon = true; start() }
         // 上一个注入进程若被 SIGKILL / 崩溃，它登记的无障碍 uid 留在 audioserver 里（AudioPolicy 由系统随进程死亡注销，这个不会）。
         // 没有 Context 时读不到系统的无障碍服务列表，不动（否则会把真正的无障碍服务也清掉）
         if (pkg0 != null) runCatching { a11yBoost(false) }
         liftHeapLimit()
         Thread({ guardLoop(pkg) }, "injector-guard").apply { isDaemon = true; start() }
+    }
+
+    /**
+     * callfail：注入进程（Shizuku 用户服务 / 自启）里的 Java 未捕获异常先落文件（App 之后导入），再走 guardExit 注销注入并结束。
+     * 自启路径 ShellMain 已装过处理器（它也会 guardExit），这里链在它前面；原生崩溃（SIGSEGV 等）走不到这里，靠下次启动抓 logcat。
+     */
+    private fun installCrashHandler() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching {
+                val sw = java.io.StringWriter(); e.printStackTrace(java.io.PrintWriter(sw))
+                InjectorGuard.writeJavaCrash(t.name, sw.toString())
+                slog('E', "注入进程未捕获异常（线程 ${t.name}）", e)
+                System.err.println("MicMask injector uncaught in ${t.name}: $sw"); System.err.flush()
+            }
+            if (!guardExiting.get()) guardExit("未捕获异常（线程 ${t.name}）：${describe(e)}")
+            prev?.uncaughtException(t, e)
+        }
     }
 
     /**
@@ -1420,6 +1446,7 @@ class InjectorService : Binder {
         guardCleanup(why)
         runCatching { engine?.stop() }
         InjectorGuard.record("已注销注入并还原，结束进程")
+        InjectorGuard.markCleanExit()
         System.out.flush()
         Process.killProcess(Process.myPid())
     }
@@ -1536,6 +1563,8 @@ class InjectorService : Binder {
     @Volatile private var tuneSyn = com.taocrypt.micmask.LiveRvc.SYN_THREADS
     @Volatile private var tunePin = true
     @Volatile private var tuneIdx = 0.3f
+    /** 无声段保护（RVC protect，0..0.5，0.5 = 关）；追加在通话接管之后（旧版 App 不传 → 0.33）；即时生效 */
+    @Volatile private var tuneProtect = 0.33f
     /** 声码器 0=自动 1=ORT 整图 2=NEON fp16（旧版 App 不传 → 自动） */
     @Volatile private var tuneVoc = 0
     @Volatile private var tuneRms = 0f
@@ -1649,6 +1678,8 @@ class InjectorService : Binder {
                         val cr = d.readInt() != 0
                         if (cr != tuneCallRecycle) slog('I', "通话接管 → ${if (cr) "开" else "关"}")
                         tuneCallRecycle = cr
+                        // 无声段保护（2.1.1-alpha.27）：追加在通话接管之后
+                        if (d.dataAvail() >= 4) tuneProtect = d.readFloat().let { if (it.isNaN()) 0.33f else it.coerceIn(0f, 0.5f) }
                     }
                 }
             }
@@ -1658,8 +1689,9 @@ class InjectorService : Binder {
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false
         engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut }
         slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 相位锁定=$tunePl 输入降噪=$tuneDnIn 输出降噪=$tuneDnOut")
-        engine?.pinBig = tunePin; engine?.indexRate = tuneIdx
-        slog('I', "高级参数：档位=${listOf("自动", "标准", "省电", "高级0.25s").getOrElse(tuneTier) { "?" }} 静音门限=${tuneGate}dB 线程=$tuneFeat/$tuneSyn 绑大核=$tunePin 检索=$tuneIdx 声码器=${listOf("自动", "ORT", "NEON fp16", "NPU").getOrElse(tuneVoc) { "?" }}")
+        engine?.pinBig = tunePin; engine?.indexRate = tuneIdx; engine?.protect = tuneProtect
+        // 声码器只看低 2 位（第 3 位 4 = HuBERT NPU、第 4 位 8 = 音高 FCPE）；以前直接按 tuneVoc 取名，HuBERT NPU 开着时显示「?」
+        slog('I', "高级参数：档位=${listOf("自动", "标准", "省电", "高级0.25s").getOrElse(tuneTier) { "?" }} 静音门限=${tuneGate}dB 线程=$tuneFeat/$tuneSyn 绑大核=$tunePin 检索=$tuneIdx 无声段保护=${if (tuneProtect >= 0.5f) "关" else "%.2f".format(tuneProtect)} 声码器=${listOf("自动", "ORT", "NEON fp16", "NPU").getOrElse(tuneVoc and 3) { "?" }}${if (tuneVoc and 4 != 0) " HuBERT=NPU" else ""} 音高=${if (tuneVoc and 8 != 0) "FCPE" else "RMVPE"}")
         val vocChanged = engine?.setVocoder(tuneVoc) ?: false
         return (engine?.tune(tuneTier, tuneGate, tuneFeat, tuneSyn) ?: false) || vocChanged || plChanged
     }
@@ -1669,7 +1701,7 @@ class InjectorService : Binder {
         return engine ?: com.taocrypt.micmask.LiveRvc { n -> models[n]?.takeIf { it.exists() }?.also { synchronized(loadedNames) { loadedNames += n } } }.also {
             it.pickCache = java.io.File(MODEL_DIR, "pick.txt")
             it.tune(tuneTier, tuneGate, tuneFeat, tuneSyn)
-            it.pinBig = tunePin; it.indexRate = tuneIdx; it.setVocoder(tuneVoc)
+            it.pinBig = tunePin; it.indexRate = tuneIdx; it.protect = tuneProtect; it.setVocoder(tuneVoc)
             it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut
             it.voiceprint(tuneVpOn && tuneFocus == 0, tuneVpThr, tuneVpEmb)
             it.focus = focus

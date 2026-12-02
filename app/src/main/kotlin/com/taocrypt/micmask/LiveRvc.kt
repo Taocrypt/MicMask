@@ -5,6 +5,8 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
+import micmask.core.Fcpe
+import micmask.core.FcpeMel
 import micmask.core.Mel
 import micmask.core.Resampler
 import micmask.core.Rmvpe
@@ -48,7 +50,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile private var ph0Now = 0f
     private fun open(n: String): Any? {
         val f = open0(n)
-        if (!phaseLock || f !is File || n == ModelStore.HUBERT || n == ModelStore.RMVPE) return f
+        if (!phaseLock || f !is File || n == ModelStore.HUBERT || n == ModelStore.RMVPE || n == ModelStore.FCPE) return f
         // 只改写合成器 ONNX：检索索引（*_stream_index.bin）等非 .onnx 文件原样返回（以前每次启动都报 wire 6 并重读整文件）
         if (!f.name.endsWith(".onnx", ignoreCase = true)) return f
         return PhaseLock.prepare(f) ?: f
@@ -120,7 +122,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     private val env = OrtEnvironment.getEnvironment()
     private var hubert: OrtSession? = null
-    private var rmvpe: OrtSession? = null
+    /** 音高会话：RMVPE（默认）或 FCPE（2.1.1-alpha.27，可选）；[kind] 0=RMVPE 1=FCPE。会话和种类放一起，热切换时一次换掉 */
+    private class F0(val s: OrtSession, val kind: Int) { val name get() = if (kind == 1) "FCPE" else "RMVPE" }
+    @Volatile private var f0: F0? = null
+    /** 想用的音高算法（setVocoder 的第 4 位，值 8 = FCPE）；上次按它加载过的（FCPE 缺失 / 失败退回 RMVPE 时不反复重试） */
+    @Volatile var f0Want = 0; private set
+    @Volatile private var f0Tried = -1
+    /** 上次测速里音高那一段的耗时（热切换算法时据此更新特征合计） */
+    @Volatile private var f0Ms = 0L
+    private val f0Tag get() = if (f0?.kind == 1) " f0=FCPE" else ""
     private var netG: OrtSession? = null
     /** 拆分声码器通路（ORT 前半图 + NEON fp16 或 NPU 跑 dec），owner = 它所属的整图会话 */
     private class VocPath(val owner: OrtSession, val pre: OrtSession, val split: NeonVocoder.Split, val desc: String, val kind: String,
@@ -274,6 +284,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
     /** 检索混合比例（RVC index_rate）；0 = 不用。音色带 <音色>_stream_index.bin 才生效 */
     @Volatile var indexRate = 0.3f
+    /** 无声段保护（RVC protect，2.1.1-alpha.27）：检索开启时，清音帧（f0=0）按此比例保留检索后特征、其余用原特征；0.5 = 关闭。即时生效 */
+    @Volatile var protect = 0.33f
     @Volatile private var index: micmask.core.FaissIvfIndex? = null
     @Volatile private var idxMs = 0L
     /** round7 N16：性能测试摘要里写明 NPU HuBERT 本机不支持 */
@@ -289,7 +301,13 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile var benchCfg = ""
     /** 本次加载里有拆分声码器通路试跑/准备出错（区别于「测了但不更快」） */
     @Volatile var vocTrialFailed = false
-    fun setVocoder(v: Int): Boolean { val n = (v and 3).coerceIn(0, 3); val h = v and 4 != 0; val c = n != vocoder || h != hubWant; vocoder = n; hubWant = h; return c }
+    fun setVocoder(v: Int): Boolean {
+        val n = (v and 3).coerceIn(0, 3); val h = v and 4 != 0; val c = n != vocoder || h != hubWant; vocoder = n; hubWant = h
+        // 第 4 位（值 8）= 音高用 FCPE。只换音高会话（后台加载、在特征线程上换），不重载 HuBERT / 合成器
+        val fk = if (v and 8 != 0) 1 else 0
+        if (fk != f0Want) { f0Want = fk; if (f0 != null) swapF0Async() }
+        return c
+    }
     /** 取 QNN 库目录（只在注入进程里设置；返回 null = 不用 NPU） */
     @Volatile var qnnDirProvider: (() -> File?)? = null
     /** 应用调参；返回 true 表示要重新加载模型才生效（档位/线程变了） */
@@ -381,7 +399,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private val fadeIn = FloatArray(XF_FR * UPP) { i -> (0.5 - 0.5 * cos(PI * (i + 0.5) / (XF_FR * UPP))).toFloat() }
 
     /** 测速缓存的键：本音色各合成器文件 + 档位 + 线程 */
-    private fun pickKey() = NETG_FILES.joinToString(",") { n -> "$n:" + ((open(n) as? File)?.let { "${it.parentFile?.name}/${it.length()}@${it.lastModified()}" } ?: -1) } + "|t$tier f$effF s$effS"
+    private fun pickKey() = NETG_FILES.joinToString(",") { n -> "$n:" + ((open(n) as? File)?.let { "${it.parentFile?.name}/${it.length()}@${it.lastModified()}" } ?: -1) } + "|t$tier f$effF s$effS" + (if (f0Want == 1) "|fcpe" else "")
 
     /** force=true：忽略缓存重新测速（「性能测试」按钮） */
     fun load(onLog: (String) -> Unit, force: Boolean = false) {
@@ -427,9 +445,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
             return sess
         }
         L.i("live 配置：T=$T LEN=$LEN BLOCK=${BLOCK * 10}ms XF=${XF * 1000 / SR}ms WIN=${WIN48 * 1000 / SR}ms featThreads=$effF synThreads=$effS gate=${gateDb}dB tier=$tier")
-        val featWarm = hubert != null && rmvpe != null && benchFeatMs > 0 && !force
+        // 音高算法变了（且这个选择还没试过）：只换音高会话，特征重新测速
+        if (f0 != null && f0Tried != f0Want) { L.i("live 音高算法 → ${if (f0Want == 1) "FCPE" else "RMVPE"}，重新加载音高模型"); runCatching { f0?.s?.close() }; f0 = null; benchFeatMs = 0 }
+        val featWarm = hubert != null && f0 != null && benchFeatMs > 0 && !force
         if (hubert == null) hubert = load("HuBERT", ModelStore.HUBERT)
-        if (rmvpe == null) rmvpe = load("RMVPE", ModelStore.RMVPE)
+        if (f0 == null) { f0Tried = f0Want; f0 = openF0(f0Want) { l, n -> load(l, n) } }
         var featMs = 0L
         // 预热 + 测速特征模型（换音色时特征模型没动，沿用上次结果，省半秒多）
         if (featWarm) {
@@ -441,18 +461,18 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
         else runCatching {
             val z = FloatArray(16320) { (Math.random().toFloat() - 0.5f) * 0.1f }
-            runHubert(z); runRmvpe(z)
+            runHubert(z); runF0(z)
             var th = 0L; var tr = 0L
             repeat(3) {
-                val a = System.nanoTime(); runHubert(z); val b = System.nanoTime(); runRmvpe(z); val c = System.nanoTime()
+                val a = System.nanoTime(); runHubert(z); val b = System.nanoTime(); runF0(z); val c = System.nanoTime()
                 th += b - a; tr += c - b
             }
             val t = System.nanoTime(); decim3(FloatArray(WIN48)); val td = System.nanoTime() - t
             featMs = th / 3_000_000 + tr / 3_000_000 + td / 1_000_000
             benchFeatMs = featMs
-            hubMs = th / 3_000_000
+            hubMs = th / 3_000_000; f0Ms = tr / 3_000_000
             lastFeatT = System.nanoTime()
-            L.i("live 测速 hubert=${th / 3_000_000}ms rmvpe=${tr / 3_000_000}ms 抽取=${td / 1_000_000}ms 特征合计≈${featMs}ms")
+            L.i("live 测速 hubert=${th / 3_000_000}ms rmvpe=${tr / 3_000_000}ms$f0Tag 抽取=${td / 1_000_000}ms 特征合计≈${featMs}ms")
         }.onFailure { L.e("live 特征预热失败", it) }
         // 流式合成器：有几个版本就都测一遍，用最快的
         o = opts(effS); curTh = effS
@@ -558,7 +578,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             f.writeText((listOf(listOf(key, pick.name, "${pick.ms}", "$LEN")) + old).take(16).flatten().joinToString("\n"))
         }
         val tier = if (BLOCK <= 25) "高级" else if (BLOCK <= 30) "标准" else "省电"
-        benchSummary = (if (compatOf(netG!!) != null) "兼容模式·" else "") + "${tier}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}$vocNote${if (hubNpuNote.isNotEmpty()) " · $hubNpuNote" else ""}"
+        benchSummary = (if (compatOf(netG!!) != null) "兼容模式·" else "") + "${tier}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote${if (hubNpuNote.isNotEmpty()) " · $hubNpuNote" else ""}"
         L.i("live 选用 ${pick.name} → $benchSummary")
         // phone15：第三段 fail = 有拆分通路（NPU/NEON）不是「更慢」而是「试跑出错」（如 QNN 6031/6033，NPU 被占用或上下文没释放）。
         // 性能测试据此不把「ORT 整图」钉死成用户设置（11-28 21:42 就是这样被钉成 ORT，之后一直没用上 NPU 声码器）
@@ -697,7 +717,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         spk.reset(); focus?.reset()
         synExec.execute { outGain = 1f; hint.reset() }
         // 停了一阵再开始（没重新 load）：首块到来前在特征线程上先跑一遍热身，与首块录音并行
-        if (hubert != null && rmvpe != null && System.nanoTime() - lastFeatT > 10_000_000_000L) featExec.execute {
+        if (hubert != null && f0 != null && System.nanoTime() - lastFeatT > 10_000_000_000L) featExec.execute {
             if (running) runCatching { L.i("live 开始前预热特征模型（闲置 ${(System.nanoTime() - lastFeatT) / 1_000_000_000}s）：${warmFeat(1)}") }
         }
         L.i("live 开始，semis=$semis" + if (spk.active) "，声纹门限 放行阈值=${"%.2f".format(spk.threshold)} 拦截阈值=${"%.2f".format(spk.blockThreshold)}" else "")
@@ -752,7 +772,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
      * 返回 null = 已换上；"" = 被新的切换取代，什么都不用做；其他 = 不能热切换的原因，调用方退回「停下重载」。
      */
     fun hotSwap(onLog: (String) -> Unit, onLive: () -> Unit, stale: () -> Boolean): String? {
-        if (!running || netG == null || hubert == null || rmvpe == null) return "推理没在运行"
+        if (!running || netG == null || hubert == null || f0 == null) return "推理没在运行"
         // round16（TB323FU 换音色断流）：正在自动换档时以前直接退回「停下重载」（断流）。现在等换档结束（最多 8 s）再热切换
         if (shifting) {
             val tw = System.nanoTime()
@@ -902,7 +922,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private fun hotSummary(synMs: Long, compat: Boolean, vocNote: String): String {
         val featMs = benchFeatMs
         val tn = if (BLOCK <= 25) "高级" else if (BLOCK <= 30) "标准" else "省电"
-        return (if (compat) "兼容模式·" else "") + "${tn}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}$vocNote"
+        return (if (compat) "兼容模式·" else "") + "${tn}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote"
     }
 
     fun stop() {
@@ -929,8 +949,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         stop()
         runCatching { synExec.submit { hint.close() }.get(500, java.util.concurrent.TimeUnit.MILLISECONDS) }
         featExec.shutdownNow(); synExec.shutdownNow(); spk.close()
-        runCatching { hubert?.close() }; runCatching { rmvpe?.close() }; runCatching { voc?.close() }; runCatching { netG?.close() }
-        hubert = null; rmvpe = null; voc = null; netG = null; hubertNpu = false
+        runCatching { hubert?.close() }; runCatching { f0?.s?.close() }; runCatching { voc?.close() }; runCatching { netG?.close() }
+        hubert = null; f0 = null; voc = null; netG = null; hubertNpu = false
         index = null   // round7 N2：引擎对象可能还被别处引用一会儿，大数组先放掉
     }
 
@@ -1064,12 +1084,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
                           else FloatArray(n16).also { System.arraycopy(x16, 0, it, n16 - x16.size, x16.size) }
                 val tH = System.nanoTime()
                 val hf = runHubert(a16)
-                val ix = index; val ir = indexRate
-                val feats = Rmvpe.nearestUp2(if (ix != null && ir > 0.01f) {
-                    val ti = System.nanoTime(); ix.mix(hf, ir).also { idxMs = (System.nanoTime() - ti) / 1_000_000 }
+                val ix = index; val ir = indexRate; val pr = protect
+                val useIx = ix != null && ir > 0.01f
+                val feats = Rmvpe.nearestUp2(if (useIx) {
+                    val ti = System.nanoTime(); ix!!.mix(hf, ir).also { idxMs = (System.nanoTime() - ti) / 1_000_000 }
                 } else { idxMs = 0; hf })                                   // ~100 x emb
+                // 无声段保护：检索开启且 protect < 0.5 时留一份没混检索的特征（同样 ×2 上采样），下面按 f0 逐帧混回
+                val feats0 = if (useIx && pr < 0.5f) Rmvpe.nearestUp2(hf) else null
                 val tR = System.nanoTime()
-                val f0All = runRmvpe(a16)                                 // ~103
+                val f0All = runF0(a16)                                    // ~103
                 val tE = System.nanoTime()
                 lastFeatT = tE
                 val ed = emb
@@ -1080,6 +1103,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     System.arraycopy(src, 0, phone, i * ed, minOf(ed, src.size))
                 }
                 val f0 = FloatArray(T) { i -> f0All[minOf(i + 1, f0All.size - 1)] }
+                // phone 第 i 帧 = feats[fOff+i]，对应 f0[i]（= f0All[i+1]）；清音帧按 protect 混回原特征（与文件变声 RvcPipeline 同口径）
+                val nProt = if (feats0 != null) micmask.core.Protect.apply(phone, ed, T, feats0, fOff, f0, pr) else -1
                 val (pitch, pitchf) = Rmvpe.f0ToPitch(f0, sh)
                 lastFeatMs = (System.nanoTime() - t0) / 1_000_000
                 val featMs = lastFeatMs
@@ -1115,7 +1140,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         if (inEnd >= 0) blockTrace?.let { cb -> runCatching { cb(inEnd, BLOCK_S, tAvail, t0, t3, false) } }
                         var pk = 0f; for (v in y) pk = maxOf(pk, kotlin.math.abs(v))
                         val lag = (t3 - tAvail) / 1_000_000
-                        L.m("live 块#$id in=${"%.0f".format(db)}dB 等待=${waitFeat}ms 重采样=${(tH - t0) / 1_000_000} hubert=${(tR - tH) / 1_000_000}${if (idxMs > 0) "(检索 $idxMs)" else ""} rmvpe=${(tE - tR) / 1_000_000} 特征=${featMs} " +
+                        L.m("live 块#$id in=${"%.0f".format(db)}dB 等待=${waitFeat}ms 重采样=${(tH - t0) / 1_000_000} hubert=${(tR - tH) / 1_000_000}${if (idxMs > 0) "(检索 $idxMs)" else ""} rmvpe=${(tE - tR) / 1_000_000}$f0Tag 特征=${featMs}${if (nProt >= 0) " 保护=$nProt" else ""} " +
                             "排队=${(t1 - tQ) / 1_000_000} 合成=$lastSynMs$vocTag 推送=${(t3 - t2) / 1_000_000} 端到端=${lag}ms 浊音帧=$voiced/$T 峰值=${"%.2f".format(pk)} 在途=${inflight.get()}")
                         // 特征与合成分线程流水，吞吐只看较慢的一段是否超过块长；端到端只是延迟，超过 2 倍块长才提示。5 s 内最多一条
                         val slow = if (serial) featMs + lastSynMs else maxOf(featMs, lastSynMs)
@@ -1218,9 +1243,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val parts = ArrayList<String>()
         try {
             for (k in 0 until maxRuns) {
-                val a = System.nanoTime(); runHubert(z); val b = System.nanoTime(); runRmvpe(z); val c = System.nanoTime()
+                val a = System.nanoTime(); runHubert(z); val b = System.nanoTime(); runF0(z); val c = System.nanoTime()
                 val h = (b - a) / 1_000_000; val r = (c - b) / 1_000_000
-                parts += "hubert=${h} rmvpe=${r}ms"
+                parts += "hubert=${h} ${if (f0?.kind == 1) "fcpe" else "rmvpe"}=${r}ms"
                 lastFeatT = c
                 if (benchFeatMs > 0 && h + r <= benchFeatMs * 3 / 2) break
             }
@@ -1268,12 +1293,82 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
     }
 
-    private fun runRmvpe(x16: FloatArray): FloatArray {
+    /** 音高：按当前音高会话走 RMVPE 或 FCPE，输出同为 100 帧/秒的 f0（Hz，0 = 清音），1.02 s 窗口 103 帧 */
+    private fun runF0(x16: FloatArray): FloatArray {
+        val p = f0!!
+        return if (p.kind == 1) runFcpe(p.s, x16) else runRmvpe(p.s, x16)
+    }
+
+    /** 加载音高会话：要 FCPE 但文件缺失或加载失败时退回 RMVPE 并记警告 */
+    private fun openF0(want: Int, mk: (String, String) -> OrtSession): F0 {
+        if (want == 1) {
+            val r = runCatching {
+                if (open(ModelStore.FCPE) == null) throw IllegalStateException("没有 ${ModelStore.FCPE}（未下载，或下载后还没重新开始变声）")
+                mk("FCPE", ModelStore.FCPE)
+            }
+            r.getOrNull()?.let { return F0(it, 1) }
+            L.w("live FCPE 不可用（${r.exceptionOrNull()?.message ?: r.exceptionOrNull()?.javaClass?.simpleName}），用 RMVPE")
+        }
+        return F0(mk("RMVPE", ModelStore.RMVPE), 0)
+    }
+
+    /** 变声中切换音高算法：后台线程建新会话，再到特征线程上换掉旧的并测速（不停流、不重载 HuBERT / 合成器） */
+    private fun swapF0Async() {
+        val want = f0Want
+        Thread({
+            val t0 = System.nanoTime()
+            var made: F0? = null
+            try {
+                val th = effF
+                val nf = openF0(want) { _, n ->
+                    val f = open(n) ?: throw IllegalStateException("缺模型 $n")
+                    val o = { OrtSession.SessionOptions().apply { setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT); setIntraOpNumThreads(th); setInterOpNumThreads(1) } }
+                    when (f) { is File -> OrtLoad.create(env, f) { o() }; else -> env.createSession(f.toString(), o()) }
+                }
+                made = nf
+                if (want != f0Want) { runCatching { nf.s.close() }; return@Thread }   // 又切回去了
+                featExec.execute {
+                    if (hubert == null || want != f0Want) { runCatching { nf.s.close() }; return@execute }
+                    val old = f0
+                    f0 = nf; f0Tried = want
+                    runCatching { old?.s?.close() }
+                    runCatching {
+                        val z = java.util.Random(7).let { r -> FloatArray(16320) { (r.nextFloat() - 0.5f) * 0.01f } }
+                        runF0(z); var t = 0L
+                        repeat(3) { val a = System.nanoTime(); runF0(z); t += System.nanoTime() - a }
+                        val ms = t / 3_000_000
+                        if (benchFeatMs > 0) benchFeatMs = (benchFeatMs - f0Ms + ms).coerceAtLeast(1)
+                        f0Ms = ms
+                        L.i("live 音高算法热切换 → ${nf.name}：用时 ${(System.nanoTime() - t0) / 1_000_000}ms，音高 ${ms}ms，特征合计≈${benchFeatMs}ms")
+                    }.onFailure { L.e("live 音高算法热切换后测速失败", it) }
+                }
+            } catch (t: Throwable) {
+                made?.let { m -> if (f0 !== m) runCatching { m.s.close() } }
+                L.e("live 音高算法热切换失败（保留 ${f0?.name}）", t)
+            }
+        }, "live-f0swap").apply { isDaemon = true; start() }
+    }
+
+    /** FCPE：Slaney log-mel [1,T,128] → salience [1,T,360] → local_argmax（阈值 0.006） */
+    private fun runFcpe(s: OrtSession, x16: FloatArray): FloatArray {
+        val mel = FcpeMel.logMel(x16)
+        val t = FcpeMel.frames(x16.size)
+        OnnxTensor.createTensor(env, FloatBuffer.wrap(mel), longArrayOf(1, t.toLong(), FcpeMel.N_MELS.toLong())).use { tin ->
+            s.run(mapOf(s.inputInfo.keys.first() to tin)).use { res ->
+                val o = res.get(0) as OnnxTensor
+                val sh = (o.info as TensorInfo).shape
+                val tt = sh[1].toInt(); val d = sh[2].toInt()
+                val all = FloatArray(tt * d); o.floatBuffer.get(all)
+                return Fcpe.decode(all, tt)
+            }
+        }
+    }
+
+    private fun runRmvpe(s: OrtSession, x16: FloatArray): FloatArray {
         val mel = Mel.logMel(x16)
         val nMels = mel.size
         val frames = mel[0].size
         val (flat, total) = Rmvpe.padMel(mel)
-        val s = rmvpe!!
         val name = s.inputInfo.keys.first()
         OnnxTensor.createTensor(env, FloatBuffer.wrap(flat), longArrayOf(1, nMels.toLong(), total.toLong())).use { tin ->
             s.run(mapOf(name to tin)).use { res ->

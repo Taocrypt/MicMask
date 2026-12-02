@@ -51,6 +51,17 @@ mobile-rvc 的解码器结构又移植自 RVC（mobile-rvc 的 THIRD_PARTY_NOTIC
 >
 > （许可条款与上文 MIT 相同）
 
+### FCPE 音高模型（MIT，按需下载，不随 APK 分发）
+
+实时变声的可选「音高算法 → FCPE」使用 torchfcpe 0.0.4 自带的 FCPE 模型 `fcpe_c_v001`。ONNX 导出与 INT8（静态 QDQ）量化由 MicMask 完成，
+得到 `fcpe_q8.onnx`（14,787,314 字节，sha256 `46c0e81a0d115e068f49df8d957fb29cc19d7e101b23013ce933e190de84f7e6`），
+托管在 CNB `taocrypt/MicMask` 仓库 `base/` 目录（附 `LICENSE-FCPE.txt`）与 GitHub Release 附件，只在用户选择 FCPE 时下载，不包含在本仓库与 APK 中。
+mel 前端与 local_argmax 解码（`core/Fcpe.kt`）按 torchfcpe 源码用 Kotlin 重写。MIT 全文见 notices/FCPE-MIT.txt。
+
+> FCPE — https://github.com/CNChTu/FCPE （PyPI: torchfcpe）
+> MIT License
+> Copyright (c) 2023 CN_ChiTu
+
 ### 3D-Speaker CAM++ 说话人嵌入模型（Apache-2.0，按需下载，不随 APK 分发）
 
 可选功能「声纹门限」使用 3D-Speaker 的 CAM++ 中文通用说话人确认模型（`speech_campplus_sv_zh-cn_16k-common`，约 20 万说话人训练，输出 192 维嵌入），

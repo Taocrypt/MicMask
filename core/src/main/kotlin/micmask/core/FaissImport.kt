@@ -10,10 +10,22 @@ import java.nio.ByteOrder
 /**
  * 手机上把 RVC 训练出的 faiss `.index`（IndexIVFFlat 文件头 IwFl；round7 起也支持 IndexIVFScalarQuantizer 文件头 IwSq，反量化导入）转成 [FaissIvfIndex] 的 ATRIIDX1 格式。
  * 向量太多时按倒排表等比例抽样到 [cap] 个（默认 1 万，v2 约 30 MB），控制内存和检索耗时；聚类中心保持不变。
+ * App 里 cap 可选 1 万 / 3 万 / 全部（Int.MAX_VALUE）；[maxBytes] 是保留向量 kept×d×4 的内存上限，超了就再降 cap，
+ * 并且无论如何保留向量总数 ×d 不超过一个 FloatArray 能放下的长度（FaissIvfIndex 用单个数组存全部向量）。
  */
 object FaissImport {
 
-    class Info(val d: Int, val nlist: Int, val ntotal: Long, val kept: Int, val lists: Int = nlist)
+    /** [want] = 调用方要求的条数上限；[limit] = 实际生效的上限（被内存 / 数组长度压低时 [memCapped] = true） */
+    class Info(val d: Int, val nlist: Int, val ntotal: Long, val kept: Int, val lists: Int = nlist,
+               val want: Int = kept, val limit: Int = want, val memCapped: Boolean = false)
+
+    /** 按内存上限算最多能留多少条 d 维向量（kept×d×4 ≤ maxBytes，且 kept×d 不超过数组长度上限） */
+    fun maxKeep(d: Int, maxBytes: Long): Int {
+        require(d > 0)
+        val byArr = (Int.MAX_VALUE - 64L) / d
+        val byMem = if (maxBytes == Long.MAX_VALUE) Long.MAX_VALUE else maxBytes / (d * 4L)
+        return minOf(byArr, byMem).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+    }
 
     private class Rd(i: InputStream) {
         val s = BufferedInputStream(i, 1 shl 20)
@@ -41,7 +53,7 @@ object FaissImport {
         return Hdr(d, nt, metric)
     }
 
-    fun convert(input: InputStream, out: File, cap: Int = 10000, maxLists: Int = 128): Info {
+    fun convert(input: InputStream, out: File, cap: Int = 10000, maxLists: Int = 128, maxBytes: Long = Long.MAX_VALUE): Info {
         val r = Rd(input)
         val h = r.fourcc()
         if (h == "IvSQ") throw IllegalArgumentException("这个索引是旧版 IVF-SQ 格式（IvSQ），暂不支持，可以不导入索引")
@@ -56,6 +68,7 @@ object FaissImport {
         val qhd = header(r)
         val qn = r.i64()   // 向量元素个数（float）
         if (qn != nlist.toLong() * d || qhd.d != d) throw IllegalArgumentException("聚类中心大小不符")
+        if (nlist <= 0 || d <= 0 || qn * 4 > Int.MAX_VALUE - 64L) throw IllegalArgumentException("聚类中心太大（nlist=$nlist, d=$d），可以不导入索引")
         val cent = r.bytes((qn * 4).toInt())
         // direct map
         if (h == "IwFl" || h == "IwSq") { val dm = r.u8(); r.skip(r.i64() * 8); if (dm == 2) r.skip(r.i64() * 16) }
@@ -78,10 +91,20 @@ object FaissImport {
             "sprs" -> { val n = r.i64().toInt(); var i = 0; while (i < n) { sizes[r.i64().toInt()] = r.i64(); i += 2 } }
             else -> throw IllegalArgumentException("不支持的倒排表格式 $kind")
         }
+        if (sizes.any { it < 0 || it > Int.MAX_VALUE }) throw IllegalArgumentException("倒排表大小异常，可以不导入索引")
         val ntotal = sizes.sum()
-        val ratio = if (ntotal > cap) cap.toDouble() / ntotal else 1.0
-        val keep = IntArray(nlist) { if (sizes[it] == 0L) 0 else maxOf(1, Math.round(sizes[it] * ratio).toInt()).coerceAtMost(sizes[it].toInt()) }
-        // 读出保留的向量（约 1 万 × d，v2 约 30 MB）
+        // 实际上限 = min(要求的 cap, 内存 / 数组长度允许的条数)
+        val room = maxKeep(d, maxBytes)
+        val limit = minOf(maxOf(cap, 1), room)
+        val memCapped = room < cap && ntotal > room
+        var ratio = if (ntotal > limit) limit.toDouble() / ntotal else 1.0
+        fun keepOf(rt: Double) = IntArray(nlist) { if (sizes[it] == 0L) 0 else maxOf(1L, Math.round(sizes[it] * rt)).coerceAtMost(sizes[it]).toInt() }
+        var keep = keepOf(ratio)
+        // 每个非空表至少留 1 条 + 四舍五入，总数可能略超上限（按 cap 抽样时与旧版一致，允许略超）；
+        // 只有超过内存 / 数组允许的 room 时才按比例再收一点（最多几轮），保证不突破硬上限
+        repeat(8) { val tot = keep.sumOf { it.toLong() }; if (tot <= room) return@repeat; ratio *= room.toDouble() / tot * 0.999; keep = keepOf(ratio) }
+        if (keep.sumOf { it.toLong() } > room) throw IllegalArgumentException("索引倒排表太多，按本机内存放不下，可以不导入索引")
+        // 读出保留的向量（kept × d，v2 每 1 万条约 30 MB）
         val lists = Array(nlist) { li ->
             val n = sizes[li].toInt(); val k = keep[li]
             val v = FloatArray(k * d); var next = 0
@@ -119,12 +142,15 @@ object FaissImport {
             bb.put("ATRIIDX1".toByteArray(Charsets.US_ASCII)); bb.putInt(nl); bb.putInt(d); bb.putInt(kept)
             starts.forEach { bb.putInt(it) }
             o.write(bb.array())
-            fun wf(a: FloatArray) { val x = ByteBuffer.allocate(a.size * 4).order(ByteOrder.LITTLE_ENDIAN); x.asFloatBuffer().put(a); o.write(x.array()) }
+            // 分块写（每块 ≤ 1 MB），大条数时不再整表 a.size*4 分配（也避免 Int 溢出）
+            val x = ByteBuffer.allocate(1 shl 20).order(ByteOrder.LITTLE_ENDIAN)
+            fun wf(a: FloatArray) { var p = 0; while (p < a.size) { val n = minOf(a.size - p, x.capacity() / 4); x.clear(); x.asFloatBuffer().put(a, p, n); o.write(x.array(), 0, n * 4); p += n } }
+            var i0 = 0
             wf(newCent)
-            val ids = ByteBuffer.allocate(kept * 4).order(ByteOrder.LITTLE_ENDIAN); for (i in 0 until kept) ids.putInt(i); o.write(ids.array())
+            while (i0 < kept) { val n = minOf(kept - i0, x.capacity() / 4); x.clear(); for (i in 0 until n) x.putInt(i0 + i); o.write(x.array(), 0, n * 4); i0 += n }
             for (g in 0 until nl) for (li in members[g]) wf(lists[li])
         }
-        return Info(d, nlist, ntotal, kept, nl)
+        return Info(d, nlist, ntotal, kept, nl, want = cap, limit = limit, memCapped = memCapped)
     }
 
     /** faiss ScalarQuantizer（qtype: 0=8bit 1=4bit 2=8bit_uniform 3=4bit_uniform 4=fp16 5=8bit_direct 7=bf16；6bit 等不支持） */

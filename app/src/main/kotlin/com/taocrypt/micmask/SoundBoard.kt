@@ -246,6 +246,27 @@ object SoundBoard {
         return save(ctx, pack, name, pcm)
     }
 
+    /**
+     * 分享 / 打开方式进来的音频（微信、QQ、文件管理等的 content://）：先整段拷到私有缓存目录再解码。
+     * 有的提供方（FileProvider / 流式 Uri）给不出可 seek 的描述符，直接 MediaExtractor.setDataSource(fd) 会失败。
+     * 名字取 DISPLAY_NAME（去扩展名）；拷完即删临时文件。失败抛异常，消息给用户看。
+     */
+    fun importShared(ctx: Context, uri: Uri, pack: String = PACK_LOCAL): Sound {
+        val full = runCatching { ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } }
+            .getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "素材"
+        val name = safe(full.substringBeforeLast('.').ifEmpty { full })
+        val ext = full.substringAfterLast('.', "").lowercase().takeIf { it.length in 1..5 && it.all { c -> c.isLetterOrDigit() } } ?: "audio"
+        val tmpDir = File(ctx.cacheDir, "share-import").also { it.mkdirs() }
+        val tmp = File(tmpDir, "${System.nanoTime()}.$ext")
+        try {
+            val n = (ctx.contentResolver.openInputStream(uri) ?: throw java.io.IOException(tr("打不开分享的文件"))).use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+            if (n <= 0L) throw java.io.IOException(tr("分享的文件是空的"))
+            val head = runCatching { tmp.inputStream().use { s -> ByteArray(12).let { b -> val k = s.read(b); if (k > 0) String(b, 0, k, Charsets.ISO_8859_1) else "" } } }.getOrDefault("")
+            if (head.contains("#!SILK")) throw IllegalArgumentException(tr("这是 QQ/微信的 SILK 语音，手机系统解不开，请先转成 mp3/wav"))
+            return save(ctx, pack, name, decode(null, tmp.absolutePath))
+        } finally { tmp.delete() }
+    }
+
     fun importFile(ctx: Context, src: File, pack: String, name: String): Sound {
         val pcm = decode(null, src.absolutePath)
         return save(ctx, safe(pack), safe(name), pcm)

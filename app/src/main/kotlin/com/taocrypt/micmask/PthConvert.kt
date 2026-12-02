@@ -70,13 +70,29 @@ object PthConvert {
 
 /** RVC .index → <音色>_stream_index.bin */
 object IndexConvert {
+    /** AI 页「高级」检索条数上限的取值：1 万（默认，与旧版一致）/ 3 万 / 全部 */
+    const val CAP_KEY = "ai_index_cap"
+    const val CAP_DEFAULT = 10000
+    val CAPS = intArrayOf(10000, 30000, Int.MAX_VALUE)
+    fun cap(ctx: Context): Int = Prefs.main(ctx).getInt(CAP_KEY, CAP_DEFAULT).let { if (it in CAPS) it else CAP_DEFAULT }
+
+    /** 保留向量 kept×d×4 最多占本进程 Java 堆上限的 40%；不压到 1 万以下（旧版默认值，原本就能跑） */
+    fun memBudget(): Long = (Runtime.getRuntime().maxMemory() * 0.4).toLong().coerceAtLeast(CAP_DEFAULT * 768L * 4)
+    /** 按内存估算 v2（768 维）最多能留多少条，给界面提示用 */
+    fun maxKeepV2(): Int = micmask.core.FaissImport.maxKeep(768, memBudget())
+
     fun run(ctx: Context, uri: Uri, vid: String): micmask.core.FaissImport.Info {
         val dir = ModelStore.internalDir(ctx).also { it.mkdirs() }
         val dst = File(dir, ModelStore.voiceFile(vid, ModelStore.LIVE_INDEX)); val part = File(dir, dst.name + ".part")
-        val inf = ctx.contentResolver.openInputStream(uri)!!.use { micmask.core.FaissImport.convert(it, part) }
+        val cap = cap(ctx); val budget = memBudget()
+        val inf = try {
+            ctx.contentResolver.openInputStream(uri)!!.use { micmask.core.FaissImport.convert(it, part, cap = cap, maxBytes = budget) }
+        } catch (t: Throwable) { part.delete(); throw t }
         dst.delete()
         if (!part.renameTo(dst)) throw java.io.IOException(tr("改名失败：{0}", dst.name))
-        L.i("index 导入 → ${dst.name}：原 ${inf.ntotal} 条，保留 ${inf.kept} 条 × ${inf.d} 维，${inf.nlist} 簇，${dst.length() shr 20}MB")
+        L.i("index 导入 → ${dst.name}：原 ${inf.ntotal} 条，上限 ${if (cap == Int.MAX_VALUE) "全部" else cap}，保留 ${inf.kept} 条 × ${inf.d} 维，" +
+            "${inf.nlist} 簇→${inf.lists} 组，${dst.length() shr 20}MB；堆上限 ${Runtime.getRuntime().maxMemory() shr 20}MB，预算 ${budget shr 20}MB" +
+            if (inf.memCapped) "（按内存降到 ${inf.limit} 条）" else "")
         return inf
     }
 

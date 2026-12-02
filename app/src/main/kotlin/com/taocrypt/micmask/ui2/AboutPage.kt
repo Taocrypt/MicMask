@@ -82,6 +82,12 @@ object AboutLinks {
     const val QQ_GROUP_NO = "780988679"
     /** 直接拉起 QQ/TIM 的群资料卡（点「加入群聊」即可）；没装 QQ 时回退到网页链接。 */
     const val QQ_GROUP_APP = "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=$QQ_GROUP_NO&card_type=group&source=qrcode"
+    /** 腾讯频道（QQ 群经常满人时的备用入口）；链接装了 QQ 会被 QQ 接管，否则用浏览器打开。 */
+    const val QQ_CHANNEL = "https://pd.qq.com/s/0u1o5c1sow?b=9"
+    const val QQ_CHANNEL_NAME = "MicMask唯一"
+    const val QQ_CHANNEL_NO = "MicMask001"
+    /** 直接拉起 QQ 的频道加入页（inviteCode 取自 QQ_CHANNEL 路径；scheme 来自网上示例，未真机验证）；失败回退到 QQ_CHANNEL 网页链接。 */
+    const val QQ_CHANNEL_APP = "mqqguild://guild/share?_wv=3&_wwv=128&appChannel=share&inviteCode=0u1o5c1sow"
     /** 赞赏链接：爱发电「MicMask 赞助」方案下单页，留空则显示「即将开放」。 */
     const val DONATE_PLAN = "5a2e6d94e42011f18ad35254001e7c00"
     const val DONATE = "https://afdian.com/order/create?plan_id=$DONATE_PLAN&product_type=0"
@@ -97,6 +103,7 @@ object AboutLinks {
         Triple("RVC-Android", tr("安卓端 RVC 推理方案参考（性能优化思路）"), "https://github.com/ouor/RVC-Android"),
         Triple("mobile-rvc", tr("手机端实时变声参考（状态行、分享导入、文件变声分段等思路）；原生 NEON fp16 声码器内核移植自此项目（MIT）"), "https://github.com/nasuiyile/mobile-rvc"),
         Triple("RVC WebUI", tr("Retrieval-based Voice Conversion 音色转换"), "https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI"),
+        Triple("FCPE", tr("可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载"), "https://github.com/CNChTu/FCPE"),
         Triple("GPT-SoVITS", tr("文本转语音与语气参考"), "https://github.com/RVC-Boss/GPT-SoVITS"),
         Triple("ONNX Runtime", tr("端侧推理引擎"), "https://github.com/microsoft/onnxruntime"),
         Triple("Shizuku", tr("免 Root 获取 shell 权限，注入麦克风"), "https://github.com/RikkaApps/Shizuku"),
@@ -114,6 +121,20 @@ internal fun openQqGroup(ctx: Context) {
         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AboutLinks.QQ_GROUP_APP)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.isSuccess
     if (!ok) openUrl(ctx, AboutLinks.QQ_GROUP)
+}
+
+/** 打开腾讯频道：先直接唤起 QQ 的频道加入页，失败回退网页链接（装了 QQ 一般也会被接管），再失败复制频道号并提示。 */
+internal fun openQqChannel(ctx: Context) {
+    fun view(url: String) = runCatching {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.isSuccess
+    if (!view(AboutLinks.QQ_CHANNEL_APP) && !view(AboutLinks.QQ_CHANNEL)) {
+        runCatching {
+            ctx.getSystemService(android.content.ClipboardManager::class.java)
+                ?.setPrimaryClip(android.content.ClipData.newPlainText(tr("频道号"), AboutLinks.QQ_CHANNEL_NO))
+        }
+        Toast.makeText(ctx, tr("已复制频道号 {0}，请在 QQ 里搜索加入", AboutLinks.QQ_CHANNEL_NO), Toast.LENGTH_LONG).show()
+    }
 }
 
 @Composable
@@ -199,8 +220,9 @@ fun AboutPage(vm: MainViewModel, openLogs: () -> Unit, openMirrors: () -> Unit =
         SmallTitle(tr("交流反馈"))
         Card(Modifier.fillMaxWidth().padding(pad)) {
             ArrowPreference(title = tr("加群交流"), summary = tr("加入MicMask用户交流Q群"), onClick = { openQqGroup(ctx) })
+            ArrowPreference(title = tr("加入频道"), summary = tr("QQ 群满了请加入频道 {0}", AboutLinks.QQ_CHANNEL_NO), onClick = { openQqChannel(ctx) })
             ArrowPreference(title = tr("反馈问题"), summary = if (com.taocrypt.micmask.BeaconHub.enabled) tr("描述问题，可附带日志和截图")
-                else tr("QQ 群 {0} · GitHub Issues", AboutLinks.QQ_GROUP_NO), onClick = openFeedback)
+                else tr("QQ 群 {0} · 频道 {1} · GitHub Issues", AboutLinks.QQ_GROUP_NO, AboutLinks.QQ_CHANNEL_NO), onClick = openFeedback)
         }
         val liveOn = vm.state.collectAsState().value.liveOn
         BeaconSlotCard("about", liveOn, Modifier.fillMaxWidth().padding(pad).padding(top = 12.dp))

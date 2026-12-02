@@ -231,6 +231,7 @@ object MicInjector {
             // exitstuck：新注入进程的日志序号从 0 开始；以前沿用上一个进程的序号，新进程的日志要等它超过旧序号才出现（日志里看像「没有新进程」）
             shellSeq = 0L
             injPid = -1
+            connWallMs = System.currentTimeMillis(); connElapsed = android.os.SystemClock.elapsedRealtime(); deadNoted = false; lastTx = 0
             if (service != null && service !is InjectorService) {
                 // 登记 App 主进程 pid 与令牌：App 被清理 / 强停 / 不再管理它时，注入进程自己注销注入、还原并退出
                 runCatching {
@@ -253,6 +254,7 @@ object MicInjector {
         }
         override fun onServiceDisconnected(name: ComponentName?) {
             binder = null
+            noteDisconnect()
             setPhase(Phase.IDLE, tr("注入服务断开"))
         }
     }
@@ -329,7 +331,7 @@ object MicInjector {
         val b = binder
         binder = null; staleCleared = false; selfLaunched = false; rootAsShell = true; bindAttempt++
         synchronized(pendingAfterBind) { pendingAfterBind.clear() }
-        if (b != null) L.i("MicInjector 切换运行模式：断开当前注入服务")
+        if (b != null) { expectExit("切换运行模式"); L.i("MicInjector 切换运行模式：断开当前注入服务") }
         // 系统权限模式的服务在本进程：没有进程可杀，先把策略注销、真麦还原（shell 模式下 b 是 BinderProxy，不会进这里）
         if (b is InjectorService) runCatching { val d = Parcel.obtain(); val r = Parcel.obtain(); try { b.transact(InjectorService.TX_DISARM, d, r, 0) } finally { d.recycle(); r.recycle() } }
         appCtx?.let { app -> Thread { killStaleInjector(app) }.start() }
@@ -589,6 +591,7 @@ object MicInjector {
             importGuardLog(app)
             return tr("没有残留的注入进程")
         }
+        expectExit("清理注入进程[$why]")
         L.w("清理注入进程[$why]：发现 ${rows.filter { it.first != keep }.joinToString { "pid=${it.first}(${it.second})" }}${if (keep > 0) "，保留当前 pid=$keep" else ""}；先发停止请求")
         shell("mkdir -p $dir; for p in ${pids.joinToString(" ")}; do echo app-sweep > $dir/stop.\$p; done")
         val t0 = android.os.SystemClock.elapsedRealtime()
@@ -612,17 +615,85 @@ object MicInjector {
         return tr("已结束 {0} 个注入进程", pids.size)
     }
 
-    /** 导入注入进程落在文件里的清理记录（App 不在时它自清理退出的记录），导入后清空 */
-    private fun importGuardLog(app: Context?) {
+    /**
+     * 导入注入进程落在文件里的清理记录（App 不在时它自清理退出的记录），导入后清空；
+     * callfail：再导入崩溃记录 crash-<pid>.txt（Java 未捕获异常、上次异常结束的注入进程的 shell 侧 logcat），导入后删除。
+     * App 连上注入服务、启动检查、清理、导出日志前都会调。
+     */
+    fun importGuardLog(app: Context?) {
         if (privMode || !shizukuPermitted()) return
         val f = InjectorGuard.LOG
         val t = shell("[ -s $f ] && cat $f && : > $f")
-        if (t.isBlank() || t.startsWith("ERR")) return
-        t.lines().filter { it.isNotBlank() }.takeLast(100).forEach { L.i("注入进程清理记录：$it") }
+        if (t.isNotBlank() && !t.startsWith("ERR")) t.lines().filter { it.isNotBlank() }.takeLast(100).forEach { L.i("注入进程清理记录：$it") }
+        val dir = InjectorGuard.DIR
+        val c = shell("for f in $dir/crash-*.txt; do [ -s \"\$f\" ] && { echo \"=== \$f\"; tail -n 400 \"\$f\"; }; rm -f \"\$f\"; done")
+        if (c.isNotBlank() && !c.startsWith("ERR")) L.w("注入进程崩溃 / 异常结束记录（shell 侧）：\n" + c.lines().takeLast(500).joinToString("\n"))
+    }
+
+    // ------------------------------------------------------------ callfail：注入进程死亡诊断（App 侧）
+
+    /** 本次连接的时刻（墙钟 / 开机时钟）、最近一次 App → 注入服务事务码及其开始时刻 */
+    @Volatile private var connWallMs = 0L
+    @Volatile private var connElapsed = 0L
+    @Volatile private var lastTx = 0
+    @Volatile private var lastTxAt = 0L
+    @Volatile private var deadNoted = false
+    /** App 自己让注入进程退出 / 清理时置（之后 5 s 内的断开不当异常） */
+    @Volatile private var expectExitUntil = 0L
+    @Volatile private var expectWhy = ""
+    private fun expectExit(why: String) { expectWhy = why; expectExitUntil = android.os.SystemClock.elapsedRealtime() + 5000 }
+
+    /** 事务码 → 名字（InjectorService 伴生对象里的 TX_* 常量，反射取一次） */
+    private val txNames: Map<Int, String> by lazy {
+        runCatching {
+            InjectorService::class.java.declaredFields.filter { it.name.startsWith("TX_") && java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+                .associate { it.isAccessible = true; it.getInt(null) to it.name }
+        }.getOrDefault(emptyMap())
+    }
+    private fun txName(code: Int) = if (code == 0) "（无）" else txNames[code] ?: "TX#$code"
+
+    /** call() 里 transact 抛 DeadObjectException：记下是哪个事务（每次连接只详细记一次） */
+    private fun noteDead(code: Int, e: Throwable) {
+        if (deadNoted) return
+        deadNoted = true
+        val since = if (connElapsed > 0) android.os.SystemClock.elapsedRealtime() - connElapsed else -1
+        L.w("MicInjector 调用 ${txName(code)} 失败：${e.javaClass.simpleName}${e.message?.let { "（$it）" } ?: ""}——注入进程已不在（pid=$injPid，连上后 ${since}ms）")
+    }
+
+    /** 注入服务断开：记录现场；非 App 主动结束时，后台抓 shell 侧 logcat / stdio / /proc 判断它怎么没的 */
+    private fun noteDisconnect() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val pid = injPid
+        val expected = now < expectExitUntil
+        val since = if (connElapsed > 0) now - connElapsed else -1
+        L.w("MicInjector 注入服务断开详情：pid=$pid 连上后 ${since}ms 最近调用=${txName(lastTx)}（${if (lastTxAt > 0) "${now - lastTxAt}ms 前" else "-"}）" +
+            (if (expected) " 预期内（$expectWhy）" else " 非 App 主动结束"))
+        if (expected || privMode || connWallMs == 0L) return
+        val since0 = connWallMs - 5000
+        connWallMs = 0L
+        val app = appCtx
+        Thread({ diagnoseDeath(app, pid, since0) }, "injector-death").apply { isDaemon = true; start() }
+    }
+
+    private fun diagnoseDeath(app: Context?, pid: Int, sinceWallMs: Long) {
+        runCatching {
+            Thread.sleep(1200)   // 给 crash_dump / tombstoned 写完、lmkd 出日志的时间
+            val dir = InjectorGuard.DIR
+            val proc = if (pid > 0) shell("if [ -d /proc/$pid ]; then echo 仍在; grep -E '^(Name|State|PPid|Uid)' /proc/$pid/status; else echo 已不在; fi").replace('\n', ' ') else "pid 未知（死在 TX_GUARD 之前）"
+            val lc = shell(InjectorGuard.crashLogCmd(pid, sinceWallMs))
+            val so = if (pid > 0) shell("tail -n 60 $dir/stdio.$pid.log 2>/dev/null") else ""
+            val n = lc.lines().count { it.isNotBlank() && !it.startsWith("ERR") }
+            L.w("MicInjector 注入进程死亡诊断：pid=$pid /proc：$proc\n--- shell 侧 logcat（$n 行）---\n" + lc.ifBlank { "（无匹配：没有 tombstone / lmkd / avc 记录，可能是被 kill -9 或日志缓冲已滚动）" } +
+                (if (so.isNotBlank() && !so.startsWith("ERR")) "\n--- 注入进程 stdout/stderr 尾部 ---\n$so" else ""))
+            // App 已抓过：删掉它的启动登记与 stdio，下个注入进程不再重复抓
+            if (pid > 0) shell("rm -f $dir/inj.$pid.start $dir/stdio.$pid.log")
+            importGuardLog(app)
+        }.onFailure { L.w("MicInjector 注入进程死亡诊断失败：${it.message}") }
     }
 
     /** 让一个注入进程自清理退出（TX_GUARD EXIT）；旧版不认识就 TX_DISARM */
     private fun exitInjector(b: IBinder, why: String) {
+        expectExit(why)
         val d = Parcel.obtain(); val r = Parcel.obtain()
         try {
             d.writeInt(2); d.writeString(why)
@@ -1011,7 +1082,9 @@ object MicInjector {
     @Volatile var tuneSyn = 4
     @Volatile var tunePin = true
     @Volatile var tuneIdx = 0.3f
-    /** 声码器 0=自动 1=ORT 整图 2=NEON fp16 */
+    /** 无声段保护（RVC protect）0..0.5，0.5 = 关；默认 0.33 */
+    @Volatile var tuneProtect = 0.33f
+    /** 声码器 0=自动 1=ORT 整图 2=NEON fp16 3=NPU；+4 = HuBERT 上 NPU；+8 = 音高用 FCPE */
     @Volatile var tuneVoc = 0
     @Volatile var tuneRms = 0f
     @Volatile var tuneFormant = 0f
@@ -1041,6 +1114,8 @@ object MicInjector {
         d.writeInt(tuneFocus); d.writeString(tuneFocusPrint)
         // 通话时自动重新接管：追加在声纹聚焦之后；旧版 shell 读完聚焦段就停，忽略此字段（按开处理）
         d.writeInt(if (tuneCallRecycle) 1 else 0)
+        // 无声段保护：追加在通话接管之后；旧版 shell 读完通话接管就停，忽略此字段
+        d.writeFloat(tuneProtect)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,
@@ -1262,7 +1337,8 @@ object MicInjector {
         val d = Parcel.obtain(); val r = Parcel.obtain()
         try {
             writer(d)
-            b.transact(code, d, r, 0)
+            lastTx = code; lastTxAt = android.os.SystemClock.elapsedRealtime()
+            try { b.transact(code, d, r, 0) } catch (e: android.os.DeadObjectException) { noteDead(code, e); throw e }
             r.readException()
             return reader(r)
         } finally { d.recycle(); r.recycle() }
