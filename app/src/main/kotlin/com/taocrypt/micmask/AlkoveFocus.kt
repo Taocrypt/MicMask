@@ -70,6 +70,10 @@ class AlkoveFocus(private val dir: File) {
     @Volatile var level = LV_FULL; private set
     /** 给 App 状态行的提示（空 = 无）：本机性能不足时非空 */
     @Volatile var note = ""; private set
+    /** 本次变声里因跟不上实时降级（已注册 → 就近人声 / → 旁路）的次数（[reset] 清零）；外放退路据此改用声纹门限 */
+    @Volatile var perfDrops = 0; private set
+    /** 外放且算力不足时让位给声纹门限（InjectorService 设置）：为真时整段旁路原始声音，省下聚焦的算力 */
+    @Volatile var yieldToGate = false
 
     // ---- 队列（[q] 保护）
     private class Chunk(val x: ShortArray, val t: Long, val gen: Int)
@@ -132,7 +136,7 @@ class AlkoveFocus(private val dir: File) {
         synchronized(lock) { live?.let { runCatching { it.close() } }; live = null; liveLevel = -1; fail = null }
         if (loadErr != null && models == null) loadErr = null
         statT = 0L; lastReason = null
-        level = LV_FULL; lvChangeT = 0L; lastUpT = 0L; coolS = COOL0_S; note = ""
+        level = LV_FULL; lvChangeT = 0L; lastUpT = 0L; coolS = COOL0_S; note = ""; perfDrops = 0
         if (enabled) { preload(); ensureWorker() }
     }
 
@@ -247,6 +251,7 @@ class AlkoveFocus(private val dir: File) {
             loadErr != null -> "模型加载失败：$loadErr"
             m == null -> if (loading) "模型加载中" else "模型未加载"
             level == LV_BYPASS -> "本机性能不足，暂时旁路"
+            yieldToGate -> "外放且算力不足，改用声纹门限"
             else -> null
         }
         val parts = ArrayList<ShortArray>(4)
@@ -307,7 +312,7 @@ class AlkoveFocus(private val dir: File) {
             if (over && lv0 > LV_BYPASS) {
                 val to = if (lv0 == LV_FULL && maxLv == LV_FULL) LV_NEAR else LV_BYPASS
                 if (lastUpT != 0L && now - lastUpT < 30_000_000_000L) coolS = minOf(coolS * 2, COOL_MAX_S)
-                level = to; lvChangeT = now
+                level = to; lvChangeT = now; perfDrops++
                 note = "声纹聚焦：本机性能不足，已降级"
                 L.w("聚焦：跟不上实时（处理占音频时长 ${(load * 100).toInt()}%，超时旁路 ${(tFrac * 100).toInt()}%）→ ${lvName(to)}；${coolS}s 后再试（本机性能不足）")
             } else if (!over && level < maxLv && lvChangeT != 0L && now - lvChangeT >= coolS * 1_000_000_000L &&

@@ -871,7 +871,7 @@ object MicInjector {
                     }) { r -> r.readString() }
                 }.getOrElse { it.message ?: tr("调用失败") }
                 if (err != null) { main.post { status(tr("启动失败：{0}", err)) }; setPhase(Phase.ERROR, tr("实时变声启动失败：{0}", err)); return@Thread }
-                recPathNow = ""; underNow = -1L; stuckFired = false
+                recPathNow = ""; underNow = -1L; stuckFired = false; echoFired = false
                 liveOn = true
                 var lastBench = ""
                 setPhase(Phase.LIVE, tr("实时变声中"))
@@ -890,6 +890,8 @@ object MicInjector {
                     engState = kv["eng"].orEmpty()
                     noteCorrupt(engState)
                     // round7 R1：注入进程报推理加载卡住（engineLock 30 s 无进展）→ 交给界面自动重启注入进程（每次变声只触发一次）
+                    // 外放回音风险（shell 判定，每次变声最多一次）→ 界面弹窗 / Toast（「不再提示」由界面管）
+                    if (kv["echo"] == "1" && !echoFired) { echoFired = true; L.i("MicInjector 注入进程报外放回音风险"); main.post { onEchoRisk?.invoke() } }
                     if (kv["stuck"] == "1" && !stuckFired) { stuckFired = true; L.w("MicInjector 注入进程报推理加载卡住，自动重启注入进程"); main.post { onEngineStuck?.invoke() } }
                     benchNow = kv["bench"].orEmpty()
                     kv["recPath"]?.takeIf { it.isNotEmpty() }?.let { recPathNow = it }
@@ -913,6 +915,9 @@ object MicInjector {
 
     /** round7 R1：推理加载卡住时的处理（界面设置：重启注入进程并重新开始变声） */
     @Volatile var onEngineStuck: (() -> Unit)? = null
+    /** 外放回音风险（外放 + 目标持续录音 + 其他应用在播放）：每次变声最多回调一次 */
+    @Volatile var onEchoRisk: (() -> Unit)? = null
+    @Volatile private var echoFired = false
     @Volatile private var stuckFired = false
     /** round7 N14：注入进程报「模型文件损坏：<文件名>」时通知界面（每个文件只报一次） */
     @Volatile var onModelCorrupt: ((String) -> Unit)? = null

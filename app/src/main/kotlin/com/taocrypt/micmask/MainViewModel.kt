@@ -162,6 +162,10 @@ data class UiState(
     val benchDialog: String? = null,
     /** 缺基础模型（HuBERT/RMVPE）提示弹窗：只导入了自己的音色、没从仓库下过任何音色时出现（alpha.7） */
     val baseMissDialog: Boolean = false,
+    /** 外放回音提示弹窗（每次变声最多一次，可「不再提示」） */
+    val echoAsk: Boolean = false,
+    /** 外放时打开耳返的确认弹窗 */
+    val monSpeakerAsk: Boolean = false,
     val logMsg: String = "",
     val liveMsg: String = "",
     /** 状态行性能摘要与展开明细（实时 AI 变声中） */
@@ -371,6 +375,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         else _state.value = _state.value.copy(liveMsg = tr("推理多次卡住，已停止：请在设置里「停止注入」后重试，并导出日志反馈"))
                     }
                 }.start()
+            }
+        }
+        // 外放回音（两台外放、同时开麦 → 对方声音被收进麦克风再变声送回、越来越尖）：每次变声最多提示一次，可「不再提示」
+        com.taocrypt.micmask.inject.MicInjector.onEchoRisk = {
+            if (prefs.getBoolean("echo_hint_off", false)) L.i("UI 外放回音提示：已设「不再提示」，不弹")
+            else {
+                L.i("UI 外放回音提示")
+                // 弹窗只在 App 前台可见；Toast 在悬浮窗 / 后台也能看到
+                _state.value = _state.value.copy(echoAsk = true, toast = tr("外放回音：对方声音被麦克风收进去再变声送回（越来越尖）。请戴耳机，或关闭耳返、调高静音门限"))
             }
         }
         // round7 N14：模型文件损坏（ORT 解析失败）→ 本机这份改名 .bad，基础模型弹「缺基础模型」引导重新下载
@@ -1385,7 +1398,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val d = if (vpOn()) Voiceprint.load(ctx) else null
         inj.tuneVpOn = vpOn() && d != null && Voiceprint.modelReady(ctx)
         inj.tuneVpThr = vpThr()
-        inj.tuneVpEmb = d?.emb
+        // 声纹聚焦模式下也带上已录的声纹门限声纹（开关仍为关）：外放且聚焦算力不足时 shell 可临时改用声纹门限
+        inj.tuneVpEmb = (d ?: if (vpMode() == 2 && Voiceprint.modelReady(ctx)) Voiceprint.load(ctx) else null)?.emb
         // 声纹聚焦：与门限互斥（模式只能选一个）；声纹 JSON 不管模式都带上，shell 据此持久化
         inj.tuneFocus = if (vpMode() == 2 && AlkoveStore.modelsReady(ctx)) 1 else 0
         inj.tuneFocusPrint = AlkoveStore.loadPrint(ctx)
@@ -2140,6 +2154,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissBenchDialog() { _state.value = _state.value.copy(benchDialog = null) }
     fun baseMissing(): Boolean = ModelStore.locate(ctx, ModelStore.HUBERT) == null || ModelStore.locate(ctx, ModelStore.RMVPE) == null
     fun dismissBaseDialog() { _state.value = _state.value.copy(baseMissDialog = false) }
+    /** 外放回音提示：关闭；[never] = 不再提示 */
+    fun echoHintDone(never: Boolean) {
+        if (never) { prefs.edit().putBoolean("echo_hint_off", true).apply(); L.i("UI 外放回音提示 → 不再提示") }
+        _state.value = _state.value.copy(echoAsk = false)
+    }
+    /** 现在是不是外放（没接有线 / USB / 蓝牙等耳机类输出） */
+    fun speakerOut(): Boolean = runCatching {
+        val am = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+        com.taocrypt.micmask.inject.EchoPolicy.guessFromConnected(am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).map { it.type }) ==
+            com.taocrypt.micmask.inject.EchoPolicy.Out.SPEAKER
+    }.getOrDefault(false)
+    private var monConfirmMs = 0L
+    /**
+     * 用户点耳返开关：外放时打开先确认（耳返从扬声器放出来会啸叫 / 回音）。App 内弹确认框；
+     * 悬浮窗（[fromFloat]）弹 Toast，4 秒内再点一次才打开。关耳返、戴着耳机时直接生效
+     */
+    fun requestLiveMonitor(on: Boolean, fromFloat: Boolean = false) {
+        if (!on || !speakerOut()) { setLiveMonitor(on); return }
+        if (!fromFloat) { _state.value = _state.value.copy(monSpeakerAsk = true); return }
+        val now = System.currentTimeMillis()
+        if (now - monConfirmMs <= 4000L) { monConfirmMs = 0L; L.i("UI 耳返：外放，悬浮窗二次确认打开"); setLiveMonitor(true) }
+        else { monConfirmMs = now; toast(tr("外放时开耳返会啸叫、产生回音，建议先戴耳机；4 秒内再点一次确认打开")) }
+    }
+    fun monSpeakerDone(open: Boolean) {
+        _state.value = _state.value.copy(monSpeakerAsk = false)
+        L.i("UI 耳返：外放确认 → ${if (open) "仍然打开" else "取消"}")
+        if (open) setLiveMonitor(true)
+    }
     fun calibrateVoice(clear: Boolean) {
         val inj = com.taocrypt.micmask.inject.MicInjector
         val st = _state.value

@@ -1009,7 +1009,7 @@ class InjectorService : Binder {
         val g0 = 20f
         val ref = maxOf(refDb, AGC_MIN_TARGET_DB)
         agc.start(ref, g0)
-        slog('I', "自动增益：开（换到录音源 $src），目标语音峰值 ${"%.0f".format(agc.targetDb)}dB（参考 ${"%.0f".format(refDb)}dB，下限 ${"%.0f".format(AGC_MIN_TARGET_DB)}dB），初始 +${"%.0f".format(g0)}dB（上限 +30 dB）")
+        slog('I', "自动增益：开（换到录音源 $src），目标语音峰值 ${"%.0f".format(agc.targetDb)}dB（参考 ${"%.0f".format(refDb)}dB，下限 ${"%.0f".format(AGC_MIN_TARGET_DB)}dB），初始 +${"%.0f".format(minOf(g0, agc.maxGainDb))}dB（上限 +${"%.0f".format(agc.maxGainDb)} dB${if (agc.maxGainDb < EchoPolicy.AGC_MAX_DEFAULT_DB) "，外放限制" else ""}）")
     }
     private val AGC_MIN_TARGET_DB = -36f
     // ---- round9（alpha.21，vivo）：已知「本机开麦时一定被系统静音」的目标应用，不再换源
@@ -1727,7 +1727,7 @@ class InjectorService : Binder {
             }
             slog('I', "声纹门限参数：${if (tuneVpOn) "开" else "关"} 放行阈值=$tuneVpThr 拦截阈值=${"%.2f".format(com.taocrypt.micmask.VpDecision.thresholds(tuneVpThr).second)} 声纹=${tuneVpEmb?.size ?: 0} 维 模型=${if (models.containsKey(com.taocrypt.micmask.SpeakerEmbedder.MODEL)) "已送达" else "未送达"}")
         }
-        engine?.voiceprint(tuneVpOn && tuneFocus == 0, tuneVpThr, tuneVpEmb)
+        engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false
         engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut }
         slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 相位锁定=$tunePl 输入降噪=$tuneDnIn 输出降噪=$tuneDnOut")
@@ -1804,7 +1804,7 @@ class InjectorService : Binder {
             it.tune(tuneTier, tuneGate, tuneFeat, tuneSyn)
             it.pinBig = tunePin; it.indexRate = tuneIdx; it.protect = tuneProtect; it.setVocoder(tuneVoc)
             it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut
-            it.voiceprint(tuneVpOn && tuneFocus == 0, tuneVpThr, tuneVpEmb)
+            it.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
             it.focus = focus
             it.hintCtx = { shellCtx }
             it.qnnDirProvider = { if (inApp) com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName, MODEL_DIR) else com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName) }
@@ -2005,6 +2005,10 @@ class InjectorService : Binder {
     private var recRebuilds = 0
     private var aec: android.media.audiofx.AcousticEchoCanceler? = null
     private var ns: android.media.audiofx.NoiseSuppressor? = null
+    /** 系统 AEC 是否真正建成并 enabled（建录音时读一次；释放时清掉）。录音源 7 只有它为真才旁路软件 AEC3 */
+    @Volatile private var sysAecOn = false
+    /** 本次录音已记过「系统回声消除未生效，改用软件回声消除」 */
+    private var sysAecWarned = false
     @Volatile private var liveExternal = false
     @Volatile private var livePrimeMs = 100
     /** 引擎定档后的预缓冲；第二次开始实时变声时引擎已在，不会再回调 onConfig，要沿用它（1.23 日志：退回 380ms 后连续断流） */
@@ -2182,6 +2186,95 @@ class InjectorService : Binder {
         }
         return b.build()
     }
+
+    // ------------------------------------------------------------ 外放回音（回音互传：外放 → 对方声音被麦克风收进去再变声送回）
+    /** 当前输出设备（只在 liveLoop 线程的每秒统计里更新，日志用） */
+    private var outNow = EchoPolicy.Out.UNKNOWN
+    private var outLogged = false
+    /** 本次变声已判定「外放回音风险」（App 每次变声最多提示一次） */
+    @Volatile private var echoFlag = false
+    private val echoHint = EchoHint()
+    private val focusFb = FocusGateFallback()
+    /** 外放且聚焦算力不足 → 临时改用声纹门限 */
+    @Volatile private var focusFbOn = false
+    /** 声纹门限实际是否生效：用户开了门限（且没开聚焦），或外放退路临时改用 */
+    private fun vpEffective(): Boolean = (tuneVpOn && tuneFocus == 0) || focusFbOn
+
+    /** 每次（重新）进入实时循环：清掉上一轮的输出设备记录、提示、聚焦退路，自动增益上限回到默认 */
+    private fun echoReset() {
+        outNow = EchoPolicy.Out.UNKNOWN; outLogged = false; echoFlag = false; echoHint.reset()
+        if (focusFbOn) { focusFbOn = false; focus.yieldToGate = false; engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb) }
+        focusFb.reset()
+        agc.maxGainDb = EchoPolicy.AGC_MAX_DEFAULT_DB
+    }
+
+    /**
+     * 输出设备：开着耳返时读耳返 AudioTrack 的实际路由；网络通话模式（API 31+）读通信设备；
+     * 否则按已连接的输出设备推断（蓝牙 > USB > 有线 > 扬声器）。返回（类型, 怎么得到的）
+     */
+    private fun outDevice(): Pair<EchoPolicy.Out, String> = runCatching {
+        val m = am ?: return@runCatching EchoPolicy.Out.UNKNOWN to "无 AudioManager"
+        val mt = monTrack
+        if (mt != null && Build.VERSION.SDK_INT >= 24) mt.routedDevice?.let { return@runCatching EchoPolicy.outKind(it.type) to "耳返实际路由 ${it.type}" }
+        if (Build.VERSION.SDK_INT >= 31 && m.mode == android.media.AudioManager.MODE_IN_COMMUNICATION)
+            m.communicationDevice?.let { return@runCatching EchoPolicy.outKind(it.type) to "通话设备 ${it.type}" }
+        val types = m.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        EchoPolicy.guessFromConnected(types) to "按已连接设备推断 ${types.joinToString(",")}"
+    }.getOrElse { EchoPolicy.Out.UNKNOWN to "读取失败 ${it.javaClass.simpleName}" }
+
+    /** 正在播放的其他应用 uid（不含我们自己 / MicMask App / 系统） */
+    private fun otherPlayers(): List<Int> = runCatching {
+        val m = am ?: return@runCatching emptyList<Int>()
+        val pc = android.media.AudioPlaybackConfiguration::class.java
+        val gu = pc.getMethod("getClientUid"); val gs = pc.getMethod("getPlayerState")
+        val mine = setOf(Process.myUid(), ShellAudioRecord.REC_UID, callerUid)
+        m.activePlaybackConfigurations.mapNotNull { c ->
+            val u = gu.invoke(c) as Int; val st = gs.invoke(c) as Int
+            if (EchoPolicy.isOtherPlayer(u, st, mine)) u else null
+        }.distinct()
+    }.getOrDefault(emptyList())
+
+    /** 每秒（liveLoop 的每秒统计里）：输出设备日志、外放时自动增益上限、外放回音提示、聚焦退路 */
+    private fun echoTick(micOn: Boolean, tgtRec: Int) {
+        val (out, how) = outDevice()
+        if (!outLogged) { outLogged = true; outNow = out; slog('I', "输出设备（开始）：${out.label}（$how）") }
+        else if (out != outNow) { slog('I', "输出设备变化：${outNow.label} → ${out.label}（$how）"); outNow = out }
+        val speaker = out == EchoPolicy.Out.SPEAKER
+        // P2：外放时自动增益上限 +6 dB（回声会和人声一起被放大）；其他输出恢复 +30 dB
+        val cap = EchoPolicy.agcMaxDb(out)
+        if (agc.maxGainDb != cap) {
+            val was = agc.maxGainDb
+            agc.maxGainDb = cap
+            slog('I', "自动增益上限 +${"%.0f".format(was)} → +${"%.0f".format(cap)} dB（${if (speaker) "外放：回声会和人声一起被放大" else "不是外放，恢复"}；自动增益现在${if (agc.enabled) "开" else "未开"}）")
+        }
+        if (!micOn) return
+        // P0：外放 + 目标在持续录音 + 有其他应用在播放 → 每次变声提示一次（App 弹窗 / Toast）
+        val others = if (speaker && tgtRec > 0 && !echoHint.fired) otherPlayers() else emptyList()
+        if (echoHint.step(speaker, tgtRec > 0, others.isNotEmpty())) {
+            echoFlag = true
+            slog('W', "外放回音风险：输出=扬声器，目标应用持续录音 ≥${EchoPolicy.HINT_SUSTAIN_S}s，其他应用在播放（uid ${others.joinToString(",")}）→ " +
+                "对方声音会被麦克风收进去再变声送回，提示戴耳机（每次变声最多一次）")
+        }
+        // P1：外放时声纹聚焦多次因算力不足降级 → 已录声纹门限的声纹则改用声纹门限
+        val focusOn = tuneFocus != 0 && liveExternal
+        val gateReady = tuneVpEmb != null && models[com.taocrypt.micmask.SpeakerEmbedder.MODEL]?.isFile == true
+        when (focusFb.step(speaker, focusOn, focus.perfDrops, gateReady)) {
+            FocusGateFallback.Act.TO_GATE -> {
+                focusFbOn = true; focus.yieldToGate = true
+                engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
+                slog('W', "外放时声纹聚焦已 ${focus.perfDrops} 次因算力不足降级（就近人声 / 旁路），扬声器里的对方声音可能被当成就近人声放过 → " +
+                    "本次改用声纹门限（不像本人的声音压低 ${com.taocrypt.micmask.SpeakerGate.ATTEN_DB.toInt()} dB，放行阈值 ${"%.2f".format(tuneVpThr)}），聚焦暂停以省算力")
+            }
+            FocusGateFallback.Act.NO_PRINT -> slog('I', "外放时声纹聚焦已 ${focus.perfDrops} 次因算力不足降级；声纹门限还没录入声纹，保持不变（录入后下次会自动改用声纹门限）")
+            FocusGateFallback.Act.RESTORE -> {
+                focusFbOn = false; focus.yieldToGate = false
+                engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
+                slog('I', "${if (!speaker) "不再外放" else "声纹聚焦已关"} → 声纹聚焦恢复，声纹门限还原为设置（${if (vpEffective()) "开" else "关"}）")
+            }
+            FocusGateFallback.Act.NONE -> if (focusFbOn && !focus.yieldToGate) focus.yieldToGate = true   // 引擎重建时 focus.reset 会清掉
+        }
+    }
+
 
     private fun setMonitor(on: Boolean) {
         if (on) {
@@ -2470,6 +2563,9 @@ class InjectorService : Binder {
                 ns = if (android.media.audiofx.NoiseSuppressor.isAvailable())
                     runCatching { android.media.audiofx.NoiseSuppressor.create(sid)?.apply { enabled = true } }.getOrNull() else null
                 slog('I', "LIVE 回声消除 可用=${android.media.audiofx.AcousticEchoCanceler.isAvailable()} 已开=${aec?.enabled} 系统降噪效果 已开=${ns?.enabled}（录音源=$liveSource）")
+                // 回音互传（vivo A16）：系统 AEC 创建失败（status -1，已开=null）时源 7 不能当作「已有系统回声消除」
+                sysAecOn = aec?.let { e -> runCatching { e.enabled }.getOrDefault(false) } == true
+                sysAecWarned = false
                 // 指定真麦：小米 A13 实测自己的录音被路由到注入通道（设备 25 remote submix），录到的是静音，还和目标应用抢通道
                 runCatching {
                     slog('I', "输入麦克风选择=${listOf("自动", "机身麦", "耳机麦", "蓝牙耳机").getOrElse(tuneMic) { "?" }}")
@@ -2546,11 +2642,12 @@ class InjectorService : Binder {
                 a11yPrevSrc = -1; a11yFailed = false; a11yChkSec = -1; a11yIdle = 0; tgtSilSec = 0
                 preOn = false; preRevoked = false; riskSec = 0; safeSec = 0; preChkSec = -1; preAgc = false
                 runCatching { rec?.stop() }; runCatching { rec?.release() }; rec = null
-                runCatching { aec?.release() }; runCatching { ns?.release() }; aec = null; ns = null
+                runCatching { aec?.release() }; runCatching { ns?.release() }; aec = null; ns = null; sysAecOn = false
                 micHint = ""; agc.stop()
                 slog('I', "传音：$why，关闭本机麦（避免系统静音目标应用）")
             }
             micHint = ""; recRebuilds = 0; btFellBack = false
+            echoReset()
             // 传音仅接收：不开本机麦，注入循环改由单调时钟按 10 ms 一帧驱动
             var noMicSince = 0L
             var biWarned = false; var biSilSec = 0
@@ -2747,7 +2844,7 @@ class InjectorService : Binder {
                 a11yKicks = 0; a11yKickLastNs = System.nanoTime() - 1_000_000_000L
                 val g0 = if (pl[0] == android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION || (vivoDev && pl[0] == android.media.MediaRecorder.AudioSource.UNPROCESSED)) 20f else 6f
                 agc.start(if (vivoDev && pl[0] != android.media.MediaRecorder.AudioSource.MIC) maxOf(tsRef, AGC_MIN_TARGET_DB) else tsRef, g0)
-                slog('I', "自动增益：开，目标语音峰值 ${"%.0f".format(agc.targetDb)}dB，初始 +${"%.0f".format(g0)}dB（上限 +30 dB，噪声门 = 底噪 + 10 dB 且 > -80 dB，门外最多 +6 dB）")
+                slog('I', "自动增益：开，目标语音峰值 ${"%.0f".format(agc.targetDb)}dB，初始 +${"%.0f".format(minOf(g0, agc.maxGainDb))}dB（上限 +${"%.0f".format(agc.maxGainDb)} dB${if (agc.maxGainDb < EchoPolicy.AGC_MAX_DEFAULT_DB) "，外放限制" else ""}，噪声门 = 底噪 + 10 dB 且 > -80 dB，门外最多 +6 dB）")
                 micHint = tsHints[idx]
                 return if (rebuildRec("目标被静音换方案", count = false)) 1 else -1
             }
@@ -2922,6 +3019,7 @@ class InjectorService : Binder {
                     (if (liveDropSamples != liveDrop0) " 写不进=${(liveDropSamples - liveDrop0) * 1000 / SR}ms" else ""))
                 rxResyncSec = 0; liveDrop0 = liveDropSamples
                 if (rc != lastRec) { slog('I', "目标录音数 $lastRec → $rc ${recDetail()}"); lastRec = rc }
+                echoTick(rec != null, rc)
                 if (shmActive) shmReport(rc)
                 if (liveRvcHere && !linkRx) {
                     val mic = micRing.stats()
@@ -3201,7 +3299,7 @@ class InjectorService : Binder {
                                         agc.start(PRE_AGC_TARGET_DB, g0); preAgc = true
                                         micHint = "无障碍录音输入偏低，已开自动增益"
                                         slog('W', "无障碍录音（开局）输入偏低：前 ${PRE_LVL_SECS} s 峰值 ${"%.0f".format(prePeak)}dB < ${"%.0f".format(PRE_LOW_DB)}dB（AI 静音门限 ${"%.0f".format(tuneGate)}dB 会吞掉大部分说话），" +
-                                            "开自动增益：目标 ${"%.0f".format(PRE_AGC_TARGET_DB)}dB，初始 +${"%.0f".format(g0)}dB（上限 +30 dB，噪声门 = 底噪 + 10 dB）")
+                                            "开自动增益：目标 ${"%.0f".format(PRE_AGC_TARGET_DB)}dB，初始 +${"%.0f".format(minOf(g0, agc.maxGainDb))}dB（上限 +${"%.0f".format(agc.maxGainDb)} dB${if (agc.maxGainDb < EchoPolicy.AGC_MAX_DEFAULT_DB) "，外放限制" else ""}，噪声门 = 底噪 + 10 dB）")
                                     } else slog('I', "无障碍录音（开局）电平正常：前 ${PRE_LVL_SECS} s 峰值 ${"%.0f".format(prePeak)}dB")
                                 }
                             }
@@ -3449,9 +3547,13 @@ class InjectorService : Binder {
                 if (rec != null) agc.process(inBuf, hop)
                 var mic = inBuf
                 if (tuneAec != 0) {
+                    if (rec != null && liveSource == android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION && !sysAecOn && !sysAecWarned) {
+                        sysAecWarned = true
+                        slog('W', "系统回声消除未生效，改用软件回声消除（录音源 7，系统 AEC 已开=${aec?.let { e -> runCatching { e.enabled }.getOrNull() }}）")
+                    }
                     val why = when {
                         rec == null -> "传音仅接收，未开本机麦"
-                        liveSource == android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "录音源 7 已有系统回声消除"
+                        EchoPolicy.sysAecBypass(liveSource, sysAecOn) -> "录音源 7 已有系统回声消除"
                         softAec?.failed != null -> "出错：${softAec?.failed}"
                         monTrack == null && !previewPlaying -> "无参考信号（耳返未开、无预览回放）"
                         else -> null
@@ -3738,7 +3840,7 @@ class InjectorService : Binder {
             if (a11yOn) a11yBoost(false)
             watchdog?.interrupt()
             runCatching { rec?.stop() }
-            runCatching { aec?.release() }; runCatching { ns?.release() }; aec = null; ns = null
+            runCatching { aec?.release() }; runCatching { ns?.release() }; aec = null; ns = null; sysAecOn = false
             if (softAec?.ready == true) runCatching { aecReport("停止时") }
             runCatching { softAec?.release() }; softAec = null; aecPrevRef.clear(); aecDuck.reset()
             runCatching { rec?.release() }
@@ -4457,6 +4559,7 @@ class InjectorService : Binder {
             "stuck=${if (engineStuck) 1 else 0}",
             "recPath=$recPath",
             "mic=$micHint",
+            "echo=${if (echoFlag) 1 else 0}",
             "note=${outHint.ifEmpty { if (tuneFocus != 0 && liveExternal) focus.note else "" }}",
             "err=$lastError",
         ).joinToString("|")
