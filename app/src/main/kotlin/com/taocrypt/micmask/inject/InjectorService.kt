@@ -13,6 +13,15 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import java.io.FileInputStream
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.FutureTask
+import java.util.concurrent.ExecutionException
+import java.io.File
+import com.taocrypt.micmask.RvcTuner
+import com.taocrypt.micmask.RvcProfile
+import com.taocrypt.micmask.LiveRvc
+import com.taocrypt.micmask.CpuPin
+import com.taocrypt.micmask.BuildConfig
 
 /**
  * 运行在 **Shizuku 拉起的 shell(uid 2000) 进程**里的麦克风注入服务。
@@ -138,6 +147,8 @@ class InjectorService : Binder {
          * 旧服务不认识这个事务码，应答为空，App 读到 magic 不对即按旧版处理。
          */
         const val TX_GUARD = 29
+        /** 离线人声测速，只在没有实时音频会话时运行。 */
+        const val TX_RVC_CALIBRATE = 30
         /** round10：状态行提示「这些目标没接入进程内供音」的前缀（App 侧 MicInjector 按前缀翻译） */
         const val ZYG_HINT_PREFIX = "供音未接入："
         const val GUARD_MAGIC = 0x47524431
@@ -224,6 +235,11 @@ class InjectorService : Binder {
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         // ⚠️ 必须清掉调用方身份：否则 AudioPolicy 内部 checkCallingOrSelfPermission 查的是
         // App 的 uid（没有 MODIFY_AUDIO_ROUTING），createAudioTrackSource 会直接返回 null。
+        if (code == TX_RVC_CALIBRATE) {
+            val appUid = ctx?.applicationInfo?.uid?.takeIf { ctx?.packageName == BuildConfig.APPLICATION_ID }
+                ?: runCatching { ctx?.packageManager?.getApplicationInfo(BuildConfig.APPLICATION_ID, 0)?.uid }.getOrNull()
+            if (appUid == null || Binder.getCallingUid() != appUid) throw SecurityException("RVC calibration requires the app UID")
+        }
         callingUidNow = Binder.getCallingUid()
         // 看门狗心跳：App 的任何事务都算（App 连着时 shell-log 线程每秒拉一次日志）；Shizuku 自己（uid 2000/0）的事务不算
         if (if (guardAppUid >= 0) callingUidNow == guardAppUid else callingUidNow >= Process.FIRST_APPLICATION_UID) lastBeatMs = android.os.SystemClock.elapsedRealtime()
@@ -233,6 +249,10 @@ class InjectorService : Binder {
 
     private fun transactInner(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         callerUid = callingUidNow
+        when (code) {
+            TX_LIVE_MODELS, TX_LIVE_START, TX_ARM, TX_DISARM, TX_LIVE_TUNE, TX_LIVE_RELOAD, TX_DESTROY ->
+                calibrationEpoch.incrementAndGet()
+        }
         try {
             when (code) {
                 TX_DESTROY -> {
@@ -434,7 +454,7 @@ class InjectorService : Binder {
                                     if (!tmpF.renameTo(dst)) throw java.io.IOException("rename $name")
                                     slog('I', "拷贝模型 $name ${size shr 20}MB 用时 ${System.currentTimeMillis() - t0}ms")
                                     // 基础模型（HuBERT/RMVPE）内容变了才整个重建引擎
-                                    if (!name.contains("_stream") && name in loadedNames) engine?.let { e -> engine = null; Thread { e.release() }.start() }
+                                    if (!name.contains("_stream") && synchronized(loadedNames) { name in loadedNames }) rebuildEngine = true
                                 }
                                 if (dir.name.startsWith("s_")) dir.setLastModified(System.currentTimeMillis())
                                 models[name] = dst
@@ -455,10 +475,10 @@ class InjectorService : Binder {
                     val retune = data.dataAvail() >= 16 && readTune(data)
                     // round7 N2：性能测试和推理启动 / 重载串行（engineLock）。以前在 binder 线程里直接 load，和 engine-start 并发，
                     // 连续测 6 组线程 / 声码器组合时旧引擎的大数组（检索索引、声码器拆分）还被引用着就又建新的，注入进程 Java 堆耗尽
-                    val my = ++startSeq
+                    val my = startSeq.incrementAndGet()
                     val r = withEngineLock("性能测试") {
                         val liveAi = running && liveExternal && liveRvcHere
-                        if (retune) engine?.let { it.release(); engine = null }   // 线程/档位变了：连特征模型一起按新线程数重建
+                        if (retune || profileKey != null || safeKey != null || rebuildEngine) retireEngine()   // 线程/档位变了：连特征模型一起按新线程数重建
                         else engine?.stop()
                         System.gc()
                         slog('I', "性能测试开始：堆 ${heapLine()}${if (liveAi) "（AI 变声中：测完重启推理）" else ""}")
@@ -475,11 +495,35 @@ class InjectorService : Binder {
                             "失败：内存不足，已释放模型（请停止变声后在设置里「停止注入」再测）"
                         } catch (t: Throwable) { slog('E', "性能测试失败", t); "失败：" + describe(t) }
                         slog('I', "性能测试结束：堆 ${heapLine()}")
-                        if (liveAi && running && my == startSeq) coldStart(my)
+                        if (liveAi && running && my == startSeq.get()) coldStart(my)
                         res
                     }
                     reply?.writeNoException()
                     reply?.writeString(r)
+                    return true
+                }
+                TX_RVC_CALIBRATE -> {
+                    val epoch = calibrationEpoch.incrementAndGet()
+                    val clear = data.readInt() == 1
+                    val semitones = data.readFloat()
+                    val result = runCatching {
+                        require(semitones.isFinite())
+                        fun checkIdle() = check(!running && epoch == calibrationEpoch.get()) { "测速不可用或会话已变化" }
+                        synchronized(engineLock) { checkIdle(); readTune(data) }
+                        // Warmups can change the caller's affinity. A Binder worker must never inherit a trial mask.
+                        val task = FutureTask {
+                            synchronized(engineLock) { checkIdle(); calibrate(clear, epoch, semitones) }
+                        }
+                        Thread(task, "rvc-calibration").start()
+                        try { task.get() } catch (ex: InterruptedException) {
+                            calibrationEpoch.compareAndSet(epoch, epoch + 1)
+                            Thread.currentThread().interrupt()
+                            throw ex
+                        } catch (ex: ExecutionException) { throw ex.cause ?: ex }
+                    }.getOrElse { "失败：" + describe(it) }
+                    slog('I', result)
+                    reply?.writeNoException()
+                    reply?.writeString(result)
                     return true
                 }
                 TX_LOG_DUMP -> {
@@ -496,26 +540,9 @@ class InjectorService : Binder {
                     return true
                 }
                 TX_LIVE_CAPTURE -> {
-                    // sec>0：开始录（最长 sec 秒）；0：松手 —— 再多录一段管线延迟（变声还没吐完的尾巴），录满后回放；-1：取消
-                    // 回包：尾巴还要多久(ms)、回放时长(ms)；没录到东西两个都是 0
-                    val sec = data.readInt()
-                    var tailMs = 0; var durMs = 0
-                    synchronized(capLock) {
-                        when {
-                            sec > 0 -> { val tail = SR * 2; capBuf = ShortArray(SR * sec.coerceAtMost(30) + tail); capPos = 0; capStopAt = Int.MAX_VALUE }
-                            sec == 0 -> {
-                                val cb = capBuf
-                                if (cb != null && capPos > SR / 5) {
-                                    if (capStopAt == Int.MAX_VALUE) capStopAt = minOf(cb.size, capPos + SR * previewTailMs() / 1000)
-                                    tailMs = ((capStopAt - capPos).coerceAtLeast(0) * 1000L / SR).toInt(); durMs = (capStopAt * 1000L / SR).toInt()
-                                } else capBuf = null
-                            }
-                            else -> capBuf = null
-                        }
-                    }
-                    slog('I', "录制预览 cmd=$sec 尾巴=${tailMs}ms 时长=${durMs}ms")
+                    val result = previewCommand(data.readInt())
                     reply?.writeNoException()
-                    reply?.writeInt(tailMs); reply?.writeInt(durMs)
+                    for (value in result) reply?.writeInt(value)
                     return true
                 }
                 TX_LIVE_FX -> {
@@ -554,19 +581,23 @@ class InjectorService : Binder {
                     if (reload && engine != null) {
                         slog('I', "高级参数变了，重新加载模型")
                         val wasRunning = running && liveExternal
-                        val old = engine; engine = null
-                        val my = ++startSeq
+                        val old = engine
+                        val my = startSeq.incrementAndGet()
                         Thread({
                             // exitstuck：与 engine-start 串行（engineLock）。以前这里不加锁：上一次重载还在 load / 测速同一个引擎时，
                             // 第二次调参数（拖线程滑块会连发）就把它 release 掉，ORT 会话被关在用着的线程手里（23:48:59 日志后注入进程死亡，推断为此）
                             withEngineLock("重新加载模型") {
-                                runCatching { old?.stop() }
-                                runCatching { Thread.sleep(600) }   // 等在途推理结束再关会话
-                                runCatching { old?.release() }
+                                if (engine === old) {
+                                    try { retireEngine() } catch (e: Exception) {
+                                        engineState = "旧引擎释放失败"
+                                        slog('E', engineState, e)
+                                        return@withEngineLock
+                                    }
+                                }
                                 when {
                                     !wasRunning -> {}
                                     !running -> slog('I', "重新加载模型：变声已停止，不再启动推理")
-                                    my != startSeq -> slog('I', "重新加载模型：已被新的调整取代")
+                                    my != startSeq.get() -> slog('I', "重新加载模型：已被新的调整取代")
                                     else -> coldStart(my)
                                 }
                             }
@@ -1487,7 +1518,16 @@ class InjectorService : Binder {
     /** 合成器文件变了，下次启动推理前要 dropSynth */
     @Volatile private var synthDirty = false
     private val engineLock = Any()
-    @Volatile private var startSeq = 0
+    private val startSeq = AtomicLong()
+    private val calibrationEpoch = AtomicLong()
+    private val installedRevision by lazy {
+        runCatching { ctx?.packageManager?.getPackageInfo(BuildConfig.APPLICATION_ID, 0)?.lastUpdateTime }
+            .getOrNull()
+    }
+    @Volatile private var rebuildEngine = false
+    @Volatile private var profileKey: String? = null
+    @Volatile private var rejectedKey: String? = null
+    @Volatile private var safeKey: String? = null
     // ---- round7 R1 兜底：engineLock 持有监控。持锁超过 [ENGINE_STUCK_MS] 且这段时间持锁线程没有任何进展（日志 / 加载进度）
     // → 记下 engine-* 等线程的调用栈、标记「推理加载卡住」（状态 stuck=1），App 据此自动重启注入进程；App 15 s 内没处理（旧 App）就自清理退出
     @Volatile private var lockHolder: Thread? = null
@@ -1646,6 +1686,8 @@ class InjectorService : Binder {
     }
     /** 读高级参数并套到现有引擎；返回是否需要重载 */
     private fun readTune(d: android.os.Parcel): Boolean {
+        val previousSettings = calibrationSettings()
+        val previousPin = tunePin
         tuneTier = d.readInt(); tuneGate = d.readFloat(); tuneFeat = d.readInt(); tuneSyn = d.readInt()
         if (d.dataAvail() >= 4) tunePin = d.readInt() != 0
         if (d.dataAvail() >= 4) tuneIdx = d.readFloat()
@@ -1689,17 +1731,70 @@ class InjectorService : Binder {
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false
         engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut }
         slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 相位锁定=$tunePl 输入降噪=$tuneDnIn 输出降噪=$tuneDnOut")
-        engine?.pinBig = tunePin; engine?.indexRate = tuneIdx; engine?.protect = tuneProtect
-        // 声码器只看低 2 位（第 3 位 4 = HuBERT NPU、第 4 位 8 = 音高 FCPE）；以前直接按 tuneVoc 取名，HuBERT NPU 开着时显示「?」
-        slog('I', "高级参数：档位=${listOf("自动", "标准", "省电", "高级0.25s").getOrElse(tuneTier) { "?" }} 静音门限=${tuneGate}dB 线程=$tuneFeat/$tuneSyn 绑大核=$tunePin 检索=$tuneIdx 无声段保护=${if (tuneProtect >= 0.5f) "关" else "%.2f".format(tuneProtect)} 声码器=${listOf("自动", "ORT", "NEON fp16", "NPU").getOrElse(tuneVoc and 3) { "?" }}${if (tuneVoc and 4 != 0) " HuBERT=NPU" else ""} 音高=${if (tuneVoc and 8 != 0) "FCPE" else "RMVPE"}")
-        val vocChanged = engine?.setVocoder(tuneVoc) ?: false
-        return (engine?.tune(tuneTier, tuneGate, tuneFeat, tuneSyn) ?: false) || vocChanged || plChanged
+        engine?.indexRate = tuneIdx; engine?.protect = tuneProtect
+        // 声码器只看低 2 位（4 = HuBERT NPU、8 = 音高 FCPE、16 = NEON 合并计算）
+        slog('I', "高级参数：档位=${listOf("自动", "标准", "省电", "高级0.25s").getOrElse(tuneTier) { "?" }} 静音门限=${tuneGate}dB 线程=$tuneFeat/$tuneSyn 绑大核=$tunePin 检索=$tuneIdx 无声段保护=${if (tuneProtect >= 0.5f) "关" else "%.2f".format(tuneProtect)} 声码器=${listOf("自动", "ORT", "NEON fp16", "NPU").getOrElse(tuneVoc and 3) { "?" }}${if (tuneVoc and 4 != 0) " HuBERT=NPU" else ""} 音高=${if (tuneVoc and LiveRvc.FCPE_FLAG != 0) "FCPE" else "RMVPE"} 请求合并计算=${(tuneVoc and LiveRvc.FUSED_NEON_FLAG) != 0}")
+        val measured = profileKey != null || safeKey != null
+        val e = engine
+        // 音高算法（alpha.27）不属于测速配置：任何时候都直接交给引擎热切换，不触发重建
+        e?.setPitch(tuneVoc and LiveRvc.FCPE_FLAG != 0)
+        val vocChanged = !measured && e?.setVocoder(tuneVoc) == true
+        val threadsChanged = !measured && e?.tune(tuneTier, tuneGate, tuneFeat, tuneSyn) == true
+        if (plChanged) synthDirty = true
+        if (previousPin != tunePin || vocChanged || threadsChanged ||
+            (measured && previousSettings != calibrationSettings())) rebuildEngine = true
+        return rebuildEngine
     }
 
-    @Synchronized private fun ensureEngine(): com.taocrypt.micmask.LiveRvc {
+    /** 测速配置的身份。音高算法位（FCPE_FLAG）与无声段保护不在内：二者变声中即时生效，不作废已测配置 */
+    private fun calibrationSettings() = listOf(tuneTier, tuneGate, tuneFeat, tuneSyn, tunePin, tuneIdx, tuneVoc and LiveRvc.FCPE_FLAG.inv(),
+        tuneRms, tuneFormant, tunePl, tuneDnIn, tuneDnOut, tuneVpOn, tuneVpThr, tuneVpEmb.contentHashCode(),
+        tuneFocus, tuneAec, tuneMic, installedRevision).joinToString("|")
+
+    private fun calibrate(clear: Boolean, epoch: Long, semitones: Float): String {
+        val snapshot = models.toMap()
+        val topology = CpuPin.topology()
+        val key = RvcTuner.cacheKey(snapshot, topology, calibrationSettings() + "|pitch=$semitones")
+        val dir = File(MODEL_DIR)
+        if (clear) {
+            RvcTuner.forget(dir, key)
+            if (rejectedKey == key) rejectedKey = null
+            if (profileKey == key || safeKey == key) retireEngine()
+            return "已清除当前音色和设置的测速配置，下次启动使用常规配置"
+        }
+        val cancelled = { running || epoch != calibrationEpoch.get() }
+        // Keep at most one model set resident while comparing the candidates.
+        retireEngine()
+        slog('I', "RVC-CAL begin semitones=$semitones key=$key")
+        val log = { line: String -> slog('I', line) }
+        val progress = com.taocrypt.micmask.RvcProfileCache.progress(dir, key, semitones, log)
+        val result = RvcTuner.benchmark(snapshot, topology, tunePin, {
+            newEngine { n -> snapshot[n] }.also { it.semis = semitones }
+        }, cancelled, log, progress)
+        check(!cancelled() && key == RvcTuner.cacheKey(models, CpuPin.topology(), calibrationSettings() + "|pitch=$semitones")) { "模型、设置或运行状态已改变，测速作废" }
+        result.winner?.let {
+            RvcTuner.writeCache(dir, key, it)
+            rejectedKey = null
+        }
+        progress.finish()
+        return result.report
+    }
+
+    private fun retireEngine() {
+        engine?.let { old ->
+            rebuildEngine = true
+            old.onProfileFailure = null
+            old.release()
+        }
+        engine = null
+        profileKey = null
+        safeKey = null
+        rebuildEngine = false
+    }
+
+    private fun newEngine(resolve: (String) -> File?): LiveRvc {
         if (!inApp) com.taocrypt.micmask.L.sink = { lv, m -> slog(lv, m) }   // App 进程里 L 本来就写 App 日志，不接管
-        return engine ?: com.taocrypt.micmask.LiveRvc { n -> models[n]?.takeIf { it.exists() }?.also { synchronized(loadedNames) { loadedNames += n } } }.also {
-            it.pickCache = java.io.File(MODEL_DIR, "pick.txt")
+        return LiveRvc { n -> resolve(n)?.takeIf(File::isFile) }.also {
             it.tune(tuneTier, tuneGate, tuneFeat, tuneSyn)
             it.pinBig = tunePin; it.indexRate = tuneIdx; it.protect = tuneProtect; it.setVocoder(tuneVoc)
             it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut
@@ -1707,19 +1802,24 @@ class InjectorService : Binder {
             it.focus = focus
             it.hintCtx = { shellCtx }
             it.qnnDirProvider = { if (inApp) com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName, MODEL_DIR) else com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName) }
+        }
+    }
+
+    @Synchronized private fun ensureEngine(): LiveRvc =
+        engine ?: newEngine { n -> models[n]?.also { synchronized(loadedNames) { loadedNames += n } } }.also {
+            it.pickCache = File(MODEL_DIR, "pick.txt")
             it.onConfig = { blockMs -> tierPrimeMs = blockMs + 80; livePrimeMs = tierPrimeMs; slog('I', "预缓冲跟随档位 → ${livePrimeMs}ms") }
             engine = it
         }
-    }
 
     private fun startEngine() {
         if (!inApp) com.taocrypt.micmask.L.sink = { lv, m -> slog(lv, m) }   // App 进程里 L 本来就写 App 日志，不接管
         engine?.stop()
-        val my = ++startSeq
+        val my = startSeq.incrementAndGet()
         Thread({
             // 串行：上一次启动（比如还在加载模型时就又切了音色）做完再开始，避免两个线程同时 load 同一个引擎
             withEngineLock("启动推理") {
-                if (my != startSeq) return@withEngineLock
+                if (my != startSeq.get()) return@withEngineLock
                 coldStart(my)
             }
         }, "engine-start").start()
@@ -1731,22 +1831,23 @@ class InjectorService : Binder {
      */
     private fun hotSwapEngine() {
         if (!inApp) com.taocrypt.micmask.L.sink = { lv, m -> slog(lv, m) }
-        val my = ++startSeq
+        val my = startSeq.incrementAndGet()
         Thread({
             withEngineLock("热切换音色") {
-                if (my != startSeq) return@withEngineLock
+                if (my != startSeq.get()) return@withEngineLock
                 val e = engine
                 if (!running) return@withEngineLock
                 val why = if (e == null || !e.isRunning || engineState != "运行") "推理没在运行"
+                    else if (rebuildEngine || profileKey != null || safeKey != null || measuredProfile(calibrationKey()) != null) "音色或测速配置需要重新加载"
                     else try {
                         runCatching { android.os.Process.setThreadPriority(-16) }
                         e.hotSwap({ msg -> engineState = msg; engineProgress() },
                             onLive = { engineState = "运行"; engGen++; slog('I', "热切换音色：新音色已出声（引擎代数 $engGen）") },
-                            stale = { my != startSeq || !running })
+                            stale = { my != startSeq.get() || !running })
                     } catch (t: Throwable) { slog('E', "热切换音色异常", t); describe(t) }
                 if (why == null) { synthDirty = false; return@withEngineLock }
                 if (why.isEmpty()) { if (running && e?.isRunning == true) engineState = "运行"; return@withEngineLock }   // 被新的切换取代：旧音色还在跑
-                if (my != startSeq || !running) return@withEngineLock
+                if (my != startSeq.get() || !running) return@withEngineLock
                 slog('W', "热切换音色不可用（$why），改为停下重载：这段输出用静音平滑填充")
                 engine?.stop()
                 coldStart(my)
@@ -1754,32 +1855,115 @@ class InjectorService : Binder {
         }, "engine-start").start()
     }
 
+    private fun calibrationKey(semitones: Float = liveSemis): String? {
+        return runCatching { RvcTuner.cacheKey(models, CpuPin.topology(), calibrationSettings() + "|pitch=$semitones") }
+            .onFailure { slog('W', "测速缓存不可用：${describe(it)}") }.getOrNull()
+    }
+
+    private fun measuredProfile(key: String?): Pair<String, RvcProfile>? =
+        key?.takeUnless { it == rejectedKey }?.let { k -> RvcTuner.readCache(File(MODEL_DIR), k)?.let { k to it } }
+
+    private fun safeEngine(key: String): LiveRvc {
+        safeKey = key
+        return ensureEngine().apply { pinBig = false; setVocoder(1 or (tuneVoc and LiveRvc.FCPE_FLAG)) }
+    }
+
+    private fun rejectProfile(key: String, reason: String) {
+        rejectedKey = key
+        runCatching { RvcTuner.forget(File(MODEL_DIR), key) }.onFailure { slog('W', "清除测速缓存失败：${describe(it)}") }
+        slog('W', "测速配置停用，回退系统调度与 ORT 整图：$reason")
+    }
+
+    private fun loadEngine(semitones: Float, current: () -> Boolean): LiveRvc {
+        if (engine == null) { profileKey = null; safeKey = null }
+        val key = calibrationKey(semitones)
+        val measured = measuredProfile(key)
+        val safe = key?.takeIf { it == rejectedKey }
+        if (rebuildEngine || profileKey != measured?.first || safeKey != safe) retireEngine()
+        var e = if (safe != null) safeEngine(safe) else ensureEngine()
+        if (synthDirty) { synthDirty = false; e.dropSynth() }
+        engineState = "加载模型"
+        val progress = { msg: String ->
+            if (!current()) throw java.util.concurrent.CancellationException("变声会话已改变")
+            engineState = msg
+            engineProgress()
+        }
+        try {
+            if (measured != null && profileKey == null) {
+                val (key, profile) = measured
+                val owner = e
+                e.configureTrial(profile)
+                profileKey = key
+                e.onProfileFailure = { reason ->
+                    Thread({
+                        synchronized(engineLock) {
+                            if (engine === owner && profileKey == key) {
+                                rejectProfile(key, reason)
+                                rebuildEngine = true
+                                if (running && liveRvcHere) startEngine()
+                            }
+                        }
+                    }, "rvc-fallback").start()
+                }
+            }
+            e.semis = semitones
+            e.load(progress)
+        } catch (t: Throwable) {
+            if (!current() || t is java.util.concurrent.CancellationException) {
+                rebuildEngine = true
+                throw t
+            }
+            if (measured == null || (t !is Exception && t !is LinkageError)) throw t
+            rejectProfile(measured.first, describe(t))
+            retireEngine()
+            check(current()) { "变声会话已改变" }
+            e = safeEngine(measured.first)
+            e.semis = semitones
+            e.load(progress)
+        }
+        return e
+    }
+
     /** 冷启动推理（在 engineLock 里调）：加载模型 → 开始；换音色时先丢掉旧合成器 */
-    private fun coldStart(my: Int) {
+    private fun coldStart(my: Long) {
         try {
             runCatching { android.os.Process.setThreadPriority(-16) }
-            val e = ensureEngine().also { engine = it }
-            if (synthDirty) { synthDirty = false; e.dropSynth() }
-            e.semis = liveSemis
-            e.io = object : com.taocrypt.micmask.LiveRvc.Io {
+            val e = loadEngine(liveSemis) { my == startSeq.get() && running }
+            e.io = object : LiveRvc.BufferedIo {
+                private val session = armGen
+                private val adaptiveRvcInput = CpuPin.mediaTek || profileKey != null
+                override fun queuedInputSamples() = micRing.size()
+                override fun overwrittenInputSamples() = micRing.overwrittenSamples
+                override fun silencePaceCredit(blockSamples: Int) = outRing.silencePaceCredit(micRing.size(), blockSamples)
                 override fun pull(max: Int): ShortArray {
-                    val tmp = ShortArray(minOf(max, micRing.size()))
-                    val k = micRing.read(tmp, 0, tmp.size)
-                    return if (k == tmp.size) tmp else tmp.copyOf(k)
+                    var silence = 0
+                    val pcm = micRing.pullForSession(max) {
+                        val current = running && session == armGen
+                        if (current && adaptiveRvcInput && max == e.BLOCK_S && capturePreview == null &&
+                            !focus.enabled && !focus.pending() && micRing.size() >= LiveRvc.WIN48 + max) {
+                            // Keep an entire zero context before the next word, even for a one-LSB onset.
+                            silence = micRing.trimSilentPrefix(LiveRvc.WIN48, max, max, retainZeros = LiveRvc.WIN48)
+                        }
+                        current
+                    }
+                    if (silence > 0) slog('I', "RVC_CAPTURE_SILENCE session=$session trimmedSamples=$silence keepContextSamples=${LiveRvc.WIN48}")
+                    return pcm
                 }
-                override fun push(pcm: ShortArray) { outRing.write(pcm, 0, pcm.size) }
+                override fun push(pcm: ShortArray) {
+                    synchronized(outRing) {
+                        if (running && session == armGen) outRing.write(pcm, 0, pcm.size)
+                    }
+                }
             }
-            engineState = "加载模型"
-            e.load({ msg -> engineState = msg; engineProgress() })
             if (!running) { engineState = ""; return }
-            if (my != startSeq) { slog('I', "推理启动被新的切换取代"); return }
-            micRing.clear()
+            if (my != startSeq.get()) { slog('I', "推理启动被新的切换取代"); return }
+            previewOrigin = PreviewOrigin(armGen, engGen + 1, micRing.stats(), outRing.writtenSamples)
             e.start()
             engineState = "运行"
             engGen++
             slog('I', "shell 推理已启动（进程内，不经 App）")
         } catch (t: Throwable) {
-            if (my != startSeq) { slog('W', "旧的推理启动失败（已被新的切换取代）：${describe(t)}"); return }
+            if (my != startSeq.get()) { slog('W', "旧的推理启动失败（已被新的切换取代）：${describe(t)}"); return }
             engineState = "失败：" + describe(t)
             slog('E', "shell 推理启动失败", t)
         }
@@ -1904,12 +2088,65 @@ class InjectorService : Binder {
     // ------------------------------------------------------------ 耳返 / 录制预览
     @Volatile private var monTrack: AudioTrack? = null
     private val capLock = Any()
-    private var capBuf: ShortArray? = null
-    private var capPos = 0
-    /** 录到这个位置就结束并回放（松手后 = 松手位置 + 管线延迟） */
-    private var capStopAt = Int.MAX_VALUE
-    /** 松手后还要多录多久：预缓冲 + 一块推理，AI 档约 0.5~1 s，普通变调约 0.3 s */
-    private fun previewTailMs() = (livePrimeMs * 2 + 100).coerceIn(250, 1500)
+    @Volatile private var capturePreview: PreviewCapture? = null
+    @Volatile private var previewOrigin: PreviewOrigin? = null
+
+    private fun pendingAtMixer(mic: ShortRing.Stats, out: ShortRing.Stats): Long {
+        val origin = previewOrigin ?: return -1
+        if (!liveRvcHere || linkRx || origin.session != armGen || origin.generation != engGen ||
+            engineState != "运行" || focus.enabled || focus.pending()) return -1
+        return origin.pendingAtMixer(mic, out)
+    }
+
+    /** Only the background release request waits. Capture and playback use their own workers. */
+    private fun previewCommand(sec: Int): IntArray {
+        val empty = intArrayOf(0, 0, 0)
+        if (sec != 0) {
+            val next = if (sec > 0) {
+                val tail = if (liveRvcHere) micRing.capacity + outRing.capacity + LiveRvc.WIN48 else 2 * SR
+                PreviewCapture(sec.coerceAtMost(30) * SR, tail, micRing.overwrittenSamples, outRing.overwrittenSamples)
+            } else null
+            synchronized(capLock) {
+                capturePreview?.finish("cancelled")
+                capturePreview = next
+            }
+            slog('I', "录制预览 cmd=$sec")
+            return empty
+        }
+        val c = synchronized(capLock) {
+            val recording = capturePreview ?: return empty
+            if (recording.end != null) return@synchronized recording
+            if (recording.length <= SR / 5) {
+                recording.finish("cancelled"); capturePreview = null; return empty
+            }
+            val mic = micRing.stats()
+            val origin = previewOrigin?.takeIf { liveRvcHere && !linkRx && it.session == armGen && it.generation == engGen &&
+                engineState == "运行" && !focus.enabled && !focus.pending() }
+            val fallback = (livePrimeMs * 2 + 100).coerceIn(250, 1500) * SR / 1000
+            val estimate = if (liveRvcHere) maxOf(fallback, mic.queued + outRing.size() + (engine?.BLOCK_S ?: 0)) else fallback
+            // Include the local capture hop that can still be in read()/AEC when the button is released.
+            val target = origin?.target(mic, LiveRvc.XF_FR * LiveRvc.UPP + SR / 100) ?: 0L
+            recording.release(origin, target, estimate)
+            slog('I', "RVC_PREVIEW release gen=$engGen targetOutputSamples=$target maxTailSamples=${recording.maxTail}")
+            recording
+        }
+        if (!c.finished.await(c.maxTail * 1000L / SR + 1000L, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            val partial = synchronized(capLock) {
+                if (capturePreview === c && c.finish("clockTimeout")) { capturePreview = null; true } else false
+            }
+            if (partial) finishPreview(c)
+        }
+        if (c.end == "cancelled") return empty
+        synchronized(capLock) { if (capturePreview === c) capturePreview = null }
+        val partial = c.end != "outputPosition" && c.end != "estimated"
+        return intArrayOf(0, c.length * 1000 / SR, if (partial) -1 else 0)
+    }
+
+    private fun finishPreview(c: PreviewCapture) {
+        val tailMs = if (c.releaseAt < 0) 0 else (c.length - c.releaseAt) * 1000 / SR
+        slog('I', "RVC_PREVIEW end=${c.end} tailMs=$tailMs capturedSamples=${c.length}")
+        playPreview(c.pcm, c.length)
+    }
 
     private fun newMediaTrack(bufMs: Int): AudioTrack {
         val attrs = android.media.AudioAttributes.Builder()
@@ -2098,34 +2335,42 @@ class InjectorService : Binder {
                 if (w > 0) aecAlign.write(mono, off, w)
             }
         }
-        var done: ShortArray? = null
-        synchronized(capLock) {
-            val cb = capBuf ?: return@synchronized
-            val end = minOf(cb.size, capStopAt)
-            val k = minOf(n, end - capPos)
-            if (k > 0) { System.arraycopy(mono, 0, cb, capPos, k); capPos += k }
-            if (capPos >= end) { done = cb.copyOf(capPos); capBuf = null }
+        val done = synchronized(capLock) {
+            val c = capturePreview ?: return@synchronized null
+            val output = outRing.stats()
+            val playedPosition = output.written - output.queued
+            if (c.append(mono, n, engGen, playedPosition, micRing.overwrittenSamples, outRing.overwrittenSamples)) {
+                // A suspended UI may send "release" after the sample limit played the preview.
+                if (c.releaseAt >= 0) capturePreview = null
+                c
+            } else null
         }
-        done?.let { playPreview(it) }
+        done?.let { finishPreview(it) }
     }
 
-    private fun playPreview(pcm: ShortArray) {
+    private fun playPreview(pcm: ShortArray, count: Int) {
         Thread({
+            var track: AudioTrack? = null
             try {
-                slog('I', "录制预览完成，开始回放 ${pcm.size / SR}s")
-                val t = newMediaTrack(200)
+                slog('I', "录制预览开始回放 ${count * 1000 / SR}ms")
+                val t = newMediaTrack(200).also { track = it }
                 t.play()
                 aecPrevRef.clear(); previewPlaying = true
                 var o = 0
-                while (o < pcm.size) {
-                    val w = t.write(pcm, o, minOf(4800, pcm.size - o)); if (w <= 0) break
+                while (o < count) {
+                    val w = t.write(pcm, o, minOf(4800, count - o)); if (w <= 0) break
                     if (tuneAec != 0) aecPrevRef.write(pcm, o, w)   // 软件 AEC 的参考：预览回放（同在 shell 进程）
                     o += w
                 }
-                Thread.sleep(300)
-                runCatching { t.stop() }; t.release()
+                var head = monHead(t)
+                val deadline = android.os.SystemClock.elapsedRealtime() + t.bufferSizeInFrames * 1000L / SR + 1000L
+                while (head in 0 until o.toLong() && android.os.SystemClock.elapsedRealtime() < deadline) {
+                    Thread.sleep(10); head = monHead(t)
+                }
+                if (head < 0L) Thread.sleep(t.bufferSizeInFrames * 1000L / SR + 10L)
+                if (o != count || head < o) slog('W', "试听播放头未确认全部样本 head=$head written=$o captured=$count")
             } catch (t: Throwable) { slog('E', "预览回放失败", t) }
-            finally { previewPlaying = false; aecPrevRef.clear() }
+            finally { runCatching { track?.stop() }; runCatching { track?.release() }; previewPlaying = false; aecPrevRef.clear() }
         }, "preview").start()
     }
 
@@ -2628,6 +2873,8 @@ class InjectorService : Binder {
             var lastUnder = 0L; var lastRec = -1; var liveDrop0 = liveDropSamples
             // 输出积压裁剪（alpha.9）：当前 1 s 窗口内 / 上一个完整窗口的输出缓冲最小值（-1 = 还没有完整窗口）
             var trimWinMin = Int.MAX_VALUE; var trimLastMin = -1; var trimWinT = System.nanoTime()
+            val rvcPlayout = RvcPlayout()
+            val rvcValley = RvcQueueValley()
             var primed = false
             // 外部模式先攒够再开始放：App 每 300 ms 推一整块，缓冲必须 > 一块，否则每块之间都会断
             var prime = SR * livePrimeMs / 1000
@@ -2658,6 +2905,14 @@ class InjectorService : Binder {
                 rxResyncSec = 0; liveDrop0 = liveDropSamples
                 if (rc != lastRec) { slog('I', "目标录音数 $lastRec → $rc ${recDetail()}"); lastRec = rc }
                 if (shmActive) shmReport(rc)
+                if (liveRvcHere && !linkRx) {
+                    val mic = micRing.stats()
+                    val out = outRing.stats()
+                    slog('M', "RVC_QUEUE mark=window session=$armGen gen=$engGen engineBuild=${BuildConfig.VERSION_CODE} " +
+                        "micQueuedSamples=${mic.queued} outQueuedSamples=${out.queued} micOverwriteSamples=${mic.overwritten} " +
+                        "micTrimSamples=${mic.trimmed} outOverwriteSamples=${out.overwritten} outTrimSamples=${out.trimmed} " +
+                        "pendingAudioSamples=${pendingAtMixer(mic, out)} underruns=$underruns")
+                }
                 statT = now; rdMax = 0; wrMax = 0; obMin = Int.MAX_VALUE; obMax = 0; lastUnder = underruns
             }
             while (running) {
@@ -3236,7 +3491,7 @@ class InjectorService : Binder {
                             // round16：参考预延迟按 AEC3 新读数步进（只在外放、参考有声时计数）
                             if (sa.metricSeq != aecPreSeq) {
                                 aecPreSeq = sa.metricSeq
-                                if (aecPre.step(sa.lastDelayMs, sa.lastErle, refDb >= -50f, aecDuckAllowed))
+                                if (aecPre.step(sa.lastDelayMs, sa.lastErle, refDb >= -50f, aecDuckAllowed && mt != null))
                                     slog('W', "AEC 参考预延迟 → ${aecPre.preMs} ms（${aecPre.lastWhy}；外放出声可能有系统没报告的延迟，参考按此再往后推）")
                             }
                             val g1 = aecDuck.gainDb
@@ -3249,7 +3504,7 @@ class InjectorService : Binder {
                                 }
                             }
                         }
-                    } else { aecPrevRef.clear(); aecDuck.reset() }
+                    } else { aecPrevRef.clear(); aecDuck.reset(); aecPre.reset(); aecPreSeq = -1 }
                     val st = why ?: "工作中"
                     if (st != aecWhy) {
                         // 2.1.1-alpha.6：从「工作中」切到旁路时先把这段的统计输出一次（以前不足 10 s 的会话没有任何 ERL/ERLE）
@@ -3278,11 +3533,31 @@ class InjectorService : Binder {
                     for (i in 0 until hop) { val x = inBuf[i] / 32768f; e2 += x * x }
                     liveLevelDb = (10 * Math.log10(e2 / hop + 1e-12)).toFloat()
                     liveFrames++
-                    prime = SR * livePrimeMs / 1000   // 引擎定档后会改
-                    if (!primed && outRing.size() >= prime) { primed = true; fadeInNext = true; if (linkRx) { rxRate.reset(keepDrift = true); rxEverPrimed = true } }
-                    var k = if (primed) (if (linkRx) rxRate.read(ext, hop) else outRing.read(ext, 0, hop)) else 0
+                    prime = SR * livePrimeMs / 1000
+                    val bufferedAi = liveRvcHere && !linkRx && (CpuPin.mediaTek || profileKey != null)
+                    val under: Boolean
+                    val k: Int
+                    if (bufferedAi) {
+                        val blockMs = (tierPrimeMs - 80).coerceIn(0, outRing.capacity * 1000 / SR)
+                        val before = rvcPlayout.primed
+                        val underBefore = rvcPlayout.underruns
+                        val owner = engine?.takeIf { rvcPlayout.readSamples == 0L && profileKey != null &&
+                            livePrimeMs == tierPrimeMs && !rebuildEngine && !synthDirty && engineState == "运行" }
+                        val hold = owner?.measuredStartupHoldMs(blockMs) ?: 0
+                        k = rvcPlayout.read(outRing, ext, prime, blockMs * SR / 1000, engGen, hold, nowRd)
+                        prime = rvcPlayout.targetSamples
+                        primed = rvcPlayout.primed
+                        under = rvcPlayout.underruns != underBefore
+                        if (!before && k > 0) fadeInNext = true
+                        if (under && rvcPlayout.usedMeasuredStartup) engine?.rejectMeasuredStart()
+                    } else {
+                        if (!primed && outRing.size() >= prime) { primed = true; fadeInNext = true; if (linkRx) { rxRate.reset(keepDrift = true); rxEverPrimed = true } }
+                        k = if (primed) (if (linkRx) rxRate.read(ext, hop) else outRing.read(ext, 0, hop)) else 0
+                        under = primed && k < hop
+                        if (under) primed = false
+                    }
                     val ob = outRing.size() + (if (linkRx) rxRate.buffered() else 0); obMin = minOf(obMin, ob); obMax = maxOf(obMax, ob)
-                    if (primed && k < hop) { underruns++; primed = false; val nearRb = System.nanoTime() - lastRecRebuildNs < 1_500_000_000L
+                    if (under) { underruns++; val nearRb = System.nanoTime() - lastRecRebuildNs < 1_500_000_000L
                         slog('W', "断流#$underruns：输出缓冲只剩 ${k * 1000 / SR}ms" + if (nearRb) "（重建录音后 1.5 s 内，不计入自动降档）" else "")
                         // round8 P1-b：换源 / 重建录音造成的断流不是算力不够，不算进降档
                         if (!nearRb) engine?.takeIf { engineState == "运行" }?.noteTrouble("断流") }
@@ -3303,7 +3578,7 @@ class InjectorService : Binder {
                         // round7 N6：按近 1 s 谷底连续调读取速率，把谷底拉向预缓冲（代替每秒裁一刀）
                         if (linkRx && primed && trimLastMin >= 0) rxRate.update(trimLastMin, prime)
                     }
-                    val valley = if (trimLastMin < 0) -1 else minOf(trimLastMin, trimWinMin)
+                    val valley = if (bufferedAi) rvcValley.observe(nowRd, obNow, primed) else if (trimLastMin < 0) -1 else minOf(trimLastMin, trimWinMin)
                     // 目标开麦（按住说话 / 接通）：这一刻 outRing 里全是按下之前的旧音频（缓冲里的音频比现在晚 端到端 + 缓冲 ≈ 0.6 s 以上），
                     // 一次性裁掉多出来的部分，让按下后的第一句早点进对方录音。下限与静音段裁剪完全相同：把近 1 s 谷底拉回预缓冲，且至少留 预缓冲 + 余量，
                     // 不按人声与否、不要求谷底超过余量；谷底没高于预缓冲就不裁。检测晚于 0.5 s（看门狗被卡）或还没有完整 1 s 统计就不裁，避免裁到按下后的声音或在不明状态下裁
@@ -3320,8 +3595,10 @@ class InjectorService : Binder {
                             else -> null
                         }
                         if (why == null) {
-                            outRing.trimTo(keep); joinArm = true
-                            slog('I', "目标开麦：裁掉旧积压 ${(obNow - keep) * 1000 / SR}ms，剩 ${keep * 1000 / SR}ms（近 1 s 谷底 ${valley * 1000 / SR}ms，预缓冲 ${livePrimeMs}ms + 余量 ${trimJit * 1000 / SR}ms）")
+                            val removed = if (bufferedAi) outRing.trimSilentPrefix(keep, minOf(blkS, obNow - keep), hop) else outRing.trimTo(keep, obNow - keep)
+                            if (bufferedAi) rvcValley.trimmed(removed)
+                            joinArm = removed > 0
+                            slog('I', "目标开麦：裁掉旧积压 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms（近 1 s 谷底 ${valley * 1000 / SR}ms，预缓冲 ${livePrimeMs}ms + 余量 ${trimJit * 1000 / SR}ms）")
                             trimLastMin = -1; trimWinMin = Int.MAX_VALUE; trimWinT = nowRd
                             obNow = keep
                         } else slog('I', "目标开麦：裁掉旧积压 0ms，剩 ${obNow * 1000 / SR}ms（$why）")
@@ -3331,10 +3608,11 @@ class InjectorService : Binder {
                     if (!joinArm && obNow > prime + blkS && valley > prime + trimOver && (linkRx || System.nanoTime() - lastVoicedNs > 500_000_000L)) {
                         val keep = maxOf(prime + trimJit, obNow - (valley - prime))
                         if (keep < obNow) {
-                            outRing.trimTo(keep)
-                            if (linkRx) { joinArm = true; rxTrimS += (obNow - keep).toLong() }   // 有声段也会裁：下一帧开头 5 ms 平滑接上
+                            val removed = if (bufferedAi) outRing.trimSilentPrefix(keep, minOf(blkS, obNow - keep), hop) else outRing.trimTo(keep, obNow - keep)
+                            if (bufferedAi) rvcValley.trimmed(removed)
+                            if (linkRx && removed > 0) { joinArm = true; rxTrimS += removed.toLong() }   // 有声段也会裁：下一帧开头 5 ms 平滑接上
                             slog('I', (if (linkRx) "传音：接收缓冲偏高（漂移/突发）" else "输出积压过多（静音段）") + "：近 1 s 谷底 ${valley * 1000 / SR}ms > 预缓冲 ${livePrimeMs}ms + 余量 ${trimJit * 1000 / SR}ms，" +
-                                "丢掉 ${(obNow - keep) * 1000 / SR}ms，剩 ${keep * 1000 / SR}ms")
+                                "丢掉 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms")
                             trimLastMin = -1; trimWinMin = Int.MAX_VALUE; trimWinT = nowRd
                         }
                     }
@@ -4001,11 +4279,11 @@ class InjectorService : Binder {
         if (!running && policy == null && !shmActive) return
         running = false
         setMonitor(false)
-        synchronized(capLock) { capBuf = null }
+        synchronized(capLock) { capturePreview?.finish("cancelled"); capturePreview = null; previewOrigin = null }
         sfx = null
         slog('I', "DISARM ($why)")
         micHint = ""
-        startSeq++   // exitstuck：作废还在排队 / 加载中的推理启动（重载模型期间按停止，加载完也不会再启动）
+        startSeq.incrementAndGet()   // exitstuck：作废还在排队 / 加载中的推理启动（重载模型期间按停止，加载完也不会再启动）
         engine?.stop()
         val w = worker
         worker = null
@@ -4135,6 +4413,8 @@ class InjectorService : Binder {
     private fun status(): String {
         val total = pcm.size
         val pos = playPos.coerceAtLeast(0)
+        val mic = micRing.stats()
+        val output = outRing.stats()
         return listOf(
             "phase=$phase",
             "uid=${Process.myUid()}/rec${ShellAudioRecord.REC_UID}",
@@ -4154,6 +4434,8 @@ class InjectorService : Binder {
             "bench=${engine?.benchSummary ?: ""}",
             "perf=${engine?.takeIf { engineState == "运行" }?.perf() ?: ""}",
             "gen=$engGen",
+            "micQueued=${mic.queued}", "micLost=${mic.overwritten}", "pendingAudioSamples=${pendingAtMixer(mic, output)}",
+            "engineBuild=${BuildConfig.VERSION_CODE}",
             "stuck=${if (engineStuck) 1 else 0}",
             "recPath=$recPath",
             "mic=$micHint",

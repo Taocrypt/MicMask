@@ -1,70 +1,267 @@
 package com.taocrypt.micmask
 
+import android.os.Process
+import micmask.core.AffinityScope
+import micmask.core.CpuPolicy
+import micmask.core.CpuTopology
+import micmask.core.isMediaTekPlatform
+import micmask.core.parseCpus
+import micmask.core.readCpuTopology
+import micmask.core.taskStartTick
 import java.io.File
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * 把 shell 注入进程的线程绑到大核（排除最低频的小核簇）。
- * ORT 的 intra_op_thread_affinities 在 Android 上不生效，Java 也没有 sched_setaffinity，
- * 所以用 toybox 的 `taskset -ap`（shell 进程可以改自己 uid 的线程）。只在 shell（uid 2000）里调用。
- */
-object CpuPin {
-    @Volatile private var logged = false
+/** A live native call still owns its resources when its waiter is interrupted. Only retry the wait. */
+internal inline fun <T> awaitNativeWork(wait: () -> T): T {
+    var interrupted = false
+    try {
+        while (true) try { return wait() } catch (_: InterruptedException) { interrupted = true }
+    } catch (e: ExecutionException) {
+        throw e.cause ?: e
+    } finally {
+        if (interrupted) Thread.currentThread().interrupt()
+    }
+}
 
-    /** ARM 小核微架构（/proc/cpuinfo 的 CPU part）：A53/A35/A55/A510/A520/A32，高通 Kryo 银核 */
-    private val LITTLE_PARTS = setOf(0xd03, 0xd04, 0xd05, 0xd46, 0xd80, 0xd01, 0x801, 0x803, 0x805)
-    /** 最低频簇 ≥ 此值（kHz）且识别不出小核微架构时视为「全是性能核」（round7 N7：天玑 9300/9400 的 A720 约 2.0 GHz） */
-    private const val PERF_MIN_KHZ = 1_800_000L
+/** One per engine. The process, its Binder threads and the capture/playout threads keep their own masks. */
+class CpuPin(private val taskDir: File = processTasks) {
+    companion object {
+        private val processTasks = File("/proc/self/task")
+        private val sequence = AtomicInteger()
+        @JvmStatic private external fun nGet(): IntArray?
+        @JvmStatic private external fun nSet(ids: IntArray): Boolean
 
-    /** 每个 cpu 的 CPU part（读不到返回空表） */
-    private fun cpuParts(): Map<Int, Int> = runCatching {
-        val m = HashMap<Int, Int>(); var cur = -1
-        File("/proc/cpuinfo").forEachLine { l ->
-            val k = l.substringBefore(':').trim(); val v = l.substringAfter(':', "").trim()
-            when (k) {
-                "processor" -> cur = v.toIntOrNull() ?: -1
-                "CPU part" -> if (cur >= 0) v.removePrefix("0x").toIntOrNull(16)?.let { m[cur] = it }
+        private fun read(file: File): String? = runCatching { file.readText().trim() }.getOrNull()
+        private fun children(dir: File) = runCatching { dir.listFiles() }.getOrNull().orEmpty()
+        private fun born(dir: File) = taskStartTick(read(File(dir, "stat")))
+        private fun mask(dir: File, tid: Int): Set<Int>? = runCatching {
+            File(dir, "$tid/status").useLines { lines ->
+                parseCpus(lines.firstOrNull { it.startsWith("Cpus_allowed_list:") }?.substringAfter(':'))
+            }
+        }.getOrNull()
+
+        fun topology(): CpuTopology {
+            val root = File("/sys/devices/system/cpu")
+            val policies = children(File(root, "cpufreq")).map { it.name }
+            return readCpuTopology(mask(processTasks, Process.myTid()), policies, { read(File(root, it)) }) {
+                if (NeonVocoder.available()) runCatching { nGet()?.toSet() }.getOrNull() else null
             }
         }
-        m
-    }.getOrDefault(emptyMap())
 
-    /** 大核编号（按最高频率降序）；全是性能核或没法区分时返回空（= 不绑、按全部核心算）
-     *  round7 N7：先按微架构判断小核（A5xx/A3x/Kryo 银核），全大核芯片（天玑 9300/9400、骁龙 8 Elite）不再只取 4 核；
-     *  读不到 CPU part 时：低于 1.8 GHz 且低于最高频 70% 的才算小核 */
-    fun bigCores(): List<Int> = runCatching {
-        val cpus = File("/sys/devices/system/cpu").listFiles { f -> f.name.matches(Regex("cpu\\d+")) }.orEmpty()
-            .mapNotNull { d ->
-                val f = File(d, "cpufreq/cpuinfo_max_freq").takeIf { it.canRead() }?.readText()?.trim()?.toLongOrNull() ?: return@mapNotNull null
-                d.name.removePrefix("cpu").toInt() to f
+        // A slower Cortex-A7xx cluster can still contain performance cores. Use the upstream
+        // CPU-part signal for the default thread budget; FAST remains a separately measured candidate.
+        private val littleParts = setOf(0xd03, 0xd04, 0xd05, 0xd46, 0xd80, 0xd01, 0x801, 0x803, 0x805)
+
+        val mediaTek: Boolean by lazy {
+            val vendor = if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MANUFACTURER else null
+            val soc = if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MODEL else null
+            isMediaTekPlatform(vendor, soc, android.os.Build.HARDWARE, android.os.Build.BOARD)
+        }
+
+        fun bigCores(layout: CpuTopology = topology()): List<Int> {
+            if (layout.allowed.isEmpty()) return emptyList()
+            val parts = runCatching {
+                val byId = mutableMapOf<Int, Int>()
+                var id: Int? = null
+                File("/proc/cpuinfo").forEachLine { line ->
+                    val value = line.substringAfter(':', "").trim()
+                    when (line.substringBefore(':').trim()) {
+                        "processor" -> id = value.toIntOrNull()
+                        "CPU part" -> value.removePrefix("0x").toIntOrNull(16)?.let { part ->
+                            id?.let { byId[it] = part }
+                        }
+                    }
+                }
+                byId
+            }.getOrNull()
+            if (parts == null || !parts.keys.containsAll(layout.allowed)) return layout.fast
+            return layout.allowed.filter { parts[it] !in littleParts }.takeIf { it.size >= 2 && it.size < layout.allowed.size }.orEmpty()
+        }
+    }
+
+    private fun mask(tid: Int) = mask(taskDir, tid)
+    private data class Helper(val tag: String, val stage: String, val target: Set<Int>, val born: Long?, val owner: WeakReference<Any>)
+    private val helpers = ConcurrentHashMap<Int, Helper>()
+    private val active = ConcurrentHashMap<Int, Pair<String, Set<Int>?>>()
+    private val exited = Object()
+    @Volatile var stageTids: List<Int> = emptyList()
+        private set
+    val layout by lazy { topology() }
+    private var requested = CpuPolicy.SYSTEM
+    private var effective = CpuPolicy.SYSTEM
+    private var inspectSystemPools = false
+    @Volatile private var partialSystemPools = false
+    private var featureMask: Set<Int> = emptySet()
+    private var synthMask: Set<Int> = emptySet()
+    @Volatile private var started = false
+    @Volatile private var issue: String? = null
+
+    private fun fail(message: String) {
+        if (issue == null) {
+            issue = message
+            L.w("RVC_AFFINITY rejected=$requested reason=$message")
+        }
+    }
+
+    fun configure(policy: CpuPolicy, inspectSystem: Boolean = false): Boolean {
+        check(!started || policy == requested) { "Release the existing RVC workers before changing CPU policy" }
+        requested = policy
+        inspectSystemPools = inspectSystem
+        effective = if (policy == CpuPolicy.SYSTEM || layout.supports(policy) && NeonVocoder.available()) policy else CpuPolicy.SYSTEM
+        val (f, s) = layout.pools(effective)
+        featureMask = f.toSet()
+        synthMask = s.toSet()
+        if (effective != requested) fail("topology or affinity JNI unavailable")
+        L.i("RVC_AFFINITY requested=$requested effective=$effective allowed=${layout.allowed} fast=${layout.fast} feature=$f synth=$s capacityBudget=${layout.capacityBudget}")
+        return effective == requested
+    }
+
+    fun <T> featureWorker(work: () -> T): T = stage("feat", featureMask, true, work)
+    fun <T> synthWorker(work: () -> T): T = stage("syn", synthMask, true, work)
+
+    private fun <T> stage(name: String, target: Set<Int>, persistent: Boolean, work: () -> T): T {
+        started = true
+        val tid = Process.myTid()
+        fun observe(actual: Set<Int>?) {
+            if (persistent) synchronized(exited) {
+                active[tid] = name to actual
+                stageTids = active.keys.filter { it > 0 }.sorted()
             }
-        if (cpus.isEmpty()) return emptyList()
-        val parts = cpuParts()
-        val maxF = cpus.maxOf { it.second }
-        val pick = if (parts.isNotEmpty() && cpus.all { parts.containsKey(it.first) }) {
-            cpus.filter { parts[it.first] !in LITTLE_PARTS }
-        } else {
-            if (cpus.map { it.second }.distinct().size < 2) return emptyList()
-            cpus.filter { it.second >= PERF_MIN_KHZ || it.second * 10 >= maxF * 7 }
+            L.i("RVC_AFFINITY stage=$name persistent=$persistent tid=$tid mask=$actual")
         }
-        if (pick.size == cpus.size || pick.size < 2) return emptyList()   // 全是性能核 / 只剩 1 个：不绑
-        pick.sortedByDescending { it.second }.map { it.first }
-    }.getOrDefault(emptyList())
+        try {
+            if (effective == CpuPolicy.SYSTEM) {
+                observe(mask(tid))
+                return work()
+            }
+            return AffinityScope.run(target, { runCatching { nGet()?.toSet() }.getOrNull() },
+                { runCatching { nSet(it.toIntArray()) }.getOrDefault(false) }, ::observe, ::fail, work) { original, actual ->
+                    L.i("RVC_AFFINITY restore stage=$name tid=$tid expected=$original actual=$actual")
+                }
+        } finally {
+            if (persistent) synchronized(exited) {
+                active.remove(tid)
+                stageTids = active.keys.filter { it > 0 }.sorted()
+                exited.notifyAll()
+            }
+        }
+    }
 
-    fun pinSelf(why: String) {
-        if (android.os.Process.myUid() != 2000) return
-        val big = bigCores()
-        val status = runCatching { File("/proc/self/status").readLines().firstOrNull { it.startsWith("Cpus_allowed_list") }?.substringAfter(':')?.trim() }.getOrNull()
-        val cpuset = runCatching { File("/proc/self/cpuset").readText().trim() }.getOrNull()
-        if (big.size < 2) { if (!logged) { logged = true; L.i("绑大核：跳过（无法区分大小核） cpuset=$cpuset 允许=$status") }; return }
-        val mask = big.fold(0L) { m, c -> m or (1L shl c) }
-        val r = runCatching {
-            val p = ProcessBuilder("taskset", "-ap", java.lang.Long.toHexString(mask), android.os.Process.myPid().toString())
-                .redirectErrorStream(true).start()
-            val out = p.inputStream.bufferedReader().readText()
-            p.waitFor() to out
+    fun <T : Any> featurePool(threads: Int, create: () -> T): T = pool("feat", featureMask, threads, create)
+    fun <T : Any> synthPool(threads: Int, create: () -> T): T = pool("syn", synthMask, threads, create)
+    fun ortWorkers(feature: Boolean, threads: Int) =
+        micmask.core.ortWorkerAffinity(effective, if (feature) featureMask else synthMask, threads)
+
+    // A new pthread inherits its creator's affinity and Linux comm. The unique short comm
+    // identifies only this constructor's children. A library that renames them cannot pass
+    // the pinned trial without independent proof; the unrestricted SYSTEM route always works.
+    private fun <T : Any> pool(name: String, target: Set<Int>, threads: Int, create: () -> T): T {
+        started = true
+        if (effective == CpuPolicy.SYSTEM && !inspectSystemPools) return create()
+        val tag = "mm-${sequence.incrementAndGet().toUInt().toString(36)}-$name"
+        return isolated(tag) {
+            stage(name, target, false) {
+                val result = create()
+                val owner = WeakReference<Any>(result)
+                val own = Process.myTid()
+                val children = children(taskDir).mapNotNull { dir ->
+                    val tid = dir.name.toIntOrNull() ?: return@mapNotNull null
+                    if (tid == own || read(File(dir, "comm")) != tag) return@mapNotNull null
+                    helpers[tid] = Helper(tag, name, target, born(dir), owner)
+                    tid to mask(tid)
+                }
+                L.i("RVC_AFFINITY pool=$name tag=$tag expectedHelpers=${threads - 1} observed=$children")
+                if (effective == CpuPolicy.SYSTEM) {
+                    if (children.size < threads - 1 || children.any { it.second == null }) partialSystemPools = true
+                } else if (children.size < threads - 1 || children.any { it.second != target }) {
+                    fail("pool $name expected ${threads - 1} inherited helpers at $target, observed $children")
+                }
+                result
+            }
         }
-        val ok = r.getOrNull()?.first == 0
-        val after = runCatching { File("/proc/self/status").readLines().firstOrNull { it.startsWith("Cpus_allowed_list") }?.substringAfter(':')?.trim() }.getOrNull()
-        L.i("绑大核（$why）：cpu ${big.sorted().joinToString(",")} ${if (ok) "成功" else "失败 " + (r.exceptionOrNull()?.message ?: r.getOrNull()?.second?.lines()?.lastOrNull { it.isNotBlank() })} cpuset=$cpuset 允许=$status→$after")
+    }
+
+    private fun <T> isolated(tag: String, work: () -> T): T {
+        val task = FutureTask(work)
+        Thread(task, tag).start()
+        return awaitNativeWork { task.get() }
+    }
+
+    private fun liveHelpers(): Map<Int, Helper> {
+        val unknown = mutableSetOf<Int>()
+        for ((tid, helper) in helpers) {
+            val task = File(taskDir, tid.toString())
+            val start = born(task)
+            if (runCatching { task.exists() }.getOrNull() == false || start != null && helper.born != null && start != helper.born) {
+                // The original worker exited. The kernel may have reused its numeric TID.
+                helpers.remove(tid, helper)
+            } else if (read(File(task, "comm")) != helper.tag && (start == null || helper.born == null)) {
+                // Do not report retirement of a surviving TID whose identity we can no longer inspect.
+                unknown += tid
+                if (effective == CpuPolicy.SYSTEM) partialSystemPools = true
+                else fail("pool ${helper.stage} tid=$tid no longer identifiable")
+            }
+        }
+        return if (unknown.isEmpty()) helpers else helpers.filterKeys { it !in unknown }
+    }
+
+    /** Control thread only. Other candidates and the idle full-graph fallback can be alive at the same time. */
+    fun helperTids(vararg pools: Any?): List<Int> = liveHelpers().filterValues { helper ->
+        val owner = helper.owner.get()
+        owner != null && pools.any { it === owner }
+    }.keys.sorted()
+
+    /** This check runs on the control thread, outside the real-time audio path. */
+    fun verified(): Boolean {
+        if (effective == CpuPolicy.SYSTEM) return issue == null
+        for ((tid, helper) in liveHelpers()) {
+            val actual = mask(tid)
+            if (actual != helper.target) fail("pool ${helper.stage} tid=$tid mask=$actual expected=${helper.target}")
+        }
+        for ((tid, observed) in active) {
+            val actual = mask(tid)
+            if (actual != observed.second) fail("stage ${observed.first} tid=$tid mask=$actual expected=${observed.second}")
+        }
+        return issue == null
+    }
+
+    fun report(): String {
+        val ok = verified()
+        val workers = liveHelpers().entries.sortedBy { it.key }.joinToString("/") { (tid, owner) ->
+            "${owner.stage}@$tid=${mask(tid)}"
+        }
+        val stages = active.entries.sortedBy { it.key }.joinToString("/") { (tid, worker) ->
+            "${worker.first}@$tid=${mask(tid)}"
+        }
+        val native = when {
+            effective != CpuPolicy.SYSTEM -> "[$workers]"
+            !inspectSystemPools -> "untracked(system)"
+            partialSystemPools -> "partial(system)[$workers]"
+            else -> "observed(system)[$workers]"
+        }
+        return "policy=$requested effective=$effective verified=$ok activeStages=[$stages] helpers=$native issue=${issue ?: "none"}"
+    }
+
+    /** Called after both executors exit and ORT / NEON sessions have been closed. */
+    fun verifyReleased(): Boolean {
+        // The executor signals termination just before its enclosing thread's finally restores the mask.
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        awaitNativeWork { synchronized(exited) {
+            while (active.isNotEmpty()) {
+                val left = end - System.nanoTime()
+                if (left <= 0) break
+                TimeUnit.NANOSECONDS.timedWait(exited, left)
+            }
+        } }
+        liveHelpers()
+        val left = helpers.keys.toList()
+        val ok = left.isEmpty() && active.isEmpty()
+        L.i("RVC_AFFINITY released=$ok helpersLeft=$left active=${active.keys} issue=${issue ?: "none"}")
+        return ok
     }
 }

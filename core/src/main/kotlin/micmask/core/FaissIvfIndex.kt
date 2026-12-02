@@ -152,44 +152,54 @@ class FaissIvfIndex private constructor(
         private val MAGIC = "ATRIIDX1".toByteArray(Charsets.US_ASCII)
 
         /**
-         * 分块读：不再把整个文件读进一个 ByteBuffer 再拷一遍（峰值约 2× 文件大小，且文件 > 2 GB 时 size.toInt() 溢出），
-         * 改为每块 ≤ 1 MB 直接填进各数组，峰值 ≈ 向量本身 + ||v||²。
+         * 分块读（alpha.27 起；PR #3 同样改为分块并加了长度/倒排表/编号校验）：不再把整个文件读进一个 ByteBuffer 再拷一遍
+         * （峰值约 2× 文件大小，且文件 > 2 GB 时 size.toInt() 溢出）。[expectedDim] 非空时校验维度与模型一致。
          */
-        fun load(file: File): FaissIvfIndex {
+        @JvmOverloads
+        fun load(file: File, expectedDim: Int? = null): FaissIvfIndex {
             FileChannel.open(file.toPath(), StandardOpenOption.READ).use { ch ->
-                val buf = ByteBuffer.allocate(1 shl 20).order(ByteOrder.LITTLE_ENDIAN)
-                fun fill(n: Int) {
-                    buf.clear(); buf.limit(n)
-                    while (buf.hasRemaining()) { if (ch.read(buf) < 0) throw IllegalArgumentException("检索索引文件不完整: ${file.name}") }
-                    buf.flip()
+                fun fill(buffer: ByteBuffer) {
+                    while (buffer.hasRemaining()) {
+                        if (ch.read(buffer) < 0) throw java.io.EOFException("索引数据不完整")
+                    }
+                    buffer.flip()
                 }
-                fun ints(a: IntArray) { var p = 0; while (p < a.size) { val n = minOf(a.size - p, buf.capacity() / 4); fill(n * 4); buf.asIntBuffer().get(a, p, n); p += n } }
-                fun floats(a: FloatArray) { var p = 0; while (p < a.size) { val n = minOf(a.size - p, buf.capacity() / 4); fill(n * 4); buf.asFloatBuffer().get(a, p, n); p += n } }
-
-                fill(8 + 12)
+                val header = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                fill(header)
                 val magic = ByteArray(8)
-                buf.get(magic)
+                header.get(magic)
                 require(magic.contentEquals(MAGIC)) { "不是 ATRIIDX1 格式: ${file.name}" }
 
-                val nlist = buf.int
-                val d = buf.int
-                val ntotal = buf.int
-                require(nlist > 0 && d > 0 && ntotal >= 0 && nlist.toLong() * d < Int.MAX_VALUE && ntotal.toLong() * d < Int.MAX_VALUE) {
-                    "检索索引尺寸异常（nlist=$nlist d=$d ntotal=$ntotal）: ${file.name}" }
-                val expect = 20L + (nlist + 1) * 4L + nlist.toLong() * d * 4 + ntotal * 4L + ntotal.toLong() * d * 4
-                require(ch.size() >= expect) { "检索索引文件不完整（${ch.size()} < $expect）: ${file.name}" }
+                val nlist = header.int
+                val d = header.int
+                val ntotal = header.int
+                require(expectedDim == null || d == expectedDim) { "检索索引维度 $d 与模型 $expectedDim 不符" }
+                require(nlist > 0 && d > 0 && ntotal > 0) { "索引维度或向量数无效" }
+                val words = (nlist.toLong() + ntotal) * (d + 1L) + 1L
+                val bytes = ch.size() - 20
+                require(bytes % 4 == 0L && bytes / 4 == words && nlist < Int.MAX_VALUE &&
+                    nlist.toLong() * d <= Int.MAX_VALUE && ntotal.toLong() * d <= Int.MAX_VALUE) { "索引文件长度不符" }
 
-                val starts = IntArray(nlist + 1)
-                ints(starts)
-
-                val centroids = FloatArray(nlist * d)
-                floats(centroids)
-
-                val ids = IntArray(ntotal)
-                ints(ids)
-
-                val vectors = FloatArray(ntotal * d)
-                floats(vectors)
+                // Keep one small transfer buffer even for indices with tens of megabytes of vectors.
+                val buf = ByteBuffer.allocate(minOf(64 * 1024L, bytes).toInt()).order(ByteOrder.LITTLE_ENDIAN)
+                fun readWords(count: Int, copy: (Int, Int) -> Unit) {
+                    var offset = 0
+                    while (offset < count) {
+                        val n = minOf(count - offset, buf.capacity() / 4)
+                        buf.clear().limit(n * 4)
+                        fill(buf)
+                        copy(offset, n)
+                        offset += n
+                    }
+                }
+                fun ints(n: Int) = IntArray(n).also { a -> readWords(n) { at, size -> buf.asIntBuffer().get(a, at, size) } }
+                fun floats(n: Int) = FloatArray(n).also { a -> readWords(n) { at, size -> buf.asFloatBuffer().get(a, at, size) } }
+                val starts = ints(nlist + 1)
+                require(starts.first() == 0 && starts.last() == ntotal && (1..nlist).all { starts[it] >= starts[it - 1] }) { "索引倒排表无效" }
+                val centroids = floats(nlist * d)
+                val ids = ints(ntotal)
+                require(ids.all { it in 0 until ntotal }) { "索引向量编号无效" }
+                val vectors = floats(ntotal * d)
 
                 return FaissIvfIndex(nlist, d, ntotal, starts, centroids, ids, vectors)
             }

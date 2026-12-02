@@ -15,8 +15,25 @@ import java.nio.channels.FileChannel
  */
 object OrtLoad {
     private const val DIR = ".ortcache"
-    // 映射缓冲必须活得比会话久：用会话作弱键，会话被回收后映射才释放
-    private val keep = java.util.WeakHashMap<OrtSession, ByteBuffer>()
+    // ORT requires both the options and any directly mapped model bytes to outlive their session.
+    private class Inputs(val options: OrtSession.SessionOptions, val modelBytes: ByteBuffer?)
+    private val keep = java.util.WeakHashMap<OrtSession, Inputs>()
+
+    private fun open(options: OrtSession.SessionOptions, modelBytes: ByteBuffer? = null, create: (OrtSession.SessionOptions) -> OrtSession): OrtSession =
+        try {
+            create(options).also { session -> synchronized(keep) { keep[session] = Inputs(options, modelBytes) } }
+        } catch (t: Throwable) {
+            options.close()
+            throw t
+        }
+
+    internal fun OrtSession.closeOwned() {
+        close()
+        synchronized(keep) { keep.remove(this) }?.options?.close()
+    }
+
+    fun create(env: OrtEnvironment, path: String, mk: () -> OrtSession.SessionOptions) =
+        open(mk()) { env.createSession(path, it) }
 
     private fun ver() = runCatching { OrtEnvironment.getEnvironment().version }.getOrDefault("x").replace(Regex("[^0-9A-Za-z.]"), "")
     private fun cacheOf(f: File) = File(File(f.parentFile, DIR), "${f.name}.${f.length()}.${f.lastModified()}.v${ver()}.ort")
@@ -33,11 +50,11 @@ object OrtLoad {
             val t = System.nanoTime()
             val s = runCatching {
                 val buf = RandomAccessFile(c, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length()) }
-                val o = mk().apply {
-                    addConfigEntry("session.use_ort_model_bytes_directly", "1")
-                    addConfigEntry("session.use_ort_model_bytes_for_initializers", "1")
+                open(mk(), buf) { options ->
+                    options.addConfigEntry("session.use_ort_model_bytes_directly", "1")
+                    options.addConfigEntry("session.use_ort_model_bytes_for_initializers", "1")
+                    env.createSession(buf, options)
                 }
-                env.createSession(buf, o).also { synchronized(keep) { keep[it] = buf } }
             }.onFailure { L.e("ort 缓存加载失败，删除并回退 onnx：${c.name}", it); c.delete() }.getOrNull()
             if (s != null) { L.i("ort mmap 加载 ${f.name} 用时 ${(System.nanoTime() - t) / 1_000_000}ms"); return s }
         }
@@ -48,17 +65,24 @@ object OrtLoad {
         val canSave = runCatching { dir!!.mkdirs(); dir.isDirectory && dir.canWrite() }.getOrDefault(false)
         if (canSave) cleanup(f, dir!!)
         val s = runCatching {
-            env.createSession(f.absolutePath, mk().apply {
-                if (canSave) { setOptimizedModelFilePath(tmp.absolutePath); addConfigEntry("session.save_model_format", "ORT") }
-            })
+            open(mk()) { options ->
+                if (canSave) {
+                    options.setOptimizedModelFilePath(tmp.absolutePath)
+                    options.addConfigEntry("session.save_model_format", "ORT")
+                }
+                env.createSession(f.absolutePath, options)
+            }
         }.getOrElse {
             tmp.delete()
             // round7 N14：文件本身坏了（截断 / 不是 ONNX）：不再打误导的「另存失败」再重试一遍，直接报可读的「模型文件损坏」
-            if (corrupt(it)) { L.e("ort 模型文件损坏：${f.name}（${f.length() shr 20}MB）", it); throw IllegalStateException(corruptMsg(f.name)) }
+            if (corrupt(it)) { L.e("ort 模型文件损坏：${f.name}（${f.length() shr 20}MB）", it); throw IllegalStateException(corruptMsg(f.name), it) }
             // 另存失败不应影响使用：不带另存再加载一次
             L.e("ort 另存失败，直接加载 ${f.name}", it)
-            return try { env.createSession(f.absolutePath, mk()) } catch (e: Throwable) {
-                if (corrupt(e)) throw IllegalStateException(corruptMsg(f.name)) else throw e
+            return try {
+                create(env, f.absolutePath, mk)
+            } catch (e: Throwable) {
+                if (corrupt(e)) throw IllegalStateException(corruptMsg(f.name), e)
+                throw e
             }
         }
         if (canSave) { if (tmp.isFile && tmp.length() > 0 && tmp.renameTo(c)) L.i("ort 已生成缓存 ${c.name}（${c.length() shr 20}MB）") else tmp.delete() }
@@ -66,9 +90,9 @@ object OrtLoad {
         return s
     }
 
-    /** ORT 报的是模型文件本身损坏（protobuf 解析失败 / 图无效） */
+    /** Only a parse failure identifies a corrupt model. An INVALID_GRAPH can be a missing operator. */
     fun corrupt(t: Throwable): Boolean = generateSequence(t) { it.cause }.any { e ->
-        val m = e.message.orEmpty(); m.contains("INVALID_PROTOBUF") || m.contains("Protobuf parsing failed") || m.contains("INVALID_GRAPH") }
+        val m = e.message.orEmpty(); m.contains("INVALID_PROTOBUF") || m.contains("Protobuf parsing failed") }
     /** 统一的损坏提示（App 侧按「模型文件损坏：」前缀识别文件名） */
     fun corruptMsg(name: String) = "模型文件损坏：$name，请删除后从模型仓库重新下载"
 

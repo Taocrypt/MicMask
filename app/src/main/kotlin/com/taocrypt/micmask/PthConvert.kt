@@ -15,8 +15,11 @@ import java.util.zip.ZipInputStream
 object PthConvert {
 
     /** @return 音色 id（生成标准档+省电档两个文件） */
-    fun run(ctx: Context, uri: Uri, displayName: String, progress: (String) -> Unit): String {
-        val work = File(ctx.cacheDir, "pthimport").also { it.deleteRecursively(); it.mkdirs() }
+    fun run(ctx: Context, uri: Uri, displayName: String, progress: (String) -> Unit): String =
+        PthInstall.convertOnce(uri.toString(), displayName) { convert(ctx, uri, displayName, progress) }
+
+    private fun convert(ctx: Context, uri: Uri, displayName: String, progress: (String) -> Unit): String {
+        val work = java.nio.file.Files.createTempDirectory(ctx.cacheDir.toPath(), "pthimport-").toFile()
         try {
             progress(tr("读取 .pth"))
             val pthFile = File(work, "in.pth")
@@ -40,22 +43,21 @@ object PthConvert {
                 val dir = ModelStore.internalDir(ctx).also { it.mkdirs() }
                 val env = OrtEnvironment.getEnvironment()
                 val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
-                var n = 0
-                for ((l, suffix) in listOf("L35" to "_stream_qdq.onnx", "L55" to "_stream_b50_qdq.onnx")) {
-                    val tier = if (l == "L35") tr("标准档") else tr("省电档")
-                    val plan = PthImport.parsePlan(File(work, "${base}_$l.plan").readText())
-                    val w = PthImport.weights(p, plan)
-                    val dst = File(dir, vid + suffix); val part = File(dir, dst.name + ".part")
-                    val t0 = System.currentTimeMillis()
-                    PthImport.build(env, plan, w, File(work, "${base}_${l}_f32.onnx"), File(work, "${base}_${l}_qdq.onnx"), cal, emb,
-                        File(work, "tmp_f32.onnx"), part, threads) { s, _ -> progress("$tier · ${trStep(s)}") }
-                    dst.delete()
-                    if (!part.renameTo(dst)) throw java.io.IOException(tr("改名失败：{0}", dst.name))
-                    ModelStore.externalDir(ctx).let { File(it, dst.name).delete() }
-                    L.i("pth 导入 → ${dst.name} ${dst.length() shr 20}MB，用时 ${System.currentTimeMillis() - t0}ms")
-                    n++
-                }
-                return vid
+                val staged = java.nio.file.Files.createTempDirectory(dir.toPath(), ".pth-stage-").toFile()
+                try {
+                    for ((l, suffix) in listOf("L35", "L55").zip(PthInstall.suffixes)) {
+                        val tier = if (l == "L35") tr("标准档") else tr("省电档")
+                        val plan = PthImport.parsePlan(File(work, "${base}_$l.plan").readText())
+                        val w = PthImport.weights(p, plan)
+                        val dst = File(staged, vid + suffix)
+                        val t0 = System.currentTimeMillis()
+                        PthImport.build(env, plan, w, File(work, "${base}_${l}_f32.onnx"), File(work, "${base}_${l}_qdq.onnx"), cal, emb,
+                            File(work, "tmp_f32.onnx"), dst, threads) { s, _ -> progress("$tier · ${trStep(s)}") }
+                        L.i("pth 导入 → ${dst.name} ${dst.length() shr 20}MB，用时 ${System.currentTimeMillis() - t0}ms")
+                    }
+                    PthInstall.publish(dir, ModelStore.externalDir(ctx), staged, vid)
+                    return vid
+                } finally { staged.deleteRecursively() }
             }
         } finally { work.deleteRecursively() }
     }
@@ -83,13 +85,12 @@ object IndexConvert {
 
     fun run(ctx: Context, uri: Uri, vid: String): micmask.core.FaissImport.Info {
         val dir = ModelStore.internalDir(ctx).also { it.mkdirs() }
-        val dst = File(dir, ModelStore.voiceFile(vid, ModelStore.LIVE_INDEX)); val part = File(dir, dst.name + ".part")
+        val dst = File(dir, ModelStore.voiceFile(vid, ModelStore.LIVE_INDEX))
         val cap = cap(ctx); val budget = memBudget()
-        val inf = try {
-            ctx.contentResolver.openInputStream(uri)!!.use { micmask.core.FaissImport.convert(it, part, cap = cap, maxBytes = budget) }
-        } catch (t: Throwable) { part.delete(); throw t }
-        dst.delete()
-        if (!part.renameTo(dst)) throw java.io.IOException(tr("改名失败：{0}", dst.name))
+        lateinit var inf: micmask.core.FaissImport.Info
+        writeAtomic(dst) { tmp ->
+            inf = ctx.contentResolver.openInputStream(uri)!!.use { micmask.core.FaissImport.convert(it, tmp, cap = cap, maxBytes = budget) }
+        }
         L.i("index 导入 → ${dst.name}：原 ${inf.ntotal} 条，上限 ${if (cap == Int.MAX_VALUE) "全部" else cap}，保留 ${inf.kept} 条 × ${inf.d} 维，" +
             "${inf.nlist} 簇→${inf.lists} 组，${dst.length() shr 20}MB；堆上限 ${Runtime.getRuntime().maxMemory() shr 20}MB，预算 ${budget shr 20}MB" +
             if (inf.memCapped) "（按内存降到 ${inf.limit} 条）" else "")

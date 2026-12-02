@@ -406,8 +406,14 @@ class AecPreDelay(val maxMs: Int = 300, private val trigDelayMs: Int = 100, priv
 
     /** 每次读到新的 AEC3 指标调一次。返回 true = [preMs] 变了（调用方记日志） */
     fun step(delayMs: Int, erleDb: Float, refActive: Boolean, allowed: Boolean): Boolean {
+        if (!allowed) {
+            val changed = preMs != 0
+            reset()
+            if (changed) { changes++; lastWhy = "已离开外放" }
+            return changed
+        }
         if (hold > 0) { hold--; return false }
-        if (!allowed || !refActive || delayMs < 0 || erleDb.isNaN()) return false
+        if (!refActive || delayMs < 0 || !erleDb.isFinite()) { n = 0; low = 0; return false }
         if (erleDb >= trigErleDb) { n = 0; low = 0; return false }
         if (preMs > 0 && delayMs <= lowMs) {
             n = 0
@@ -491,6 +497,7 @@ class AecDuck(
     var couplingDb = Float.NaN; private set
     /** 这一帧 麦克风 − 延迟参考（dB；延迟参考无声时 NaN），单测/诊断用 */
     var lastDiff = Float.NaN; private set
+    var lastAlignedRefDb = FLOOR; private set
     /** 这一帧是否判为近端说话 / 回声主导（诊断用） */
     var lastNear = false; private set
     var lastEchoDom = false; private set
@@ -510,7 +517,7 @@ class AecDuck(
         java.util.Arrays.fill(rawR, 0.0); java.util.Arrays.fill(rawM, 0.0); rp = 0
         java.util.Arrays.fill(refHist, FLOOR); hp = 0; mMean = 0.0; mVar = 1.0; rMean = 0.0; rVar = 1.0
         java.util.Arrays.fill(cxy, 0.0); nStat = 0; lag = 0; corr = 0f; couplingDb = Float.NaN; lastDiff = Float.NaN
-        lastNear = false; lastEchoDom = false
+        lastNear = false; lastEchoDom = false; lastAlignedRefDb = FLOOR
     }
     init { reset() }
 
@@ -544,6 +551,7 @@ class AecDuck(
         var rl = FLOOR
         for (l in max(0, lag - 2)..min(maxLagFrames + 2, lag + 2)) rl = max(rl, refAt(l))
         val refActive = rl >= activeDb
+        lastAlignedRefDb = rl
         lastDiff = if (r0 >= activeDb) m - r0 else Float.NaN
         // ---- 耦合：差值的 couplingQ 分位（参考明显有声时才更新，每帧 ±0.5 dB 量级）
         if (r0 >= activeDb + 10f) {

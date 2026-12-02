@@ -49,7 +49,7 @@ object NeonVocoder {
     @JvmStatic private external fun nCreate(path: String, threads: Int, fp16: Boolean): Long
     @JvmStatic private external fun nDescribe(h: Long): String
     @JvmStatic private external fun nInfo(h: Long, what: Int): Int
-    @JvmStatic private external fun nRun(h: Long, z: FloatArray, t: Int, har: FloatArray, cond: FloatArray?, out: FloatArray): Int
+    @JvmStatic private external fun nRun(h: Long, z: FloatArray, t: Int, har: FloatArray, cond: FloatArray?, out: FloatArray, fused: Boolean): Int
     @JvmStatic private external fun nFree(h: Long)
 
     /** 拆分产物 */
@@ -175,30 +175,35 @@ object NeonVocoder {
         }
     }
 
-    fun open(blob: File, threads: Int, fp16: Boolean): Dec {
+    fun open(blob: File, threads: Int, fp16: Boolean, fused: Boolean = false): Dec {
         if (!available()) throw IllegalStateException("原生声码器库不可用：$loadError")
         val h = nCreate(blob.absolutePath, threads, fp16)
         if (h == 0L) throw IllegalStateException("原生声码器创建失败：${nLastError()}")
-        return Dec(h)
+        return Dec(h, fused)
     }
 
-    class Dec internal constructor(private var h: Long) : java.io.Closeable {
+    class Dec internal constructor(private var h: Long, fused: Boolean) : java.io.Closeable {
+        private val layout = RvcVocoderLayout(fused)
+        val fusedLayout get() = layout.fused && !layout.separateTrial
+        internal val canTrySeparate get() = layout.canCompare
+        internal var separateTrial: Boolean
+            get() = layout.separateTrial
+            set(value) { layout.separateTrial = value }
         val inChannels = nInfo(h, 0)
         val upp = nInfo(h, 1)
         val perFrame = nInfo(h, 2)
         val fp16 = nInfo(h, 3) == 1
         val preChannels = nInfo(h, 4)
         val desc: String = nDescribe(h)
-        private var out = FloatArray(0)
-
-        /** z[C*T] har[T*upp] cond[c0]? → 48k 波形 [T*480]（返回内部复用数组的拷贝） */
+        /** z[C*T] har[T*upp] cond[c0]? → 48k 波形 [T*480]，结果由调用方持有。 */
         @Synchronized fun run(z: FloatArray, t: Int, har: FloatArray, cond: FloatArray?): FloatArray {
             check(h != 0L) { "声码器已释放" }
-            val n = t * perFrame
-            if (out.size != n) out = FloatArray(n)
-            val r = nRun(h, z, t, har, cond, out)
-            if (r < 0) throw IllegalStateException("原生声码器运行失败：${nLastError()}")
-            return out.copyOf()
+            return layout.run({ useFused ->
+                val out = FloatArray(t * perFrame)
+                val r = nRun(h, z, t, har, cond, out, useFused)
+                check(r == out.size) { "原生声码器运行失败：${nLastError()} (samples=$r/${out.size})" }
+                out
+            }, { L.i("RVC_NEON_LAYOUT $it frames=$t") })
         }
 
         @Synchronized override fun close() { if (h != 0L) { nFree(h); h = 0L } }

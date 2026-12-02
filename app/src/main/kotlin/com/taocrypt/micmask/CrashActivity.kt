@@ -149,9 +149,12 @@ class CrashActivity : Activity() {
         val crash = CrashGuard.dir(c).listFiles()?.filter { it.isFile && (it.name.startsWith("crash-") || it.name == "java-last.txt") } ?: emptyList()
         ZipOutputStream(out.outputStream()).use { z ->
             fun put(n: String, b: ByteArray) { z.putNextEntry(ZipEntry(n)); z.write(b); z.closeEntry() }
+            put("exit-history.txt", CrashGuard.exitSnapshot(c).toByteArray())
             put("info.txt", buildString {
                 append("MicMask 日志导出（崩溃 / 安全模式页）\n时间：").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date())).append('\n')
                 append("版本：").append(CrashGuard.verName(c)).append('\n')
+                append("入口：").append(intent?.getStringExtra(EXTRA_MODE) ?: "menu")
+                    .append("；已保存的崩溃记录数：").append(crash.size).append('\n')
                 append("设备：").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" Android ").append(Build.VERSION.RELEASE).append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n")
             }.toByteArray())
             logs.forEach { f -> z.putNextEntry(ZipEntry("logs/" + f.name)); f.inputStream().use { it.copyTo(z) }; z.closeEntry() }

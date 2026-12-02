@@ -143,11 +143,26 @@ object ModelStore {
     fun internalDir(ctx: Context): File = File(ctx.filesDir, "models")
 
     /** 搜索顺序：外部优先（方便随时替换），再内部 */
-    fun candidateDirs(ctx: Context): List<File> = listOf(externalDir(ctx), internalDir(ctx))
+    fun candidateDirs(ctx: Context): List<File> {
+        val internal = internalDir(ctx)
+        val external = externalDir(ctx)
+        if (File(internal, ".pth-ready").isDirectory) {
+            try { PthInstall.recover(internal, external) }
+            catch (e: Exception) { L.w("待完成的音色安装：${e.message}") }
+        }
+        return listOf(external, internal)
+    }
 
     /** 按文件名在候选目录里定位，找不到返回 null */
-    fun locate(ctx: Context, name: String): File? =
-        candidateDirs(ctx).map { File(it, name) }.firstOrNull { it.exists() && it.length() > 1024 }
+    fun locate(ctx: Context, name: String): File? {
+        val dirs = candidateDirs(ctx)
+        val marker = File(internalDir(ctx), ".pth-ready/voice")
+        if (marker.isFile && PthInstall.suffixes.any(name::endsWith)) {
+            val pending = runCatching { marker.readText() }.getOrNull()
+            if (pending == null || PthInstall.suffixes.any { name == pending + it }) return null
+        }
+        return dirs.map { File(it, name) }.firstOrNull { it.exists() && it.length() > 1024 }
+    }
 
     /** 展示用主目录：优先返回真的装着东西的那个 */
     fun primaryDir(ctx: Context): File =

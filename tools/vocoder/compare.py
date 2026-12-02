@@ -10,7 +10,7 @@
 比较三样东西（同一组 z / har 输入）：
   ort   : check.onnx 的原始输出 audio（ORT 整图，dec 带 QDQ 激活量化 —— 即现在手机上跑的结果）
   ref32 : 独立的 PyTorch fp32 参考实现（直接从 ONNX 读权重并反量化，不经过 Kotlin 提取代码）
-  neon16/neon32 : 原生声码器 fp16 / fp32 内核
+  neon16/neon32 : 支持 fp16 的 ARM 主机上实跑的两种内核；fp16 不可用时只记录 native32 回退。
 依赖：numpy、onnx、onnxruntime、torch（CPU）。
 """
 import sys, os, json, time, subprocess, argparse
@@ -118,8 +118,15 @@ def ref32(z, har, cond):
         return o[:L * 480].numpy()
 
 def snr(ref, x):
-    n = min(len(ref), len(x)); ref = ref[:n].astype(np.float64); x = x[:n].astype(np.float64)
-    e = np.sum((ref - x) ** 2); return 10 * np.log10(np.sum(ref ** 2) / max(e, 1e-30)), float(np.max(np.abs(ref - x)))
+    if not ref.size or ref.shape != x.shape:
+        raise ValueError(f'Output shape mismatch: reference {ref.shape}, decoder {x.shape}')
+    if not np.isfinite(ref).all() or not np.isfinite(x).all():
+        raise ValueError('Non-finite decoder or reference samples')
+    ref = ref.astype(np.float64)
+    diff = ref - x
+    energy = np.sum(ref ** 2)
+    db = 10 * np.log10(energy / max(np.sum(diff ** 2), 1e-30)) if energy else None
+    return db, float(np.max(np.abs(diff)))
 
 res = []
 tmp = os.path.join(D, '_cmp'); os.makedirs(tmp, exist_ok=True)
@@ -130,7 +137,7 @@ for k, feed in enumerate(inputs()):
     L = z.shape[2]
     z.astype(np.float32).tofile(f'{tmp}/z.f32'); har.astype(np.float32).tofile(f'{tmp}/har.f32')
     if cond is not None: cond.astype(np.float32).reshape(-1).tofile(f'{tmp}/cond.f32')
-    row = dict(case=k, L=L, rms=float(np.sqrt(np.mean(audio ** 2))))
+    row = dict(case=k, L=L, samples=audio.size, rms=float(np.sqrt(np.mean(audio ** 2))))
     ref = ref32(z, har, cond)
     row['ref32_vs_ort'] = snr(ref, audio)
     for fp in (1, 0):
@@ -139,10 +146,14 @@ for k, feed in enumerate(inputs()):
                             str(L), out, str(fp), str(A.threads), '5'], capture_output=True, text=True)
         if p.returncode: print(p.stdout, p.stderr); sys.exit(1)
         y = np.fromfile(out, np.float32)
-        tag = 'neon16' if fp else 'neon32'
+        lines = p.stdout.splitlines()
+        supported = next(line for line in lines if line.startswith('fp16_supported=')) == 'fp16_supported=1'
+        row['fp16_supported'] = supported
+        tag = ('neon16' if fp else 'neon32') if supported else 'native32'
         row[f'{tag}_vs_ref32'] = snr(ref, y); row[f'{tag}_vs_ort'] = snr(audio, y)
-        row[f'{tag}_ms'] = [l for l in p.stdout.splitlines() if l.startswith('run')][0]
-        if k == 0: row[f'{tag}_desc'] = [l for l in p.stdout.splitlines() if l.startswith('decoder')][0]
+        row[f'{tag}_ms'] = next(line for line in lines if line.startswith('run'))
+        if k == 0: row[f'{tag}_desc'] = next(line for line in lines if line.startswith('decoder'))
+        if not supported: break  # The request for fp16 already executed the native fp32 fallback.
     res.append(row)
     print(json.dumps(row, ensure_ascii=False))
 

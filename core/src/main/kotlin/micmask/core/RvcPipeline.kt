@@ -210,9 +210,8 @@ class RvcPipeline(
                 val d = info.shape[2].toInt()
                 val all = FloatArray(totalFrames * d)
                 outT.floatBuffer.get(all)
-                val hidden = Array(frames) { i -> all.copyOfRange(i * d, (i + 1) * d) }
-                if (cap) debug["rmvpe_hidden"] = flatten(hidden)
-                return Rmvpe.decode(hidden, 0.03)
+                if (cap) debug["rmvpe_hidden"] = all.copyOf(frames * d)
+                return Rmvpe.decode(all, frames, d)
             }
         }
     }

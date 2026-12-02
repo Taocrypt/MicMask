@@ -20,7 +20,15 @@
 - 录音方式、录音源（src）、目标应用，以及当时是否在通话
 
 ## 日志字段怎么读
-- 「live 块#N … 特征=X 合成=Y 端到端=Z」：处理每一块的耗时（ms）。块长看「每步 xxxms」：高级 0.25s、标准 0.3s、省电 0.5s。
+- 「live 块#N … 特征=X 合成=Y 就绪到推送=Z」：处理每一块的耗时（ms）。「就绪到推送」是一块录音凑齐到推理完成、送进输出队列的时间（合并 PR #3 前叫「端到端=」）。块长看「每步 xxxms」：高级 0.25s、标准 0.3s、省电 0.5s。同一行后面的 blockMs= gate= inputDenoiseUs= decimateUs= synthModelUs= synthTailUs= outputDenoiseUs= 是各小步的微秒耗时，只在开着详细日志时写。
+- 天玑调度与测速（合并 PR #3 后）：
+  - 「RVC_AFFINITY requested=… effective=… feature=[…] synth=[…]」：推理线程实际绑在哪些核上；effective=SYSTEM 表示交给系统调度；「rejected=… reason=…」表示要求的绑核没生效、已退回系统调度。
+  - 「RVC_SCHEDULE action=… reason=… threads=F/S parallelIntervalMs=… serialIntervalMs=…」：特征与合成并行还是串行跑，以及依据的实测间隔。
+  - 「RVC-CAL …」：「性能测试」（天玑）/「CPU／NEON 实验测速」的过程与结果，内置 6 秒人声回放，按连续出声、待混音积压和吞吐选档；结果按音色、模型版本和可用核心保存，「清除当前测速配置」可删掉。「RVC_PROFILE_FALLBACK」= 已存的测速配置跑不起来，已退回系统调度 + ORT 整图。
+  - 「RVC_INPUT_PRESSURE」「RVC_BACKPRESSURE」「RVC_CAPTURE_OVERRUN」「RVC_QUEUE」：录音积压 / 输出积压计数。积压时会先丢静音、再降负载；CAPTURE_OVERRUN 持续增长 = 推理长期跟不上，新录音覆盖了还没处理的旧录音（会吞字）。
+  - 「RVC_HUBERT head=feat9 …」：v1 音色用 HuBERT 的第 9 层子图（首次使用会在 .ortcache 生成约 100 MB 的派生模型并与完整模型逐位比对）；「fallback=full」= 没用子图，照常用完整 HuBERT。
+  - 「RVC_TIER_TRIAL」「RVC_BACKEND_TRIAL」「RVC_HOT_BACKEND」「RVC_NEON_LAYOUT」：加载时档位 / 声码器后端的联合试跑与「NEON 合并计算」的声音校验；校验不通过会自动退回原方式。
+  - 状态行改为「至混音器待播 X ms · 阶段负载 Y ms（R×块长）」：待播 = 推理完还在输出缓冲里等系统混音器取走的长度；R 接近 1 会断音。
 - 「特征=」包含 HuBERT、检索和音高提取。音高默认 RMVPE；块日志和「live 测速」行里出现「f0=FCPE」时音高用的是 FCPE（2.1.1-alpha.27 起可选），这时「rmvpe=」字段记的是 FCPE 的耗时，一般只有 RMVPE 的 1/4 左右。「live FCPE 不可用（…），用 RMVPE」= 选了 FCPE 但模型缺失或加载失败，已自动退回。「保护=N」= 这块有 N 帧按「无声段保护」混回了原特征（只在检索开启且保护 < 0.5 时出现）。
 - 特征或合成经常接近或超过块长，说明算力跟不上，会出现「超预算」「丢弃」「断流」。被丢弃的块用静音补上，听起来就是断音或吞字。
 - 「丢块累计」「静音块累计」是从会话开始算起的累计值，不是最近 20 块的数。

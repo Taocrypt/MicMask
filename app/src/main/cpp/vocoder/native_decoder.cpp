@@ -4,8 +4,7 @@
 // mobile-rvc in turn ports parts of RVC-Project/Retrieval-based-Voice-Conversion-WebUI
 // (MIT License, Copyright (c) 2023 liujing04, 源文雨, Ftps).
 // Full license texts: notices/mobile-rvc-MIT.txt, notices/RVC-MIT.txt.
-// Modifications for MicMask (GPL-3.0 as a whole): see native_decoder.hpp. run() is unchanged
-// except for the 48 kHz tail; the constructor reads the MMVOC16 blob.
+// MicMask reads MMVOC16, interleaves upsampling tiles directly and applies the 48 kHz tail.
 #include "native_decoder.hpp"
 
 #include <algorithm>
@@ -19,8 +18,6 @@
 namespace mmvoc {
 
 namespace {
-
-constexpr int kMargin = 64;  // zero columns on both sides of every conv input row
 
 inline int round_up(int v, int m) { return (v + m - 1) / m * m; }
 inline int ld_for(int L) { return round_up(L, kConvTileT) + 2 * kMargin; }
@@ -201,12 +198,9 @@ NativeDecoder::NativeDecoder(const uint8_t* data, size_t n, int threads, bool wa
   {
     int K = b.pos_i32("post.K", 1, 64), pad = b.pos_i32("post.pad", 0, 64), has_bias = b.pos_i32("post.bias", 0, 1);
     std::vector<float> w = b.f16(static_cast<size_t>(ch) * K);  // [1][ch][K]
-    std::vector<float> bias(kConvCoTile, 0.f);
-    if (has_bias) bias[0] = b.f32(1)[0];
-    std::vector<float> w8(static_cast<size_t>(kConvCoTile) * ch * K, 0.f);
-    std::copy(w.begin(), w.end(), w8.begin());
+    const float bias = has_bias ? b.f32(1)[0] : 0.f;
     same_taps(K, 1, pad, kidx, off);
-    pack(conv_post_, w8, kConvCoTile, ch, K, kidx, off, bias.data());
+    pack(conv_post_, w, 1, ch, K, kidx, off, &bias);
   }
   {
     up_ = b.pos_i32("tail.up", 1, 1000);
@@ -246,11 +240,13 @@ void NativeDecoder::pack(Conv& c, const std::vector<float>& w, int Co, int Ci, i
   if (bias) std::copy(bias, bias + Co, c.bias.begin());
   std::vector<float> p(static_cast<size_t>(Co) * Ci * c.ntaps);
   size_t q = 0;
-  for (int cot = 0; cot < Co / kConvCoTile; ++cot)
+  const int lanes = Co == 1 ? 1 : kConvCoTile;
+  if (Co % lanes != 0) throw Error("vocoder: unsupported output channels");
+  for (int cot = 0; cot < Co / lanes; ++cot)
     for (int ci = 0; ci < Ci; ++ci)
       for (int t = 0; t < c.ntaps; ++t)
-        for (int l = 0; l < kConvCoTile; ++l)
-          p[q++] = w[(static_cast<size_t>(cot * kConvCoTile + l) * Ci + ci) * K + kidx[t]];
+        for (int l = 0; l < lanes; ++l)
+          p[q++] = w[(static_cast<size_t>(cot * lanes + l) * Ci + ci) * K + kidx[t]];
   if (fp16_) {
     c.w16.resize(p.size());
     for (size_t i = 0; i < p.size(); ++i) c.w16[i] = float_to_half(p[i]);
@@ -259,7 +255,7 @@ void NativeDecoder::pack(Conv& c, const std::vector<float>& w, int Co, int Ci, i
   }
 }
 
-void NativeDecoder::conv(const Conv& c, const void* x, int ldx, int T, float* y, int ldy, bool accumulate) {
+ConvArgs NativeDecoder::arguments(const Conv& c, const void* x, int ldx, int T, float* y, int ldy, const float* residual) const {
   ConvArgs a;
   a.Co = c.Co;
   a.Ci = c.Ci;
@@ -272,12 +268,16 @@ void NativeDecoder::conv(const Conv& c, const void* x, int ldx, int T, float* y,
   a.T = T;
   a.y = y;
   a.ldy = ldy;
-  a.accumulate = accumulate;
-  if (fp16_) conv_f16(a, *pool_);
-  else conv_f32(a, *pool_);
+  a.residual = residual;
+  return a;
 }
 
-void NativeDecoder::run(const float* z, int T, const float* har, const float* cond, float* out) {
+void NativeDecoder::conv(const Conv& c, const void* x, int ldx, int T, float* y, int ldy, const float* residual) {
+  const auto a = arguments(c, x, ldx, T, y, ldy, residual);
+  (fp16_ ? conv_f16 : conv_f32)(&a, 1, *pool_);
+}
+
+void NativeDecoder::run(const float* z, int T, const float* har, const float* cond, float* out, bool fused) {
   if (cond)
     for (int c = 0; c < conv_pre_.Co; ++c) conv_pre_.bias[c] = pre_bias_[c] + cond[c];
   // buffer sizing: largest channels x row stride over all stages
@@ -286,49 +286,46 @@ void NativeDecoder::run(const float* z, int T, const float* har, const float* co
     int L = T;
     for (auto& st : stages_) {
       int Lo = L * st.rate;
-      need = std::max(need, static_cast<size_t>(std::max(st.cin, st.cout)) * ld_for(Lo));
+      need = std::max(need, static_cast<size_t>(st.cout) * ld_for(Lo));
       need = std::max(need, static_cast<size_t>(st.noise_s) * ld_for(Lo));
       L = Lo;
     }
-    need = std::max(need, static_cast<size_t>(kConvCoTile) * ld_for(L));
   }
   for (auto& b : fbuf_)
     if (b.size() < need) b.assign(need, 0.f);
+  if (!fused && separate_buf_.size() < need) separate_buf_.resize(need);
+  if (fused && !separate_buf_.empty()) std::vector<float>().swap(separate_buf_);
+  const size_t packed = (fused && resblock1_ ? 3 : 2) * need;
   if (fp16_) {
-    if (hbuf_.size() < 2 * need) hbuf_.assign(2 * need, 0);
-  } else if (abuf32_.size() < 2 * need) {
-    abuf32_.assign(2 * need, 0.f);
+    if (hbuf_.size() < packed) hbuf_.assign(packed, 0);
+  } else if (abuf32_.size() < packed) {
+    abuf32_.assign(packed, 0.f);
   }
   ThreadPool& pool = *pool_;
   const size_t es = fp16_ ? 2 : 4;
-  uint8_t* abase[2] = {fp16_ ? reinterpret_cast<uint8_t*>(hbuf_.data()) : reinterpret_cast<uint8_t*>(abuf32_.data()),
-                       fp16_ ? reinterpret_cast<uint8_t*>(hbuf_.data() + need)
-                             : reinterpret_cast<uint8_t*>(abuf32_.data() + need)};
+  auto abase = [&](int i) -> uint8_t* {
+    return fp16_ ? reinterpret_cast<uint8_t*>(hbuf_.data() + i * need)
+                 : reinterpret_cast<uint8_t*>(abuf32_.data() + i * need);
+  };
   // conv-input view: column 0 of row 0
-  auto A = [&](int i) -> void* { return abase[i] + kMargin * es; };
+  auto A = [&](int i) -> void* { return abase(i) + kMargin * es; };
   auto F = [&](int i) -> float* { return fbuf_[i].data() + kMargin; };
 
   // write rows of a conv input: dst[c][0..L) = act(src[c][t]), zero margins
   auto make_input = [&](int dst, const float* src, int lds, int C, int L, float slope) {
     int ld = ld_for(L);
     pool.parallel_for(C, [&](int c) {
-      thread_local std::vector<float> tmp;
-      if (tmp.size() < static_cast<size_t>(L)) tmp.resize(static_cast<size_t>(L));
       const float* s = src + static_cast<ptrdiff_t>(c) * lds;
-      for (int t = 0; t < L; ++t) {
-        float v = s[t];
-        tmp[t] = v < 0 ? v * slope : v;
-      }
-      uint8_t* row = abase[dst] + static_cast<size_t>(c) * ld * es;
+      uint8_t* row = abase(dst) + static_cast<size_t>(c) * ld * es;
       memset(row, 0, kMargin * es);
       size_t tail = static_cast<size_t>(ld - kMargin - L);
       if (fp16_) {
         uint16_t* r = reinterpret_cast<uint16_t*>(row) + kMargin;
-        f32_to_f16(tmp.data(), r, L);
+        activate_row(s, r, L, slope);
         memset(r + L, 0, tail * 2);
       } else {
         float* r = reinterpret_cast<float*>(row) + kMargin;
-        memcpy(r, tmp.data(), sizeof(float) * L);
+        activate_row(s, r, L, slope);
         memset(r + L, 0, tail * 4);
       }
     });
@@ -337,78 +334,92 @@ void NativeDecoder::run(const float* z, int T, const float* har, const float* co
   // conv_pre(z) (+ cond(g) folded in bias)
   int L = T;
   make_input(0, z, T, cin_, L, 1.f);
-  int x = 0;  // index of fp32 buffer holding the current activation
-  conv(conv_pre_, A(0), ld_for(L), L, F(x), ld_for(L), false);
+  constexpr int x = 0, xn = 1, r = 2;
+  const auto convolve = fp16_ ? conv_f16 : conv_f32;
+  conv(conv_pre_, A(0), ld_for(L), L, F(x), ld_for(L));
 
   for (auto& st : stages_) {
     const int Lo = L * st.rate, ldi = ld_for(L), ldo = ld_for(Lo);
-    const int xn = (x + 1) % 5, r = (x + 2) % 5, b = (x + 3) % 5, tmp = (x + 4) % 5;
-    // leaky_relu -> transposed conv (polyphase) -> interleave
+    // The fused layout writes all phases directly to the next activation in one pool dispatch.
     make_input(0, F(x), ldi, st.cin, L, 0.1f);
-    for (int ph = 0; ph < st.rate; ++ph) {
-      conv(st.phases[ph], A(0), ldi, L, F(tmp), ldi, false);
-      float* dst = F(xn);
-      const float* src = F(tmp);
-      pool.parallel_for(st.cout, [&](int c) {
-        const float* s = src + static_cast<size_t>(c) * ldi;
-        float* d = dst + static_cast<size_t>(c) * ldo + ph;
-        for (int m = 0; m < L; ++m) d[static_cast<size_t>(m) * st.rate] = s[m];
-      });
+    if (fused) {
+      phase_args_.resize(st.rate);
+      for (int ph = 0; ph < st.rate; ++ph)
+        phase_args_[ph] = arguments(st.phases[ph], A(0), ldi, L, F(xn), ldo);
+      convolve(phase_args_.data(), st.rate, pool);
+    } else {
+      float* tmp = separate_buf_.data() + kMargin;
+      for (int ph = 0; ph < st.rate; ++ph) {
+        conv(st.phases[ph], A(0), ldi, L, tmp, ldi);
+        pool.parallel_for(st.cout, [&](int c) {
+          const float* s = tmp + static_cast<size_t>(c) * ldi;
+          float* d = F(xn) + static_cast<size_t>(c) * ldo + ph;
+          for (int m = 0; m < L; ++m) d[static_cast<size_t>(m) * st.rate] = s[m];
+        });
+      }
     }
     // + noise_conv(har): har as noise_s polyphase channels
     {
       const int s = st.noise_s;
-      std::vector<float> poly(static_cast<size_t>(s) * Lo);
-      for (int m = 0; m < Lo; ++m)
-        for (int ph = 0; ph < s; ++ph) poly[static_cast<size_t>(ph) * Lo + m] = har[static_cast<size_t>(m) * s + ph];
-      make_input(1, poly.data(), Lo, s, Lo, 1.f);
-      conv(st.noise, A(1), ldo, Lo, F(xn), ldo, true);
+      const float* source = har;
+      if (s > 1) {
+        float* poly = fbuf_[r].data();  // The residual branch starts after the noise convolution.
+        for (int m = 0; m < Lo; ++m)
+          for (int ph = 0; ph < s; ++ph) poly[static_cast<size_t>(ph) * Lo + m] = har[static_cast<size_t>(m) * s + ph];
+        source = poly;
+      }
+      make_input(1, source, Lo, s, Lo, 1.f);
+      conv(st.noise, A(1), ldo, Lo, F(xn), ldo, F(xn));
     }
     // resblocks; xs accumulates in buffer x (previous activation is dead now)
     make_input(1, F(xn), ldo, st.cout, Lo, 0.1f);  // shared first input of every resblock
-    const size_t plane = static_cast<size_t>(st.cout) * ldo;
     for (int j = 0; j < num_kernels_; ++j) {
       auto& convs = st.res[j];
-      float* R = F(r);
-      memcpy(R - kMargin, F(xn) - kMargin, plane * sizeof(float));
+      float* R = F(j == 0 ? x : r);  // The first branch is already the initial sum.
       if (resblock1_) {
         for (size_t m = 0; m + 1 < convs.size(); m += 2) {
-          if (m > 0) make_input(0, R, ldo, st.cout, Lo, 0.1f);
-          conv(convs[m], m == 0 ? A(1) : A(0), ldo, Lo, F(b), ldo, false);
-          make_input(0, F(b), ldo, st.cout, Lo, 0.1f);
-          conv(convs[m + 1], A(0), ldo, Lo, R, ldo, true);
+          if (m > 0 && !fused) make_input(0, R, ldo, st.cout, Lo, 0.1f);
+          const void* src = m == 0 ? A(1) : A(0);
+          if (fused) {
+            auto first = arguments(convs[m], src, ldo, Lo, nullptr, ldo);
+            first.activated = A(2);  // Never overwrite another tile's convolution input.
+            convolve(&first, 1, pool);
+          } else {
+            float* tmp = separate_buf_.data() + kMargin;
+            conv(convs[m], src, ldo, Lo, tmp, ldo);
+            make_input(0, tmp, ldo, st.cout, Lo, 0.1f);
+          }
+          auto second = arguments(convs[m + 1], fused ? A(2) : A(0), ldo, Lo, R, ldo, m == 0 ? F(xn) : R);
+          if (fused && m + 2 < convs.size()) second.activated = A(0);
+          convolve(&second, 1, pool);
         }
       } else {
         for (size_t m = 0; m < convs.size(); ++m) {
           if (m > 0) make_input(0, R, ldo, st.cout, Lo, 0.1f);
-          conv(convs[m], m == 0 ? A(1) : A(0), ldo, Lo, R, ldo, true);
+          conv(convs[m], m == 0 ? A(1) : A(0), ldo, Lo, R, ldo, m == 0 ? F(xn) : R);
         }
       }
       float* XS = F(x);
-      if (j == 0) memcpy(XS - kMargin, R - kMargin, plane * sizeof(float));
-      else {
+      if (j != 0) {
+        const bool last = j + 1 == num_kernels_;
+        const float inv = 1.f / num_kernels_;
         pool.parallel_for(st.cout, [&](int c) {
           float* d = XS + static_cast<size_t>(c) * ldo;
           const float* sr = R + static_cast<size_t>(c) * ldo;
-          for (int t = 0; t < Lo; ++t) d[t] += sr[t];
+          for (int t = 0; t < Lo; ++t) {
+            d[t] += sr[t];
+            if (last) d[t] *= inv;
+          }
         });
       }
-    }
-    {
-      float inv = 1.f / num_kernels_;
-      float* XS = F(x);
-      pool.parallel_for(st.cout, [&](int c) {
-        float* d = XS + static_cast<size_t>(c) * ldo;
-        for (int t = 0; t < Lo; ++t) d[t] *= inv;
-      });
     }
     L = Lo;
   }
   // leaky_relu(0.01) -> conv_post -> tanh
   const int ld = ld_for(L);
   make_input(0, F(x), ld, stages_.back().cout, L, 0.01f);
-  int y = (x + 1) % 5;
-  conv(conv_post_, A(0), ld, L, F(y), ld, false);
+  const int y = xn;
+  conv(conv_post_, A(0), ld, L, F(y), ld);
   const float* yp = F(y);
   const int nout = T * per_frame_;
   if (up_ == dn_) {

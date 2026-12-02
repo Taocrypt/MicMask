@@ -15,55 +15,39 @@ object Rmvpe {
     private const val CENTS_BASE = 1997.3794084376191
     private const val PAD = 4
 
-    /** cents_mapping = 20*arange(360) + 1997.3794084376191，再 pad(4,4) 补零 -> 368 */
-    private val centsPadded: DoubleArray = DoubleArray(N_CLASS + 2 * PAD) { j ->
-        val i = j - PAD
-        if (i < 0 || i >= N_CLASS) 0.0 else 20.0 * i + CENTS_BASE
-    }
+    private val cents = DoubleArray(N_CLASS) { 20.0 * it + CENTS_BASE }
 
     /**
      * @param hidden (T, 360) 模型输出的 salience
      * @return f0 (T,) 单位 Hz，未发声帧为 0
      */
-    fun decode(hidden: Array<FloatArray>, thred: Double = 0.03): FloatArray {
-        val t = hidden.size
-        val cents = DoubleArray(t)
-        val maxx = DoubleArray(t)
+    fun decode(hidden: Array<FloatArray>, thred: Double = 0.03): FloatArray =
+        FloatArray(hidden.size) { decodeFrame(hidden[it], 0, thred) }
 
-        val tmp = FloatArray(N_CLASS + 2 * PAD)
-        for (f in 0 until t) {
-            val row = hidden[f]
-            // argmax：numpy 取第一个最大值，故用严格大于
-            var best = 0
-            var bestV = row[0]
-            for (i in 1 until N_CLASS) {
-                if (row[i] > bestV) { bestV = row[i]; best = i }
-            }
-            maxx[f] = bestV.toDouble()
+    /** ORT already supplies contiguous salience rows, including trailing padded frames. */
+    fun decode(flat: FloatArray, frames: Int, stride: Int, thred: Double = 0.03): FloatArray {
+        require(frames >= 0 && stride >= N_CLASS && frames.toLong() * stride <= flat.size)
+        return FloatArray(frames) { decodeFrame(flat, it * stride, thred) }
+    }
 
-            // 零填充后 9 点窗口
-            for (j in tmp.indices) {
-                val i = j - PAD
-                tmp[j] = if (i < 0 || i >= N_CLASS) 0f else row[i]
-            }
-            val c = best + PAD
-            var psum = 0.0
-            var wsum = 0.0
-            for (j in (c - 4)..(c + 4)) {
-                val s = tmp[j].toDouble()
-                psum += s * centsPadded[j]
-                wsum += s
-            }
-            cents[f] = if (wsum != 0.0) psum / wsum else 0.0
+    private fun decodeFrame(row: FloatArray, offset: Int, thred: Double): Float {
+        var best = 0
+        var peak = row[offset]
+        for (i in 1 until N_CLASS) {
+            val v = row[offset + i]
+            if (v > peak) { peak = v; best = i }
         }
-
-        val f0 = FloatArray(t)
-        for (f in 0 until t) {
-            if (maxx[f] <= thred) { f0[f] = 0f; continue }
-            val hz = 10.0 * 2.0.pow(cents[f] / 1200.0)
-            f0[f] = if (hz == 10.0) 0f else hz.toFloat()
+        if (peak <= thred) return 0f
+        var weighted = 0.0
+        var weight = 0.0
+        for (i in maxOf(0, best - PAD)..minOf(N_CLASS - 1, best + PAD)) {
+            val v = row[offset + i].toDouble()
+            weighted += v * cents[i]
+            weight += v
         }
-        return f0
+        if (weight == 0.0) return 0f
+        val hz = 10.0 * 2.0.pow((weighted / weight) / 1200.0)
+        return if (hz == 10.0) 0f else hz.toFloat()
     }
 
     /**

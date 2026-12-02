@@ -613,17 +613,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val pthVids = ArrayList<String>(); val indexUris = ArrayList<Pair<Uri, String>>(); var pthTried = 0
                     fun save(name: String, input: java.io.InputStream) {
                         _state.value = _state.value.copy(importName = name)
-                        val tmp = File(dir, "$name.part")
-                        tmp.outputStream().use { input.copyTo(it, 1 shl 20) }
-                        // round7 N14：手动导入以前只按文件名认、不校验（一加 PLK110 导入了半截的 hubert_dyn8.onnx，之后每次 INVALID_PROTOBUF）
-                        if (name.endsWith(".onnx", true)) ModelCheck.onnxProblem(tmp)?.let { why ->
-                            val len = tmp.length(); tmp.delete()
-                            L.w("导入：$name 文件不完整或已损坏（$why，$len 字节），已丢弃")
-                            throw java.io.IOException(tr("{0} 文件不完整或已损坏，请从模型仓库重新下载", name))
-                        }
                         val dst = File(dir, name)
-                        dst.delete()
-                        if (!tmp.renameTo(dst)) throw java.io.IOException(tr("改名失败：{0}", name))
+                        writeAtomic(dst) { tmp ->
+                            tmp.outputStream().use { input.copyTo(it, 1 shl 20) }
+                            if (name.endsWith(".onnx", true)) ModelCheck.onnxProblem(tmp)?.let { why ->
+                                L.w("导入：$name 校验失败（$why，${tmp.length()} 字节）")
+                                throw java.io.IOException(tr("{0} 文件不完整或已损坏，请从模型仓库重新下载", name))
+                            }
+                        }
                         ModelStore.externalDir(ctx).let { File(it, name).delete() }
                         n++
                         _state.value = _state.value.copy(importDone = n)
@@ -1591,8 +1588,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.inject.MicInjector.tuneVoc = aiTuneVoc()
         L.i("AI HuBERT NPU → $on")
     }
-    /** 发给推理引擎的值：声码器 0..3，HuBERT 上 NPU 再加 4，音高用 FCPE（且模型已下载）再加 8 */
-    fun aiTuneVoc(): Int = aiVocoder() or (if (aiHubNpu()) 4 else 0) or (if (aiF0Fcpe() && FcpeStore.ready(ctx)) 8 else 0)
+    /** 发给推理引擎的值：声码器 0..3，HuBERT 上 NPU 再加 4，音高用 FCPE（且模型已下载）再加 8（LiveRvc.FCPE_FLAG），
+     *  NEON 合并计算（PR #3，实验，默认关）再加 16（LiveRvc.FUSED_NEON_FLAG；PR 原用 8，与 FCPE 冲突，合并时改为 16） */
+    fun aiTuneVoc(): Int {
+        val vocoder = aiVocoder()
+        val fused = aiFusedNeon() && rvcCanUseNeon(vocoder)
+        return vocoder or (if (aiHubNpu()) 4 else 0) or (if (aiF0Fcpe() && FcpeStore.ready(ctx)) LiveRvc.FCPE_FLAG else 0) or
+            (if (fused) LiveRvc.FUSED_NEON_FLAG else 0)
+    }
+    fun aiFusedNeon() = prefs.getBoolean("ai_fused_neon", false)
+    fun setAiFusedNeon(on: Boolean) {
+        prefs.edit().putBoolean("ai_fused_neon", on).apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneVoc = aiTuneVoc()
+    }
     // ---- 音高算法（2.1.1-alpha.27）：pref ai_f0 = "rmvpe"（默认）/ "fcpe"
     fun aiF0Fcpe(): Boolean = prefs.getString("ai_f0", "rmvpe") == "fcpe"
     fun fcpeReady(): Boolean = FcpeStore.ready(ctx)
@@ -1773,14 +1781,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
     fun aiPin(): Boolean = prefs.getBoolean("ai_pin", true)
     fun setAiPin(on: Boolean) {
+        if (on == aiPin()) return
         prefs.edit().putBoolean("ai_pin", on).apply()
         com.taocrypt.micmask.inject.MicInjector.tunePin = on
-        L.i("AI 推理绑大核 → $on")
+        L.i("允许测速比较核心分配 → $on")
+        commitAiTune()
     }
     /** 高级页「恢复默认」后自增，界面据此刷新本地开关状态 */
     val aiResetGen = androidx.compose.runtime.mutableIntStateOf(0)
     fun resetAiTune() {
-        setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiIndex(0.3f); setAiProtect(0.33f); setAiVocoder(0); setAiHubNpu(false); setAiF0(false)
+        setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiIndex(0.3f); setAiProtect(0.33f); setAiVocoder(0); setAiHubNpu(false); setAiF0(false); setAiFusedNeon(false)
         setAiRms(0f); setAiFormant(0f); setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_phase_lock", false).putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).apply()
         com.taocrypt.micmask.inject.MicInjector.tunePl = false; com.taocrypt.micmask.inject.MicInjector.tuneDnIn = false; com.taocrypt.micmask.inject.MicInjector.tuneDnOut = false
@@ -2103,12 +2113,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 松手：等变声尾巴（转换中）→ 回放（播放中，倒计时）→ 空闲 */
     private suspend fun finishPreview() {
+        _state.value = _state.value.copy(previewPhase = 2, previewLeft = 0)
         val r = withContext(Dispatchers.IO) { com.taocrypt.micmask.inject.MicInjector.capturePreview(0) }
         val tail = r[0]; val dur = r[1]
         L.i("UI 预览 松手回放 尾巴=${tail}ms 时长=${dur}ms")
         if (dur <= 0) { _state.value = _state.value.copy(previewPhase = 0, previewLeft = 0, toast = tr("太短了，按住多说一会儿")); return }
-        _state.value = _state.value.copy(previewPhase = 2, previewLeft = 0)
-        kotlinx.coroutines.delay(tail.toLong() + 150)
+        if (r.getOrNull(2) == -1) _state.value = _state.value.copy(toast = tr("试听仅回放已收到的片段，部分声音可能有缺失"))
+        if (tail > 0) kotlinx.coroutines.delay(tail.toLong() + 150)
         var left = dur
         while (left > 0) {
             _state.value = _state.value.copy(previewPhase = 3, previewLeft = (left + 999) / 1000)
@@ -2129,7 +2140,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissBenchDialog() { _state.value = _state.value.copy(benchDialog = null) }
     fun baseMissing(): Boolean = ModelStore.locate(ctx, ModelStore.HUBERT) == null || ModelStore.locate(ctx, ModelStore.RMVPE) == null
     fun dismissBaseDialog() { _state.value = _state.value.copy(baseMissDialog = false) }
+    fun calibrateVoice(clear: Boolean) {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        val st = _state.value
+        if (inj.liveOn || st.liveOn || st.liveBenching) return
+        if (!LiveRvc.modelPresent(ctx) || baseMissing()) {
+            _state.value = st.copy(benchDialog = tr("缺实时变声模型，先在模型页导入"))
+            return
+        }
+        _state.value = st.copy(liveBenching = true, liveMsg = if (clear) tr("正在清除测速配置…") else tr("正在筛选配置并回放人声，中断后 30 分钟内可点性能测试继续"))
+        syncTune()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val names = ModelStore.liveNames(ctx)
+                    if (clear) inj.clearCalibration(ctx, names, st.liveSemis) else inj.calibrate(ctx, names, st.liveSemis)
+                }.getOrElse { tr("失败：{0}", it.message) }
+            }
+            L.i("RVC-CAL UI voice=${st.liveVoice} clear=$clear $result")
+            val summary = result.lineSequence().take(2).joinToString(" ")
+            val current = _state.value
+            if (current.liveVoice == st.liveVoice && !result.startsWith("失败")) {
+                val editor = ctx.getSharedPreferences("live", 0).edit()
+                if (clear) editor.remove("bench_${st.liveVoice}") else editor.putString("bench_${st.liveVoice}", summary)
+                editor.apply()
+            }
+            _state.value = current.copy(liveBenching = false, liveMsg = summary, benchDialog = result,
+                liveBench = if (current.liveVoice == st.liveVoice) summary else current.liveBench)
+        }
+    }
+
     fun runLiveBench() {
+        if (CpuPin.mediaTek) { calibrateVoice(false); return }
         if (com.taocrypt.micmask.inject.MicInjector.liveOn || _state.value.liveBenching) return
         if (!LiveRvc.modelPresent(ctx)) { _state.value = _state.value.copy(liveBench = tr("缺实时变声模型，先在模型页导入")); return }
         _state.value = _state.value.copy(liveBenching = true, liveMsg = tr("性能测试中，约 1–2 分钟…"))

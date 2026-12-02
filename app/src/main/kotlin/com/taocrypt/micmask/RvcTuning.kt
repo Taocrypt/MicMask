@@ -1,0 +1,429 @@
+package com.taocrypt.micmask
+
+import micmask.core.CpuPolicy
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.Properties
+import java.util.concurrent.CancellationException
+import kotlin.math.roundToInt
+
+data class RvcProfile @JvmOverloads constructor(
+    val model: String,
+    val blockMs: Int,
+    val backend: String,
+    val featThreads: Int,
+    val synThreads: Int,
+    val serial: Boolean,
+    val placement: CpuPolicy,
+    val startupHoldMs: Int? = null,
+) {
+    init {
+        require(model.matches(Regex("[A-Za-z0-9_-]+\\.onnx")))
+        require(blockMs in listOf(250, 300, 500) && backend in listOf("ORT", "NEON"))
+        require(featThreads in 1..8 && synThreads in 1..8)
+        require(startupHoldMs == null || (startupHoldMs in 20 until blockMs && startupHoldMs % 10 == 0))
+    }
+
+    fun label() = "$model ${blockMs}ms $backend ${featThreads}/$synThreads ${if (serial) "serial" else "parallel"} $placement"
+
+    internal fun encode() = listOfNotNull(model, blockMs, backend, featThreads, synThreads, serial, placement.name, startupHoldMs).joinToString("|")
+}
+
+data class RvcQuick(val featMs: Long, val synMs: Long) {
+    init { require(featMs > 0 && synMs > 0) }
+
+    fun load(profile: RvcProfile): Double {
+        val work = if (profile.serial) featMs.toDouble() + synMs else maxOf(featMs, synMs).toDouble()
+        return work / profile.blockMs
+    }
+}
+
+/** Provisional graph screen, before any saved paced-replay profile exists. */
+internal data class RvcGraphScreen(val name: String, val ortMs: Long, val blockMs: Int, val neonMs: Long? = null,
+                                   val preparedBackend: String? = null) {
+    fun synthMs(forceNeon: Boolean): Long = neonMs?.takeIf { forceNeon || it * 100 < ortMs * 95 } ?: ortMs
+
+    companion object {
+        fun fromCache(name: String, timing: String, hopMs: Int): RvcGraphScreen? {
+            val ortMs = timing.substringBefore('|').toLongOrNull()?.takeIf { it in 1..60_000 } ?: return null
+            val backend = timing.substringAfter('|', "").takeIf { it in setOf("ORT", "NEON", "NPU") }
+            return RvcGraphScreen(name, ortMs, hopMs, preparedBackend = backend)
+        }
+
+        fun liveBackend(requested: Int, cached: RvcGraphScreen?, actualHop: Int): String = when (requested) {
+            2 -> "NEON"
+            3 -> "NPU"
+            0 -> cached?.takeIf { it.blockMs == actualHop }?.preparedBackend ?: "ORT"
+            else -> "ORT"
+        }
+
+        fun choose(pool: List<RvcGraphScreen>, featMs: Long, serial: Boolean, autoTier: Boolean, forceNeon: Boolean): RvcGraphScreen? {
+            fun load(c: RvcGraphScreen): Double {
+                val synth = c.synthMs(forceNeon)
+                return (if (serial) featMs + synth else maxOf(featMs, synth)).toDouble() / c.blockMs
+            }
+            if (autoTier) pool.filter { load(it) <= 0.8 }.minWithOrNull(
+                compareBy<RvcGraphScreen> { it.blockMs }.thenBy { it.synthMs(forceNeon) }
+            )?.let { return it }
+            return pool.minByOrNull(::load)
+        }
+    }
+}
+
+class RvcBlockMismatch(val actualMs: Int) : IllegalArgumentException("实际输出块长为 ${actualMs}ms")
+
+data class RvcReplay(
+    val blocks: Int, val outputBlocks: Int, val elapsedMs: Long,
+    val lagP50Ms: Long, val lagP95Ms: Long, val queueP95Ms: Long,
+    val drops: Int, val underruns: Int, val detail: String, val outputSpanMs: Long,
+    val startupExperiment: String = "",
+    val pendingAtMixerP95Ms: Long? = null,
+    val acceptedStartupHoldMs: Int? = null,
+) {
+    init {
+        require(blocks >= 1 && outputBlocks in 0..blocks && elapsedMs > 0)
+        require(lagP50Ms >= 0 && lagP95Ms in lagP50Ms..elapsedMs && queueP95Ms in 0..elapsedMs)
+        require(outputSpanMs in 0..elapsedMs && (outputBlocks < 2 || outputSpanMs > 0))
+        require(drops >= 0 && underruns >= 0 && (pendingAtMixerP95Ms == null || pendingAtMixerP95Ms > 0))
+    }
+
+    fun throughput(blockMs: Int) =
+        if (outputBlocks < 2 || outputSpanMs == 0L) 0.0 else (outputBlocks - 1) * blockMs.toDouble() / outputSpanMs
+
+    fun meetsMixerTarget() = pendingAtMixerP95Ms?.let { it < RvcTuning.MIXER_TARGET_MS } == true
+
+    // First available to last emitted excludes one source hop and includes the last inference.
+    fun continuous(blockMs: Int) = blocks >= 8 && outputBlocks == blocks && drops == 0 && underruns == 0 &&
+        lagP50Ms > 0 && elapsedMs in (blocks - 2L) * blockMs..(blocks + 1L) * blockMs &&
+        outputSpanMs in (blocks - 2L) * blockMs..blocks.toLong() * blockMs
+}
+
+/** Bounded screen and paced replay selection. The first pass can only nominate profiles. */
+object RvcTuning {
+    const val MIXER_TARGET_MS = 1500L
+
+    private fun balanced(n: Int): Pair<Int, Int> {
+        val f = (n / 2).coerceIn(1, 8)
+        return f to (n - f).coerceIn(1, 8)
+    }
+
+    private fun compactBudget(cores: Int) = (cores / 2 + 1).coerceIn(2, 16)
+
+    fun anchors(models: List<String>, neon: Boolean, cores: Int): List<RvcProfile> {
+        val (f, s) = balanced(cores)
+        val all = buildList {
+            for (model in models) {
+                val compat = model.endsWith("_compat.onnx")
+                val blocks = when {
+                    compat -> listOf(300, 500, 250)
+                    "_b50_" in model -> listOf(500)
+                    else -> listOf(300, 250)
+                }
+                for (block in blocks) {
+                    add(RvcProfile(model, block, "ORT", f, s, false, CpuPolicy.SYSTEM))
+                    if (neon && !compat) add(RvcProfile(model, block, "NEON", f, s, false, CpuPolicy.SYSTEM))
+                }
+            }
+        }
+        // Keep each supported backend/hop in the first round, even if a voice has many graph variants.
+        val byShape = all.groupBy { it.blockMs to it.backend }.values
+        return (byShape.map { it.first() } + byShape.flatMap { it.drop(1) }).distinct().take(10)
+    }
+
+    private fun quickOrder(measured: Map<RvcProfile, RvcQuick>): List<RvcProfile> {
+        fun load(p: RvcProfile) = measured.getValue(p).load(p)
+        return measured.keys.sortedWith(compareBy<RvcProfile> { load(it) > 0.85 }
+            .thenBy { if (load(it) <= 0.85) it.blockMs.toDouble() else load(it) }
+            .thenBy { load(it) })
+    }
+
+    // Prefer the shorter graph's native hop to the optional 250 ms crop of that same graph.
+    private fun shortNeon(order: List<RvcProfile>, widest: Int): List<RvcProfile> {
+        val smaller = order.filter { it.backend == "NEON" && it.blockMs < widest }
+        return smaller.filter { it.blockMs == 300 }.ifEmpty { smaller }
+    }
+
+    fun alternatives(
+        measured: Map<RvcProfile, RvcQuick>, cores: Int, fast: Int, staged: Pair<Int, Int>?, capacityBudget: Int? = null,
+    ): List<RvcProfile> {
+        val order = quickOrder(measured)
+        val best = order.firstOrNull() ?: return emptyList()
+        val widest = order.maxOf { it.blockMs }
+        val smallerNeon = shortNeon(order, widest)
+        val second = smallerNeon.firstOrNull()?.takeIf { best !in smallerNeon }
+            ?: order.firstOrNull { it.backend != best.backend } ?: order.firstOrNull { it.blockMs != best.blockMs }
+        return buildList {
+            val budget = compactBudget(cores)
+            fun reducedThreads(p: RvcProfile, total: Int = budget): RvcProfile {
+                val q = measured.getValue(p)
+                val share = q.featMs / (q.featMs.toDouble() + q.synMs)
+                val f = (total * share).roundToInt().coerceIn(maxOf(1, total - 8), minOf(8, total - 1))
+                return p.copy(featThreads = f, synThreads = total - f)
+            }
+            // The widest graph can still contend with full-width pools, even when shorter graphs win the isolated screen.
+            order.firstOrNull { it.blockMs == widest && it.backend == "ORT" }?.let { add(reducedThreads(it)) }
+            // Measure backend cost at the same native short hop and thread split, even when the wide ORT wins the screen.
+            smallerNeon.firstOrNull { it.copy(backend = "ORT") in measured }?.let {
+                val reduced = reducedThreads(it)
+                add(reduced)
+                add(reduced.copy(backend = "ORT"))
+            }
+            // An odd parallel budget gives the extra worker to synthesis in every anchor.
+            // Test the opposite split on the strongest eligible graph without adding workers.
+            order.firstOrNull { !it.serial && it.placement == CpuPolicy.SYSTEM && it.featThreads != it.synThreads &&
+                it.featThreads + it.synThreads <= cores }?.let { add(it.copy(featThreads = it.synThreads, synThreads = it.featThreads)) }
+            if (capacityBudget != null && capacityBudget in 2 until cores) {
+                val system = order.filter { !it.serial && it.placement == CpuPolicy.SYSTEM }
+                (system.firstOrNull { it.blockMs == 300 } ?: system.firstOrNull())?.let { add(reducedThreads(it, capacityBudget.coerceAtMost(16))) }
+            }
+            for ((rank, p) in listOfNotNull(best, second).withIndex()) {
+                val full = cores.coerceIn(1, 8)
+                add(p.copy(featThreads = full, synThreads = full, serial = true))
+                // Stage timings nominate a split. Replay tests it under actual contention.
+                val reduced = reducedThreads(p)
+                add(reduced)
+                val (bf, bs) = balanced(budget)
+                val alternate = if (reduced.featThreads != bf) bf else bs
+                if (alternate != reduced.featThreads) add(p.copy(featThreads = alternate, synThreads = budget - alternate))
+                if (fast > 0) {
+                    val (ff, fs) = balanced(fast)
+                    if (rank == 0 || alternate == reduced.featThreads)
+                        add(p.copy(placement = CpuPolicy.FAST, featThreads = ff, synThreads = fs))
+                    val n = fast.coerceAtMost(8)
+                    if (rank > 0 || alternate == reduced.featThreads)
+                        add(p.copy(placement = CpuPolicy.FAST, featThreads = n, synThreads = n, serial = true))
+                }
+                if (staged != null && staged.first > 0 && staged.second > 0)
+                    add(p.copy(placement = CpuPolicy.STAGED,
+                        featThreads = staged.first.coerceAtMost(8), synThreads = staged.second.coerceAtMost(8)))
+            }
+        }.distinct().filterNot { it in measured }.take(10)
+    }
+
+    fun finalists(measured: Map<RvcProfile, RvcQuick>, cores: Int): List<RvcProfile> {
+        val order = quickOrder(measured)
+        val best = order.firstOrNull() ?: return emptyList()
+        // Isolated stages can look fast at 250/300 ms and contend when run together.
+        // Reserve the widest hop for replay, or a shorter challenger when the widest ranks first.
+        val widest = order.maxOf { it.blockMs }
+        val otherHop = if (best.blockMs != widest) widest else order.firstOrNull { it.blockMs < widest }?.blockMs
+        val systemOrt = order.filter { it.backend == "ORT" && it.placement == CpuPolicy.SYSTEM && !it.serial }
+        val chosen = linkedSetOf(best)
+        val compactWide = systemOrt.firstOrNull { it.blockMs == widest && it.featThreads + it.synThreads <= compactBudget(cores) }
+        (compactWide?.takeIf { otherHop == widest } ?: systemOrt.firstOrNull { it.blockMs == otherHop }
+            ?: order.firstOrNull { it.blockMs == otherHop })?.let { chosen += it }
+        if (chosen.none { it in systemOrt }) systemOrt.firstOrNull()?.let { chosen += it }
+        val compact = order.filter { it.placement == CpuPolicy.SYSTEM && !it.serial && it.featThreads + it.synThreads <= compactBudget(cores) }
+        val smallerNeon = shortNeon(order, widest)
+        smallerNeon.firstOrNull { p ->
+            val ort = p.copy(backend = "ORT")
+            p in compact && measured.getValue(p).load(p) <= 1.0 && measured[ort]?.let { it.load(ort) <= 1.0 } == true
+        }?.let { chosen += it; chosen += it.copy(backend = "ORT") }
+        val compactBestHop = compact.firstOrNull { it.blockMs == best.blockMs }
+        if (chosen.size < 5 && chosen.none { it in compact && it.blockMs == best.blockMs })
+            (compactBestHop ?: compact.firstOrNull())?.let { chosen += it }
+        while (chosen.size < minOf(5, order.size)) {
+            val needShortNeon = smallerNeon.isNotEmpty() && chosen.none { it in smallerNeon }
+            val remaining = if (needShortNeon) smallerNeon else order.filterNot { it in chosen }
+            val withinBudget = remaining.filter { measured.getValue(it).load(it) <= 1.0 }
+            // Spend the reserved backend comparison on its strongest candidate. A new placement alone
+            // cannot justify a configuration already over deadline in the isolated screen.
+            chosen += when {
+                withinBudget.isEmpty() -> remaining.first()
+                needShortNeon -> withinBudget.first()
+                else -> withinBudget.maxWith(compareBy<RvcProfile> { p ->
+                    chosen.none { it.backend == p.backend && it.blockMs == p.blockMs }
+                }.thenBy { p ->
+                    listOf(chosen.none { it.placement == p.placement }, chosen.none { it.backend == p.backend },
+                        chosen.none { it.serial == p.serial }).count { it }
+                }.thenByDescending { measured.getValue(it).load(it) })
+            }
+        }
+        return chosen.toList()
+    }
+
+    fun winner(measured: Map<RvcProfile, RvcReplay>): RvcProfile? {
+        val sound = measured.entries.filter { (p, r) ->
+            val pending = r.pendingAtMixerP95Ms
+            pending != null && pending <= r.blocks.toLong() * p.blockMs && r.continuous(p.blockMs)
+        }
+        return sound.minWithOrNull(compareBy<Map.Entry<RvcProfile, RvcReplay>> { it.value.pendingAtMixerP95Ms }
+            .thenBy { it.value.lagP95Ms - it.value.lagP50Ms }
+            .thenByDescending { it.value.throughput(it.key.blockMs) })?.key
+    }
+
+    data class Measurements(val quickCount: Int, val replay: Map<RvcProfile, RvcReplay>)
+
+    fun run(
+        anchors: List<RvcProfile>, cores: Int, fast: Int, staged: Pair<Int, Int>?,
+        quickTrial: (RvcProfile) -> RvcQuick, replayTrial: (RvcProfile) -> RvcReplay,
+        cancelled: () -> Boolean, log: (String) -> Unit, progress: RvcTrialProgress? = null,
+        capacityBudget: Int? = null,
+    ): Measurements {
+        fun checkActive() { if (cancelled()) throw CancellationException("测速被新的操作终止") }
+        fun <T> attempt(phase: String, p: RvcProfile, action: (RvcProfile) -> T): T? {
+            checkActive()
+            return try {
+                action(p)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CancellationException("测速被中断")
+            } catch (e: Exception) {
+                log("RVC-CAL skip $phase ${p.label()} ${e.javaClass.simpleName}: ${e.message?.lineSequence()?.firstOrNull()}")
+                null
+            } catch (e: LinkageError) {
+                log("RVC-CAL skip $phase ${p.label()} ${e.javaClass.simpleName}: ${e.message}")
+                null
+            }
+        }
+        val quick = linkedMapOf<RvcProfile, RvcQuick>()
+        val discovered = linkedSetOf<RvcProfile>()
+        fun screen(candidates: List<RvcProfile>) {
+            for (p in candidates) attempt("quick", p) {
+                try {
+                    progress?.quick(p) ?: quickTrial(p).also { checkActive(); progress?.save(p, it) }
+                } catch (e: RvcBlockMismatch) {
+                    // Filenames seed the screen. Imported graphs can have a different measured hop.
+                    when (e.actualMs) {
+                        300 -> { discovered += p.copy(blockMs = 250); discovered += p.copy(blockMs = 300) }
+                        500 -> discovered += p.copy(blockMs = 500)
+                    }
+                    throw e
+                }
+            }?.let { quick[p] = it }
+        }
+        screen(anchors)
+        screen(discovered.filterNot { it in anchors }.take(4))
+        screen(alternatives(quick, cores, fast, staged, capacityBudget))
+        val replay = linkedMapOf<RvcProfile, RvcReplay>()
+        val restored = mutableSetOf<RvcProfile>()
+        fun replayFresh(p: RvcProfile) = replayTrial(p).also { checkActive(); progress?.save(p, it) }
+        for (p in finalists(quick, cores)) attempt("replay", p) {
+            progress?.replay(p)?.also { restored += p } ?: replayFresh(p)
+        }?.let { replay[p] = it }
+        // A restored replay can nominate a winner. Confirm it at the current device load before use.
+        while (restored.isNotEmpty()) {
+            val p = winner(replay)?.takeIf { restored.remove(it) } ?: break
+            log("RVC-CAL confirm ${p.label()}")
+            replay.remove(p)
+            attempt("confirm", p, ::replayFresh)?.let { replay[p] = it }
+        }
+        checkActive()
+        return Measurements(quick.size, replay)
+    }
+}
+
+/** Only called by the calibration worker; the live engine reads completed profiles separately. */
+class RvcTrialProgress internal constructor(private val file: File, pitch: Float, private val log: (String) -> Unit) {
+    private val records = Properties()
+
+    init {
+        val now = System.currentTimeMillis()
+        if (file.isFile && file.length() in 1..32_768) {
+            runCatching { file.inputStream().use { records.load(it) } }.onFailure { records.clear() }
+        }
+        val created = records.getProperty("created")?.toLongOrNull()
+        // Bound cross-session reuse; a clock change or different reference pitch starts a fresh screen.
+        if (created == null || created !in now - 30 * 60_000L..now || records.getProperty("pitch") != pitch.toString()) {
+            records.clear()
+            records.setProperty("created", now.toString())
+            records.setProperty("pitch", pitch.toString())
+        }
+    }
+
+    internal fun quick(p: RvcProfile): RvcQuick? {
+        val v = records.getProperty("q ${p.encode()}")?.split(',') ?: return null
+        return runCatching { require(v.size == 2); RvcQuick(v[0].toLong(), v[1].toLong()) }.getOrNull()
+            ?.also { log("RVC-CAL resume quick ${p.label()} featMs=${it.featMs} synMs=${it.synMs}") }
+    }
+
+    internal fun replay(p: RvcProfile): RvcReplay? {
+        val v = records.getProperty("r ${p.encode()}")?.split(',') ?: return null
+        return runCatching {
+            require(v.size == 10)
+            RvcReplay(v[0].toInt(), v[1].toInt(), v[2].toLong(), v[3].toLong(), v[4].toLong(),
+                v[5].toLong(), v[6].toInt(), v[7].toInt(), "resumed", v[8].toLong(), pendingAtMixerP95Ms = v[9].toLong())
+        }.getOrNull()?.also { log("RVC-CAL resume replay ${p.label()} lagP95Ms=${it.lagP95Ms} drops=${it.drops} underruns=${it.underruns}") }
+    }
+
+    internal fun save(p: RvcProfile, q: RvcQuick) = put("q ${p.encode()}", "${q.featMs},${q.synMs}")
+    internal fun save(p: RvcProfile, r: RvcReplay) {
+        val pending = r.pendingAtMixerP95Ms ?: return
+        put("r ${p.encode()}", listOf(r.blocks, r.outputBlocks, r.elapsedMs, r.lagP50Ms, r.lagP95Ms,
+            r.queueP95Ms, r.drops, r.underruns, r.outputSpanMs, pending).joinToString(","))
+    }
+
+    private fun put(key: String, value: String) {
+        records.setProperty(key, value)
+        runCatching { writeAtomic(file) { tmp -> tmp.outputStream().use { records.store(it, null) } } }
+            .onFailure { log("RVC-CAL checkpoint write failed: ${it.message}") }
+    }
+
+    fun finish() {
+        runCatching { Files.deleteIfExists(file.toPath()) }.onFailure { log("RVC-CAL checkpoint cleanup failed: ${it.message}") }
+    }
+}
+
+internal fun writeAtomic(target: File, write: (File) -> Unit) {
+    val path = target.toPath()
+    Files.createDirectories(path.parent)
+    val tmp = Files.createTempFile(path.parent, "profile-", ".tmp")
+    try {
+        write(tmp.toFile())
+        Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    } finally { Files.deleteIfExists(tmp) }
+}
+
+/** Keys hash small identity fields, never the model weights. Each replacement is same-filesystem atomic. */
+object RvcProfileCache {
+    fun key(environment: List<String>, models: Map<String, File>, settings: String): String {
+        val parts = buildList {
+            add("rvc-calibration-v3")
+            addAll(environment)
+            add(settings)
+            for ((name, file) in models.toSortedMap())
+                addAll(listOf(name, file.absolutePath, file.length().toString(), file.lastModified().toString()))
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        for (part in parts) {
+            val bytes = part.toByteArray(Charsets.UTF_8)
+            digest.update(bytes.size.toString().toByteArray(Charsets.US_ASCII))
+            digest.update(':'.code.toByte())
+            digest.update(bytes)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun file(dir: File, key: String, suffix: String = "txt"): File {
+        require(key.length == 64 && key.all { it in '0'..'9' || it in 'a'..'f' })
+        return File(File(dir, "rvc-profiles"), "$key.$suffix")
+    }
+
+    fun read(dir: File, key: String): RvcProfile? {
+        val f = file(dir, key)
+        return runCatching {
+            if (!f.isFile || f.length() !in 1..256) return null
+            val p = f.readText().split('|')
+            if (p.size !in 7..8) return null
+            val config = RvcProfile(p[0], p[1].toInt(), p[2], p[3].toInt(), p[4].toInt(),
+                p[5].toBooleanStrict(), CpuPolicy.valueOf(p[6]))
+            // A damaged optional startup measurement must not discard a valid, independently measured graph.
+            val hold = p.getOrNull(7)?.toIntOrNull() ?: return config
+            runCatching { config.copy(startupHoldMs = hold) }.getOrDefault(config)
+        }.getOrNull()
+    }
+
+    fun progress(dir: File, key: String, pitch: Float, log: (String) -> Unit) =
+        RvcTrialProgress(file(dir, key, "pending"), pitch, log)
+
+    fun write(dir: File, key: String, p: RvcProfile) = writeAtomic(file(dir, key)) { it.writeText(p.encode()) }
+
+    fun forget(dir: File, key: String) {
+        Files.deleteIfExists(file(dir, key).toPath())
+        Files.deleteIfExists(file(dir, key, "pending").toPath())
+    }
+}
