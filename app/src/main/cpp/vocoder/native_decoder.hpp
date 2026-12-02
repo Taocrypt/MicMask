@@ -21,6 +21,7 @@
 namespace mmvoc {
 
 class ThreadPool;
+struct ConvArgs;
 
 class NativeDecoder {
  public:
@@ -35,7 +36,7 @@ class NativeDecoder {
   int pre_channels() const { return conv_pre_.Co; }
   // z: [in_channels][T] (row-major), har: [T*upp]; cond: optional [pre_channels()] speaker term added to
   // conv_pre's bias (models whose exporter did not fold it); out: [T*out_per_frame()] at 48 kHz
-  void run(const float* z, int T, const float* har, const float* cond, float* out);
+  void run(const float* z, int T, const float* har, const float* cond, float* out, bool fused = false);
 
  private:
   struct Conv {
@@ -63,14 +64,17 @@ class NativeDecoder {
   std::vector<float> h_;
 
   // scratch
-  std::vector<float> fbuf_[5];
+  std::vector<float> fbuf_[3];
+  std::vector<float> separate_buf_;
+  std::vector<ConvArgs> phase_args_;
   std::vector<uint16_t> hbuf_;
   std::vector<float> abuf32_;
   std::vector<float> dec_out_;
 
   void pack(Conv& c, const std::vector<float>& w, int Co, int Ci, int K, const std::vector<int>& kidx,
             const std::vector<int>& off, const float* bias);
-  void conv(const Conv& c, const void* x, int ldx, int T, float* y, int ldy, bool accumulate);
+  ConvArgs arguments(const Conv& c, const void* x, int ldx, int T, float* y, int ldy, const float* residual = nullptr) const;
+  void conv(const Conv& c, const void* x, int ldx, int T, float* y, int ldy, const float* residual = nullptr);
 };
 
 }  // namespace mmvoc

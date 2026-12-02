@@ -788,11 +788,11 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     Row(Modifier.padding(top = 8.dp)) { Text(tr("合成线程"), Modifier.weight(1f), fontSize = 14.sp); Text("${st.aiSynTh}", color = Summary) }
     Slider(value = st.aiSynTh.toFloat(), onValueChange = { vm.setAiTune(syn = it.roundToInt()) }, valueRange = 1f..8f, steps = 6,
         onValueChangeFinished = { vm.commitAiTune() })
-    Text(tr("本机 {0} 核。两者同时在跑，加起来别超过大核数；默认 3 / 4。改档位或线程会重新测速加载，变声中会停顿几秒", cores),
+    Text(tr("系统报告 {0} 个可用核心。特征与合成并行时会争用核心，可用性能测试比较线程分配。改档位或线程需要重新加载。", cores),
         fontSize = 12.sp, color = Summary)
     var pin by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPin()) }
-    SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it) }, title = tr("推理绑大核"),
-        summary = tr("把推理线程固定在大核上，减少被调度到小核导致的卡顿；下次开始变声生效"))
+    SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it) }, title = tr("允许测速比较核心分配"),
+        summary = tr("默认由系统调度。性能测试可比较较快核心与分阶段分配；关闭后使用系统调度。"))
     var voc by remember(st.liveBench, vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiVocoder()) }
     var hubNpu by remember(st.liveBench, vm.aiResetGen.intValue) { mutableStateOf(vm.aiHubNpu()) }
     val neonOk = remember { vm.neonVocoderSupported() }
@@ -816,6 +816,21 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         3 -> if (npuHave) tr("合成器最后一段交给骁龙 NPU；每个音色首次使用要编译约 10 秒，出错自动改用 CPU") else tr("还没下载 NPU 组件，先用 CPU")
         else -> tr("加载时各方式都测一次，选最快的")
     }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+    val neonSelected = com.taocrypt.micmask.rvcCanUseNeon(voc)
+    var fused by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFusedNeon()) }
+    val status = when {
+        !neonOk -> tr("这台设备暂时用不了这种加速，继续用原来的方式。")
+        !neonSelected -> tr("当前声码器用不到它，切到「自动」或「NEON」后可生效。")
+        else -> tr("使用 NEON 时生效，声音校验不通过会自动退回。")
+    }
+    SwitchPreference(checked = fused, enabled = true,
+        onCheckedChange = {
+            fused = it
+            vm.setAiFusedNeon(it)
+            if (neonOk && neonSelected) vm.commitAiTune()
+        },
+        title = tr("NEON 合并计算（实验）"),
+        summary = tr("把 CPU 合成声音的几步计算合在一起，可能减少卡顿和延迟。") + " " + status)
     if (npuArch != null) {
         SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT 用 NPU"),
             summary = if (!npuHave) tr("还没下载 NPU 组件，先用 CPU")
@@ -1042,6 +1057,15 @@ private fun ImportRow(vm: MainViewModel, st: UiState) {
         TextButton(if (st.liveBenching) tr("测试中…") else tr("性能测试"), onClick = { vm.runLiveBench() },
             enabled = !st.liveBenching && !st.liveOn, modifier = Modifier.weight(1f))
     }
+    Row(Modifier.fillMaxWidth().padding(PagePad), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!com.taocrypt.micmask.CpuPin.mediaTek) {
+            TextButton(tr("CPU／NEON 实验测速"), onClick = { vm.calibrateVoice(false) }, enabled = !st.liveBenching && !st.liveOn,
+                modifier = Modifier.weight(1f))
+        }
+        TextButton(tr("清除当前测速配置"), onClick = { vm.calibrateVoice(true) }, enabled = !st.liveBenching && !st.liveOn,
+            modifier = Modifier.weight(1f))
+    }
+
 }
 
 /** round10：本地模型列表的操作图标（统一样式：Material Outlined，20dp 图标，44dp 可点区域，保留 contentDescription） */

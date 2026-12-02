@@ -85,51 +85,88 @@ object Mel {
     }
 
     /** reflect 填充（对齐 torch.stft 的 pad_mode="reflect"） */
-    private fun reflectPad(x: FloatArray, pad: Int): DoubleArray {
+    private fun reflectPad(x: FloatArray, pad: Int): FloatArray {
         val n = x.size
         require(n > 1) { "音频太短" }
-        val out = DoubleArray(n + 2 * pad)
-        for (i in 0 until n) out[pad + i] = x[i].toDouble()
+        val out = FloatArray(n + 2 * pad)
+        x.copyInto(out, pad)
         // 左
         for (i in 0 until pad) {
             var idx = pad - i
             // reflect: 以样本 0 为轴
             while (idx >= n) idx = 2 * n - idx - 2
-            out[pad - 1 - i] = x[idx].toDouble()
+            out[pad - 1 - i] = x[idx]
         }
         // 右
         for (i in 0 until pad) {
             var idx = n - 2 - i
             while (idx < 0) idx = -idx
-            out[pad + n + i] = x[idx].toDouble()
+            out[pad + n + i] = x[idx]
         }
         return out
     }
 
+    /** One feature worker. Treat the returned matrix as read-only. */
+    class Sliding {
+        private var input = FloatArray(0)
+        private var spectrum: Array<FloatArray>? = null
+
+        fun logMel(x: FloatArray, advance: Int): Array<FloatArray> {
+            val shared = matchingInteriorFrames(input, x, advance, HOP, N_FFT / 2, N_FFT / 2 - 1)
+            val next = calculate(x, spectrum, shared, advance / HOP)
+            if (input.size != x.size) input = FloatArray(x.size)
+            x.copyInto(input)
+            spectrum = next
+            return next
+        }
+    }
+
     /** 返回 (N_MELS, nFrames) 的 log-mel 谱 */
-    fun logMel(x16k: FloatArray): Array<FloatArray> {
+    fun logMel(x16k: FloatArray): Array<FloatArray> = calculate(x16k, null, IntRange.EMPTY, 0)
+
+    private fun calculate(x16k: FloatArray, previous: Array<FloatArray>?, shared: IntRange, shift: Int): Array<FloatArray> {
         val pad = N_FFT / 2
         val padded = reflectPad(x16k, pad)
         val nFrames = 1 + x16k.size / HOP
         val fb = filterbank
 
         val out = Array(N_MELS) { FloatArray(nFrames) }
-        val frame = DoubleArray(N_FFT)
+        if (previous != null && !shared.isEmpty()) {
+            for (m in out.indices) previous[m].copyInto(out[m], shared.first, shared.first + shift, shared.last + shift + 1)
+        }
+        val window = hann
+        val re = DoubleArray(N_FFT)
+        val im = DoubleArray(N_FFT)
 
         for (t in 0 until nFrames) {
+            if (t in shared) continue
             val base = t * HOP
-            for (i in 0 until N_FFT) frame[i] = padded[base + i] * hann[i]
-            val mag = Fft.rfftMagnitude(frame)
+            for (i in 0 until N_FFT) re[i] = padded[base + i] * window[i]
+            Fft.rfftMagnitudeInPlace(re, im)
             for (m in 0 until N_MELS) {
                 val row = fb.weights[m]
                 if (row.isEmpty()) { out[m][t] = ln(CLAMP.toDouble()).toFloat(); continue }
                 val s = fb.start[m]
                 var acc = 0.0
-                for (k in row.indices) acc += row[k] * mag[s + k]
+                for (k in row.indices) acc += row[k] * re[s + k]
                 val v = acc.toFloat()
                 out[m][t] = ln(max(v, CLAMP).toDouble()).toFloat()
             }
         }
         return out
     }
+}
+
+/** Frames whose complete input footprint is inside both windows and bit-identical after the shift. */
+fun matchingInteriorFrames(old: FloatArray, current: FloatArray, advance: Int, hop: Int, left: Int, right: Int): IntRange {
+    require(hop > 0 && left >= 0 && right >= 0)
+    if (old.size != current.size || advance <= 0 || advance >= current.size || advance % hop != 0) return IntRange.EMPTY
+    val first = (left + hop - 1) / hop
+    val lastSample = current.size - advance - 1 - right
+    if (lastSample < first * hop) return IntRange.EMPTY
+    val last = lastSample / hop
+    for (i in first * hop - left..last * hop + right) {
+        if (old[i + advance].toRawBits() != current[i].toRawBits()) return IntRange.EMPTY
+    }
+    return first..last
 }

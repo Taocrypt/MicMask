@@ -395,8 +395,17 @@ object VocoderSplit {
         o.raw("MMEN")
         val harName = har ?: throw Unsupported("没找到谐波源")
         // 前半图：z / har / cond 的全部祖先
+        val keep = ancestors(m, listOfNotNull(z, harName, cond))
+        val kept = keep.count { it }
+        val sr = 48000 * dn / up
+        val summary = "dec ${ups.size} 级 rates=$rates upp=$upp ${if (rb1) "ResBlock1" else "ResBlock2"}×$nk（$nconvTotal 卷积）cin=$cin c0=$c0 " +
+            "sr=${sr / 1000}k${if (up != dn) "→48k" else ""} cond=${if (cond != null) "外置" else "已并入"} 前半图 $kept/${m.nodes.size} 节点 blob=${o.o.size() shr 10}KB"
+        return Plan(z, harName, cond, o.o.toByteArray(), summary, m, keep)
+    }
+
+    private fun ancestors(m: Model, outputs: List<String>): BooleanArray {
         val keep = BooleanArray(m.nodes.size)
-        val stack = ArrayDeque(listOfNotNull(z, harName, cond))
+        val stack = ArrayDeque(outputs)
         val seen = HashSet<String>()
         while (stack.isNotEmpty()) {
             val t = stack.removeLast(); if (!seen.add(t)) continue
@@ -405,11 +414,7 @@ object VocoderSplit {
             keep[p.idx] = true
             for (i in p.inputs) if (i.isNotEmpty()) stack.addLast(i)
         }
-        val kept = keep.count { it }
-        val sr = 48000 * dn / up
-        val summary = "dec ${ups.size} 级 rates=$rates upp=$upp ${if (rb1) "ResBlock1" else "ResBlock2"}×$nk（$nconvTotal 卷积）cin=$cin c0=$c0 " +
-            "sr=${sr / 1000}k${if (up != dn) "→48k" else ""} cond=${if (cond != null) "外置" else "已并入"} 前半图 $kept/${m.nodes.size} 节点 blob=${o.o.size() shr 10}KB"
-        return Plan(z, harName, cond, o.o.toByteArray(), summary, m, keep)
+        return keep
     }
 
     // ---------------- 写图 ----------------
@@ -430,46 +435,72 @@ object VocoderSplit {
      * pruned=false：原图原样，额外追加 z/har/cond 输出（校验用）。
      */
     fun write(plan: Plan, out: File, pruned: Boolean) {
-        val m = plan.model; val b = m.buf
         val outs = listOfNotNull(plan.z, plan.har, plan.cond)
+        writeGraph(plan.model, out, if (pruned) plan.keepPre else null, outs)
+    }
+
+    /** The caller verifies the source fingerprint. Preserve the exporter's original typed output. */
+    fun writeHubertV1(source: ByteBuffer, out: File) {
+        val m = parse(source)
+        require(m.graphs.size == 1 && m.graphOutputs.toSet() == setOf("feat", "feat9") && "feat9" in m.producer)
+        writeGraph(m, out, ancestors(m, listOf("feat9")), emptyList(), "feat9")
+    }
+
+    private fun writeGraph(m: Model, out: File, keepNodes: BooleanArray?, outs: List<String>, retainOutput: String? = null) {
+        val b = m.buf
+        val pruned = keepNodes != null
         // graph 片段：(start,end) 原文复制，或新字节
         val segs = ArrayList<Any>()
         var outputsDone = false
         val used = HashSet<String>()
-        if (pruned) for (n in m.nodes) if (plan.keepPre[n.idx]) used.addAll(n.inputs)
+        if (keepNodes != null) for (n in m.nodes) if (keepNodes[n.idx]) used.addAll(n.inputs)
         var ni = 0
+        var outputIndex = 0
         for (f in m.graphFields) {
             when (f.num) {
-                1 -> { val keep = !pruned || plan.keepPre[ni]; ni++; if (keep) segs += f }
+                1 -> { val keep = keepNodes == null || keepNodes[ni]; ni++; if (keep) segs += f }
                 5 -> if (!pruned || m.initNameAt[f.start] in used) segs += f
                 12 -> {
                     if (!outputsDone) { outputsDone = true; for (x in outs) segs += outputInfo(x) }
-                    if (!pruned) segs += f
+                    if (!pruned || (retainOutput != null && m.graphOutputs[outputIndex] == retainOutput)) segs += f
+                    outputIndex++
                 }
-                13 -> if (!pruned) segs += f
+                13 -> {
+                    if (!pruned) segs += f
+                    else if (retainOutput != null) {
+                        val fields = Reader(b, f.vStart, f.vEnd)
+                        while (fields.more()) {
+                            val field = fields.next()
+                            if (field.num == 1 && str(b, field) in used) { segs += f; break }
+                        }
+                    }
+                }
                 else -> segs += f
             }
         }
         if (!outputsDone) for (x in outs) segs += outputInfo(x)
         val glen = segs.sumOf { s -> if (s is Field) (s.end - s.start).toLong() else (s as ByteArray).size.toLong() }
         out.parentFile?.mkdirs()
-        val tmp = File(out.path + ".tmp")
-        FileOutputStream(tmp).use { fo ->
-            val ch = fo.channel
-            fun copy(s: Int, e: Int) { val d = b.duplicate(); d.limit(e); d.position(s); while (d.hasRemaining()) ch.write(d) }
-            fun bytes(a: ByteArray) { val d = ByteBuffer.wrap(a); while (d.hasRemaining()) ch.write(d) }
-            var graphDone = false
-            for (f in m.top) {
-                if (f.num == 7 && f.wire == 2) {
-                    if (graphDone) continue   // 多段 graph 合并成一段写出
-                    graphDone = true
-                    bytes(varintBytes(((7 shl 3) or 2).toLong())); bytes(varintBytes(glen))
-                    for (s in segs) if (s is Field) copy(s.start, s.end) else bytes(s as ByteArray)
-                } else copy(f.start, f.end)
+        val tmp = java.nio.file.Files.createTempFile(out.absoluteFile.parentFile.toPath(), "onnx-", ".tmp")
+        try {
+            FileOutputStream(tmp.toFile()).use { fo ->
+                val ch = fo.channel
+                fun copy(s: Int, e: Int) { val d = b.duplicate(); d.limit(e); d.position(s); while (d.hasRemaining()) ch.write(d) }
+                fun bytes(a: ByteArray) { val d = ByteBuffer.wrap(a); while (d.hasRemaining()) ch.write(d) }
+                var graphDone = false
+                for (f in m.top) {
+                    if (f.num == 7 && f.wire == 2) {
+                        if (graphDone) continue   // 多段 graph 合并成一段写出
+                        graphDone = true
+                        bytes(varintBytes(((7 shl 3) or 2).toLong())); bytes(varintBytes(glen))
+                        for (s in segs) if (s is Field) copy(s.start, s.end) else bytes(s as ByteArray)
+                    } else copy(f.start, f.end)
+                }
+                fo.fd.sync()
             }
-            fo.fd.sync()
-        }
-        if (!tmp.renameTo(out)) { tmp.delete(); throw java.io.IOException("写入 ${out.name} 失败") }
+            java.nio.file.Files.move(tmp, out.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally { java.nio.file.Files.deleteIfExists(tmp) }
     }
 
     fun map(f: File): ByteBuffer = RandomAccessFile(f, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length()) }
