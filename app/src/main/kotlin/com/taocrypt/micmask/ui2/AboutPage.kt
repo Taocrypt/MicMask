@@ -83,9 +83,9 @@ object AboutLinks {
     /** 直接拉起 QQ/TIM 的群资料卡（点「加入群聊」即可）；没装 QQ 时回退到网页链接。 */
     const val QQ_GROUP_APP = "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=$QQ_GROUP_NO&card_type=group&source=qrcode"
     /**
-     * 腾讯频道（QQ 群经常满人时的备用入口）：一律直接打开这个网页链接（装了 QQ 时系统可能交给 QQ 接管，否则用浏览器）。
-     * 以前先唤起 `mqqguild://guild/share?...` 再回退网页，实测 QQ 里会白屏（2026-12），已去掉 mqqguild 唤起；
-     * 公告 / 推荐位等远程下发的 mqqguild 链接也经 [QqLinks.web] 换成网页链接再打开。
+     * 腾讯频道（QQ 群经常满人时的备用入口）的网页地址：点「加入频道」先用 `mqqapi://forward/url` 唤起 QQ 打开它
+     * （与 QQ 网页「加入频道」按钮一致；`mqqguild://` 唤起实测白屏，不再使用），唤起失败再用浏览器打开。
+     * 公告 / 推荐位等远程下发的 mqqguild / pd.qq.com 链接同样处理，见 [openQqWeb]。
      */
     const val QQ_CHANNEL = QqLinks.CHANNEL_WEB
     const val QQ_CHANNEL_NAME = "MicMask唯一"
@@ -115,10 +115,37 @@ object AboutLinks {
 }
 
 internal fun openUrl(ctx: Context, url0: String) {
-    // QQ 频道 / 语音房的 mqqguild:// 唤起会白屏：换成对应的 pd.qq.com 网页链接
-    val url = QqLinks.web(url0)
-    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        .onFailure { Toast.makeText(ctx, tr("没有可打开链接的应用"), Toast.LENGTH_SHORT).show() }
+    // QQ 频道 / 语音房（mqqguild:// 或 pd.qq.com 网页）：先唤起 QQ 打开网页，失败再用浏览器
+    QqLinks.channelWeb(url0)?.let { openQqWeb(ctx, it); return }
+    openBrowser(ctx, url0)
+}
+
+private fun openBrowser(ctx: Context, url: String): Boolean {
+    val ok = runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+    if (!ok) Toast.makeText(ctx, tr("没有可打开链接的应用"), Toast.LENGTH_SHORT).show()
+    return ok
+}
+
+/**
+ * 频道 / 语音房网页：先 `mqqapi://forward/url` 唤起 QQ（装了 QQ / TIM 时指定包名优先交给它），
+ * 没有能接的应用或唤起抛异常（ActivityNotFound / Security）时用浏览器打开网页。返回是否打开了任何一个。
+ */
+internal fun openQqWeb(ctx: Context, web: String, quietFail: Boolean = false): Boolean {
+    val app = QqLinks.forward(web, System.currentTimeMillis())
+    val pm = ctx.packageManager
+    fun intent(pkg: String?) = Intent(Intent.ACTION_VIEW, Uri.parse(app)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).apply { if (pkg != null) setPackage(pkg) }
+    val installed = QqLinks.QQ_PACKAGES.filter { runCatching { pm.getPackageInfo(it, 0) }.isSuccess }
+    for (pkg in installed + listOf<String?>(null)) {
+        val i = intent(pkg)
+        if (runCatching { i.resolveActivity(pm) }.getOrNull() == null) continue
+        if (runCatching { ctx.startActivity(i) }.isSuccess) {
+            com.taocrypt.micmask.L.i("加入频道：已唤起 QQ（${pkg ?: i.resolveActivity(pm)?.packageName ?: "?"}）→ $web")
+            return true
+        }
+    }
+    com.taocrypt.micmask.L.i("加入频道：唤起 QQ 失败（已装 ${installed.ifEmpty { listOf("无") }.joinToString()}），改用浏览器打开网页 → $web")
+    if (quietFail) return runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+    return openBrowser(ctx, web)
 }
 
 internal fun openQqGroup(ctx: Context) {
@@ -128,12 +155,9 @@ internal fun openQqGroup(ctx: Context) {
     if (!ok) openUrl(ctx, AboutLinks.QQ_GROUP)
 }
 
-/** 打开腾讯频道：直接打开网页链接（不再唤起 mqqguild，QQ 里会白屏）；没有能打开链接的应用时复制频道号并提示。 */
+/** 打开腾讯频道：先唤起 QQ 打开频道网页，失败用浏览器打开网页；都打不开时复制频道号并提示。 */
 internal fun openQqChannel(ctx: Context) {
-    val ok = runCatching {
-        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AboutLinks.QQ_CHANNEL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.isSuccess
-    if (!ok) {
+    if (!openQqWeb(ctx, AboutLinks.QQ_CHANNEL, quietFail = true)) {
         runCatching {
             ctx.getSystemService(android.content.ClipboardManager::class.java)
                 ?.setPrimaryClip(android.content.ClipData.newPlainText(tr("频道号"), AboutLinks.QQ_CHANNEL_NO))

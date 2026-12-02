@@ -1,5 +1,5 @@
 # MicMask 使用手册
-<!-- manual-rev: 2026120114 -->
+<!-- manual-rev: 2026120115 -->
 
 > 本手册按 MicMask 2.1.1-alpha.25（测试版）编写，正式版 2.1.0 的个别界面可能不同。手册随项目更新，App 内「设置 → 其他 → 使用教程」会自动拉取最新版。
 
@@ -681,7 +681,7 @@ AI 实时变声运行时，顶部卡片会显示一行性能摘要，例如：
 
 - **反馈问题**：在 App 内描述问题，可附带日志和截图。
 - **QQ 交流群**：780988679（MicMask用户交流群）。
-- **腾讯频道**：MicMask001（MicMask唯一，<https://pd.qq.com/s/0u1o5c1sow?b=9>），QQ 群满了可以加频道。
+- **腾讯频道**：MicMask001（MicMask唯一，[频道分享页](https://pd.qq.com/qqweb/qunpro/share?_wv=3&_wwv=128&appChannel=share&attaContentID=52e2f61d5f1b4354a3fc33b79c39a447&biz=ka&businessType=9&from=246610&inviteCode=2ShAXwM1bvp&mainSourceId=share&subSourceId=others)），QQ 群满了可以加频道。点「加入频道」会先直接打开 QQ，没装 QQ 或打不开时改用浏览器打开频道网页。
 - **GitHub Issues**：<https://github.com/Taocrypt/MicMask/issues>，标题请写上机型和芯片。
 
 反馈时请尽量说明：手机型号、Android 版本、MicMask 版本、运行模式、使用的音色和档位，以及问题发生的步骤。

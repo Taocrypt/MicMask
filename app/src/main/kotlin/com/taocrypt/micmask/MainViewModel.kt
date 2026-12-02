@@ -1710,17 +1710,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val arch = npuArch() ?: return onDone(false)
         if (npuJob?.isActive == true) return
         npuJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val dir = QnnPack.appDir(ctx, arch)
             val ok = runCatching {
-                QnnPack.download(QnnPack.appDir(ctx, arch), arch) { p ->
+                QnnPack.download(dir, arch, recreate = { ctx.getExternalFilesDir(null) }, storageState = { android.os.Environment.getExternalStorageState() }) { p ->
                     npuProgress.value = tr("下载中 {0}%（{1} / {2} MB，{3}）", (p.done * 100 / maxOf(1, p.total)).toInt(), p.done shr 20, p.total shr 20, p.mirror)
                 }
-            }.onFailure { L.e("NPU 组件下载失败", it); npuProgress.value = tr("下载失败：{0}", it.message ?: it.javaClass.simpleName) }.isSuccess
+                // 下载结束后目录被外部删掉（清理软件等）：不算成功
+                if (!QnnPack.installed(dir, arch)) throw QnnPack.DirUnavailable(dir, gone = true)
+            }.onFailure {
+                L.e("NPU 组件下载失败", it)
+                npuProgress.value = if (it is QnnPack.DirUnavailable) npuDirMsg(it) else tr("下载失败：{0}", it.message ?: it.javaClass.simpleName)
+            }.isSuccess
             if (ok) { npuProgress.value = null; L.i("NPU 组件已下载（$arch）") }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onDone(ok) }
         }
     }
+    private fun npuDirMsg(e: QnnPack.DirUnavailable) =
+        if (e.gone) tr("NPU 组件目录在下载过程中被删除：{0}（可能被清理软件删除，请重新下载）", e.dir.path)
+        else tr("无法创建 NPU 组件目录：{0}（可能被清理软件删除或无权限，请重启 App 再试）", e.dir.path)
     fun npuCancel() { QnnPack.cancel = true }
-    fun npuDelete() { npuArch()?.let { QnnPack.delete(QnnPack.appDir(ctx, it)) }; npuProgress.value = null }
+    /** 删除 NPU 组件：下载还在跑时先取消并等它结束再删（否则下载线程会往刚删掉的目录里写，报 ENOENT） */
+    fun npuDelete() {
+        val arch = npuArch() ?: return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val j = npuJob
+            if (j?.isActive == true) {
+                L.i("NPU 组件：删除前先取消正在进行的下载")
+                QnnPack.cancel = true
+                j.join()
+            }
+            val dir = QnnPack.appDir(ctx, arch)
+            val ok = QnnPack.delete(dir)
+            L.i("NPU 组件：已删除 ${dir.path}（成功=$ok）")
+            npuProgress.value = null
+        }
+    }
 
     /** 本机 CPU 是否支持 NEON fp16 声码器（ARMv8.2 asimdhp） */
     fun neonVocoderSupported(): Boolean = NeonVocoder.fp16Supported()

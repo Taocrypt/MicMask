@@ -1704,5 +1704,7 @@
   "该音色的 NPU 声码器校验未通过，已改用 CPU 整图声码器，音质可能下降。可以在「高级」里把声码器设为 NEON fp16 试试": "This voice failed the NPU vocoder check, so the CPU full-graph vocoder is used instead. Sound quality may drop. You can try setting the vocoder to NEON fp16 under Advanced",
   "该音色的 NPU 声码器校验未通过，已改用 NEON fp16 声码器（CPU 负载更高）。若出现卡顿，把档位改成省电": "This voice failed the NPU vocoder check, so the NEON fp16 vocoder is used instead (higher CPU load). If it stutters, switch the tier to Power saving",
   "性能提示收紧目标（ADPF）": "Tighter performance hint target (ADPF)",
-  "开（默认）：告诉系统每块推理要在块长的 60% 内做完，系统更少主动降频，留出发热时的余量；关：目标为整块（旧版行为），更省电但更容易跟不上。即时生效，不影响测速配置": "On (default): tells the system each block must finish within 60 percent of the block length, so it throttles less on its own and keeps headroom for when the phone heats up. Off: the target is the whole block (old behavior), which saves power but falls behind more easily. Takes effect immediately and does not affect benchmark profiles"
+  "开（默认）：告诉系统每块推理要在块长的 60% 内做完，系统更少主动降频，留出发热时的余量；关：目标为整块（旧版行为），更省电但更容易跟不上。即时生效，不影响测速配置": "On (default): tells the system each block must finish within 60 percent of the block length, so it throttles less on its own and keeps headroom for when the phone heats up. Off: the target is the whole block (old behavior), which saves power but falls behind more easily. Takes effect immediately and does not affect benchmark profiles",
+  "NPU 组件目录在下载过程中被删除：{0}（可能被清理软件删除，请重新下载）": "The NPU component folder was deleted during download: {0} (possibly by a cleaner app). Please download again.",
+  "无法创建 NPU 组件目录：{0}（可能被清理软件删除或无权限，请重启 App 再试）": "Can't create the NPU component folder: {0} (it may have been removed by a cleaner app, or permission is denied). Please restart the app and try again."
 }

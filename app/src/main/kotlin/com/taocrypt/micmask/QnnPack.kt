@@ -82,10 +82,42 @@ object QnnPack {
 
     @Volatile var cancel = false
 
-    /** 下载并安装到 dir。可断点续传（每个库的压缩数据先写 .part）；任一镜像失败自动换下一个 */
-    fun download(dir: File, arch: String, onProgress: (Progress) -> Unit) {
-        cancel = false
+    /**
+     * 组件目录建不出来（gone=false）或下载中被外部删掉（gone=true）。属于本机存储问题，换镜像也没用：直接终止下载。
+     * message 是中文原文（日志用）；界面按 [dir] / [gone] 自己出翻译文案。
+     */
+    class DirUnavailable(val dir: File, val gone: Boolean) : IllegalStateException(
+        if (gone) "NPU 组件目录在下载过程中被删除：${dir.path}（可能被清理软件删除，请重新下载）"
+        else "无法创建 NPU 组件目录：${dir.path}（可能被清理软件删除或无权限，请重启 App 再试）")
+
+    /** 目录状态（日志用） */
+    fun dirState(dir: File, storageState: String) =
+        "目录 ${dir.path} 存在=${dir.isDirectory} 上级存在=${dir.parentFile?.isDirectory} 外部存储=$storageState"
+
+    /**
+     * 确保 dir 是目录：mkdirs 后检查 isDirectory；不行就调一次 [recreate]（如 ctx.getExternalFilesDir(null) 让系统重建
+     * Android/data/<包名>/files）再 mkdirs；仍不行抛 [DirUnavailable]。纯文件逻辑，便于单测。
+     */
+    fun ensureDir(dir: File, recreate: () -> Unit, log: (String) -> Unit = {}) {
+        if (dir.isDirectory) return
         dir.mkdirs()
+        if (dir.isDirectory) return
+        log("QNN 下载：建不出目录，请系统重建外部目录后重试")
+        runCatching { recreate() }.onFailure { log("QNN 下载：重建外部目录出错 $it") }
+        dir.mkdirs()
+        if (!dir.isDirectory) throw DirUnavailable(dir, gone = false)
+        log("QNN 下载：目录已重建 ${dir.path}")
+    }
+
+    /**
+     * 下载并安装到 dir。可断点续传（每个库的压缩数据先写 .part）；任一镜像失败自动换下一个（目录类错误除外，直接终止）。
+     * [recreate]：目录建不出时让系统重建外部目录；[storageState]：外部存储状态（日志用）。
+     */
+    fun download(dir: File, arch: String, recreate: () -> Unit = {}, storageState: () -> String = { "?" }, onProgress: (Progress) -> Unit) {
+        cancel = false
+        val logDir: (String) -> Unit = { L.w("$it；${dirState(dir, runCatching(storageState).getOrDefault("?"))}") }
+        L.i("QNN 下载：开始，${dirState(dir, runCatching(storageState).getOrDefault("?"))}")
+        ensureDir(dir, recreate, logDir)
         File(dir, MARK).delete()
         val mirrors = rankMirrors()
         L.i("QNN 下载：镜像顺序 ${mirrors.joinToString { host(it.first) + " " + it.second + "ms" }}")
@@ -102,6 +134,7 @@ object QnnPack {
                     val e = entries.getValue(n)
                     val out = File(dir, n)
                     if (out.isFile && out.length() == e.usize && sha256(out) == SHA256[n]) { doneBefore += e.csize; onProgress(Progress(doneBefore, total, host(base), n)); continue }
+                    ensureDir(dir, recreate, logDir)   // 每个文件写 .part 前再确认一次（下载途中可能被清理软件删掉）
                     val part = File(dir, "$n.part")
                     val start = dataStart(url, e)
                     fetchTo(url, start, e.csize, part) { got -> onProgress(Progress(doneBefore + got, total, host(base), n)) }
@@ -117,6 +150,9 @@ object QnnPack {
                 return
             } catch (t: Throwable) {
                 if (cancel) throw InterruptedException("已取消")
+                if (t is DirUnavailable) { logDir("QNN 下载：$t"); throw t }
+                // 目录在下载途中没了（写 / 解压时 ENOENT）：换镜像也会一样失败，直接终止并说明
+                if (!dir.isDirectory) { logDir("QNN 下载：目录被删除（$t）"); throw DirUnavailable(dir, gone = true) }
                 lastErr = t
                 L.w("QNN 下载：${host(base)} 失败，换下一个镜像：$t")
             }
