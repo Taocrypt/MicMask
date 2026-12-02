@@ -1,0 +1,68 @@
+package com.taocrypt.micmask
+
+import kotlin.math.roundToInt
+
+/**
+ * 无测速配置时的「推理绑大核」（ai_pin，默认开）：恢复 alpha.27 的效果。
+ *
+ * alpha.27 在注入进程（uid 2000）每次加载 / 热切换后用 `taskset -ap` 把整个进程绑到大核；alpha.28（PR #3）起
+ * 没有测速配置时一律系统调度，骁龙等机型的默认行为因此变了。这里只恢复非天玑、无测速配置这条路径，
+ * 并改用 [CpuPin] 的逐线程亲和性：只绑特征 / 合成两段线程和它们建出的 ORT / NEON 辅助线程，
+ * 采集、播放、Binder 线程保持原样（PR #3 的约定），引擎释放时恢复。
+ * 天玑仍走系统调度 + 运行时自适应；有测速配置时以配置里的核心分配为准。纯逻辑，便于单测。
+ */
+internal object RvcDefaultPin {
+    data class Plan(val cores: List<Int>, val reason: String) {
+        val pinned get() = cores.isNotEmpty()
+    }
+
+    fun plan(mediaTek: Boolean, measured: Boolean, pinBig: Boolean, shell: Boolean,
+             affinityJni: Boolean, bigCores: () -> List<Int>): Plan {
+        if (measured) return Plan(emptyList(), "测速配置自带核心分配")
+        if (mediaTek) return Plan(emptyList(), "天玑机型交系统调度")
+        if (!pinBig) return Plan(emptyList(), "开关已关，交系统调度")
+        // alpha.27 的 pinSelf 只在 shell（uid 2000）里生效；App 进程（含进程内注入、文件变声）不绑
+        if (!shell) return Plan(emptyList(), "不在 shell 注入进程")
+        if (!affinityJni) return Plan(emptyList(), "线程亲和性接口不可用")
+        val big = bigCores().distinct().sorted()
+        if (big.size < 2) return Plan(emptyList(), "无法区分大小核或全是性能核")
+        return Plan(big, "绑大核")
+    }
+
+    /**
+     * alpha.27 CpuPin.bigCores：先按 CPU 微架构排除小核；读不全微架构时，频率 ≥ 1.8 GHz 或 ≥ 最高频 70% 的算大核。
+     * 全是性能核、或只剩 1 个时返回空（= 不绑）。按最高频降序。
+     */
+    fun legacyBig(maxKhz: Map<Int, Long>, parts: Map<Int, Int>, littleParts: Set<Int>): List<Int> {
+        if (maxKhz.isEmpty()) return emptyList()
+        val top = maxKhz.values.max()
+        val pick = if (parts.isNotEmpty() && maxKhz.keys.all { parts.containsKey(it) }) {
+            maxKhz.filterKeys { parts[it] !in littleParts }
+        } else {
+            if (maxKhz.values.distinct().size < 2) return emptyList()
+            maxKhz.filterValues { it >= 1_800_000L || it * 10 >= top * 7 }
+        }
+        if (pick.size == maxKhz.size || pick.size < 2) return emptyList()
+        return pick.entries.sortedByDescending { it.value }.map { it.key }
+    }
+
+    data class Threads(val feat: Int, val syn: Int, val serial: Boolean)
+
+    /**
+     * alpha.27 绑大核时的线程数（n = 大核数）：
+     * - 默认 3/4：合计 ≤ n+1 照用并行；超过则串行，特征 / 合成各用 n 线程；
+     * - 手动设置：合计 > n+1 时按比例降到合计 n+1 仍并行，否则照用。
+     */
+    fun threads(feat: Int, syn: Int, defaultFeat: Int, defaultSyn: Int, big: Int): Threads {
+        if (feat != defaultFeat || syn != defaultSyn) {
+            if (big >= 2 && feat + syn > big + 1) {
+                val total = big + 1
+                val f = (total * feat.toFloat() / (feat + syn)).roundToInt().coerceIn(1, total - 1)
+                return Threads(f, total - f, false)
+            }
+            return Threads(feat, syn, false)
+        }
+        if (big < 2 || feat + syn <= big + 1) return Threads(feat, syn, false)
+        return Threads(big, big, true)
+    }
+}

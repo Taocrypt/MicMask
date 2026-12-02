@@ -819,7 +819,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         fontSize = 12.sp, color = Summary)
     var pin by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPin()) }
     SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it) }, title = tr("允许测速比较核心分配"),
-        summary = tr("原「推理绑大核」，开关状态已沿用。平时推理交给系统安排用哪些核心；开着时，性能测试会顺带试试把推理固定在较快的核心上（或特征、合成分开用不同核心），更稳就采用。关掉就只用系统安排。改后原有测速结果不再适用"))
+        summary = tr("原「推理绑大核」，开关状态已沿用。平时：开着就把推理固定在大核上，和以前一样（天玑机型平时仍交给系统安排）；关掉就交给系统安排。测速时：开着才允许比较几种核心分配（固定在较快的核心上，或特征、合成分开用不同核心），更稳就采用，测出的配置优先。改后原有测速结果不再适用"))
     if (!com.taocrypt.micmask.CpuPin.mediaTek) {
         Text(tr("实验：CPU／NEON 联合测速（默认不需要）"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
         Text(tr("用一段内置人声把线程数、核心分配和声码器的几种组合都试一遍，挑最不卡的一组。只在你点按钮时运行，结果只对当前音色和当前设置有效；需要先停止变声。用了反而更卡，就点「清除当前测速配置」回到原来的自动方式"),

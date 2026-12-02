@@ -241,6 +241,12 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile private var effS = SYN_THREADS
     /** true = 特征与合成串行（下一块的特征等上一块合成完再开始），吞吐看两段之和 */
     @Volatile var serial = false; private set
+    /** 无测速配置时「推理绑大核」选的大核（空 = 不绑，系统调度）；引擎首次 configure 时定，之后同一引擎不变 */
+    @Volatile private var pinCores: List<Int> = emptyList()
+    /** effThreads 定下的基础串行（绑大核且默认线程超过「大核数 + 1」时为 true，alpha.27 行为）；运行时恢复调度时回到它 */
+    @Volatile private var baseSerial = false
+    /** 本引擎的默认绑核决定（键 = 当时的 pinBig） */
+    private var pinPlan: Pair<Boolean, RvcDefaultPin.Plan>? = null
     private val adaptiveCpu get() = CpuPin.mediaTek || profile != null
     @Volatile private var lastInputOverloadNs = 0L
     private var scheduleTrial = RvcScheduleTrial()
@@ -259,7 +265,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         backendTrial = RvcScheduleTrial()
         useResidentOrt = false
         voc?.decoderPool?.separateTrial = false
-        serial = profile?.serial ?: false
+        serial = profile?.serial ?: baseSerial
     }
 
     private fun expireRuntimeTrial(blockMs: Int) {
@@ -370,8 +376,20 @@ class LiveRvc(private val open0: (String) -> Any?) {
     internal fun rejectMeasuredStart() { measuredStartRejected = true }
 
     private fun effThreads() {
+        baseSerial = false
         profile?.let { effF = it.featThreads; effS = it.synThreads; serial = it.serial; return }
         effF = featThreads; effS = synThreads; serial = false
+        if (pinCores.isNotEmpty()) {
+            val n = pinCores.size
+            val t = RvcDefaultPin.threads(featThreads, synThreads, FEAT_THREADS, SYN_THREADS, n)
+            effF = t.feat; effS = t.syn; serial = t.serial; baseSerial = t.serial
+            L.i(when {
+                t.serial -> "线程 $featThreads/$synThreads 超过大核数 $n → 串行推理，特征/合成各用 $n 线程（绑大核，避免抢核）"
+                t.feat != featThreads || t.syn != synThreads -> "线程：手动设置 $featThreads/$synThreads 超过大核数 $n（两段并行合计 ${featThreads + synThreads} 线程会抢核），降为 $effF/$effS 并行（绑大核）"
+                else -> "线程：$featThreads/$synThreads 并行（绑大核，大核 $n 个）"
+            })
+            return
+        }
         val topology = CpuPin.topology()
         val cores = topology.allowed.size.takeIf { it > 0 } ?: Runtime.getRuntime().availableProcessors()
         if (featThreads != FEAT_THREADS || synThreads != SYN_THREADS) {
@@ -432,7 +450,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             .onFailure { L.w("live 检索索引已跳过：${it.message}") }.getOrNull()
     }
     @Volatile private var hubNpuNote = ""
-    /** 允许测速比较较快核心 / 分阶段绑核；无实测配置时使用系统调度。 */
+    /** 推理绑大核（ai_pin，默认开）：无测速配置的非天玑机型按 alpha.27 绑大核；测速时允许比较较快核心 / 分阶段绑核 */
     @Volatile var pinBig = true
     /** 声码器：0=自动（本机实测选最快：ORT 整图 / NEON fp16 / NPU）1=ORT 整图 2=NEON fp16（支持就用）3=骁龙 NPU（可用就用） */
     @Volatile var vocoder = 0; private set
@@ -603,7 +621,23 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val fixed = profile
         check(pinBig || fixed == null || fixed.placement == CpuPolicy.SYSTEM) { "已关闭绑核" }
         if (hubert == null && f0 == null) {
-            check(affinity.configure(fixed?.placement ?: CpuPolicy.SYSTEM, inspectSystem = fixed != null || tracksHintPools())) { "调度策略不可用：${affinity.report()}" }
+            // 无测速配置、非天玑、开关开：恢复 alpha.27 的「推理绑大核」（RvcDefaultPin）；有测速配置时以配置的核心分配为准
+            // 同一引擎只定一次（加载中途失败后重试时 CpuPin 已启动，策略不能变）
+            val pin = pinPlan?.takeIf { fixed == null && it.first == pinBig }?.second
+                ?: RvcDefaultPin.plan(CpuPin.mediaTek, fixed != null, pinBig, android.os.Process.myUid() == 2000,
+                    NeonVocoder.available()) { CpuPin.legacyBigCores(affinity.layout) }.also { if (fixed == null) pinPlan = pinBig to it }
+            pinCores = emptyList()
+            if (pin.pinned && affinity.configure(CpuPolicy.FAST, cores = pin.cores)) {
+                pinCores = pin.cores
+                L.i("绑大核（无测速配置）：特征/合成线程及其辅助线程 → cpu ${pin.cores.joinToString(",")}")
+            } else if (pin.pinned) {
+                pinPlan = pinBig to RvcDefaultPin.Plan(emptyList(), "设置亲和性不可用")
+                L.w("绑大核（无测速配置）：设置亲和性不可用，改用系统调度：${affinity.report()}")
+                check(affinity.configure(CpuPolicy.SYSTEM, inspectSystem = tracksHintPools())) { "调度策略不可用：${affinity.report()}" }
+            } else {
+                if (fixed == null && !CpuPin.mediaTek) L.i("绑大核：跳过（${pin.reason}），系统调度")
+                check(affinity.configure(fixed?.placement ?: CpuPolicy.SYSTEM, inspectSystem = fixed != null || tracksHintPools())) { "调度策略不可用：${affinity.report()}" }
+            }
             // Start both inference executors from this unrestricted control thread, before creating any pool.
             featExec.submit {}.get(); synExec.submit {}.get()
         }

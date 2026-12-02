@@ -82,6 +82,26 @@ class CpuPin(private val taskDir: File = processTasks) {
             if (parts == null || !parts.keys.containsAll(layout.allowed)) return layout.fast
             return layout.allowed.filter { parts[it] !in littleParts }.takeIf { it.size >= 2 && it.size < layout.allowed.size }.orEmpty()
         }
+
+        /** 无测速配置时「推理绑大核」用的大核：沿用 alpha.27 的判定（[RvcDefaultPin.legacyBig]），只取本线程允许的核心 */
+        fun legacyBigCores(layout: CpuTopology): List<Int> = runCatching {
+            val freqs = children(File("/sys/devices/system/cpu")).filter { it.name.matches(Regex("cpu\\d+")) }.mapNotNull { d ->
+                val f = read(File(d, "cpufreq/cpuinfo_max_freq"))?.toLongOrNull() ?: return@mapNotNull null
+                d.name.removePrefix("cpu").toInt() to f
+            }.toMap()
+            val parts = mutableMapOf<Int, Int>()
+            var id: Int? = null
+            runCatching {
+                File("/proc/cpuinfo").forEachLine { line ->
+                    val value = line.substringAfter(':', "").trim()
+                    when (line.substringBefore(':').trim()) {
+                        "processor" -> id = value.toIntOrNull()
+                        "CPU part" -> value.removePrefix("0x").toIntOrNull(16)?.let { part -> id?.let { parts[it] = part } }
+                    }
+                }
+            }
+            RvcDefaultPin.legacyBig(freqs, parts, littleParts).filter { it in layout.allowed }.takeIf { it.size >= 2 }.orEmpty()
+        }.getOrDefault(emptyList())
     }
 
     private fun mask(tid: Int) = mask(taskDir, tid)
@@ -108,16 +128,19 @@ class CpuPin(private val taskDir: File = processTasks) {
         }
     }
 
-    fun configure(policy: CpuPolicy, inspectSystem: Boolean = false): Boolean {
+    /** [cores] 只配 FAST：无测速配置时的默认「推理绑大核」（alpha.27 行为），两段及其辅助线程都限定在这些核上，而不是拓扑推出的 fast 层 */
+    fun configure(policy: CpuPolicy, inspectSystem: Boolean = false, cores: List<Int>? = null): Boolean {
         check(!started || policy == requested) { "Release the existing RVC workers before changing CPU policy" }
         requested = policy
         inspectSystemPools = inspectSystem
-        effective = if (policy == CpuPolicy.SYSTEM || layout.supports(policy) && NeonVocoder.available()) policy else CpuPolicy.SYSTEM
-        val (f, s) = layout.pools(effective)
+        val big = cores?.takeIf { policy == CpuPolicy.FAST }?.sorted()
+        val supported = if (big != null) big.size >= 2 && layout.allowed.containsAll(big) else layout.supports(policy)
+        effective = if (policy == CpuPolicy.SYSTEM || supported && NeonVocoder.available()) policy else CpuPolicy.SYSTEM
+        val (f, s) = if (big != null && effective == CpuPolicy.FAST) big to big else layout.pools(effective)
         featureMask = f.toSet()
         synthMask = s.toSet()
         if (effective != requested) fail("topology or affinity JNI unavailable")
-        L.i("RVC_AFFINITY requested=$requested effective=$effective allowed=${layout.allowed} fast=${layout.fast} feature=$f synth=$s capacityBudget=${layout.capacityBudget}")
+        L.i("RVC_AFFINITY requested=$requested${if (big != null) "(default-big)" else ""} effective=$effective allowed=${layout.allowed} fast=${layout.fast} feature=$f synth=$s capacityBudget=${layout.capacityBudget}")
         return effective == requested
     }
 
