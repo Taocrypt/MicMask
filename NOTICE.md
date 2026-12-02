@@ -264,3 +264,6 @@ https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip 下载并
 须写明 VB-CABLE 的来源 www.vb-cable.com 以及「VB-CABLE 是捐赠软件，欢迎参与」。若在企业、机构等专业环境分发，须按数量向 VB-Audio 购买授权。
 VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件，不受 MicMask 的 GPL-3.0 约束；MicMask 与 VB-Audio 无关联。
 
+## RVC 性能测试人声
+
+`core/src/main/resources/micmask/bench-speech.wav` 取自 John F. Kennedy 于 1961 年 1 月 20 日发表的就职演说录音，由 John F. Kennedy Presidential Library and Museum 收藏。音频来源页将录音标为美国联邦政府公共领域作品。节选原录音的 94.300 至 100.300 秒，重采样为 48 kHz 单声道 PCM16，首尾各淡化 5 ms 供循环回放。[录音来源与权利说明](https://commons.wikimedia.org/wiki/File:JFK_inaugural_address.ogg)

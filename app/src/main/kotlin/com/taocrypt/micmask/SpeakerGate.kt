@@ -224,8 +224,9 @@ class SpeakerGate(private val modelFile: () -> File?) {
     }
 
     fun close() {
-        exec.shutdownNow()
-        runCatching { exec.awaitTermination(500, TimeUnit.MILLISECONDS) }
+        // A native embed call may outlive WAIT_MS, especially when many candidate engines load in succession.
+        exec.shutdown()
+        awaitNativeWork { exec.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS) }
         runCatching { emb?.close() }; emb = null
     }
 }

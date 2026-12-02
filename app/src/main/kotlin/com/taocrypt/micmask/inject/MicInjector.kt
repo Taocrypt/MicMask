@@ -949,17 +949,20 @@ object MicInjector {
             return
         }
         val feat = p["feat"] ?: 0L; val syn = p["syn"] ?: 0L; val lag = p["lag"] ?: 0L
-        val est = blk + lag + ob
-        val rtf = maxOf(feat, syn).toFloat() / blk
-        perfLine = tr("延迟约 {0} ms · 推理 {1} ms · 实时率 {2}", est, maxOf(feat, syn), "%.2f".format(rtf)) + if (rtf > 0.9f) " ⚠" else ""
+        val work = p["work"] ?: maxOf(feat, syn)
+        val rtf = work.toFloat() / blk
+        val pending = kv["pendingAudioSamples"]?.toLongOrNull()?.takeIf { it >= 0 }
+        perfLine = if (pending != null) tr("至混音器待播 {0} ms · 阶段负载 {1} ms（{2}×块长）",
+            pending / 48, work, "%.2f".format(rtf)) else tr("阶段负载 {0} ms · 块长 {1} ms", work, blk)
         perfDetail = listOf(
             tr("特征 {0} / {1} ms（中位/p95）", feat, p["fp95"]),
             tr("合成 {0} / {1} ms（中位/p95）", syn, p["sp95"]),
-            tr("端到端 {0} / {1} ms · 块长 {2} ms", lag, p["lp95"], blk),
+            tr("块就绪至推送 {0} / {1} ms（中位/p95）· 块长 {2} ms", lag, p["lp95"], blk),
             tr("超预算 {0}/{1} 块 · 丢块 {2} · 静音块 {3}", p["over"], p["n"], p["drop"], p["gated"]),
             tr("输出缓冲 {0} ms · 断流 {1} · 麦电平 {2} · 目标在录 {3}", ob, kv["under"], kv["live"], kv["recs"]),
-            tr("估计延迟 = 块长 + 端到端 + 输出缓冲；实时率 = 较慢一段 ÷ 块长，接近 1 会断音"),
-        ).joinToString("\n")
+            kv["micQueued"]?.toLongOrNull()?.let { tr("输入排队 {0} ms · 本次采集覆盖 {1} ms", it / 48, (kv["micLost"]?.toLongOrNull() ?: 0) / 48) }.orEmpty(),
+            tr("待播时长来自本次采集与混音器的采样进度。目标应用收声时间需另测。"),
+        ).filter { it.isNotEmpty() }.joinToString("\n")
     }
 
     /** 附加状态（实时 RVC 引擎的耗时等） */
@@ -1009,6 +1012,21 @@ object MicInjector {
     fun liveBench(ctx: Context, names: List<String>): String {
         sendLiveModels(ctx, names)?.let { return "失败：$it" }
         return (runCatching { call(InjectorService.TX_LIVE_BENCH, { d -> writeTune(d) }) { r -> r.readString() } ?: "" }.getOrElse { "失败：${it.message}" }).also { noteCorrupt(it) }
+    }
+
+    fun calibrate(ctx: Context, names: List<String>, semitones: Float) = calibration(ctx, names, semitones, clear = false)
+    fun clearCalibration(ctx: Context, names: List<String>, semitones: Float) = calibration(ctx, names, semitones, clear = true)
+
+    private fun calibration(ctx: Context, names: List<String>, semitones: Float, clear: Boolean): String {
+        if (liveOn) return "失败：请先停止变声"
+        sendLiveModels(ctx, names)?.let { return "失败：$it" }
+        return runCatching {
+            call(InjectorService.TX_RVC_CALIBRATE, { d ->
+                d.writeInt(if (clear) 1 else 0)
+                d.writeFloat(semitones)
+                writeTune(d)
+            }) { r -> r.readString() } ?: "失败：测试服务没有返回结果"
+        }.getOrElse { "失败：${it.message}" }
     }
 
     /** 外部模式：拉取真麦 PCM（48k mono），没有则返回空数组 */
@@ -1171,7 +1189,8 @@ object MicInjector {
     fun capturePreview(sec: Int): IntArray {
         if (!liveOn) return intArrayOf(0, 0)
         return runCatching { call(InjectorService.TX_LIVE_CAPTURE, { it.writeInt(sec) }) { r ->
-            if (r.dataAvail() >= 8) intArrayOf(r.readInt(), r.readInt()) else intArrayOf(0, 0) } }.getOrDefault(intArrayOf(0, 0))
+            if (r.dataAvail() >= 8) intArrayOf(r.readInt(), r.readInt(), if (r.dataAvail() >= 4) r.readInt() else 0)
+            else intArrayOf(0, 0) } }.getOrDefault(intArrayOf(0, 0))
     }
 
     /**
@@ -1338,7 +1357,9 @@ object MicInjector {
         try {
             writer(d)
             lastTx = code; lastTxAt = android.os.SystemClock.elapsedRealtime()
-            try { b.transact(code, d, r, 0) } catch (e: android.os.DeadObjectException) { noteDead(code, e); throw e }
+            val ok = try { b.transact(code, d, r, 0) } catch (e: android.os.DeadObjectException) { noteDead(code, e); throw e }
+            if (!ok && code == InjectorService.TX_RVC_CALIBRATE)
+                throw IllegalStateException(tr("当前服务版本不支持人声测速，请重新启动服务"))
             r.readException()
             return reader(r)
         } finally { d.recycle(); r.recycle() }

@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(micmask_vocoder SHARED
+  cpu_affinity.cpp
   vocoder/conv_f32.cpp
   vocoder/conv_f16.cpp
   vocoder/native_decoder.cpp

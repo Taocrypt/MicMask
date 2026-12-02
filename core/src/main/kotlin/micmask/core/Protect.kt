@@ -25,4 +25,21 @@ object Protect {
         }
         return n
     }
+
+    /**
+     * 同 [apply]，但原特征 [raw] 与 [phone] 同为 [t] 帧 × [ed] 维的平铺数组（PR #3 起实时 HuBERT 直接输出对齐后的平铺特征）。
+     * 返回被保护（混合）的帧数。
+     */
+    fun applyFlat(phone: FloatArray, raw: FloatArray, ed: Int, t: Int, f0: FloatArray, protect: Float): Int {
+        val w = protect.coerceIn(0f, 0.5f)
+        var n = 0
+        for (i in 0 until minOf(t, f0.size)) {
+            if (f0[i] > 0f) continue
+            val o = i * ed
+            if (o + ed > phone.size || o + ed > raw.size) break
+            for (j in 0 until ed) phone[o + j] = phone[o + j] * w + raw[o + j] * (1f - w)
+            n++
+        }
+        return n
+    }
 }

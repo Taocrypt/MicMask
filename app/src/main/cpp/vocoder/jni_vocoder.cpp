@@ -87,7 +87,8 @@ JNIEXPORT jint JNICALL Java_com_taocrypt_micmask_NeonVocoder_nInfo(JNIEnv*, jcla
 
 // z: [C*T] row-major, har: [T*upp], cond: [c0] or null; out: [T*perFrame]. Returns samples written, -1 on error.
 JNIEXPORT jint JNICALL Java_com_taocrypt_micmask_NeonVocoder_nRun(JNIEnv* env, jclass, jlong hp, jfloatArray jz, jint T,
-                                                                  jfloatArray jhar, jfloatArray jcond, jfloatArray jout) {
+                                                                  jfloatArray jhar, jfloatArray jcond, jfloatArray jout,
+                                                                  jboolean fused) {
   auto* h = reinterpret_cast<Handle*>(hp);
   if (!h || T <= 0) return -1;
   const int C = h->dec->in_channels(), upp = h->dec->upp(), pf = h->dec->out_per_frame();
@@ -113,7 +114,7 @@ JNIEXPORT jint JNICALL Java_com_taocrypt_micmask_NeonVocoder_nRun(JNIEnv* env, j
     cond = h->cond.data();
   }
   try {
-    h->dec->run(h->z.data(), T, h->har.data(), cond, h->out.data());
+    h->dec->run(h->z.data(), T, h->har.data(), cond, h->out.data(), fused == JNI_TRUE);
   } catch (const std::exception& e) {
     g_err = e.what();
     return -1;

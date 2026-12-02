@@ -231,6 +231,17 @@ object CrashGuard {
         else -> "未知"
     }
 
+    fun exitSnapshot(c: Context): String {
+        if (Build.VERSION.SDK_INT < 30) return "系统版本未提供退出历史"
+        return try {
+            val am = c.getSystemService(ActivityManager::class.java) ?: return "系统退出记录不可用"
+            val exits = am.getHistoricalProcessExitReasons(c.packageName, 0, 8)
+            exits.joinToString("\n") { r ->
+                "timeMs=${r.timestamp} process=${r.processName} pid=${r.pid} reason=${r.reason} status=${r.status}"
+            }.ifEmpty { "系统未返回本应用的退出记录" }
+        } catch (e: RuntimeException) { "读取本应用退出历史失败 ${e.javaClass.simpleName}" }
+    }
+
     private fun exitName(r: Int) = when (r) {
         ApplicationExitInfo.REASON_CRASH -> "Java 崩溃"
         ApplicationExitInfo.REASON_CRASH_NATIVE -> "原生崩溃"

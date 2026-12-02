@@ -1,0 +1,17 @@
+def coord = { name -> "com.google.ai.edge.litert:${name}:2.3.0" }
+dependencies.add('implementation', coord('litert'))
+dependencies.add('implementation', coord('litert-npu-runtime-mediatek'))
+def notices = layout.buildDirectory.dir('generated/litertNotices')
+def copies = tasks.register('copyLiteRtNotices', Copy) { into(notices) }
+['litert', 'litert-api', 'litert-npu-runtime-mediatek'].each { name ->
+    def archive = configurations.detachedConfiguration(dependencies.create(coord(name) + '@aar'))
+    archive.transitive = false
+    copies.configure {
+        from(archive.elements.map { zipTree(it.iterator().next().asFile) }) {
+            include('LICENSE', 'THIRD_PARTY_NOTICE.txt')
+            into("notices/${name}")
+        }
+    }
+}
+android.sourceSets.main.assets.srcDir(notices.get().asFile)
+tasks.named('preBuild').configure { dependsOn(copies) }

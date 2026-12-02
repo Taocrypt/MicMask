@@ -1,5 +1,6 @@
 package com.taocrypt.micmask.repo
 
+import com.taocrypt.micmask.writeAtomic
 import com.taocrypt.micmask.tr
 
 import android.content.Context
@@ -101,7 +102,7 @@ object ModelRepo {
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "MicMask")
             }
-            val code = c.responseCode
+            val code = try { c.responseCode } catch (e: java.io.IOException) { c.disconnect(); throw e }
             if (code in 300..399) {
                 val loc = c.getHeaderField("Location") ?: throw java.io.IOException(tr("重定向无地址"))
                 c.disconnect(); u = URL(u, loc); return@repeat
@@ -193,21 +194,10 @@ object ModelRepo {
             if (dst.exists() && f.size > 0 && dst.length() == f.size && (f.sha256.isEmpty() || sha256(dst) == f.sha256.lowercase())) {
                 done += f.size; progress(done.toFloat() / total, f.name); continue
             }
-            val tmp = File(dir, f.name + ".part")
-            val md = MessageDigest.getInstance("SHA-256")
-            var lastTick = 0L
-            stream(f.parts.ifEmpty { listOf(f.url) }, tmp, md) { n ->
-                done += n
-                val now = System.currentTimeMillis()
-                if (now - lastTick > 200) { lastTick = now; progress((done.toFloat() / total).coerceAtMost(1f), f.name) }
+            receive(f.parts.ifEmpty { listOf(f.url) }, dst, f.size, f.sha256) { bytes ->
+                progress(((done + bytes).toFloat() / total).coerceAtMost(1f), f.name)
             }
-            checkLfs(tmp)
-            val hex = md.digest().joinToString("") { "%02x".format(it) }
-            if (f.sha256.isNotEmpty() && hex != f.sha256.lowercase()) {
-                tmp.delete(); throw java.io.IOException(tr("{0} 校验失败（sha256 不符）", f.name))
-            }
-            dst.delete()
-            if (!tmp.renameTo(dst)) throw java.io.IOException(tr("改名失败：{0}", f.name))
+            done += dst.length()
             ModelStore.externalDir(ctx).let { File(it, f.name).delete() }
             L.i("仓库下载完成 ${f.name} ${dst.length() / 1048576}MB")
         }
@@ -234,19 +224,10 @@ object ModelRepo {
             if (out.exists() && f.size > 0 && out.length() == f.size && (f.sha256.isEmpty() || sha256(out) == f.sha256.lowercase())) {
                 done += f.size; progress(done.toFloat() / total, f.path); continue
             }
-            val tmp = File(out.path + ".part")
-            val md = MessageDigest.getInstance("SHA-256")
-            var last = 0L
-            stream(f.parts.ifEmpty { listOf(f.url) }, tmp, md) { n ->
-                done += n
-                val now = System.currentTimeMillis()
-                if (now - last > 200) { last = now; progress((done.toFloat() / total).coerceAtMost(1f), f.path) }
+            receive(f.parts.ifEmpty { listOf(f.url) }, out, f.size, f.sha256) { bytes ->
+                progress(((done + bytes).toFloat() / total).coerceAtMost(1f), f.path)
             }
-            checkLfs(tmp)
-            val hex = md.digest().joinToString("") { "%02x".format(it) }
-            if (f.sha256.isNotEmpty() && hex != f.sha256.lowercase()) { tmp.delete(); throw java.io.IOException(tr("{0} 校验失败（sha256 不符）", f.path)) }
-            out.delete()
-            if (!tmp.renameTo(out)) throw java.io.IOException(tr("改名失败：{0}", f.path))
+            done += out.length()
             L.i("TTS 下载完成 ${f.path} ${out.length() / 1048576}MB")
         }
         progress(1f, "")
@@ -278,25 +259,14 @@ object ModelRepo {
     fun downloadDirect(mirrors: List<String>, dst: File, sha256: String, size: Long, progress: (Float) -> Unit) {
         if (dst.isFile && dst.length() == size && sha256(dst) == sha256.lowercase()) { progress(1f); return }
         dst.parentFile?.mkdirs()
-        val tmp = File(dst.path + ".part")
         val errs = ArrayList<String>()
         for (u in mirrors) {
-            val md = MessageDigest.getInstance("SHA-256")
-            var done = 0L; var last = 0L
             val r = runCatching {
-                stream(listOf(u), tmp, md) { n ->
-                    done += n
-                    val now = System.currentTimeMillis()
-                    if (now - last > 200) { last = now; progress((done.toFloat() / size.coerceAtLeast(1L)).coerceAtMost(1f)) }
+                receive(listOf(u), dst, size, sha256) { bytes ->
+                    progress((bytes.toFloat() / size.coerceAtLeast(1L)).coerceAtMost(1f))
                 }
-                checkLfs(tmp)
-                val hex = md.digest().joinToString("") { "%02x".format(it) }
-                if ((size > 0 && tmp.length() != size) || hex != sha256.lowercase()) throw java.io.IOException(tr("{0} 校验失败（sha256 不符）", dst.name))
-                dst.delete()
-                if (!tmp.renameTo(dst)) throw java.io.IOException(tr("改名失败：{0}", dst.name))
             }
             if (r.isSuccess) { L.i("直链下载完成 ${dst.name} ${dst.length() / 1048576}MB（$u）"); progress(1f); return }
-            tmp.delete()
             val why = r.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName } ?: "?"
             L.w("直链下载失败 ${dst.name}（$u）：$why")
             errs += u.substringAfter("://").substringBefore('/') + "：" + why
@@ -304,27 +274,57 @@ object ModelRepo {
         throw java.io.IOException(errs.joinToString("；"))
     }
 
-    /** 依次下载 [urls]（分片按顺序拼接）写进 [tmp]，同时算整体摘要；每个分片先检查不是 LFS 指针。 */
-    private fun stream(urls: List<String>, tmp: File, md: MessageDigest, onBytes: (Int) -> Unit) {
-        tmp.outputStream().use { out ->
-            val buf = ByteArray(1 shl 16)
-            for (u in urls) {
-                val c = open(u)
-                try {
-                    c.inputStream.use { ins ->
-                        var first = true
-                        while (true) {
-                            val n = ins.read(buf); if (n < 0) break
-                            if (first) {
-                                first = false
-                                if (n >= 23 && String(buf, 0, 23, Charsets.UTF_8) == "version https://git-lfs")
-                                    throw java.io.IOException(tr("{0} 下到的是 LFS 指针，仓库里这个对象还没上传", tmp.name.removeSuffix(".part")))
-                            }
-                            out.write(buf, 0, n); md.update(buf, 0, n); onBytes(n)
+    @JvmName("receive")
+    internal fun receive(urls: List<String>, dst: File, size: Long, expectedSha: String, progress: (Long) -> Unit) {
+        require(urls.isNotEmpty())
+        writeAtomic(dst.absoluteFile) { tmp ->
+            java.io.RandomAccessFile(tmp, "rw").use { out ->
+                val buf = ByteArray(1 shl 16)
+                var lastTick = 0L
+                for (url in urls) {
+                    val start = out.filePointer
+                    var retried = false
+                    while (true) {
+                        try {
+                            val c = open(url)
+                            try {
+                                c.inputStream.buffered().use { input ->
+                                    val prefix = "version https://git-lfs".toByteArray()
+                                    input.mark(prefix.size)
+                                    val peek = java.io.DataInputStream(input)
+                                    val head = ByteArray(prefix.size)
+                                    try { peek.readFully(head) } catch (_: java.io.EOFException) { }
+                                    input.reset()
+                                    if (head.contentEquals(prefix)) throw java.io.IOException(tr("{0} 下到的是 LFS 指针，仓库里这个对象还没上传", dst.name))
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        out.write(buf, 0, n)
+                                        val now = System.nanoTime()
+                                        if (now - lastTick >= 200_000_000L) { progress(out.filePointer); lastTick = now }
+                                    }
+                                    val length = c.contentLengthLong
+                                    if (c.contentEncoding == null && length >= 0 && out.filePointer - start != length)
+                                        throw java.io.EOFException("模型分片提前结束")
+                                }
+                            } finally { c.disconnect() }
+                            break
+                        } catch (e: java.io.IOException) {
+                            val interruptedTransfer = e is java.net.SocketException || e is java.net.SocketTimeoutException ||
+                                e is java.io.EOFException || (e is java.net.ProtocolException && e.message.orEmpty().contains("end of stream", true))
+                            if (retried || !interruptedTransfer || Thread.currentThread().isInterrupted) throw e
+                            retried = true
+                            out.setLength(start); out.seek(start)
+                            progress(start)
+                            L.w("模型下载分片重试：${dst.name} 已保留 ${start} 字节，${e.javaClass.simpleName}")
                         }
                     }
-                } finally { c.disconnect() }
+                }
             }
+            if (tmp.length() == 0L || (size > 0 && tmp.length() != size))
+                throw java.io.IOException(tr("{0} 文件长度不符", dst.name))
+            if (expectedSha.isNotEmpty() && !sha256(tmp).equals(expectedSha, ignoreCase = true))
+                throw java.io.IOException(tr("{0} 校验失败（sha256 不符）", dst.name))
         }
     }
 

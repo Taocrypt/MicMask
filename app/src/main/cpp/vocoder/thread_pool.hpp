@@ -4,15 +4,17 @@
 // mobile-rvc in turn ports parts of RVC-Project/Retrieval-based-Voice-Conversion-WebUI
 // (MIT License, Copyright (c) 2023 liujing04, 源文雨, Ftps).
 // Full license texts: notices/mobile-rvc-MIT.txt, notices/RVC-MIT.txt.
-// Modifications for MicMask (GPL-3.0 as a whole): namespace and include paths only.
+// MicMask adds optional per-worker affinity for the measured CPU scheduling policy.
 // Small fork-join pool for data-parallel kernels (caller thread participates).
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__ANDROID__) || defined(__linux__)
@@ -92,7 +94,7 @@ class ThreadPool {
     if (!affinity_.empty()) {
       cpu_set_t set;
       CPU_ZERO(&set);
-      for (int c : affinity_) CPU_SET(c, &set);
+      for (int c : affinity_) if (c >= 0 && c < CPU_SETSIZE) CPU_SET(c, &set);
       sched_setaffinity(0, sizeof(set), &set);
     }
     setpriority(PRIO_PROCESS, 0, -16);  // compute helpers of the realtime audio worker

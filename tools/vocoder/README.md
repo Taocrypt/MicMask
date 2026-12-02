@@ -25,6 +25,17 @@ clang++ -std=c++17 -O3 $S/conv_f32.cpp $S/native_decoder.cpp tools/vocoder/voc_c
 python3 tools/vocoder/compare.py 输出目录 /tmp/voc_cli calib.npz --threads 2 --n 4
 ```
 
+`voc_cli` 默认使用常规布局。在重复次数参数后追加 `--fused`，即可用同样的权重和输入比较合并计算。下面两项测试无需模型，分别检查各卷积布局的输出和线程池是否漏算或重复计算。
+
+```sh
+S=app/src/main/cpp/vocoder
+c++ -std=c++17 -O2 -I"$S" "$S/conv_f32.cpp" tools/vocoder/conv_layout_check.cpp -pthread -o /tmp/check-layout
+c++ -std=c++17 -O2 -I"$S" tools/vocoder/thread_pool_check.cpp -pthread -o /tmp/check-pool
+/tmp/check-layout && /tmp/check-pool
+```
+
+在 arm64 上构建 `check-layout` 时，按上面的主机编译命令将 `conv_f16.cpp` 单独编为 `/tmp/f16.o` 并链接。x86-64 运行标量 FP32 对照。
+
 `compare.py` 用 PyTorch 独立实现一份 fp32 参考（直接读 ONNX 权重并反量化，不经过 Kotlin 提取代码），输出：
 `neon16_vs_ref32`（fp16 内核误差）、`neon32_vs_ref32`、`ref32_vs_ort`（现有 ORT QDQ 整图的 dec 与 fp32 的差距）及耗时。
 

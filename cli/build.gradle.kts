@@ -28,3 +28,16 @@ tasks.named<JavaExec>("run") {
     // 大模型 + 大堆
     jvmArgs("-Xmx4g")
 }
+
+tasks.register<JavaExec>("checkHubertV1") {
+    group = "verification"
+    description = "Compare feat9 from the original and pruned graphs (-PhubertModel=/path/to/hubert_dyn8.onnx)"
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("micmask.cli.HubertV1CheckKt")
+    val source = providers.gradleProperty("hubertModel")
+    val scratch = layout.buildDirectory.dir("hubert-check")
+    doFirst {
+        require(source.isPresent) { "Set -PhubertModel to the dual-output hubert_dyn8.onnx file" }
+        args(rootProject.file(source.get()).absolutePath, scratch.get().asFile.absolutePath)
+    }
+}
