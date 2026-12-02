@@ -1706,5 +1706,13 @@
   "性能提示收紧目标（ADPF）": "Tighter performance hint target (ADPF)",
   "开（默认）：告诉系统每块推理要在块长的 60% 内做完，系统更少主动降频，留出发热时的余量；关：目标为整块（旧版行为），更省电但更容易跟不上。即时生效，不影响测速配置": "On (default): tells the system each block must finish within 60 percent of the block length, so it throttles less on its own and keeps headroom for when the phone heats up. Off: the target is the whole block (old behavior), which saves power but falls behind more easily. Takes effect immediately and does not affect benchmark profiles",
   "NPU 组件目录在下载过程中被删除：{0}（可能被清理软件删除，请重新下载）": "The NPU component folder was deleted during download: {0} (possibly by a cleaner app). Please download again.",
-  "无法创建 NPU 组件目录：{0}（可能被清理软件删除或无权限，请重启 App 再试）": "Can't create the NPU component folder: {0} (it may have been removed by a cleaner app, or permission is denied). Please restart the app and try again."
+  "无法创建 NPU 组件目录：{0}（可能被清理软件删除或无权限，请重启 App 再试）": "Can't create the NPU component folder: {0} (it may have been removed by a cleaner app, or permission is denied). Please restart the app and try again.",
+  "性能与延迟": "Performance & latency",
+  "断音、卡顿或想再快一点时先调这里": "Start here if audio breaks up, stutters, or you want less delay",
+  "音质与音色": "Sound quality & timbre",
+  "像不像原音色、吞字和底噪；多数可在变声中直接调": "How close to the voice model, clipped words and background noise; most can be changed while voice changing is on",
+  "推理后端": "Inference backend",
+  "声码器、音高和 NPU 加速用什么算，一般保持「自动」": "What runs the vocoder, pitch and NPU acceleration; usually leave it on \"Auto\"",
+  "实验功能": "Experimental",
+  "效果和稳定性还在验证，默认都关着，一般不需要动": "Still being evaluated; all off by default and usually not needed"
 }

@@ -737,7 +737,11 @@ private fun GainBody(vm: MainViewModel, mode: Int, db: Float) {
             if (input) NumberInputDialog(tr("音量增益"), "dB", db, com.taocrypt.micmask.GAIN_MIN, com.taocrypt.micmask.GAIN_MAX, 0.5f, { input = false }) { vm.setGain(mode, it) }
 }
 
-/** AI 实时变声「高级」：默认折叠 */
+/**
+ * AI 实时变声「高级」：默认折叠。
+ * 2026-12 重排：按功能分组、组内按使用频率排序（常用组在前）；实验项收进默认收起的「实验功能」。
+ * 只改排版：各项的设置键、默认值、生效逻辑、依赖显示条件（骁龙才有 NPU、非天玑才有实验测速等）都不变。
+ */
 @Composable
 private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -749,6 +753,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         Text(if (open) tr("收起 ▴") else tr("展开 ▾"), fontSize = 13.sp, color = Summary)
     }
     if (!open) return
+    // ① 性能与延迟：档位最常用，线程次之，核心分配 / ADPF 少动
+    AdvGroupTitle(tr("性能与延迟"), tr("断音、卡顿或想再快一点时先调这里"))
     Text(tr("档位"), Modifier.padding(top = 8.dp), fontSize = 14.sp)
     Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // 显示顺序：自动 / 高级 0.25s / 标准 0.3s / 省电 0.5s；档位值 0 / 3 / 1 / 2（3 是后加的，不改旧值）
@@ -765,6 +771,24 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     Text(when (st.aiTier) { 3 -> tr("比标准再快约 0.1 秒：用标准档模型每 0.25 秒推一次，算力多约 20%。只建议高端旗舰；跟不上会自动退回标准 0.3s"); 1 -> tr("手机跟不上会断音，且不会自动降档"); 2 -> tr("延迟多约 0.2 秒，算力省约 40%，发热少"); else -> tr("按测速选能跑稳的最低延迟档，频繁断音时自动降到省电") },
         fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
 
+    val cores = Runtime.getRuntime().availableProcessors()
+    Row(Modifier.padding(top = 14.dp)) { Text(tr("特征线程"), Modifier.weight(1f), fontSize = 14.sp); Text("${st.aiFeatTh}", color = Summary) }
+    Slider(value = st.aiFeatTh.toFloat(), onValueChange = { vm.setAiTune(feat = it.roundToInt()) }, valueRange = 1f..8f, steps = 6,
+        onValueChangeFinished = { vm.commitAiTune() })
+    Row(Modifier.padding(top = 8.dp)) { Text(tr("合成线程"), Modifier.weight(1f), fontSize = 14.sp); Text("${st.aiSynTh}", color = Summary) }
+    Slider(value = st.aiSynTh.toFloat(), onValueChange = { vm.setAiTune(syn = it.roundToInt()) }, valueRange = 1f..8f, steps = 6,
+        onValueChangeFinished = { vm.commitAiTune() })
+    Text(tr("本机系统报告 {0} 个可用核心。保持默认 3 / 4 时会按本机核心自动调小，一般不用改。要手动改的话：特征和合成两段同时在跑，加起来别超过大核数；拿不准就点「性能测试」让它比较。改档位或线程会重新加载模型，变声中会停顿几秒", cores),
+        fontSize = 12.sp, color = Summary)
+    var pin by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPin()) }
+    SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it) }, title = tr("允许测速比较核心分配"),
+        summary = tr("原「推理绑大核」，开关状态已沿用。平时：开着就把推理固定在大核上，和以前一样（天玑机型平时仍交给系统安排）；关掉就交给系统安排。测速时：开着才允许比较几种核心分配（固定在较快的核心上，或特征、合成分开用不同核心），更稳就采用，测出的配置优先。改后原有测速结果不再适用"))
+    var adpf by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiAdpfTight()) }
+    SwitchPreference(checked = adpf, onCheckedChange = { adpf = it; vm.setAiAdpfTight(it) }, title = tr("性能提示收紧目标（ADPF）"),
+        summary = tr("开（默认）：告诉系统每块推理要在块长的 60% 内做完，系统更少主动降频，留出发热时的余量；关：目标为整块（旧版行为），更省电但更容易跟不上。即时生效，不影响测速配置"))
+
+    // ② 音质与音色：静音门限、检索比例最常用；检索条数上限只影响之后的导入，放最后
+    AdvGroupTitle(tr("音质与音色"), tr("像不像原音色、吞字和底噪；多数可在变声中直接调"))
     Row(Modifier.padding(top = 14.dp)) { Text(tr("静音门限"), Modifier.weight(1f), fontSize = 14.sp); Text("${st.aiGate.roundToInt()} dB", color = Summary) }
     Slider(value = st.aiGate, onValueChange = { vm.setAiTune(gate = it.roundToInt().toFloat()) }, valueRange = -75f..com.taocrypt.micmask.LiveRvc.GATE_MAX, steps = 34,
         onValueChangeFinished = { vm.commitAiTune() })
@@ -786,6 +810,12 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         onValueChangeFinished = { vm.commitAiTune() })
     Text(tr("检索开着时，没有音高的字头、辅音和呼吸声少用检索特征，减少咬字发糊、气声被唱出音调。越小保护越强，0.5 为关闭；检索比例为 0 时不起作用。默认 0.33"),
         fontSize = 12.sp, color = Summary)
+    var dnIn by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiDnIn()) }
+    SwitchPreference(checked = dnIn, onCheckedChange = { dnIn = it; vm.setAiDnIn(it) }, title = tr("输入降噪"),
+        summary = tr("送进模型前先压掉持续的底噪（风扇、电流声），免得被模型「唱」出来。改用无障碍录音后系统降噪不生效时尤其有用。实验功能，默认关"))
+    var dnOut by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiDnOut()) }
+    SwitchPreference(checked = dnOut, onCheckedChange = { dnOut = it; vm.setAiDnOut(it) }, title = tr("输出降噪"),
+        summary = tr("对变声后的声音再降一次噪，去掉合成出来的嘶声。可能让声音略发闷。实验功能，默认关"))
     // 导入 .index 时保留多少条检索向量：1 万（默认，与旧版一致）/ 3 万 / 全部（按本机内存自动限制）
     var icap by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.indexCap()) }
     Text(tr("检索条数上限（导入时）"), Modifier.padding(top = 14.dp), fontSize = 14.sp)
@@ -805,56 +835,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         (if (icap == Int.MAX_VALUE) tr("；「全部」按本机内存自动限制，本机最多约 {0} 条（v2）", capMax / 1000 * 1000) else ""),
         fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
 
-    var rms by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiRms()) }
-    Row(Modifier.padding(top = 14.dp)) { Text(tr("响度跟随"), Modifier.weight(1f), fontSize = 14.sp)
-        Text(if (rms <= 0.01f) tr("关") else "%.2f".format(rms), color = Summary) }
-    Slider(value = rms, onValueChange = { rms = (it * 20).roundToInt() / 20f; vm.setAiRms(rms) }, valueRange = 0f..1f, steps = 19,
-        onValueChangeFinished = { vm.commitAiTune() })
-    Text(tr("让变声后的音量起伏跟着原声走，轻声说话也轻；越高越贴原声。默认关"), fontSize = 12.sp, color = Summary)
-    var fmt by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFormant()) }
-    // 滑块按 0.1 取整
-    fun setFmt(v: Float) { fmt = ((v * 10).roundToInt() / 10f).coerceIn(-6f, 6f); vm.setAiFormant(fmt) }
-    Row(Modifier.padding(top = 14.dp)) { Text(tr("共振峰"), Modifier.weight(1f), fontSize = 14.sp)
-        Text(if (kotlin.math.abs(fmt) < 0.05f) tr("关") else "%+.1f".format(fmt), color = Summary) }
-    Slider(value = fmt, onValueChange = { setFmt(it) }, valueRange = -6f..6f,
-        onValueChangeFinished = { vm.commitAiTune() })
-    Text(tr("音高不变，只改声音的厚薄：往右更细更亮，往左更厚更沉。实验功能，默认 0"), fontSize = 12.sp, color = Summary)
-    var pl by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPhaseLock()) }
-    SwitchPreference(checked = pl, onCheckedChange = { pl = it; vm.setAiPhaseLock(it) }, title = tr("相位锁定"),
-        summary = tr("让每段合成的声音首尾相位接上，减轻块与块之间的轻微「嗒嗒」声。实验功能，切换会重新加载模型"))
-    var dnIn by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiDnIn()) }
-    SwitchPreference(checked = dnIn, onCheckedChange = { dnIn = it; vm.setAiDnIn(it) }, title = tr("输入降噪"),
-        summary = tr("送进模型前先压掉持续的底噪（风扇、电流声），免得被模型「唱」出来。改用无障碍录音后系统降噪不生效时尤其有用。实验功能，默认关"))
-    var dnOut by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiDnOut()) }
-    SwitchPreference(checked = dnOut, onCheckedChange = { dnOut = it; vm.setAiDnOut(it) }, title = tr("输出降噪"),
-        summary = tr("对变声后的声音再降一次噪，去掉合成出来的嘶声。可能让声音略发闷。实验功能，默认关"))
-
-    val cores = Runtime.getRuntime().availableProcessors()
-    Row(Modifier.padding(top = 14.dp)) { Text(tr("特征线程"), Modifier.weight(1f), fontSize = 14.sp); Text("${st.aiFeatTh}", color = Summary) }
-    Slider(value = st.aiFeatTh.toFloat(), onValueChange = { vm.setAiTune(feat = it.roundToInt()) }, valueRange = 1f..8f, steps = 6,
-        onValueChangeFinished = { vm.commitAiTune() })
-    Row(Modifier.padding(top = 8.dp)) { Text(tr("合成线程"), Modifier.weight(1f), fontSize = 14.sp); Text("${st.aiSynTh}", color = Summary) }
-    Slider(value = st.aiSynTh.toFloat(), onValueChange = { vm.setAiTune(syn = it.roundToInt()) }, valueRange = 1f..8f, steps = 6,
-        onValueChangeFinished = { vm.commitAiTune() })
-    Text(tr("本机系统报告 {0} 个可用核心。保持默认 3 / 4 时会按本机核心自动调小，一般不用改。要手动改的话：特征和合成两段同时在跑，加起来别超过大核数；拿不准就点「性能测试」让它比较。改档位或线程会重新加载模型，变声中会停顿几秒", cores),
-        fontSize = 12.sp, color = Summary)
-    var pin by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPin()) }
-    SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it) }, title = tr("允许测速比较核心分配"),
-        summary = tr("原「推理绑大核」，开关状态已沿用。平时：开着就把推理固定在大核上，和以前一样（天玑机型平时仍交给系统安排）；关掉就交给系统安排。测速时：开着才允许比较几种核心分配（固定在较快的核心上，或特征、合成分开用不同核心），更稳就采用，测出的配置优先。改后原有测速结果不再适用"))
-    var adpf by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiAdpfTight()) }
-    SwitchPreference(checked = adpf, onCheckedChange = { adpf = it; vm.setAiAdpfTight(it) }, title = tr("性能提示收紧目标（ADPF）"),
-        summary = tr("开（默认）：告诉系统每块推理要在块长的 60% 内做完，系统更少主动降频，留出发热时的余量；关：目标为整块（旧版行为），更省电但更容易跟不上。即时生效，不影响测速配置"))
-    if (!com.taocrypt.micmask.CpuPin.mediaTek) {
-        Text(tr("实验：CPU／NEON 联合测速（默认不需要）"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
-        Text(tr("用一段内置人声把线程数、核心分配和声码器的几种组合都试一遍，挑最不卡的一组。只在你点按钮时运行，结果只对当前音色和当前设置有效；需要先停止变声。用了反而更卡，就点「清除当前测速配置」回到原来的自动方式"),
-            fontSize = 12.sp, color = Summary)
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(tr("CPU／NEON 实验测速"), onClick = { vm.calibrateVoice(false) }, enabled = !st.liveBenching && !st.liveOn,
-                modifier = Modifier.weight(1f))
-            TextButton(tr("清除当前测速配置"), onClick = { vm.calibrateVoice(true) }, enabled = !st.liveBenching && !st.liveOn,
-                modifier = Modifier.weight(1f))
-        }
-    }
+    // ③ 推理后端：声码器 / 音高算法；HuBERT NPU 与 NPU 组件仍只在骁龙（npuArch != null）显示
+    AdvGroupTitle(tr("推理后端"), tr("声码器、音高和 NPU 加速用什么算，一般保持「自动」"))
     var voc by remember(st.liveBench, vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiVocoder()) }
     var hubNpu by remember(st.liveBench, vm.aiResetGen.intValue) { mutableStateOf(vm.aiHubNpu()) }
     val neonOk = remember { vm.neonVocoderSupported() }
@@ -879,29 +861,88 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         else -> tr("加载时各方式都测一次，选最快的")
     }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
     F0Algo(vm)
-    val neonSelected = com.taocrypt.micmask.rvcCanUseNeon(voc)
-    var fused by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFusedNeon()) }
-    val status = when {
-        !neonOk -> tr("这台手机用不了，开着也会照原来的方式算")
-        !neonSelected -> tr("现在的声码器用不到它，想试先把声码器切到「自动」或「NEON」")
-        else -> tr("声码器用 NEON 时生效；每次会先核对声音，对不上就自动退回原来的算法")
-    }
-    SwitchPreference(checked = fused, enabled = true,
-        onCheckedChange = {
-            fused = it
-            vm.setAiFusedNeon(it)
-            if (neonOk && neonSelected) vm.commitAiTune()
-        },
-        title = tr("NEON 合并计算（实验）"),
-        summary = tr("实验功能，默认关，一般不需要打开。把合成声音的几步计算合成一步，可能少卡一点、延迟低一点。") + " " + status)
     if (npuArch != null) {
         SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT 用 NPU"),
             summary = if (!npuHave) tr("还没下载 NPU 组件，先用 CPU")
                 else tr("内容特征提取（HuBERT）交给骁龙 NPU；首次使用要改写并编译模型，约 10–20 秒；不比 CPU 快或校验不通过会自动留在 CPU"))
         NpuPack(vm, npuArch, npuHave) { npuHave = it }
     }
+
+    // ④ 实验功能：默认收起（展开状态按 rememberSaveable 保留，不新增设置键）
+    var expOpen by rememberSaveable { mutableStateOf(false) }
+    val expCustom = remember(vm.aiResetGen.intValue, expOpen) {
+        vm.aiRms() > 0.01f || kotlin.math.abs(vm.aiFormant()) >= 0.05f || vm.aiPhaseLock() || vm.aiFusedNeon()
+    }
+    AdvFoldTitle(tr("实验功能"), tr("效果和稳定性还在验证，默认都关着，一般不需要动"), expOpen, expCustom) { expOpen = !expOpen }
+    if (expOpen) {
+        var rms by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiRms()) }
+        Row(Modifier.padding(top = 14.dp)) { Text(tr("响度跟随"), Modifier.weight(1f), fontSize = 14.sp)
+            Text(if (rms <= 0.01f) tr("关") else "%.2f".format(rms), color = Summary) }
+        Slider(value = rms, onValueChange = { rms = (it * 20).roundToInt() / 20f; vm.setAiRms(rms) }, valueRange = 0f..1f, steps = 19,
+            onValueChangeFinished = { vm.commitAiTune() })
+        Text(tr("让变声后的音量起伏跟着原声走，轻声说话也轻；越高越贴原声。默认关"), fontSize = 12.sp, color = Summary)
+        var fmt by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFormant()) }
+        // 滑块按 0.1 取整
+        fun setFmt(v: Float) { fmt = ((v * 10).roundToInt() / 10f).coerceIn(-6f, 6f); vm.setAiFormant(fmt) }
+        Row(Modifier.padding(top = 14.dp)) { Text(tr("共振峰"), Modifier.weight(1f), fontSize = 14.sp)
+            Text(if (kotlin.math.abs(fmt) < 0.05f) tr("关") else "%+.1f".format(fmt), color = Summary) }
+        Slider(value = fmt, onValueChange = { setFmt(it) }, valueRange = -6f..6f,
+            onValueChangeFinished = { vm.commitAiTune() })
+        Text(tr("音高不变，只改声音的厚薄：往右更细更亮，往左更厚更沉。实验功能，默认 0"), fontSize = 12.sp, color = Summary)
+        var pl by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPhaseLock()) }
+        SwitchPreference(checked = pl, onCheckedChange = { pl = it; vm.setAiPhaseLock(it) }, title = tr("相位锁定"),
+            summary = tr("让每段合成的声音首尾相位接上，减轻块与块之间的轻微「嗒嗒」声。实验功能，切换会重新加载模型"))
+        val neonSelected = com.taocrypt.micmask.rvcCanUseNeon(voc)
+        var fused by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFusedNeon()) }
+        val status = when {
+            !neonOk -> tr("这台手机用不了，开着也会照原来的方式算")
+            !neonSelected -> tr("现在的声码器用不到它，想试先把声码器切到「自动」或「NEON」")
+            else -> tr("声码器用 NEON 时生效；每次会先核对声音，对不上就自动退回原来的算法")
+        }
+        SwitchPreference(checked = fused, enabled = true,
+            onCheckedChange = {
+                fused = it
+                vm.setAiFusedNeon(it)
+                if (neonOk && neonSelected) vm.commitAiTune()
+            },
+            title = tr("NEON 合并计算（实验）"),
+            summary = tr("实验功能，默认关，一般不需要打开。把合成声音的几步计算合成一步，可能少卡一点、延迟低一点。") + " " + status)
+        if (!com.taocrypt.micmask.CpuPin.mediaTek) {
+            Text(tr("实验：CPU／NEON 联合测速（默认不需要）"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
+            Text(tr("用一段内置人声把线程数、核心分配和声码器的几种组合都试一遍，挑最不卡的一组。只在你点按钮时运行，结果只对当前音色和当前设置有效；需要先停止变声。用了反而更卡，就点「清除当前测速配置」回到原来的自动方式"),
+                fontSize = 12.sp, color = Summary)
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(tr("CPU／NEON 实验测速"), onClick = { vm.calibrateVoice(false) }, enabled = !st.liveBenching && !st.liveOn,
+                    modifier = Modifier.weight(1f))
+                TextButton(tr("清除当前测速配置"), onClick = { vm.calibrateVoice(true) }, enabled = !st.liveBenching && !st.liveOn,
+                    modifier = Modifier.weight(1f))
+            }
+        }
+    }
+
     Text(tr("恢复默认"), Modifier.padding(top = 12.dp).clip(RoundedCornerShape(8.dp)).clickable { vm.resetAiTune() }.padding(vertical = 4.dp),
         fontSize = 14.sp, color = MiuixTheme.colorScheme.primary)
+}
+
+/** 高级页分组小标题 + 一行说明 */
+@Composable
+private fun AdvGroupTitle(title: String, desc: String) {
+    Box(Modifier.padding(top = 20.dp).fillMaxWidth().height(1.dp).background(MiuixTheme.colorScheme.dividerLine))
+    Text(title, Modifier.padding(top = 12.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.primary)
+    Text(desc, Modifier.padding(top = 2.dp), fontSize = 12.sp, color = Summary)
+}
+
+/** 高级页里可折叠的分组标题（实验功能）：收起时若有改动显示「已自定义」 */
+@Composable
+private fun AdvFoldTitle(title: String, desc: String, open: Boolean, custom: Boolean, toggle: () -> Unit) {
+    Box(Modifier.padding(top = 20.dp).fillMaxWidth().height(1.dp).background(MiuixTheme.colorScheme.dividerLine))
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).clickable { toggle() }.padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.primary)
+        if (!open && custom) Text(tr("已自定义  "), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
+        Text(if (open) tr("收起 ▴") else tr("展开 ▾"), fontSize = 13.sp, color = Summary)
+    }
+    Text(desc, fontSize = 12.sp, color = Summary)
 }
 
 /** 音高算法（2.1.1-alpha.27）：RMVPE（默认）/ FCPE（更快、模型小，需额外下载约 15 MB，音色可能略有不同） */
