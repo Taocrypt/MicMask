@@ -406,14 +406,22 @@ object DeskBeacon {
                 val p = e.optJSONObject("p"); if (p == null || FULL_ONLY_PROPS.none { p.has(it) }) e
                 else JSONObject(e.toString()).also { c -> FULL_ONLY_PROPS.forEach { c.getJSONObject("p").remove(it) } }
             })
-            // 只有基础统计时不带系统版本（同手机：os/dev 留空）
+            // 只有基础统计时 os 只报「Windows」不带版本，dev 留空
             val body = JSONObject().put("iid", installId).put("sid", sessionId).put("ver", 0).put("vn", BuildInfo.VERSION).put("ch", CHANNEL)
-                .put("os", if (full) ("Windows " + (System.getProperty("os.version") ?: "")).take(20) else "").put("dev", "").put("lang", Locale.getDefault().toLanguageTag())
+                .put("os", osLabel(full)).put("dev", "").put("lang", Locale.getDefault().toLanguageTag())
                 .put("plat", PLATFORM).put("ev", ev)
             val code = runCatching { req("$base/events", "POST", body.toString()).code }.getOrDefault(-1)
             if (code in 200..299 || (code in 400..499 && code != 429)) synchronized(queue) { repeat(batch.size) { if (queue.isNotEmpty()) queue.removeAt(0) }; saveQueue() }
             else return
         }
+    }
+
+    /** 系统版本：统计开时报 os.name（JDK 21 能分出「Windows 10」「Windows 11」；os.version 两者都是 10.0）；
+     *  只有基础统计时只报「Windows」，不带版本（同意框写明基础统计不含 Windows 版本，平台本来就随 plat 上报） */
+    internal fun osLabel(full: Boolean): String {
+        if (!full) return "Windows"
+        val n = System.getProperty("os.name").orEmpty().trim()
+        return (if (n.startsWith("Windows")) n else "Windows " + System.getProperty("os.version").orEmpty()).take(20)
     }
 
     private fun loadQueue() {
