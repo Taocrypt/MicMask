@@ -815,14 +815,14 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     Row(Modifier.padding(top = 8.dp)) { Text(tr("合成线程"), Modifier.weight(1f), fontSize = 14.sp); Text("${st.aiSynTh}", color = Summary) }
     Slider(value = st.aiSynTh.toFloat(), onValueChange = { vm.setAiTune(syn = it.roundToInt()) }, valueRange = 1f..8f, steps = 6,
         onValueChangeFinished = { vm.commitAiTune() })
-    Text(tr("系统报告 {0} 个可用核心。特征与合成并行时会争用核心，可用性能测试比较线程分配。改档位或线程需要重新加载。", cores),
+    Text(tr("本机系统报告 {0} 个可用核心。保持默认 3 / 4 时会按本机核心自动调小，一般不用改。要手动改的话：特征和合成两段同时在跑，加起来别超过大核数；拿不准就点「性能测试」让它比较。改档位或线程会重新加载模型，变声中会停顿几秒", cores),
         fontSize = 12.sp, color = Summary)
     var pin by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPin()) }
     SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it) }, title = tr("允许测速比较核心分配"),
-        summary = tr("默认由系统调度。性能测试可比较较快核心与分阶段分配；关闭后使用系统调度。"))
+        summary = tr("原「推理绑大核」，开关状态已沿用。平时推理交给系统安排用哪些核心；开着时，性能测试会顺带试试把推理固定在较快的核心上（或特征、合成分开用不同核心），更稳就采用。关掉就只用系统安排。改后原有测速结果不再适用"))
     if (!com.taocrypt.micmask.CpuPin.mediaTek) {
-        Text(tr("实验：CPU／NEON 联合测速"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
-        Text(tr("用同一段人声比较线程、核心分配和声码器组合，测出的配置只对当前音色和设置生效。默认不需要，只在你点时运行；效果不好可清除，恢复原来的自动方式。"),
+        Text(tr("实验：CPU／NEON 联合测速（默认不需要）"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
+        Text(tr("用一段内置人声把线程数、核心分配和声码器的几种组合都试一遍，挑最不卡的一组。只在你点按钮时运行，结果只对当前音色和当前设置有效；需要先停止变声。用了反而更卡，就点「清除当前测速配置」回到原来的自动方式"),
             fontSize = 12.sp, color = Summary)
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(tr("CPU／NEON 实验测速"), onClick = { vm.calibrateVoice(false) }, enabled = !st.liveBenching && !st.liveOn,
@@ -858,9 +858,9 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     val neonSelected = com.taocrypt.micmask.rvcCanUseNeon(voc)
     var fused by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFusedNeon()) }
     val status = when {
-        !neonOk -> tr("这台设备暂时用不了这种加速，继续用原来的方式。")
-        !neonSelected -> tr("当前声码器用不到它，切到「自动」或「NEON」后可生效。")
-        else -> tr("使用 NEON 时生效，声音校验不通过会自动退回。")
+        !neonOk -> tr("这台手机用不了，开着也会照原来的方式算")
+        !neonSelected -> tr("现在的声码器用不到它，想试先把声码器切到「自动」或「NEON」")
+        else -> tr("声码器用 NEON 时生效；每次会先核对声音，对不上就自动退回原来的算法")
     }
     SwitchPreference(checked = fused, enabled = true,
         onCheckedChange = {
@@ -869,7 +869,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             if (neonOk && neonSelected) vm.commitAiTune()
         },
         title = tr("NEON 合并计算（实验）"),
-        summary = tr("把 CPU 合成声音的几步计算合在一起，可能减少卡顿和延迟。") + " " + status)
+        summary = tr("实验功能，默认关，一般不需要打开。把合成声音的几步计算合成一步，可能少卡一点、延迟低一点。") + " " + status)
     if (npuArch != null) {
         SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT 用 NPU"),
             summary = if (!npuHave) tr("还没下载 NPU 组件，先用 CPU")

@@ -2118,7 +2118,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val tail = r[0]; val dur = r[1]
         L.i("UI 预览 松手回放 尾巴=${tail}ms 时长=${dur}ms")
         if (dur <= 0) { _state.value = _state.value.copy(previewPhase = 0, previewLeft = 0, toast = tr("太短了，按住多说一会儿")); return }
-        if (r.getOrNull(2) == -1) _state.value = _state.value.copy(toast = tr("试听仅回放已收到的片段，部分声音可能有缺失"))
+        if (r.getOrNull(2) == -1) _state.value = _state.value.copy(toast = tr("试听只回放了已收到的部分，可能缺几个字，可以再录一次试试"))
         if (tail > 0) kotlinx.coroutines.delay(tail.toLong() + 150)
         var left = dur
         while (left > 0) {
@@ -2148,7 +2148,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = st.copy(benchDialog = tr("缺实时变声模型，先在模型页导入"))
             return
         }
-        _state.value = st.copy(liveBenching = true, liveMsg = if (clear) tr("正在清除测速配置…") else tr("正在筛选配置并回放人声，中断后 30 分钟内可点性能测试继续"))
+        _state.value = st.copy(liveBenching = true, liveMsg = if (clear) tr("正在清除测速配置…") else if (CpuPin.mediaTek) tr("正在用内置人声测速，中断后 30 分钟内再点「性能测试」可接着测")
+            else tr("正在用内置人声测速，中断后 30 分钟内再点「CPU／NEON 实验测速」可接着测"))
         syncTune()
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {

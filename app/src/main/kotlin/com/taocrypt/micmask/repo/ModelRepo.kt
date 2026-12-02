@@ -347,7 +347,7 @@ object ModelRepo {
                 }
             }
             if (tmp.length() == 0L || (size > 0 && tmp.length() != size))
-                throw java.io.IOException(tr("{0} 文件长度不符", dst.name))
+                throw java.io.IOException(tr("{0} 下载不完整（文件长度不符），请重新下载", dst.name))
             if (expectedSha.isNotEmpty() && !sha256(tmp).equals(expectedSha, ignoreCase = true))
                 throw java.io.IOException(tr("{0} 校验失败（sha256 不符）", dst.name))
         }

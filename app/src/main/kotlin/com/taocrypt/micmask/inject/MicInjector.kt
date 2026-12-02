@@ -935,7 +935,7 @@ object MicInjector {
         setPhase(Phase.IDLE, tr("推理卡住，已重启注入服务"))
     }
 
-    /** 状态行性能摘要（估计延迟/推理/实时率）与展开后的各阶段明细；非 AI 模式为空 */
+    /** 状态行性能摘要（延迟约/实时率，口径见 perfOf）与展开后的各阶段明细；非 AI 模式为空 */
     @Volatile var perfLine = ""
     @Volatile var perfDetail = ""
     private fun perfOf(kv: Map<String, String>) {
@@ -952,16 +952,21 @@ object MicInjector {
         val work = p["work"] ?: maxOf(feat, syn)
         val rtf = work.toFloat() / blk
         val pending = kv["pendingAudioSamples"]?.toLongOrNull()?.takeIf { it >= 0 }
-        perfLine = if (pending != null) tr("至混音器待播 {0} ms · 阶段负载 {1} ms（{2}×块长）",
-            pending / 48, work, "%.2f".format(rtf)) else tr("阶段负载 {0} ms · 块长 {1} ms", work, blk)
+        // ui/merge-29：第一行回到 alpha.27 的通俗口径「延迟约 · 实时率」，但用 PR #3 的新数据算：
+        // 延迟约 = 块长 + 块就绪至推送 + 至混音器待播（旧服务不报待播时用输出缓冲代替）；实时率 = 阶段负载 ÷ 块长。新版细项放进展开明细第一行
+        val est = blk + lag + (pending?.let { it / 48 } ?: ob.toLong())
+        perfLine = tr("延迟约 {0} ms · 实时率 {1}", est, "%.2f".format(rtf)) + if (rtf > 0.9f) " ⚠" else ""
         perfDetail = listOf(
+            if (pending != null) tr("至混音器待播 {0} ms · 阶段负载 {1} ms（{2}×块长）", pending / 48, work, "%.2f".format(rtf))
+            else tr("阶段负载 {0} ms · 块长 {1} ms", work, blk),
             tr("特征 {0} / {1} ms（中位/p95）", feat, p["fp95"]),
             tr("合成 {0} / {1} ms（中位/p95）", syn, p["sp95"]),
             tr("块就绪至推送 {0} / {1} ms（中位/p95）· 块长 {2} ms", lag, p["lp95"], blk),
             tr("超预算 {0}/{1} 块 · 丢块 {2} · 静音块 {3}", p["over"], p["n"], p["drop"], p["gated"]),
             tr("输出缓冲 {0} ms · 断流 {1} · 麦电平 {2} · 目标在录 {3}", ob, kv["under"], kv["live"], kv["recs"]),
             kv["micQueued"]?.toLongOrNull()?.let { tr("输入排队 {0} ms · 本次采集覆盖 {1} ms", it / 48, (kv["micLost"]?.toLongOrNull() ?: 0) / 48) }.orEmpty(),
-            tr("待播时长来自本次采集与混音器的采样进度。目标应用收声时间需另测。"),
+            if (pending != null) tr("延迟约 = 块长 + 块就绪至推送 + 至混音器待播；实时率 = 阶段负载 ÷ 块长，接近 1 会断音。只算到系统混音器，对方应用实际收到的时间要另测")
+            else tr("延迟约 = 块长 + 块就绪至推送 + 输出缓冲；实时率 = 阶段负载 ÷ 块长，接近 1 会断音"),
         ).filter { it.isNotEmpty() }.joinToString("\n")
     }
 
@@ -1359,7 +1364,7 @@ object MicInjector {
             lastTx = code; lastTxAt = android.os.SystemClock.elapsedRealtime()
             val ok = try { b.transact(code, d, r, 0) } catch (e: android.os.DeadObjectException) { noteDead(code, e); throw e }
             if (!ok && code == InjectorService.TX_RVC_CALIBRATE)
-                throw IllegalStateException(tr("当前服务版本不支持人声测速，请重新启动服务"))
+                throw IllegalStateException(tr("注入服务还是旧版本，不支持人声测速：请在 设置 → 其他 点「停止注入」后再测"))
             r.readException()
             return reader(r)
         } finally { d.recycle(); r.recycle() }
