@@ -1597,6 +1597,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun aiF0Fcpe(): Boolean = prefs.getString("ai_f0", "rmvpe") == "fcpe"
     fun fcpeReady(): Boolean = FcpeStore.ready(ctx)
     val fcpeProgress = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    /** 仓库里拿不到 FCPE 时弹提示：true = 没添加/没启用模型仓库，false = 仓库里没有 FCPE；null = 不弹 */
+    val fcpeMiss = kotlinx.coroutines.flow.MutableStateFlow<Boolean?>(null)
+    fun dismissFcpeMiss() { fcpeMiss.value = null }
+    /** 有没有启用的模型仓库（选 FCPE 时先判断，没有就直接提示去添加，不弹下载框） */
+    fun hasRepo(): Boolean = _state.value.repos.any { it.on }
     @Volatile private var fcpeJob: kotlinx.coroutines.Job? = null
     /** 切换音高算法：变声中只换音高会话（不停流）；刚下载的模型先补交给注入进程 */
     fun setAiF0(fcpe: Boolean) {
@@ -1613,17 +1618,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             inj.pushTune()
         }.start()
     }
-    /** 下载 FCPE 模型（约 15 MB，前台服务保活）；[onDone] 在主线程回调是否成功 */
+    /**
+     * 从已添加的模型仓库下载 FCPE 模型（约 15 MB，前台服务保活）；[onDone] 在主线程回调是否成功。
+     * 用已获取的仓库清单，里面没有 FCPE 就重新拉一次（清单可能是仓库更新前拿的）；仓库里没有则弹「还缺 FCPE 模型」提示，仍用 RMVPE。
+     */
     fun fcpeDownload(onDone: (Boolean) -> Unit) {
         if (fcpeJob?.isActive == true) return
         fcpeJob = viewModelScope.launch(Dispatchers.IO) {
             com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("FCPE 音高模型"))
             val ok = try {
                 fcpeProgress.value = tr("准备下载…")
-                FcpeStore.download(ctx) { p ->
+                val urls = _state.value.repos.filter { it.on }.map { it.url }
+                val man = when {
+                    urls.isEmpty() -> null
+                    repoManifest?.pitch?.any { it.name == FcpeStore.FILE } == true -> repoManifest
+                    else -> com.taocrypt.micmask.repo.ModelRepo.fetchAll(urls).also { m ->
+                        if (m.errors.isEmpty()) repoManifest = m
+                        if (m.pitch.none { it.name == FcpeStore.FILE } && m.errors.isNotEmpty())
+                            throw java.io.IOException(tr("部分仓库获取失败：") + m.errors.joinToString("；"))
+                    }
+                }
+                FcpeStore.download(ctx, man) { p ->
                     fcpeProgress.value = tr("下载中 {0}%", (p * 100).toInt()); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, FcpeStore.FILE)
                 }
                 L.i("FCPE 音高模型已下载"); fcpeProgress.value = null; true
+            } catch (t: FcpeStore.Missing) {
+                L.w("FCPE 音高模型：${t.message}，仍用 RMVPE")
+                fcpeProgress.value = null; fcpeMiss.value = t.noRepo; false
             } catch (t: Throwable) {
                 L.e("FCPE 音高模型下载失败", t)
                 fcpeProgress.value = tr("下载失败：{0}", t.message ?: t.javaClass.simpleName); false

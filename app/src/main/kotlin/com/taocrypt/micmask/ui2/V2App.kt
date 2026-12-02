@@ -858,6 +858,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
 @Composable
 private fun F0Algo(vm: MainViewModel) {
     val prog by vm.fcpeProgress.collectAsStateWithLifecycle()
+    val miss by vm.fcpeMiss.collectAsStateWithLifecycle()
     var fcpe by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiF0Fcpe()) }
     var have by remember { mutableStateOf(vm.fcpeReady()) }
     var busy by remember { mutableStateOf(false) }
@@ -869,7 +870,8 @@ private fun F0Algo(vm: MainViewModel) {
             Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
                 .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
                 .clickable {
-                    if (v && !vm.fcpeReady()) { ask = true; return@clickable }
+                    // 模型只从已添加的模型仓库下载：一个仓库都没有就直接提示去添加（仍用 RMVPE）
+                    if (v && !vm.fcpeReady()) { if (vm.hasRepo()) ask = true else vm.fcpeMiss.value = true; return@clickable }
                     fcpe = v; vm.setAiF0(v)
                 }, contentAlignment = Alignment.Center) {
                 Text(t, fontSize = 13.sp, maxLines = 1,
@@ -888,7 +890,7 @@ private fun F0Algo(vm: MainViewModel) {
     }.padding(vertical = 4.dp), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
     if (ask) {
         top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("下载 FCPE 音高模型"), onDismissRequest = { ask = false }) {
-            Text(tr("FCPE 需要额外下载约 15 MB 的模型（MIT 许可，来自 CNChTu/FCPE，由 MicMask 转成 ONNX 并量化），下载后校验完整性，只存在本机。"), fontSize = 14.sp)
+            Text(tr("FCPE 需要从已添加的模型仓库额外下载约 15 MB 的模型（MIT 许可，来自 CNChTu/FCPE，由 MicMask 转成 ONNX 并量化），下载后校验完整性，只存在本机。"), fontSize = 14.sp)
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 top.yukonga.miuix.kmp.basic.TextButton(tr("取消"), onClick = { ask = false }, modifier = Modifier.weight(1f))
                 top.yukonga.miuix.kmp.basic.TextButton(tr("下载"), onClick = {
@@ -896,6 +898,15 @@ private fun F0Algo(vm: MainViewModel) {
                     vm.fcpeDownload { ok -> busy = false; have = ok; if (ok) { fcpe = true; vm.setAiF0(true) } }
                 }, modifier = Modifier.weight(1f), colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
             }
+        }
+    }
+    // 仓库里拿不到 FCPE：口径同「还缺基础模型」，仍用 RMVPE
+    miss?.let { noRepo ->
+        top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("还缺 FCPE 模型"), onDismissRequest = { vm.dismissFcpeMiss() }) {
+            Text(if (noRepo) tr("FCPE 音高模型和基础模型一样，要从模型仓库下载，这台手机上还没有添加（或已全部关闭）模型仓库。\n\n请先到「设置 → 模型仓库」添加官方模型仓库，再回来选 FCPE。现在仍用 RMVPE。")
+                 else tr("已添加的模型仓库里没有 FCPE 音高模型。\n\n请先到「设置 → 模型仓库」添加官方模型仓库（官方仓库提供 FCPE），再回来选 FCPE。现在仍用 RMVPE。"), fontSize = 14.sp)
+            top.yukonga.miuix.kmp.basic.TextButton(tr("知道了"), onClick = { vm.dismissFcpeMiss() }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
         }
     }
 }

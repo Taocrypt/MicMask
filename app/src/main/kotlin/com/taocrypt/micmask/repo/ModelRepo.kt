@@ -24,7 +24,10 @@ import java.security.MessageDigest
  *   ]
  * }
  * url 可写绝对地址，也可写相对清单所在目录的路径（GitHub raw / HF resolve 都行）。
- * base = 所有音色共用的特征模型（hubert/rmvpe），缺了才下。
+ * base = 所有音色共用的特征模型（hubert/rmvpe），缺了才下（下任意音色时一起下）。
+ * pitch = 可选音高模型（目前只有 FCPE：{"name":"fcpe_q8.onnx","url":"…","sha256":"…","size":…}），2.1.1-alpha.27 之后的版本起，
+ *   只在用户选该音高算法时下载。故意不放 base：旧版只读固定的几个顶层段（JSONObject.optJSONArray），
+ *   不认识的 "pitch" 段整段忽略；放进 base 则旧版下载音色时会把它算进「缺的基础文件」，且文件名不在白名单里会报「文件名不合法」。
  * 大文件可写 "parts":[url…]（按顺序拼接，sha256/size 是拼好后的整体），url 仍填第一片以兼容旧版。
  * 下载先写 .part，校验 sha256（清单里有才校验）后改名，落到 ModelStore.internalDir。
  */
@@ -50,6 +53,8 @@ object ModelRepo {
     data class Manifest(val base: List<RFile>, val models: List<RModel>, val sounds: List<RSound> = emptyList(), val tts: List<RTts> = emptyList(),
                         /** 文件变声（句级）：完整合成器 + 检索索引，清单 "file":[…] */
                         val file: List<RFile> = emptyList(),
+                        /** 可选音高模型（FCPE），清单 "pitch":[…]；fetchAll 不去重，按仓库顺序保留各仓库的条目，下载时依次回退 */
+                        val pitch: List<RFile> = emptyList(),
                         /** fetchAll：拿不到的仓库及原因 */
                         val errors: List<String> = emptyList()) {
         val ttsSize: Long get() = tts.sumOf { it.size }
@@ -124,7 +129,8 @@ object ModelRepo {
         if (ok.isEmpty()) throw java.io.IOException(err.joinToString("；"))
         fun <T, K> merge(sel: (Manifest) -> List<T>, key: (T) -> K) = ok.flatMap(sel).distinctBy(key)
         return Manifest(base = merge({ it.base }, { it.name }), models = merge({ it.models }, { it.id }),
-            sounds = merge({ it.sounds }, { it.id }), tts = merge({ it.tts }, { it.path }), file = merge({ it.file }, { it.name }), errors = err)
+            sounds = merge({ it.sounds }, { it.id }), tts = merge({ it.tts }, { it.path }), file = merge({ it.file }, { it.name }),
+            pitch = ok.flatMap { it.pitch }, errors = err)
     }
 
     fun fetch(repoInput: String): Manifest {
@@ -161,8 +167,9 @@ object ModelRepo {
             RTts(o.optString("path", o.optString("name")), abs(raw),
                 o.optString("sha256", ""), o.optLong("size", 0L), parts(o))
         }
-        L.i("模型仓库 $mu：${models.size} 个音色，基础文件 ${root.optJSONArray("base")?.length() ?: 0} 个，素材 ${sounds.size} 个，TTS ${tts.size} 个")
-        return Manifest(files(root.optJSONArray("base")), models, sounds, tts, files(root.optJSONArray("file")))
+        val pitch = files(root.optJSONArray("pitch"))
+        L.i("模型仓库 $mu：${models.size} 个音色，基础文件 ${root.optJSONArray("base")?.length() ?: 0} 个，素材 ${sounds.size} 个，TTS ${tts.size} 个，音高模型 ${pitch.size} 个")
+        return Manifest(files(root.optJSONArray("base")), models, sounds, tts, files(root.optJSONArray("file")), pitch)
     }
 
     /** 本地是否已装该音色（至少一个合成器文件在） */
@@ -275,16 +282,34 @@ object ModelRepo {
      * 单个文件直链下载（声纹模型等不在仓库清单里的固定文件）：[mirrors] 是同一文件的多个地址，按顺序试，
      * 先写 .part、校验大小与 sha256 后改名为 [dst]。已存在且校验一致直接返回。全部失败抛异常（各地址的原因）。
      */
-    fun downloadDirect(mirrors: List<String>, dst: File, sha256: String, size: Long, progress: (Float) -> Unit) {
+    fun downloadDirect(mirrors: List<String>, dst: File, sha256: String, size: Long, progress: (Float) -> Unit) =
+        downloadMirrors(mirrors.map { listOf(it) }, dst, sha256, size, progress)
+
+    /**
+     * 可选音高模型（清单 pitch 段，目前只有 FCPE）：在 [man].pitch 里找名为 [name] 的条目，
+     * 以第一个（优先级最高的仓库）为准，所有仓库里 sha256 相同的条目都当镜像按仓库顺序回退；
+     * 分片（parts）照常拼接，sha256 + 大小必须一致。仓库里没有这个文件返回 false（不抛）。
+     */
+    fun downloadPitch(man: Manifest, name: String, dst: File, progress: (Float) -> Unit): Boolean {
+        val all = man.pitch.filter { it.name == name && it.sha256.isNotEmpty() }
+        val first = all.firstOrNull() ?: return false
+        val src = all.filter { it.sha256.equals(first.sha256, true) && it.size == first.size }
+            .map { it.parts.ifEmpty { listOf(it.url) } }.distinct()
+        downloadMirrors(src, dst, first.sha256, first.size, progress)
+        return true
+    }
+
+    /** [sources] 每项是同一文件的一个来源（单个地址或按顺序拼接的分片），按顺序试，第一个成功的为准 */
+    private fun downloadMirrors(sources: List<List<String>>, dst: File, sha256: String, size: Long, progress: (Float) -> Unit) {
         if (dst.isFile && dst.length() == size && sha256(dst) == sha256.lowercase()) { progress(1f); return }
         dst.parentFile?.mkdirs()
         val tmp = File(dst.path + ".part")
         val errs = ArrayList<String>()
-        for (u in mirrors) {
+        for (u in sources) {
             val md = MessageDigest.getInstance("SHA-256")
             var done = 0L; var last = 0L
             val r = runCatching {
-                stream(listOf(u), tmp, md) { n ->
+                stream(u, tmp, md) { n ->
                     done += n
                     val now = System.currentTimeMillis()
                     if (now - last > 200) { last = now; progress((done.toFloat() / size.coerceAtLeast(1L)).coerceAtMost(1f)) }
@@ -295,11 +320,11 @@ object ModelRepo {
                 dst.delete()
                 if (!tmp.renameTo(dst)) throw java.io.IOException(tr("改名失败：{0}", dst.name))
             }
-            if (r.isSuccess) { L.i("直链下载完成 ${dst.name} ${dst.length() / 1048576}MB（$u）"); progress(1f); return }
+            if (r.isSuccess) { L.i("直链下载完成 ${dst.name} ${dst.length() / 1048576}MB（${u.first()}）"); progress(1f); return }
             tmp.delete()
             val why = r.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName } ?: "?"
-            L.w("直链下载失败 ${dst.name}（$u）：$why")
-            errs += u.substringAfter("://").substringBefore('/') + "：" + why
+            L.w("直链下载失败 ${dst.name}（${u.first()}）：$why")
+            errs += u.first().substringAfter("://").substringBefore('/') + "：" + why
         }
         throw java.io.IOException(errs.joinToString("；"))
     }

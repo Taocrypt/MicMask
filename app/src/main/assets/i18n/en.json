@@ -1663,5 +1663,10 @@
   "RMVPE：默认，最稳，与大多数 RVC 音色训练时用的一致": "RMVPE: the default and most stable, the same one most RVC voices were trained with",
   "删除 FCPE 模型": "Delete FCPE model",
   "下载 FCPE 音高模型": "Download FCPE pitch model",
-  "FCPE 需要额外下载约 15 MB 的模型（MIT 许可，来自 CNChTu/FCPE，由 MicMask 转成 ONNX 并量化），下载后校验完整性，只存在本机。": "FCPE needs an extra model download of about 15 MB (MIT licensed, from CNChTu/FCPE, converted to ONNX and quantized by MicMask). It is verified after download and stays on this phone only."
+  "FCPE 需要从已添加的模型仓库额外下载约 15 MB 的模型（MIT 许可，来自 CNChTu/FCPE，由 MicMask 转成 ONNX 并量化），下载后校验完整性，只存在本机。": "FCPE needs an extra model download of about 15 MB from your added model repositories (MIT licensed, from CNChTu/FCPE, converted to ONNX and quantized by MicMask). It is verified after download and stays on this phone only.",
+  "没有启用的模型仓库": "No model repository is enabled",
+  "已添加的模型仓库里没有 FCPE 模型": "None of the added model repositories has the FCPE model",
+  "还缺 FCPE 模型": "FCPE model missing",
+  "FCPE 音高模型和基础模型一样，要从模型仓库下载，这台手机上还没有添加（或已全部关闭）模型仓库。\n\n请先到「设置 → 模型仓库」添加官方模型仓库，再回来选 FCPE。现在仍用 RMVPE。": "Like the base models, the FCPE pitch model is downloaded from a model repository, and no repository has been added (or all are turned off) on this phone.\n\nGo to Settings → Model repositories, add the official repository first, then come back and choose FCPE. RMVPE is still in use for now.",
+  "已添加的模型仓库里没有 FCPE 音高模型。\n\n请先到「设置 → 模型仓库」添加官方模型仓库（官方仓库提供 FCPE），再回来选 FCPE。现在仍用 RMVPE。": "None of the added model repositories has the FCPE pitch model.\n\nGo to Settings → Model repositories, add the official repository (it provides FCPE), then come back and choose FCPE. RMVPE is still in use for now."
 }
