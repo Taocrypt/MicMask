@@ -1052,7 +1052,21 @@ private fun LazyListScope.aiPage(vm: MainViewModel, st: UiState, open: (String) 
         }
     }
     if (st.liveVoices.isNotEmpty()) item(key = "voices") {
-        ReorderList(st.liveVoices, key = { it }, onMove = { a, b -> vm.moveVoice(a, b) }) { v, handle, _ -> VoiceItem(vm, st, v, handle) }
+        // 音色过多时折叠：超过 8 个只显示前 6 个（选中的音色总会显示）+「展开全部」，阈值说明见 VoiceFold
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        val all = st.liveVoices
+        val shown = com.taocrypt.micmask.VoiceFold.visible(all, st.liveVoice, expanded)
+        ReorderList(shown, key = { it }, onMove = { a, b ->
+            val (f, t) = com.taocrypt.micmask.VoiceFold.fullMove(all, shown, a, b)
+            vm.moveVoice(f, t)
+        }) { v, handle, _ -> VoiceItem(vm, st, v, handle) }
+        if (com.taocrypt.micmask.VoiceFold.folds(all.size)) {
+            Text(if (expanded) tr("收起") else tr("展开全部（共 {0} 个，已隐藏 {1} 个）", all.size, all.size - shown.size),
+                fontSize = 14.sp, color = MiuixTheme.colorScheme.primary, fontWeight = FontWeight.Medium,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 8.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable { expanded = !expanded }.padding(vertical = 10.dp))
+        }
     }
     item { ImportRow(vm, st) }
     item {

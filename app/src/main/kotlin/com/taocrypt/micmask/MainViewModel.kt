@@ -288,6 +288,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** phone15：音色导出包里的说明文件名 */
         const val VOICE_MANIFEST = "micmask-voice.json"
+        /** 测速配置口径代号（与 RvcCalSettings 的 s3 / RvcTuner.CAL_LOGIC_PINNED 同步变）；变了启动时清一次旧测速摘要 */
+        const val CAL_EPOCH = "s3-cal2"
         /** 文件变声最长时长（秒）：整段推理内存随时长涨，超了解码前就拦 */
         const val MAX_FILE_SEC = 600
         /** round10 分享分流：模型文件（与原模型导入识别的一致）/ 普通音频 / 其它已知非音频后缀 */
@@ -339,6 +341,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = Prefs.main(ctx)
 
     init {
+        calEpochCleanup()
         // 传音：接收端注入沿用实时变声的目标应用与录音源
         com.taocrypt.micmask.link.LinkHub.init(ctx)
         com.taocrypt.micmask.link.LinkHub.vcEngineFactory = { linkVcEngine() }
@@ -2182,6 +2185,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         L.i("UI 耳返：外放确认 → ${if (open) "仍然打开" else "取消"}")
         if (open) setLiveMonitor(true)
     }
+    /**
+     * 测速配置口径更新（2026-12：配置身份去掉 App 安装时间、平时绑大核的机型新增「默认绑大核」基线并换口径）后，
+     * 注入进程里的旧测速配置都对不上新键、不再使用；音色列表里留着的旧「本音色测速结果」摘要会误导，启动时清掉一次并提示。
+     * 旧性能测试（非天玑）的摘要不受影响（它不存测速配置）。
+     */
+    private fun calEpochCleanup() = runCatching {
+        if (prefs.getString("cal_epoch", "") == CAL_EPOCH) return@runCatching
+        val lp = ctx.getSharedPreferences("live", 0)
+        val stale = lp.all.filter { (k, v) -> k.startsWith("bench_") && (v as? String)?.startsWith("本音色测速结果") == true }.keys
+        if (stale.isNotEmpty()) lp.edit().apply { stale.forEach { remove(it) } }.apply()
+        prefs.edit().putString("cal_epoch", CAL_EPOCH).apply()
+        if (stale.isNotEmpty()) {
+            L.i("测速口径更新（$CAL_EPOCH）：旧测速配置不再使用，清除 ${stale.size} 个音色的测速摘要")
+            _state.value = _state.value.copy(toast = tr("测速规则已更新，之前的测速配置已失效（现在会和「默认绑大核」一起比较），需要时请重新测速"))
+        }
+    }.onFailure { L.w("测速口径更新清理失败：${it.message}") }
+
     fun calibrateVoice(clear: Boolean) {
         val inj = com.taocrypt.micmask.inject.MicInjector
         val st = _state.value
@@ -2241,22 +2261,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 fun ms(x: String, k: String) = Regex("$k (\\d+)ms").find(x)?.groupValues?.get(1)?.toIntOrNull()
                 // round10 P1（7 Gen 3）：特征 / 合成是分开单测的，实际两段并行跑。绑大核时两段合计线程不超过大核数（4 大核上 4/4 = 8 线程互相抢核，实测慢 1.7–2 倍）；
                 // 不绑或大核不可区分时以核心数为上限。当前设置本身超限（旧版测出的手动 4/4）时不作为候选
-                val nBig = if (aiPin()) CpuPin.bigCores().size else 0
+                // 大核数与平时「默认绑大核」用的是同一套判定（RvcDefaultPin.legacyBig），避免测出的线程按另一套核心数取上限
+                val nBig = if (aiPin()) CpuPin.legacyBigCores(CpuPin.topology()).size else 0
                 val thLim = if (nBig >= 2) nBig else cores
                 val curF = _state.value.aiFeatTh; val curS = _state.value.aiSynTh
                 val curDefault = curF == LiveRvc.FEAT_THREADS && curS == LiveRvc.SYN_THREADS   // 默认 3/4 由 LiveRvc.effThreads 自动串行 / 自适应，不算超限
                 val curOk = curDefault || curF + curS <= thLim
                 L.i("UI 性能测试：线程候选上限 两段合计 ≤ $thLim（${if (nBig >= 2) "绑大核，大核 $nBig 个" else "核心 $cores"}）；当前 $curF/$curS${if (curOk) "" else " 超限，不保留"}")
+                // 基线 = 当前设置在平时的跑法（ai_pin 开时绑大核；默认 3/4 在大核少时按 alpha.27 规则串行，摘要里带「· 串行」）。
+                // 每块耗时：并行取两段较慢者，串行取两段之和（RvcDefaultPin.benchCost），以前一律按并行算会把串行基线算得过快
+                val curSerial = r.contains("· 串行")
                 var best = Triple(curF, curS, if (curOk) (ms(r, "特征") ?: 9999) to (ms(r, "合成") ?: 9999) else 99999 to 99999)
+                var bestCost = if (curOk) RvcDefaultPin.benchCost(best.third.first, best.third.second, curSerial) else 99999
+                L.i("UI 性能测试：基线 $curF/$curS${if (curSerial) " 串行" else " 并行"}${if (nBig >= 2) " 绑大核" else ""} 每块 ${bestCost}ms")
                 for ((f, s) in listOf(1 to 2, 2 to 2, 1 to 3, 2 to 3, 3 to 3, 3 to 4, 4 to 4, 2 to 4, 4 to 3)) {
                     if (f + s > thLim || (f == best.first && s == best.second)) continue
                     _state.value = _state.value.copy(liveMsg = tr("性能测试：试线程 {0}/{1}…", f, s))
                     inj.tuneFeat = f; inj.tuneSyn = s
                     val x = runCatching { inj.liveBench(ctx, ModelStore.liveNames(ctx)) }.getOrDefault("失败").substringBefore('§')
                     val a = ms(x, "特征") ?: continue; val b = ms(x, "合成") ?: continue
-                    L.i("UI 线程 $f/$s：特征 ${a}ms 合成 ${b}ms")
+                    val cost = RvcDefaultPin.benchCost(a, b, x.contains("· 串行"))
+                    L.i("UI 线程 $f/$s：特征 ${a}ms 合成 ${b}ms 每块 ${cost}ms${if (x.contains("· 串行")) "（串行）" else ""}")
                     val (pa, pb) = best.third
-                    if (maxOf(a, b) < maxOf(pa, pb) - 5 || (maxOf(a, b) <= maxOf(pa, pb) + 5 && a + b < pa + pb - 5)) best = Triple(f, s, a to b)
+                    if (RvcDefaultPin.benchBetter(cost, a + b, bestCost, pa + pb)) { best = Triple(f, s, a to b); bestCost = cost }
                 }
                 setAiTune(feat = best.first, syn = best.second)
                 prefs.edit().putInt("ai_feat_th", best.first).putInt("ai_syn_th", best.second).apply()

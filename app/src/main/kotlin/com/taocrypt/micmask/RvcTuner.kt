@@ -16,10 +16,18 @@ object RvcTuner {
      * 以前键里带 versionName / versionCode，每次升级 App 都要整套重测（sidefx 修正，2.1.1-alpha.28 之后）。
      */
     const val CAL_LOGIC = "cal-logic-1"
+    /**
+     * 「默认绑大核」恢复后（无测速配置的非天玑机型平时绑大核）：这些机型以前的测速配置没和这个默认基线比较过，
+     * 测速候选也新增了基线（[RvcDefaultPin.calBaseline]），所以口径加 1、旧配置作废重测。天玑与平时不绑核的情况口径不变，原配置照用。
+     */
+    const val CAL_LOGIC_PINNED = "cal-logic-2"
 
-    fun cacheKey(models: Map<String, File>, topology: CpuTopology, settings: String): String {
+    /** [defaultPinned] = 无测速配置时这台机器平时会绑大核（[RvcDefaultPin.plan] 的结果） */
+    fun calLogic(defaultPinned: Boolean) = if (defaultPinned) CAL_LOGIC_PINNED else CAL_LOGIC
+
+    fun cacheKey(models: Map<String, File>, topology: CpuTopology, settings: String, logic: String = CAL_LOGIC): String {
         val parts = mutableListOf(Build.FINGERPRINT, Build.HARDWARE, Build.MODEL, Build.SUPPORTED_ABIS.joinToString(),
-            BuildConfig.APPLICATION_ID, CAL_LOGIC,
+            BuildConfig.APPLICATION_ID, logic,
             OrtEnvironment.getEnvironment().version, "fp16=${NeonVocoder.fp16Supported()}",
             topology.key,
             Runtime.getRuntime().availableProcessors().toString())
@@ -34,6 +42,7 @@ object RvcTuner {
     @JvmOverloads fun benchmark(
         models: Map<String, File>, topology: CpuTopology, allowPin: Boolean, newEngine: () -> LiveRvc,
         cancelled: () -> Boolean, log: (String) -> Unit, progress: RvcTrialProgress? = null,
+        defaultPin: RvcDefaultPin.Threads? = null,
     ): Result {
         fun <T> measure(profile: RvcProfile, run: (LiveRvc) -> T): T {
             val engine = newEngine()
@@ -70,7 +79,8 @@ object RvcTuner {
             } },
             replayTrial = { p -> measure(p) { it.replayTrial(cancelled) }.also { r ->
                 log("RVC-CAL replay ${p.label()} ${stats(p, r)} ${r.detail}")
-            } }, cancelled = cancelled, log = log, progress = progress, capacityBudget = topology.capacityBudget)
+            } }, cancelled = cancelled, log = log, progress = progress, capacityBudget = topology.capacityBudget,
+            defaultPin = defaultPin.takeIf { fast > 0 })
         val winner = RvcTuning.winner(replay)
         if (winner == null) {
             log("RVC-CAL winner none quick=$quickCount replay=${replay.size}")

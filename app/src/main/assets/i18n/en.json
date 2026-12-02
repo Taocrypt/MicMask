@@ -1604,9 +1604,6 @@
   "重置换源": "Reset sources",
   "某个应用一直没声音时点这里重试": "Tap if one app stays silent",
   "已打包 {0}": "Packed {0}",
-  "标题用作导出文件名（留空用时间命名）；问题描述会写进压缩包里的 report.txt。日志不含录音。": "The title is used as the export file name (empty = named by time); the description is saved as report.txt in the archive. Logs contain no recordings.",
-  "标题（可选）": "Title (optional)",
-  "遇到的具体问题（可选，怎么复现）": "What went wrong (optional, how to reproduce)",
   "文件名：{0}": "File name: {0}",
   "时间": "Time",
   "导出并分享": "Export and share",
@@ -1694,5 +1691,13 @@
   "注入服务还是旧版本，不支持人声测速：请在 设置 → 其他 点「停止注入」后再测": "The injection service is an older version without speech calibration. Go to Settings → Other, tap Stop injection, then try again",
   "{0} 下载不完整（文件长度不符），请重新下载": "{0}: incomplete download (file length mismatch). Please download again",
   "实验：CPU／NEON 联合测速（默认不需要）": "Experimental: CPU/NEON calibration (not needed by default)",
-  "用一段内置人声把线程数、核心分配和声码器的几种组合都试一遍，挑最不卡的一组。只在你点按钮时运行，结果只对当前音色和当前设置有效；需要先停止变声。用了反而更卡，就点「清除当前测速配置」回到原来的自动方式": "Tries several combinations of thread counts, core placement and vocoder on a built-in speech sample and picks the one with the least stutter. Runs only when you tap the button; the result applies only to the current voice and settings. Stop voice changing first. If it makes things worse, tap Clear current calibration to return to the automatic method"
+  "用一段内置人声把线程数、核心分配和声码器的几种组合都试一遍，挑最不卡的一组。只在你点按钮时运行，结果只对当前音色和当前设置有效；需要先停止变声。用了反而更卡，就点「清除当前测速配置」回到原来的自动方式": "Tries several combinations of thread counts, core placement and vocoder on a built-in speech sample and picks the one with the least stutter. Runs only when you tap the button; the result applies only to the current voice and settings. Stop voice changing first. If it makes things worse, tap Clear current calibration to return to the automatic method",
+  "测速规则已更新，之前的测速配置已失效（现在会和「默认绑大核」一起比较），需要时请重新测速": "Benchmark rules have been updated and previous benchmark profiles no longer apply (the default big-core pinning is now part of the comparison). Run the benchmark again if needed.",
+  "标题用作导出文件名；原因会写进压缩包里的 report.txt，请写清楚遇到了什么、怎么复现（至少 20 字）。日志不含录音。": "The title becomes the file name; the reason goes into report.txt inside the archive. Describe what happened and how to reproduce it (at least 20 characters). Logs contain no recordings.",
+  "标题（必填）": "Title (required)",
+  "原因：遇到的具体问题、怎么复现（必填，至少 20 字）": "Reason: what went wrong and how to reproduce it (required, at least 20 characters)",
+  "请填写标题": "Please enter a title",
+  "原因至少 {0} 字（现在 {1} 字，标点和空格不算）": "The reason needs at least {0} characters (now {1}; spaces and punctuation don't count)",
+  "请不要用重复的字或句子凑字数，具体说说遇到了什么、怎么复现": "Please don't pad the reason with repeated characters or sentences. Describe what happened and how to reproduce it",
+  "展开全部（共 {0} 个，已隐藏 {1} 个）": "Show all ({0} in total, {1} hidden)"
 }

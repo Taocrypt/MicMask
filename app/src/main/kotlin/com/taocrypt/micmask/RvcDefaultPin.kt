@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
  * 采集、播放、Binder 线程保持原样（PR #3 的约定），引擎释放时恢复。
  * 天玑仍走系统调度 + 运行时自适应；有测速配置时以配置里的核心分配为准。纯逻辑，便于单测。
  */
-internal object RvcDefaultPin {
+object RvcDefaultPin {
     data class Plan(val cores: List<Int>, val reason: String) {
         val pinned get() = cores.isNotEmpty()
     }
@@ -65,4 +65,25 @@ internal object RvcDefaultPin {
         if (big < 2 || feat + syn <= big + 1) return Threads(feat, syn, false)
         return Threads(big, big, true)
     }
+
+    /**
+     * 测速（「CPU／NEON 实验测速」/ 天玑联合测速）里的「默认绑大核」基线：无测速配置时实际会跑的那套
+     * （[plan] 绑大核 + [threads] 的线程 / 串行规则）。只有基线的大核恰好等于测速能表达的 FAST 核心组时才能精确复现，
+     * 否则返回 null（日志写明跳过）。天玑、开关关、不在 shell、分不出大小核时 [plan] 本来就不绑 → 没有基线（系统调度已是候选）。
+     */
+    fun calBaseline(plan: Plan, fast: List<Int>, feat: Int, syn: Int, defaultFeat: Int, defaultSyn: Int): Threads? {
+        if (!plan.pinned || plan.cores.toSet() != fast.toSet()) return null
+        val t = threads(feat, syn, defaultFeat, defaultSyn, plan.cores.size)
+        return Threads(t.feat.coerceIn(1, 8), t.syn.coerceIn(1, 8), t.serial)
+    }
+
+    /**
+     * 旧性能测试（非天玑「性能测试」）比较线程组合的每块耗时：并行 = 两段较慢者，串行 = 两段之和。
+     * 默认 3/4 在大核少时按 alpha.27 规则串行（[threads]），以前一律按并行算会把串行基线算得过快。
+     */
+    fun benchCost(featMs: Int, synMs: Int, serial: Boolean): Int = if (serial) featMs + synMs else maxOf(featMs, synMs)
+
+    /** 候选比当前最好的明显更快（每块快 5 ms 以上），或相差 5 ms 内但两段合计省 5 ms 以上 */
+    fun benchBetter(cost: Int, sum: Int, bestCost: Int, bestSum: Int): Boolean =
+        cost < bestCost - 5 || (cost <= bestCost + 5 && sum < bestSum - 5)
 }

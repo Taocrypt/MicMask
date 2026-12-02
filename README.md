@@ -2,6 +2,8 @@
 
 **安卓端真正的原生实时 AI 变声软件**
 
+中文 | [English](README.en.md)
+
 ![MicMask](docs/screenshots/banner.png)
 
 [![Release](https://img.shields.io/github/v/release/Taocrypt/MicMask?label=release)](https://github.com/Taocrypt/MicMask/releases/latest)
@@ -114,10 +116,11 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 ## 致谢
 
 - [atri-vc](https://github.com/spider996/atri-vc)：本项目的起点，实时 RVC 安卓实现
-- [RVC-Android](https://github.com/ouor/RVC-Android)：安卓端 RVC 推理方案参考
 - [mobile-rvc](https://github.com/nasuiyile/mobile-rvc)：手机端实时变声参考；原生 NEON fp16 声码器内核移植自该项目，响度跟随、共振峰偏移、相位锁定三项参数也参考了它的实现（MIT，声明见 NOTICE.md）
+- [RVC-Android](https://github.com/ouor/RVC-Android)：安卓端 RVC 推理方案参考
 - [RVC WebUI](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI)：Retrieval-based Voice Conversion 音色转换
 - [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS)：文本转语音
+- [FCPE](https://github.com/CNChTu/FCPE)：可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime)：端侧推理引擎
 - [Shizuku](https://github.com/RikkaApps/Shizuku)：免 Root 获取 shell 权限
 - [Miuix](https://github.com/compose-miuix-ui/miuix)：界面组件库

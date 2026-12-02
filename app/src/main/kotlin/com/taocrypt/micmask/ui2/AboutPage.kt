@@ -2,6 +2,7 @@ package com.taocrypt.micmask.ui2
 
 import androidx.compose.ui.graphics.luminance
 import com.taocrypt.micmask.tr
+import com.taocrypt.micmask.QqLinks
 
 import android.content.Context
 import android.content.Intent
@@ -81,12 +82,14 @@ object AboutLinks {
     const val QQ_GROUP_NO = "780988679"
     /** 直接拉起 QQ/TIM 的群资料卡（点「加入群聊」即可）；没装 QQ 时回退到网页链接。 */
     const val QQ_GROUP_APP = "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=$QQ_GROUP_NO&card_type=group&source=qrcode"
-    /** 腾讯频道（QQ 群经常满人时的备用入口）；链接装了 QQ 会被 QQ 接管，否则用浏览器打开。 */
-    const val QQ_CHANNEL = "https://pd.qq.com/s/0u1o5c1sow?b=9"
+    /**
+     * 腾讯频道（QQ 群经常满人时的备用入口）：一律直接打开这个网页链接（装了 QQ 时系统可能交给 QQ 接管，否则用浏览器）。
+     * 以前先唤起 `mqqguild://guild/share?...` 再回退网页，实测 QQ 里会白屏（2026-12），已去掉 mqqguild 唤起；
+     * 公告 / 推荐位等远程下发的 mqqguild 链接也经 [QqLinks.web] 换成网页链接再打开。
+     */
+    const val QQ_CHANNEL = QqLinks.CHANNEL_WEB
     const val QQ_CHANNEL_NAME = "MicMask唯一"
     const val QQ_CHANNEL_NO = "MicMask001"
-    /** 直接拉起 QQ 的频道加入页（inviteCode 取自 QQ_CHANNEL 路径；scheme 来自网上示例，未真机验证）；失败回退到 QQ_CHANNEL 网页链接。 */
-    const val QQ_CHANNEL_APP = "mqqguild://guild/share?_wv=3&_wwv=128&appChannel=share&inviteCode=0u1o5c1sow"
     /** 赞赏链接：爱发电「MicMask 赞助」方案下单页，留空则显示「即将开放」。 */
     const val DONATE_PLAN = "5a2e6d94e42011f18ad35254001e7c00"
     const val DONATE = "https://afdian.com/order/create?plan_id=$DONATE_PLAN&product_type=0"
@@ -97,20 +100,23 @@ object AboutLinks {
         "https://cdn.jsdelivr.net/gh/Taocrypt/MicMask@main/sponsors/sponsors.json",
     )
 
+    /** 参考项目（关于页摘要、参考项目页共用；README 致谢同顺序）：mobile-rvc 在 RVC-Android 之前，FCPE 在 GPT-SoVITS 之后 */
     val REFS get() = listOf(
         Triple("atri-vc", tr("本项目的起点，实时 RVC 安卓实现"), "https://github.com/spider996/atri-vc"),
-        Triple("RVC-Android", tr("安卓端 RVC 推理方案参考（性能优化思路）"), "https://github.com/ouor/RVC-Android"),
         Triple("mobile-rvc", tr("手机端实时变声参考（状态行、分享导入、文件变声分段等思路）；原生 NEON fp16 声码器内核移植自此项目（MIT）"), "https://github.com/nasuiyile/mobile-rvc"),
+        Triple("RVC-Android", tr("安卓端 RVC 推理方案参考（性能优化思路）"), "https://github.com/ouor/RVC-Android"),
         Triple("RVC WebUI", tr("Retrieval-based Voice Conversion 音色转换"), "https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI"),
-        Triple("FCPE", tr("可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载"), "https://github.com/CNChTu/FCPE"),
         Triple("GPT-SoVITS", tr("文本转语音与语气参考"), "https://github.com/RVC-Boss/GPT-SoVITS"),
+        Triple("FCPE", tr("可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载"), "https://github.com/CNChTu/FCPE"),
         Triple("ONNX Runtime", tr("端侧推理引擎"), "https://github.com/microsoft/onnxruntime"),
         Triple("Shizuku", tr("免 Root 获取 shell 权限，注入麦克风"), "https://github.com/RikkaApps/Shizuku"),
         Triple("Miuix", tr("界面组件库"), "https://github.com/compose-miuix-ui/miuix"),
     )
 }
 
-internal fun openUrl(ctx: Context, url: String) {
+internal fun openUrl(ctx: Context, url0: String) {
+    // QQ 频道 / 语音房的 mqqguild:// 唤起会白屏：换成对应的 pd.qq.com 网页链接
+    val url = QqLinks.web(url0)
     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         .onFailure { Toast.makeText(ctx, tr("没有可打开链接的应用"), Toast.LENGTH_SHORT).show() }
 }
@@ -122,12 +128,12 @@ internal fun openQqGroup(ctx: Context) {
     if (!ok) openUrl(ctx, AboutLinks.QQ_GROUP)
 }
 
-/** 打开腾讯频道：先直接唤起 QQ 的频道加入页，失败回退网页链接（装了 QQ 一般也会被接管），再失败复制频道号并提示。 */
+/** 打开腾讯频道：直接打开网页链接（不再唤起 mqqguild，QQ 里会白屏）；没有能打开链接的应用时复制频道号并提示。 */
 internal fun openQqChannel(ctx: Context) {
-    fun view(url: String) = runCatching {
-        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    val ok = runCatching {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AboutLinks.QQ_CHANNEL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.isSuccess
-    if (!view(AboutLinks.QQ_CHANNEL_APP) && !view(AboutLinks.QQ_CHANNEL)) {
+    if (!ok) {
         runCatching {
             ctx.getSystemService(android.content.ClipboardManager::class.java)
                 ?.setPrimaryClip(android.content.ClipData.newPlainText(tr("频道号"), AboutLinks.QQ_CHANNEL_NO))

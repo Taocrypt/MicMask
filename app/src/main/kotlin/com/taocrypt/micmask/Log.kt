@@ -356,7 +356,7 @@ object L {
      * 标题清洗后作 zip 文件名（留空用 micmask-logs-时间）；两者写进包里的 report.txt，并在当前日志末尾追加一行标记，
      * 然后照旧存一份到「下载/MicMask」。返回 cache/logshare/ 下的 zip（经 FileProvider 分享）和下载目录里的路径（失败为 null）。
      */
-    fun exportForShare(ctx: Context, title: String, problem: String): Pair<File, String?> {
+    fun exportForShare(ctx: Context, title: String, problem: String, quick: Boolean = false): Pair<File, String?> {
         val d = dir ?: throw IllegalStateException("日志未初始化")
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val base = safeExportName(title) ?: "micmask-logs-$ts"
@@ -365,15 +365,17 @@ object L {
         // callfail：先把注入进程留在 shell 目录的崩溃 / 异常结束记录导入日志（Shizuku / Root 不可用时直接跳过）
         runCatching { com.taocrypt.micmask.inject.MicInjector.importGuardLog(ctx.applicationContext) }
         // 标记行进当前日志（末尾），方便在长日志里找到用户描述问题的时刻
-        i("===== 用户导出日志：标题=${t.ifEmpty { "（未填）" }} 问题=${pb.replace('\n', ' ').take(200).ifEmpty { "（未填）" }} =====")
+        // quick = 快速导出（跳过填写），标记行与 report.txt 都写明，开发者据此知道没有用户描述
+        val none = if (quick) "（快速导出，未填写）" else "（未填）"
+        i("===== 用户导出日志：标题=${t.ifEmpty { none }} 原因=${pb.replace('\n', ' ').take(200).ifEmpty { none }} =====")
         flushQueue()
         val report = buildString {
             append("MicMask 日志导出\n")
             append("时间：").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date())).append('\n')
             append("版本：").append(runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).let { "${it.versionName} (${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it)})" } }.getOrDefault("?")).append('\n')
             append("设备：").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" Android ").append(Build.VERSION.RELEASE).append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n")
-            append("\n标题：").append(t.ifEmpty { "（未填）" }).append('\n')
-            append("\n遇到的具体问题：\n").append(pb.ifEmpty { "（未填）" }).append('\n')
+            append("\n标题：").append(t.ifEmpty { none }).append('\n')
+            append("\n原因（遇到的具体问题）：\n").append(pb.ifEmpty { none }).append('\n')
         }
         val files = d.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: emptyList()
         val outDir = File(ctx.cacheDir, "logshare").apply { mkdirs(); listFiles()?.forEach { it.delete() } }

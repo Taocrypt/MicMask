@@ -202,7 +202,23 @@ object RvcTuning {
         }.distinct().filterNot { it in measured }.take(10)
     }
 
-    fun finalists(measured: Map<RvcProfile, RvcQuick>, cores: Int): List<RvcProfile> {
+    /**
+     * 「默认绑大核」基线候选：初筛最好的那组（同模型 / 块长 / 后端）改成无测速配置时实际会跑的核心分配与线程，
+     * 让测出的配置至少和平时默认的一样好。[defaultPin] 为 null（天玑 / 不绑核 / 无法精确复现）时没有基线。
+     */
+    fun baseline(measured: Map<RvcProfile, RvcQuick>, defaultPin: RvcDefaultPin.Threads?): RvcProfile? {
+        val t = defaultPin ?: return null
+        val best = quickOrder(measured).firstOrNull() ?: return null
+        return best.copy(placement = CpuPolicy.FAST, featThreads = t.feat, synThreads = t.syn, serial = t.serial, startupHoldMs = null)
+    }
+
+    fun finalists(measured: Map<RvcProfile, RvcQuick>, cores: Int, baseline: RvcProfile? = null): List<RvcProfile> =
+        finalistsBase(measured, cores).let { l ->
+            // 基线初筛通过（负载 ≤ 1）就保证进人声回放，和其他候选同条件比较；已在名单里就不重复
+            if (baseline != null && baseline !in l && measured[baseline]?.let { it.load(baseline) <= 1.0 } == true) l + baseline else l
+        }
+
+    private fun finalistsBase(measured: Map<RvcProfile, RvcQuick>, cores: Int): List<RvcProfile> {
         val order = quickOrder(measured)
         val best = order.firstOrNull() ?: return emptyList()
         // Isolated stages can look fast at 250/300 ms and contend when run together.
@@ -260,7 +276,7 @@ object RvcTuning {
         anchors: List<RvcProfile>, cores: Int, fast: Int, staged: Pair<Int, Int>?,
         quickTrial: (RvcProfile) -> RvcQuick, replayTrial: (RvcProfile) -> RvcReplay,
         cancelled: () -> Boolean, log: (String) -> Unit, progress: RvcTrialProgress? = null,
-        capacityBudget: Int? = null,
+        capacityBudget: Int? = null, defaultPin: RvcDefaultPin.Threads? = null,
     ): Measurements {
         fun checkActive() { if (cancelled()) throw CancellationException("测速被新的操作终止") }
         fun <T> attempt(phase: String, p: RvcProfile, action: (RvcProfile) -> T): T? {
@@ -298,11 +314,17 @@ object RvcTuning {
         }
         screen(anchors)
         screen(discovered.filterNot { it in anchors }.take(4))
+        // 「默认绑大核」基线（非天玑、开关开、无测速配置时平时就这么跑）：先于其他备选初筛，保证不被 take(10) 挤掉
+        val base = baseline(quick, defaultPin)
+        if (base != null) {
+            log("RVC-CAL baseline ${base.label()}（无测速配置时的默认绑大核）")
+            if (base !in quick) screen(listOf(base))
+        }
         screen(alternatives(quick, cores, fast, staged, capacityBudget))
         val replay = linkedMapOf<RvcProfile, RvcReplay>()
         val restored = mutableSetOf<RvcProfile>()
         fun replayFresh(p: RvcProfile) = replayTrial(p).also { checkActive(); progress?.save(p, it) }
-        for (p in finalists(quick, cores)) attempt("replay", p) {
+        for (p in finalists(quick, cores, base)) attempt("replay", p) {
             progress?.replay(p)?.also { restored += p } ?: replayFresh(p)
         }?.let { replay[p] = it }
         // A restored replay can nominate a winner. Confirm it at the current device load before use.

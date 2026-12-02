@@ -1520,10 +1520,6 @@ class InjectorService : Binder {
     private val engineLock = Any()
     private val startSeq = AtomicLong()
     private val calibrationEpoch = AtomicLong()
-    private val installedRevision by lazy {
-        runCatching { ctx?.packageManager?.getPackageInfo(BuildConfig.APPLICATION_ID, 0)?.lastUpdateTime }
-            .getOrNull()
-    }
     @Volatile private var rebuildEngine = false
     @Volatile private var profileKey: String? = null
     @Volatile private var rejectedKey: String? = null
@@ -1748,18 +1744,22 @@ class InjectorService : Binder {
         return rebuildEngine
     }
 
-    /**
-     * 测速配置的身份：只含真正决定算力分配的项——档位（块长）、线程、绑核、声码器 / HuBERT NPU / 合并计算位、检索开或关、模型版本。
-     * 不含（sidefx 修正）：静音门限、检索比例、响度跟随、共振峰、相位锁定、降噪、声纹门限 / 声纹聚焦、AEC、录音源，
-     * 以及音高算法位（FCPE_FLAG）与无声段保护——这些变声中直接套到引擎，不作废已测配置、不重建引擎。
-     */
-    private fun calibrationSettings() = listOf("s2", tuneTier, tuneFeat, tuneSyn, tunePin, if (tuneIdx > 0.01f) "idx" else "noidx",
-        tuneVoc and LiveRvc.FCPE_FLAG.inv(), installedRevision).joinToString("|")
+    /** 测速配置的身份（含哪些、不含哪些见 [com.taocrypt.micmask.RvcCalSettings]；模型文件身份在 cacheKey 里） */
+    private fun calibrationSettings() = com.taocrypt.micmask.RvcCalSettings.of(tuneTier, tuneFeat, tuneSyn, tunePin, tuneIdx, tuneVoc)
+
+    /** 无测速配置时平时的「默认绑大核」决定（同一开关状态只算一次：读 /proc/cpuinfo 与 cpufreq） */
+    private var defaultPinMemo: Pair<Boolean, com.taocrypt.micmask.RvcDefaultPin.Plan>? = null
+    private fun defaultPinPlan(): com.taocrypt.micmask.RvcDefaultPin.Plan =
+        defaultPinMemo?.takeIf { it.first == tunePin }?.second ?: com.taocrypt.micmask.RvcDefaultPin.plan(CpuPin.mediaTek, false, tunePin,
+            Process.myUid() == 2000, com.taocrypt.micmask.NeonVocoder.available()) { CpuPin.legacyBigCores(CpuPin.topology()) }
+            .also { defaultPinMemo = tunePin to it }
+    /** 测速口径：平时绑大核的机型用新口径（旧配置没和默认绑大核比较过，作废重测），其余不变 */
+    private fun calLogic() = com.taocrypt.micmask.RvcTuner.calLogic(defaultPinPlan().pinned)
 
     private fun calibrate(clear: Boolean, epoch: Long, semitones: Float): String {
         val snapshot = models.toMap()
         val topology = CpuPin.topology()
-        val key = RvcTuner.cacheKey(snapshot, topology, calibrationSettings() + "|pitch=$semitones")
+        val key = RvcTuner.cacheKey(snapshot, topology, calibrationSettings() + "|pitch=$semitones", calLogic())
         val dir = File(MODEL_DIR)
         if (clear) {
             RvcTuner.forget(dir, key)
@@ -1773,10 +1773,18 @@ class InjectorService : Binder {
         slog('I', "RVC-CAL begin semitones=$semitones key=$key")
         val log = { line: String -> slog('I', line) }
         val progress = com.taocrypt.micmask.RvcProfileCache.progress(dir, key, semitones, log)
+        // 「默认绑大核」基线：非天玑、开关开时平时就绑大核跑，测速必须和它同条件比较（天玑 / 不绑核时为 null）
+        val basePlan = defaultPinPlan()
+        val defaultPin = com.taocrypt.micmask.RvcDefaultPin.calBaseline(basePlan, topology.fast, tuneFeat, tuneSyn, LiveRvc.FEAT_THREADS, LiveRvc.SYN_THREADS)
+        slog('I', "RVC-CAL 默认绑大核基线：" + when {
+            defaultPin != null -> "cpu ${basePlan.cores.joinToString(",")} 线程 ${defaultPin.feat}/${defaultPin.syn}${if (defaultPin.serial) " 串行" else " 并行"}，参与比较"
+            basePlan.pinned -> "大核 ${basePlan.cores} 与测速可用的较快核心 ${topology.fast} 不同，无法精确复现，跳过"
+            else -> "无（${basePlan.reason}）"
+        })
         val result = RvcTuner.benchmark(snapshot, topology, tunePin, {
             newEngine { n -> snapshot[n] }.also { it.semis = semitones }
-        }, cancelled, log, progress)
-        check(!cancelled() && key == RvcTuner.cacheKey(models, CpuPin.topology(), calibrationSettings() + "|pitch=$semitones")) { "模型、设置或运行状态已改变，测速作废" }
+        }, cancelled, log, progress, defaultPin)
+        check(!cancelled() && key == RvcTuner.cacheKey(models, CpuPin.topology(), calibrationSettings() + "|pitch=$semitones", calLogic())) { "模型、设置或运行状态已改变，测速作废" }
         result.winner?.let {
             RvcTuner.writeCache(dir, key, it)
             rejectedKey = null
@@ -1874,7 +1882,7 @@ class InjectorService : Binder {
     }
 
     private fun calibrationKey(semitones: Float = liveSemis): String? {
-        return runCatching { RvcTuner.cacheKey(models, CpuPin.topology(), calibrationSettings() + "|pitch=$semitones") }
+        return runCatching { RvcTuner.cacheKey(models, CpuPin.topology(), calibrationSettings() + "|pitch=$semitones", calLogic()) }
             .onFailure { slog('W', "测速缓存不可用：${describe(it)}") }.getOrNull()
     }
 
