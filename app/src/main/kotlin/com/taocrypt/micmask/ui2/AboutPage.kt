@@ -225,7 +225,7 @@ fun AboutPage(vm: MainViewModel, openLogs: () -> Unit, openMirrors: () -> Unit =
         SmallTitle(tr("交流反馈"))
         Card(Modifier.fillMaxWidth().padding(pad)) {
             ArrowPreference(title = tr("加群交流"), summary = tr("加入MicMask用户交流Q群"), onClick = { openQqGroup(ctx) })
-            ArrowPreference(title = tr("加入频道"), summary = tr("QQ 群满了请加入频道 {0}", AboutLinks.QQ_CHANNEL_NO), onClick = { openQqChannel(ctx) })
+            ArrowPreference(title = tr("加入频道"), summary = tr("群满请加入频道{0}", AboutLinks.QQ_CHANNEL_NO), onClick = { openQqChannel(ctx) })
             ArrowPreference(title = tr("反馈问题"), summary = if (com.taocrypt.micmask.BeaconHub.enabled) tr("描述问题，可附带日志和截图")
                 else tr("QQ 群 {0} · 频道 {1} · GitHub Issues", AboutLinks.QQ_GROUP_NO, AboutLinks.QQ_CHANNEL_NO), onClick = openFeedback)
         }

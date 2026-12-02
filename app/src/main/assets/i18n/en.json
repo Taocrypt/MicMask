@@ -848,7 +848,7 @@
   "加群交流": "Join the community",
   "加入MicMask用户交流Q群": "Join the MicMask user QQ group",
   "加入频道": "Join the QQ Channel",
-  "QQ 群满了请加入频道 {0}": "Group full? Join our QQ Channel {0}",
+  "群满请加入频道{0}": "Group full? Join channel {0}",
   "频道号": "Channel ID",
   "已复制频道号 {0}，请在 QQ 里搜索加入": "Channel ID {0} copied. Search for it in QQ to join",
   "交流反馈": "Community & feedback",
