@@ -1195,6 +1195,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!scopeAuto() && whitelist().isEmpty()) L.i("UI 白名单为空：只做本机试听（目标=自身）")
         Thread { runCatching { com.taocrypt.micmask.inject.MicInjector.auditPlayAudio() } }.start()
         com.taocrypt.micmask.inject.MicInjector.modeLabel = listOf(tr("AI 变声"), tr("普通变声"), tr("虚拟声卡")).getOrNull(_state.value.liveMode)
+        if (_state.value.liveMode == 0 && (aiVocoder() == 3 || aiHubNpu()) && npuArch() != null && !npuInstalled()) L.w("UI 开始实时变声：已选 NPU，但 NPU 组件不在（可能被清理软件删除），本次用 CPU；请在 AI 页「高级」重新下载")
         L.i("UI 开始实时变声：模式=${com.taocrypt.micmask.inject.MicInjector.modeLabel} 录音=${if (_state.value.liveAec) "通话(回声消除)" else "原始麦克风"} 半音=${_state.value.liveSemis} 目标=${if (scopeAuto()) "自动识别" else _state.value.qqInjectTarget}")
         _state.value = _state.value.copy(liveOn = true, liveMsg = tr("启动中…"))
         val cb: (String) -> Unit = { msg ->
@@ -1703,16 +1704,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---- 骁龙 NPU 组件（QNN，按需从官方 Maven 仓库下载）
     /** null = 本机不是已知骁龙；否则 HTP 架构 */
     fun npuArch(): String? = QnnPack.deviceArch()
-    fun npuInstalled(): Boolean = npuArch()?.let { QnnPack.installed(QnnPack.appDir(ctx, it), it) } ?: false
+    /** 系统权限模式下注入服务就在 App 进程里，才认 App 内部备用目录（Shizuku / ROOT 的 shell 进程读不了） */
+    private fun npuDirs(arch: String) = QnnPack.appDirs(ctx, arch, allowInternal = com.taocrypt.micmask.inject.MicInjector.privMode)
+    /** 每次现查（外部 / 备用目录被清理软件删掉后界面回到「未下载」） */
+    fun npuInstalled(): Boolean = npuArch()?.let { QnnPack.installedDir(npuDirs(it), it) != null } ?: false
     val npuProgress = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     @Volatile private var npuJob: kotlinx.coroutines.Job? = null
     fun npuDownload(onDone: (Boolean) -> Unit) {
         val arch = npuArch() ?: return onDone(false)
         if (npuJob?.isActive == true) return
         npuJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val dir = QnnPack.appDir(ctx, arch)
+            val primary = QnnPack.appDir(ctx, arch)
+            val fallback = if (com.taocrypt.micmask.inject.MicInjector.privMode) QnnPack.fallbackDir(ctx.filesDir, arch) else null
             val ok = runCatching {
-                QnnPack.download(dir, arch, recreate = { ctx.getExternalFilesDir(null) }, storageState = { android.os.Environment.getExternalStorageState() }) { p ->
+                val dir = QnnPack.download(primary, arch, fallback = fallback, recreate = { ctx.getExternalFilesDir(null) }, storageState = { android.os.Environment.getExternalStorageState() }) { p ->
                     npuProgress.value = tr("下载中 {0}%（{1} / {2} MB，{3}）", (p.done * 100 / maxOf(1, p.total)).toInt(), p.done shr 20, p.total shr 20, p.mirror)
                 }
                 // 下载结束后目录被外部删掉（清理软件等）：不算成功
@@ -1727,8 +1732,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun npuDirMsg(e: QnnPack.DirUnavailable) =
         if (e.gone) tr("NPU 组件目录在下载过程中被删除：{0}（可能被清理软件删除，请重新下载）", e.dir.path)
-        else tr("无法创建 NPU 组件目录：{0}（可能被清理软件删除或无权限，请重启 App 再试）", e.dir.path)
+        else tr("无法创建 NPU 组件目录：{0}（可能被清理软件删除或无权限，请重启 App 再试）", e.dir.path) +
+            (e.why?.let { "\n" + tr("系统原因：{0}", it) } ?: "") +
+            (if (!com.taocrypt.micmask.inject.MicInjector.privMode) "\n" + tr("注入进程只能读外部目录 Android/data，不能改存到 App 内部；请重启手机后再下载") else "")
     fun npuCancel() { QnnPack.cancel = true }
+    fun npuBusy(): Boolean = npuJob?.isActive == true
     /** 删除 NPU 组件：下载还在跑时先取消并等它结束再删（否则下载线程会往刚删掉的目录里写，报 ENOENT） */
     fun npuDelete() {
         val arch = npuArch() ?: return
@@ -1739,9 +1747,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 QnnPack.cancel = true
                 j.join()
             }
-            val dir = QnnPack.appDir(ctx, arch)
-            val ok = QnnPack.delete(dir)
-            L.i("NPU 组件：已删除 ${dir.path}（成功=$ok）")
+            val dirs = QnnPack.appDirs(ctx, arch, allowInternal = true)   // 两处都删（备用目录可能是以前系统权限模式下装的）
+            val ok = QnnPack.deleteAll(dirs)
+            L.i("NPU 组件：已删除 ${dirs.joinToString { it.path }}（成功=$ok）")
             npuProgress.value = null
         }
     }

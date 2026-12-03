@@ -1819,7 +1819,7 @@ class InjectorService : Binder {
             it.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
             it.focus = focus
             it.hintCtx = { shellCtx }
-            it.qnnDirProvider = { if (inApp) com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName, MODEL_DIR) else com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName) }
+            it.qnnDirProvider = { if (inApp) com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName, MODEL_DIR, ctx?.filesDir) else com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName) }
         }
     }
 

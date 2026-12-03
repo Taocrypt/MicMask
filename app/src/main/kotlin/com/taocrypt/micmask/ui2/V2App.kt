@@ -842,6 +842,15 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     val neonOk = remember { vm.neonVocoderSupported() }
     val npuArch = remember { vm.npuArch() }
     var npuHave by remember { mutableStateOf(vm.npuInstalled()) }
+    // 回到前台时重新查一次：组件目录被清理软件删掉后显示「未下载」，而不是等到加载时报错
+    val npuLife = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(npuLife) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME && npuArch != null && !vm.npuBusy()) npuHave = vm.npuInstalled()
+        }
+        npuLife.lifecycle.addObserver(obs)
+        onDispose { npuLife.lifecycle.removeObserver(obs) }
+    }
     Text(tr("声码器"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
     Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         (listOf(tr("自动"), "ORT", "NEON") + if (npuArch != null) listOf("NPU") else emptyList()).forEachIndexed { i, t ->

@@ -59,7 +59,7 @@ object TtsAssetStore {
     fun dir(ctx: Context): File =
         candidateDirs(ctx).firstOrNull { d ->
             d.listFiles()?.any { it.isFile || it.name == "ref" } == true
-        } ?: externalDir(ctx).also { it.mkdirs() }
+        } ?: Dirs.extOrInternal(externalDir(ctx), internalDir(ctx), "TTS")   // 外部建不出（被清理软件删掉等）改用内部
 
     fun modelsDir(ctx: Context): File = dir(ctx)
 

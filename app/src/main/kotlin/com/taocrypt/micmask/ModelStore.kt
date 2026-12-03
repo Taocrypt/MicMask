@@ -169,7 +169,9 @@ object ModelStore {
         candidateDirs(ctx).firstOrNull { d -> d.listFiles()?.any { it.isFile } == true }
             ?: externalDir(ctx)
 
-    fun modelDir(ctx: Context): File = primaryDir(ctx).also { it.mkdirs() }
+    fun modelDir(ctx: Context): File = primaryDir(ctx).let { d ->
+        if (d == externalDir(ctx)) Dirs.extOrInternal(d, internalDir(ctx), "模型目录") else d.also { it.mkdirs() }
+    }
 
     /** 两个目录都给出来，便于排查 */
     fun modelDirHint(ctx: Context): String = candidateDirs(ctx).joinToString("\n") { it.absolutePath }
@@ -215,7 +217,7 @@ object ModelStore {
         }
         if (names.isEmpty()) return 0
 
-        val dir = externalDir(ctx).also { it.mkdirs() }
+        val dir = Dirs.extOrInternal(externalDir(ctx), internalDir(ctx), "导入内置模型")   // 外部建不出改用内部（查找两处都认）
         var done = 0
         var copied = 0
 

@@ -73,8 +73,35 @@ object QnnPack {
 
     /** App 侧目录（外部私有目录，shell 可读） */
     fun appDir(ctx: android.content.Context, arch: String) = File(ctx.getExternalFilesDir(null) ?: File(ctx.filesDir, "ext"), dirName(arch))
+
+    /**
+     * 外部目录建不出时的备用目录：App 内部 files/qnn-<版本>-<架构>。
+     * 只有系统权限模式（注入服务就在 App 进程里，同 uid）能读到；Shizuku / ROOT 模式的注入进程是 shell（uid 2000），
+     * 读不了 App 内部目录（0700 + SELinux app_data_file），所以那两种模式不启用备用目录，只给清楚提示。
+     */
+    fun fallbackDir(filesDir: File, arch: String) = File(filesDir, dirName(arch))
+
+    /** App 侧候选目录（外部优先）；[allowInternal]=当前是系统权限模式 */
+    fun appDirs(ctx: android.content.Context, arch: String, allowInternal: Boolean): List<File> =
+        listOf(appDir(ctx, arch)) + if (allowInternal) listOf(fallbackDir(ctx.filesDir, arch)) else emptyList()
+
+    /** 第一个已装好的目录；都没装返回 null。App 侧和注入侧都用这个查找 */
+    fun installedDir(dirs: List<File>, arch: String): File? = dirs.firstOrNull { installed(it, arch) }
+
     fun installed(dir: File, arch: String): Boolean =
         File(dir, MARK).isFile && files(arch).all { n -> File(dir, n).let { it.isFile && it.length() > 0 } }
+
+    /** 逐个校验 dir 里的组件（存在 + SHA-256）；全对返回 null，否则返回第一个问题（日志 / 异常用） */
+    fun verifyFiles(dir: File, names: List<String>, hashes: Map<String, String?> = SHA256): String? {
+        if (!dir.isDirectory) return "目录不存在：${dir.path}"
+        for (n in names) {
+            val f = File(dir, n)
+            if (!f.isFile) return "缺少 $n"
+            val h = runCatching { sha256(f) }.getOrElse { return "读取 $n 失败：$it" }
+            if (h != hashes[n]) return "$n 校验不符（$h）"
+        }
+        return null
+    }
 
     // ------------------------------------------------------------ 下载
 
@@ -86,7 +113,7 @@ object QnnPack {
      * 组件目录建不出来（gone=false）或下载中被外部删掉（gone=true）。属于本机存储问题，换镜像也没用：直接终止下载。
      * message 是中文原文（日志用）；界面按 [dir] / [gone] 自己出翻译文案。
      */
-    class DirUnavailable(val dir: File, val gone: Boolean) : IllegalStateException(
+    class DirUnavailable(val dir: File, val gone: Boolean, val why: String? = null) : IllegalStateException(
         if (gone) "NPU 组件目录在下载过程中被删除：${dir.path}（可能被清理软件删除，请重新下载）"
         else "无法创建 NPU 组件目录：${dir.path}（可能被清理软件删除或无权限，请重启 App 再试）")
 
@@ -95,29 +122,49 @@ object QnnPack {
         "目录 ${dir.path} 存在=${dir.isDirectory} 上级存在=${dir.parentFile?.isDirectory} 外部存储=$storageState"
 
     /**
-     * 确保 dir 是目录：mkdirs 后检查 isDirectory；不行就调一次 [recreate]（如 ctx.getExternalFilesDir(null) 让系统重建
-     * Android/data/<包名>/files）再 mkdirs；仍不行抛 [DirUnavailable]。纯文件逻辑，便于单测。
+     * 建目录并拿到真实原因：用 java.nio Files.createDirectories（失败会抛带原因的异常，mkdirs 只返回 false）。
+     * 成功返回 null，失败返回原因文本（异常类名 + 信息）。
+     */
+    fun mkdirsWhy(dir: File): String? = Dirs.mkdirsWhy(dir)
+
+    /**
+     * 确保 dir 是目录：先建一次；不行就调一次 [recreate]（如 ctx.getExternalFilesDir(null) 让系统重建
+     * Android/data/<包名>/files）再建；仍不行抛 [DirUnavailable]（带真实原因 why）。纯文件逻辑，便于单测。
      */
     fun ensureDir(dir: File, recreate: () -> Unit, log: (String) -> Unit = {}) {
-        if (dir.isDirectory) return
-        dir.mkdirs()
-        if (dir.isDirectory) return
-        log("QNN 下载：建不出目录，请系统重建外部目录后重试")
+        val why1 = mkdirsWhy(dir) ?: return
+        log("QNN 下载：建不出目录（$why1），请系统重建外部目录后重试")
         runCatching { recreate() }.onFailure { log("QNN 下载：重建外部目录出错 $it") }
-        dir.mkdirs()
-        if (!dir.isDirectory) throw DirUnavailable(dir, gone = false)
+        val why2 = mkdirsWhy(dir)
+        if (why2 != null) { log("QNN 下载：重建后仍建不出目录（$why2）"); throw DirUnavailable(dir, gone = false, why = why2) }
         log("QNN 下载：目录已重建 ${dir.path}")
+    }
+
+    /**
+     * 选下载目录：先确保 [primary]（外部目录）；建不出且给了 [fallback]（系统权限模式下的内部备用目录）就改用它。
+     * 两处都建不出抛 primary 的 [DirUnavailable]。返回实际使用的目录。
+     */
+    fun pickDir(primary: File, fallback: File?, recreate: () -> Unit, log: (String) -> Unit = {}): File {
+        try { ensureDir(primary, recreate, log); return primary }
+        catch (e: DirUnavailable) {
+            if (fallback == null) throw e
+            log("QNN 下载：外部目录不可用（${e.why}），改用 App 内部备用目录 ${fallback.path}（仅系统权限模式可用）")
+            val why = mkdirsWhy(fallback)
+            if (why != null) { log("QNN 下载：备用目录也建不出（$why）"); throw e }
+            return fallback
+        }
     }
 
     /**
      * 下载并安装到 dir。可断点续传（每个库的压缩数据先写 .part）；任一镜像失败自动换下一个（目录类错误除外，直接终止）。
      * [recreate]：目录建不出时让系统重建外部目录；[storageState]：外部存储状态（日志用）。
      */
-    fun download(dir: File, arch: String, recreate: () -> Unit = {}, storageState: () -> String = { "?" }, onProgress: (Progress) -> Unit) {
+    fun download(primary: File, arch: String, fallback: File? = null, recreate: () -> Unit = {}, storageState: () -> String = { "?" }, onProgress: (Progress) -> Unit): File {
         cancel = false
+        L.i("QNN 下载：开始，${dirState(primary, runCatching(storageState).getOrDefault("?"))}")
+        val dir = pickDir(primary, fallback, recreate) { L.w("$it；${dirState(primary, runCatching(storageState).getOrDefault("?"))}") }
         val logDir: (String) -> Unit = { L.w("$it；${dirState(dir, runCatching(storageState).getOrDefault("?"))}") }
-        L.i("QNN 下载：开始，${dirState(dir, runCatching(storageState).getOrDefault("?"))}")
-        ensureDir(dir, recreate, logDir)
+        val reDir: () -> Unit = if (dir == primary) recreate else ({})
         File(dir, MARK).delete()
         val mirrors = rankMirrors()
         L.i("QNN 下载：镜像顺序 ${mirrors.joinToString { host(it.first) + " " + it.second + "ms" }}")
@@ -134,7 +181,7 @@ object QnnPack {
                     val e = entries.getValue(n)
                     val out = File(dir, n)
                     if (out.isFile && out.length() == e.usize && sha256(out) == SHA256[n]) { doneBefore += e.csize; onProgress(Progress(doneBefore, total, host(base), n)); continue }
-                    ensureDir(dir, recreate, logDir)   // 每个文件写 .part 前再确认一次（下载途中可能被清理软件删掉）
+                    ensureDir(dir, reDir, logDir)   // 每个文件写 .part 前再确认一次（下载途中可能被清理软件删掉）
                     val part = File(dir, "$n.part")
                     val start = dataStart(url, e)
                     fetchTo(url, start, e.csize, part) { got -> onProgress(Progress(doneBefore + got, total, host(base), n)) }
@@ -146,8 +193,14 @@ object QnnPack {
                     doneBefore += e.csize
                     L.i("QNN 下载：$n 完成（${e.usize shr 10} KB，来源 ${host(base)}）")
                 }
+                // 写 ok.txt 前再整体校验一次（下载途中可能被清理软件删掉部分文件）
+                verifyFiles(dir, want)?.let { bad ->
+                    if (!dir.isDirectory) throw DirUnavailable(dir, gone = true, why = bad)
+                    throw IllegalStateException("下载完成后校验失败：$bad")
+                }
                 File(dir, MARK).writeText("qnn-runtime $VERSION $arch\n" + want.joinToString("\n") { "$it ${SHA256[it]}" })
-                return
+                if (dir != primary) L.w("QNN 下载：已装到内部备用目录 ${dir.path}（外部目录不可用；仅系统权限模式能用）")
+                return dir
             } catch (t: Throwable) {
                 if (cancel) throw InterruptedException("已取消")
                 if (t is DirUnavailable) { logDir("QNN 下载：$t"); throw t }
@@ -161,6 +214,8 @@ object QnnPack {
     }
 
     fun delete(dir: File) = dir.deleteRecursively()
+    /** 两处（外部 + 内部备用）都删；全部删干净（或本来就没有）返回 true */
+    fun deleteAll(dirs: List<File>) = dirs.map { !it.exists() || it.deleteRecursively() }.all { it }
 
     private fun host(u: String) = runCatching { URL(u).host }.getOrDefault(u)
 
@@ -300,15 +355,22 @@ object QnnPack {
     const val SHELL_ROOT = "/data/local/tmp/micmask-models"
 
     /**
+     * 注入侧找 App 下载的组件：外部目录（shell 可读）在前；[appFilesDir] 只在系统权限模式（注入服务在 App 进程里）传入，
+     * 这时也认 App 内部备用目录（与 [fallbackDir] 同一规则）。
+     */
+    fun shellSources(pkg: String?, arch: String, appFilesDir: File? = null): List<File> =
+        listOfNotNull(pkg, "com.taocrypt.micmask").distinct().map { File("/storage/emulated/0/Android/data/$it/files", dirName(arch)) } +
+            listOfNotNull(appFilesDir?.let { fallbackDir(it, arch) })
+
+    /**
      * 注入进程用：返回可加载的 QNN 目录（/data/local/tmp/micmask-models/qnn-<版本>-<架构>）。
      * 没有就从 App 外部目录复制并逐个校验；App 没下载过或本机不是已知骁龙返回 null。
      */
-    fun shellDir(pkg: String?, root: String = SHELL_ROOT): File? {
+    fun shellDir(pkg: String?, root: String = SHELL_ROOT, appFilesDir: File? = null): File? {
         val arch = deviceArch() ?: return null
         val dst = File(root, dirName(arch))
         if (installed(dst, arch)) return dst
-        val srcs = listOfNotNull(pkg, "com.taocrypt.micmask").distinct().map { File("/storage/emulated/0/Android/data/$it/files", dirName(arch)) }
-        val src = srcs.firstOrNull { installed(it, arch) } ?: return null
+        val src = installedDir(shellSources(pkg, arch, appFilesDir), arch) ?: return null
         return runCatching {
             dst.deleteRecursively(); dst.mkdirs()
             for (n in files(arch)) {

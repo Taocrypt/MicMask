@@ -1714,5 +1714,7 @@
   "推理后端": "Inference backend",
   "声码器、音高和 NPU 加速用什么算，一般保持「自动」": "What runs the vocoder, pitch and NPU acceleration; usually leave it on \"Auto\"",
   "实验功能": "Experimental",
-  "效果和稳定性还在验证，默认都关着，一般不需要动": "Still being evaluated; all off by default and usually not needed"
+  "效果和稳定性还在验证，默认都关着，一般不需要动": "Still being evaluated; all off by default and usually not needed",
+  "系统原因：{0}": "System reason: {0}",
+  "注入进程只能读外部目录 Android/data，不能改存到 App 内部；请重启手机后再下载": "The injector process can only read the external Android/data folder, so the components can't be stored inside the app instead; please restart the phone and download again"
 }
