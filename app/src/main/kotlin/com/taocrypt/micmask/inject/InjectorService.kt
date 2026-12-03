@@ -57,6 +57,9 @@ class InjectorService : Binder {
 
     private val fx = FxChain(SR)
     @Volatile private var fxLast: FloatArray? = null
+    /** after-211：App 最近一次 TX_LIVE_FX 带来的 AI 后期来源（-1 非 AI 模式，-2 未收到 / 旧 App） */
+    @Volatile private var fxPostSrc = -2
+    private fun postFxLabel(v: Int) = when (v) { 0 -> "无"; 1 -> "普通音色"; 2 -> "声卡"; -1 -> "非AI模式"; else -> "未收到" }
     private val fxBuf = FloatArray(SR / 100)
     @Volatile private var sfx: ShortArray? = null
     @Volatile private var sfxPos = 0
@@ -552,6 +555,13 @@ class InjectorService : Binder {
                     val n = data.readInt().coerceIn(0, 64)
                     val a = FloatArray(n) { data.readFloat() }
                     fx.set(a); fxLast = a
+                    // after-211：App 追加的 AI 后期来源（旧 App 不传 → -2）；变化时记一行
+                    val pf = if (data.dataAvail() >= 4) data.readInt() else -2
+                    if (pf != fxPostSrc) {
+                        fxPostSrc = pf
+                        if (pf in 0..2) slog('I', "后期效果（AI）→ ${postFxLabel(pf)}" + if (pf != 0 && a.size > FxChain.P_GATE) {
+                            val g = a[FxChain.P_GATE]; " 噪声门=${if (g > -79f) "${g}dB（可能切字尾）" else "关"} 输出=${if (a.size > FxChain.P_OUT) "%.1f".format(a[FxChain.P_OUT]) else "?"}dB" } else "")
+                    }
                     reply?.writeNoException()
                     return true
                 }
@@ -1752,7 +1762,7 @@ class InjectorService : Binder {
         engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false
         engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut }
-        slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 相位锁定=$tunePl 输入降噪=$tuneDnIn 输出降噪=$tuneDnOut")
+        slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 相位锁定=$tunePl 输入降噪=$tuneDnIn 输出降噪=$tuneDnOut 后期=${postFxLabel(fxPostSrc)}")
         engine?.indexRate = tuneIdx; engine?.protect = tuneProtect; engine?.adpfTight = tuneAdpf
         engine?.backlogMode = tuneBacklog; engine?.npuGreyNeon = tuneNpuGrey
         // 声码器只看低 2 位（4 = HuBERT NPU、8 = 音高 FCPE、16 = NEON 合并计算）

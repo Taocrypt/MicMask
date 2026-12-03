@@ -253,6 +253,9 @@ data class UiState(
     val liveFloat: Boolean = false,
     val fxCard: List<Float> = com.taocrypt.micmask.inject.FxChain.neutral().toList(),
     val fxCardPreset: String = "原声",
+    /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
+    val aiPostFx: Int = 0,
+    val aiPostFxLast: Int = 1,
     /** 用户自存预设：mode(1/2) → 列表 */
     val userPresets: Map<Int, List<UserPreset>> = emptyMap(),
     /** 录制预览倒计时（秒，0=空闲） */
@@ -1251,6 +1254,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             LiveService.onStop = { stopAll() }
+            L.i("开始 AI 变声：后期效果=${aiPostFxDesc()}")
             LiveService.start(ctx, liveTarget(), _state.value.liveSemis, src, cb)
             statLiveStart()
         } else {
@@ -1271,7 +1275,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
-            repeat(60) { if (inj.liveOn) { kotlinx.coroutines.delay(600); inj.setFx(activeFx()); return@launch }; kotlinx.coroutines.delay(250) }
+            repeat(60) { if (inj.liveOn) { kotlinx.coroutines.delay(600); sendFx(); return@launch }; kotlinx.coroutines.delay(250) }
         }
         if (_state.value.liveMonitor) viewModelScope.launch {
             repeat(60) { if (inj.liveOn) { kotlinx.coroutines.delay(800); inj.setMonitor(true); return@launch }; kotlinx.coroutines.delay(250) }
@@ -1342,11 +1346,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val a = raw.split(',').mapNotNull { it.toFloatOrNull() }
         return if (a.size == com.taocrypt.micmask.inject.FxChain.N) a else com.taocrypt.micmask.inject.FxChain.neutral().toList()
     }
-    /** 当前模式该用的效果参数：AI 不加效果，音调用音色参数，声卡用机架参数 */
+    /** 当前模式该用的效果参数：AI 按「后期效果」（默认无 = 中性），音调用音色参数，声卡用机架参数 */
     fun activeFx(st: UiState = _state.value): FloatArray = when (st.liveMode) {
         1 -> st.fx.toFloatArray().also { it[FxChain.P_OUT] += st.pitchGain }
         2 -> st.fxCard.toFloatArray()
-        else -> FxChain.neutral().also { it[FxChain.P_OUT] = st.aiGain }
+        else -> AiPostFx.compose(st.aiPostFx, st.aiGain, st.fx.toFloatArray(), st.fxCard.toFloatArray())
+    }
+    /** 送效果参数给注入进程；AI 模式顺带带上后期来源（注入进程据此写日志） */
+    private fun sendFx(st: UiState = _state.value) =
+        com.taocrypt.micmask.inject.MicInjector.setFx(activeFx(st), if (st.liveMode == 0) st.aiPostFx else -1)
+    /** after-211：AI 后期效果。src 见 AiPostFx；变声中即时生效（只 setFx，不重载模型） */
+    fun setAiPostFx(src: Int) {
+        val v = AiPostFx.sanitize(src)
+        val st0 = _state.value
+        val last = AiPostFx.nextLast(v, st0.aiPostFxLast)
+        if (v == st0.aiPostFx && last == st0.aiPostFxLast) return
+        _state.value = st0.copy(aiPostFx = v, aiPostFxLast = last)
+        prefs.edit().putInt(AiPostFx.KEY, v).putInt(AiPostFx.KEY_LAST, last).apply()
+        L.i("UI AI 后期效果 → ${aiPostFxDesc()}")
+        val st = _state.value
+        if (st.liveOn && st.liveMode == 0) Thread { runCatching { sendFx(st) } }.start()
+    }
+    /** 悬浮窗「后期」开关：关 ↔ 上次选的来源 */
+    fun toggleAiPostFx() { setAiPostFx(AiPostFx.toggle(_state.value.aiPostFx, _state.value.aiPostFxLast).first) }
+    /** 日志用：后期=… 预设=… 噪声门=… */
+    fun aiPostFxDesc(st: UiState = _state.value): String {
+        val src = st.aiPostFx
+        if (src == AiPostFx.NONE) return "无"
+        val preset = if (src == AiPostFx.CARD) st.fxCardPreset else st.fxPreset
+        val g = AiPostFx.gateDb(src, st.fx.toFloatArray(), st.fxCard.toFloatArray())
+        return "${AiPostFx.logLabel(src)} 预设=$preset 噪声门=${if (g == null) "关" else "${g}dB"}"
     }
     /** mode 0=AI 1=普通；dB */
     fun setGain(mode: Int, db: Float) {
@@ -1357,7 +1386,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun pushIfActive(mode: Int) {
         val st = _state.value
-        if (st.liveOn && st.liveMode == mode) com.taocrypt.micmask.inject.MicInjector.setFx(activeFx(st))
+        // after-211：AI 变声的后期指向这一页（普通音色 / 声卡）时，改这一页的参数也即时套到 AI 输出上（只 setFx，不重载模型）
+        if (st.liveOn && (st.liveMode == mode || AiPostFx.follows(st.liveOn, st.liveMode, st.aiPostFx, mode))) sendFx(st)
     }
     /** mode: 1=音调 2=声卡 */
     fun setFx(mode: Int, i: Int, v: Float) {
@@ -1384,6 +1414,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             sfxGain = prefs.getFloat("sfx_gain", 0.8f), sfxLoop = prefs.getBoolean("sfx_loop", false),
             sfxMonFx = prefs.getBoolean("sfx_mon_fx", false), sfxMonLocal = prefs.getBoolean("sfx_mon_local", false), fx = loadFx("fx"), fxPreset = prefs.getString("fx_preset", "原声") ?: "原声",
             fxCard = loadFx("fx_card"), fxCardPreset = prefs.getString("fx_card_preset", "原声") ?: "原声",
+            aiPostFx = AiPostFx.sanitize(prefs.getInt(AiPostFx.KEY, AiPostFx.NONE)), aiPostFxLast = AiPostFx.sanitizeLast(prefs.getInt(AiPostFx.KEY_LAST, AiPostFx.NORMAL)),
             userPresets = mapOf(1 to loadUserPresets(1), 2 to loadUserPresets(2)),
             pitchSemis = prefs.getFloat("pitch_semis", 0f), aiSemis = prefs.getFloat("ai_semis", 0f),
             aiGain = prefs.getFloat("ai_gain", 0f), pitchGain = prefs.getFloat("pitch_gain", 0f), liveMonitor = prefs.getBoolean("monitor", false), liveMode = prefs.getInt("live_mode", 0),
@@ -1973,7 +2004,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val needRestart = (mode == 0) != (st.liveMode == 0)
             selectMode(mode)
             if (needRestart) { toggleLive(); viewModelScope.launch { kotlinx.coroutines.delay(900); toggleLive() } }
-            else { com.taocrypt.micmask.inject.MicInjector.setLiveSemis(_state.value.liveSemis); com.taocrypt.micmask.inject.MicInjector.setFx(activeFx())
+            else { com.taocrypt.micmask.inject.MicInjector.setLiveSemis(_state.value.liveSemis); sendFx()
                 com.taocrypt.micmask.inject.MicInjector.modeLabel = listOf(tr("AI 变声"), tr("普通变声"), tr("虚拟声卡")).getOrNull(_state.value.liveMode); LiveService.refresh(ctx) }
             return
         }

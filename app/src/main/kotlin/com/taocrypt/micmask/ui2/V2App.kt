@@ -766,6 +766,45 @@ private fun GainBody(vm: MainViewModel, mode: Int, db: Float) {
 }
 
 /**
+ * after-211：AI 变声「后期效果」：AI 输出后再套普通变声的音色（不含音调）或虚拟声卡的效果，不另设参数。
+ * 变声中切换即时生效；点「去调参」跳到对应页（只切页面，不切变声方式）。
+ */
+@Composable
+private fun AiPostFxBody(vm: MainViewModel, st: UiState) {
+    Text(tr("后期效果"), fontWeight = FontWeight.SemiBold)
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(tr("无") to com.taocrypt.micmask.AiPostFx.NONE, tr("普通变声音色") to com.taocrypt.micmask.AiPostFx.NORMAL,
+            tr("声卡") to com.taocrypt.micmask.AiPostFx.CARD).forEach { (t, v) ->
+            val on = st.aiPostFx == v
+            Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
+                .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
+                .clickable { vm.setAiPostFx(v) }, contentAlignment = Alignment.Center) {
+                Text(t, fontSize = 13.sp, maxLines = 1,
+                    color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+            }
+        }
+    }
+    val src = st.aiPostFx
+    if (src == com.taocrypt.micmask.AiPostFx.NONE) {
+        Text(tr("AI 输出之后可以再套一层效果：直接用「普通变声」的音色或「虚拟声卡」当前的参数，不用另外设置。"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+    } else {
+        val preset = if (src == com.taocrypt.micmask.AiPostFx.CARD) st.fxCardPreset else st.fxPreset
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (src == com.taocrypt.micmask.AiPostFx.CARD) tr("套用声卡：{0}", tr(preset)) else tr("套用普通变声音色：{0}", tr(preset)),
+                Modifier.weight(1f), fontSize = 13.sp)
+            Text(tr("去调参 ›"), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary,
+                modifier = Modifier.clickable { vm.setVoiceTab(src) })
+        }
+        Text(if (src == com.taocrypt.micmask.AiPostFx.NORMAL) tr("只用音色，不含音调（音高请用上面的「音高偏移」）。在普通变声页改音色，AI 变声中即时生效。")
+            else tr("在声卡页改旋钮推子，AI 变声中即时生效。"), fontSize = 12.sp, color = Summary)
+        val g = com.taocrypt.micmask.AiPostFx.gateDb(src, st.fx.toFloatArray(), st.fxCard.toFloatArray())
+        if (g != null) Text(tr("所选来源开着噪声门（{0} dB）：AI 输出的字尾较轻，可能被切掉。不需要可到对应页把噪声门调到最左（关）。", fmtSigned(g)),
+            fontSize = 12.sp, color = MiuixTheme.colorScheme.error, modifier = Modifier.padding(top = 2.dp))
+    }
+    Text(tr("「录一句放一句」（普通模式）和传音「为对方变声」不使用后期效果。"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 2.dp))
+}
+
+/**
  * AI 实时变声「高级」：默认折叠。
  * 2026-12 重排：按功能分组、组内按使用频率排序（常用组在前）；实验项收进默认收起的「实验功能」。
  * 只改排版：各项的设置键、默认值、生效逻辑、依赖显示条件（骁龙才有 NPU、非天玑才有实验测速等）都不变。
@@ -1169,6 +1208,8 @@ private fun LazyListScope.aiPage(vm: MainViewModel, st: UiState, open: (String) 
                 }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 8.dp))
                 Spacer(Modifier.height(18.dp))
                 GainBody(vm, 0, st.aiGain)
+                Spacer(Modifier.height(18.dp))
+                AiPostFxBody(vm, st)
                 AiAdvanced(vm, st)
             }
         }
@@ -1555,7 +1596,7 @@ private fun LazyListScope.pitchPage(vm: MainViewModel, st: UiState) {
                 FxSlider(vm, st, FxCtl(tr("沙哑（激励）"), FxChain.P_DRIVE, 0f, 1f))
                 FxSlider(vm, st, FxCtl(tr("空间感（混响）"), FxChain.P_REVERB, 0f, 1f))
                 FxSlider(vm, st, FxCtl(tr("底噪抑制（噪声门）"), FxChain.P_GATE, -80f, -30f, "gate"))
-                Text(tr("当前：{0}。只作用于普通变声模式，和声卡、AI 变声互不影响。", tr(st.fxPreset)), fontSize = 12.sp, color = Summary)
+                Text(tr("当前：{0}。只作用于普通变声模式，和声卡互不影响；AI 变声的「后期效果」选了「普通变声音色」时也会套用这里的音色（不含音调）。", tr(st.fxPreset)), fontSize = 12.sp, color = Summary)
             }
         }
     }
@@ -1581,6 +1622,10 @@ private fun LazyListScope.soundCardPage(vm: MainViewModel, st: UiState) {
     }
     item { HeroCard(vm, st, 2) }
     item { SoundCardRack(vm, st) }
+    if (st.aiPostFx == com.taocrypt.micmask.AiPostFx.CARD) item(key = "card_ai_postfx") {
+        Text(tr("AI 变声的「后期效果」选了「声卡」：这里的参数也会套到 AI 输出上，AI 变声中改动即时生效。"),
+            Modifier.fillMaxWidth().padding(PagePad).padding(top = 6.dp), fontSize = 12.sp, color = Summary)
+    }
 }
 
 @Composable
