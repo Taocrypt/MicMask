@@ -794,7 +794,7 @@ private fun AiPostFxBody(vm: MainViewModel, st: UiState) {
     }
     val src = st.aiPostFx
     if (src == com.taocrypt.micmask.AiPostFx.NONE) {
-        Text(tr("AI 输出之后可以再套一层效果：直接用「普通变声」的音色或「虚拟声卡」当前的参数，不用另外设置。"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+        Text(tr("AI 输出后再套一层「普通变声」或「虚拟声卡」的效果。"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
     } else {
         val preset = if (src == com.taocrypt.micmask.AiPostFx.CARD) st.fxCardPreset else st.fxPreset
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -803,13 +803,13 @@ private fun AiPostFxBody(vm: MainViewModel, st: UiState) {
             Text(tr("去调参 ›"), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary,
                 modifier = Modifier.clickable { vm.setVoiceTab(src) })
         }
-        Text(if (src == com.taocrypt.micmask.AiPostFx.NORMAL) tr("只用音色，不含音调（音高请用上面的「音高偏移」）。在普通变声页改音色，AI 变声中即时生效。")
-            else tr("在声卡页改旋钮推子，AI 变声中即时生效。"), fontSize = 12.sp, color = Summary)
+        Text(if (src == com.taocrypt.micmask.AiPostFx.NORMAL) tr("只用音色，不含音调；改动即时生效。")
+            else tr("改旋钮推子即时生效。"), fontSize = 12.sp, color = Summary)
         val g = com.taocrypt.micmask.AiPostFx.gateDb(src, st.fx.toFloatArray(), st.fxCard.toFloatArray())
-        if (g != null) Text(tr("所选来源开着噪声门（{0} dB）：AI 输出的字尾较轻，可能被切掉。不需要可到对应页把噪声门调到最左（关）。", fmtSigned(g)),
+        if (g != null) Text(tr("所选来源开着噪声门（{0} dB），可能切掉字尾。", fmtSigned(g)),
             fontSize = 12.sp, color = MiuixTheme.colorScheme.error, modifier = Modifier.padding(top = 2.dp))
     }
-    Text(tr("「录一句放一句」（普通模式）和传音「为对方变声」不使用后期效果。"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 2.dp))
+    Text(tr("普通模式和传音「为对方变声」不支持。"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 2.dp))
 }
 
 /**
@@ -1373,7 +1373,7 @@ private fun RepoPreviewBar(vm: MainViewModel, st: UiState) {
             }
         }
         if (ps != null && vm.prevPlaying.value == VP.token(null, src)) LinearProgressIndicator(progress = vm.prevProgress.floatValue, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-        Text(tr("试听由仓库维护者按 App 默认参数离线生成，用媒体音量在本机播放，不会送进麦克风；和真机实时变声（NEON/NPU 声码器、FCPE 音高、降噪、检索）可能略有差别。后面的数字是生成时用的音调（半音）。"),
+        Text(tr("按默认参数离线生成，与实时效果略有差别；数字为音调（半音）。只在本机播放，不送麦。"),
             Modifier.padding(top = 4.dp), fontSize = 11.sp, color = Summary)
     }
 }
