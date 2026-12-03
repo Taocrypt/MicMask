@@ -1369,8 +1369,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val st = _state.value
         if (st.liveOn && st.liveMode == 0) Thread { runCatching { sendFx(st) } }.start()
     }
-    /** 悬浮窗「后期」开关：关 ↔ 上次选的来源 */
-    fun toggleAiPostFx() { setAiPostFx(AiPostFx.toggle(_state.value.aiPostFx, _state.value.aiPostFxLast).first) }
+    /** 悬浮窗「后期」按钮：后期（无）→ 普通 → 声卡 → 后期 循环 */
+    fun toggleAiPostFx() { setAiPostFx(AiPostFx.cycle(_state.value.aiPostFx)) }
     /** 日志用：后期=… 预设=… 噪声门=… */
     fun aiPostFxDesc(st: UiState = _state.value): String {
         val src = st.aiPostFx

@@ -61,6 +61,10 @@ class AiPostFxTest {
     }
 
     @Test fun floatToggle() {
+        assertEquals(AiPostFx.NORMAL, AiPostFx.cycle(AiPostFx.NONE))
+        assertEquals(AiPostFx.CARD, AiPostFx.cycle(AiPostFx.NORMAL))
+        assertEquals(AiPostFx.NONE, AiPostFx.cycle(AiPostFx.CARD))
+        assertEquals(AiPostFx.NORMAL, AiPostFx.cycle(99))
         assertEquals(AiPostFx.NONE to AiPostFx.CARD, AiPostFx.toggle(AiPostFx.CARD, AiPostFx.NORMAL))
         assertEquals(AiPostFx.CARD to AiPostFx.CARD, AiPostFx.toggle(AiPostFx.NONE, AiPostFx.CARD))
         assertEquals(AiPostFx.NORMAL to AiPostFx.NORMAL, AiPostFx.toggle(AiPostFx.NONE, 0))

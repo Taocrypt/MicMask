@@ -781,8 +781,8 @@ private fun GainBody(vm: MainViewModel, mode: Int, db: Float) {
 private fun AiPostFxBody(vm: MainViewModel, st: UiState) {
     Text(tr("后期效果"), fontWeight = FontWeight.SemiBold)
     Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(tr("无") to com.taocrypt.micmask.AiPostFx.NONE, tr("普通变声音色") to com.taocrypt.micmask.AiPostFx.NORMAL,
-            tr("声卡") to com.taocrypt.micmask.AiPostFx.CARD).forEach { (t, v) ->
+        listOf(tr("无") to com.taocrypt.micmask.AiPostFx.NONE, tr("普通变声") to com.taocrypt.micmask.AiPostFx.NORMAL,
+            tr("虚拟声卡") to com.taocrypt.micmask.AiPostFx.CARD).forEach { (t, v) ->
             val on = st.aiPostFx == v
             Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
                 .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
@@ -1638,7 +1638,7 @@ private fun LazyListScope.pitchPage(vm: MainViewModel, st: UiState) {
                 FxSlider(vm, st, FxCtl(tr("沙哑（激励）"), FxChain.P_DRIVE, 0f, 1f))
                 FxSlider(vm, st, FxCtl(tr("空间感（混响）"), FxChain.P_REVERB, 0f, 1f))
                 FxSlider(vm, st, FxCtl(tr("底噪抑制（噪声门）"), FxChain.P_GATE, -80f, -30f, "gate"))
-                Text(tr("当前：{0}。只作用于普通变声模式，和声卡互不影响；AI 变声的「后期效果」选了「普通变声音色」时也会套用这里的音色（不含音调）。", tr(st.fxPreset)), fontSize = 12.sp, color = Summary)
+                Text(tr("当前：{0}。只作用于普通变声模式，和声卡互不影响；AI 变声的「后期效果」选了「普通变声」时也会套用这里的音色（不含音调）。", tr(st.fxPreset)), fontSize = 12.sp, color = Summary)
             }
         }
     }
@@ -1665,7 +1665,7 @@ private fun LazyListScope.soundCardPage(vm: MainViewModel, st: UiState) {
     item { HeroCard(vm, st, 2) }
     item { SoundCardRack(vm, st) }
     if (st.aiPostFx == com.taocrypt.micmask.AiPostFx.CARD) item(key = "card_ai_postfx") {
-        Text(tr("AI 变声的「后期效果」选了「声卡」：这里的参数也会套到 AI 输出上，AI 变声中改动即时生效。"),
+        Text(tr("AI 变声的「后期效果」选了「虚拟声卡」：这里的参数也会套到 AI 输出上，AI 变声中改动即时生效。"),
             Modifier.fillMaxWidth().padding(PagePad).padding(top = 6.dp), fontSize = 12.sp, color = Summary)
     }
 }

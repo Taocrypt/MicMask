@@ -55,6 +55,9 @@ object AiPostFx {
     fun toggle(cur: Int, last: Int): Pair<Int, Int> =
         if (sanitize(cur) != NONE) NONE to sanitizeLast(cur) else sanitizeLast(last) to sanitizeLast(last)
 
+    /** 悬浮窗按钮：无 → 普通变声 → 虚拟声卡 → 无 循环 */
+    fun cycle(cur: Int): Int = when (sanitize(cur)) { NONE -> NORMAL; NORMAL -> CARD; else -> NONE }
+
     /** 选中某来源后的 last：选了非「无」就记住它，选「无」保持原 last */
     fun nextLast(src: Int, last: Int): Int = if (src == NORMAL || src == CARD) src else sanitizeLast(last)
 
