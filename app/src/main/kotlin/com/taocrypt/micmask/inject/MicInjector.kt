@@ -740,6 +740,7 @@ object MicInjector {
         val viaShell = if (!privMode && shizukuPermitted()) runCatching {
             shell("rm -f " + names.joinToString(" ") { "/data/local/tmp/micmask-models/$it" } + " && echo ok").trim()
         }.getOrNull() else null
+        runCatching { clearShellNoRoute(app) }
         L.i("清除换源记录：注入进程=${viaSvc ?: "未连接/旧版"} shell=${viaShell ?: "不可用"}")
         return if (viaSvc != null || viaShell?.endsWith("ok") == true || privMode) tr("已重置换源，下次变声重新判定")
             else tr("没有 Shizuku / Root 授权，无法重置换源")
@@ -854,6 +855,12 @@ object MicInjector {
             status(tr("启动失败：{0}", msg)); return
         }
         if (!shizukuGranted()) { status(notReadyMsg()); return }
+        // alpha.32：已记住本机 shell 没有音频路由权限（同设备 + 同授权模式 + 同版本）→ 不再启动注入，弹说明（传音接收等不经过界面 toggleLive 的入口）
+        if (shellRouteBlocked(app)) {
+            L.i("MicInjector 实时变声没有启动：已记住本机 shell 没有 MODIFY_AUDIO_ROUTING（${routeGateMode()}），不再启动注入")
+            main.post { onShellNoRoute?.invoke() }
+            status(tr("启动失败：{0}", tr("这台手机的系统不允许 Shizuku / adb 注入麦克风"))); return
+        }
         // 系统权限模式在 App 进程里录真麦，需要 App 自己的录音权限（Shizuku/ROOT 模式由 shell 录，不需要）
         if (privMode && app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             status(tr("系统权限模式需要录音权限：请在系统设置里允许 MicMask 使用麦克风")); return
@@ -870,7 +877,10 @@ object MicInjector {
                         writeTune(it)
                     }) { r -> r.readString() }
                 }.getOrElse { it.message ?: tr("调用失败") }
-                if (err != null) { main.post { status(tr("启动失败：{0}", err)) }; setPhase(Phase.ERROR, tr("实时变声启动失败：{0}", err)); return@Thread }
+                if (err != null) {
+                    if (ShellRouteGate.isRoutingErr(err) && !privMode) rememberShellNoRoute(app)
+                    main.post { status(tr("启动失败：{0}", err)) }; setPhase(Phase.ERROR, tr("实时变声启动失败：{0}", err)); return@Thread
+                }
                 recPathNow = ""; underNow = -1L; stuckFired = false; echoFired = false
                 liveOn = true
                 var lastBench = ""
@@ -917,6 +927,45 @@ object MicInjector {
     @Volatile var onEngineStuck: (() -> Unit)? = null
     /** 外放回音风险（外放 + 目标持续录音 + 其他应用在播放）：每次变声最多回调一次 */
     @Volatile var onEchoRisk: (() -> Unit)? = null
+
+    // ------------------------------------------------------------ shell 没有音频路由权限的记忆（alpha.32）
+
+    /** 第一次检测到「shell 没有 MODIFY_AUDIO_ROUTING」、或已记住后又被拦下时回调（主线程），界面弹说明 */
+    @Volatile var onShellNoRoute: (() -> Unit)? = null
+
+    private fun routeStore(ctx: Context) = object : ShellRouteGate.Store {
+        private val sp = com.taocrypt.micmask.Prefs.main(ctx)
+        override fun get(): String? = sp.getString(ShellRouteGate.PREF, null)
+        override fun set(v: String?) { if (v == null) sp.edit().remove(ShellRouteGate.PREF).apply() else sp.edit().putString(ShellRouteGate.PREF, v).apply() }
+    }
+
+    /** 当前授权模式（priv / root / shizuku，开了进程内供音再加 +shm），与 [selectSink] 的判断一致 */
+    fun routeGateMode(): String = ShellRouteGate.mode(privMode, rootMode, zygMode && zygTargets.isNotEmpty() && zygAvailable())
+
+    private fun routeGateKey(): String = ShellRouteGate.key(android.os.Build.FINGERPRINT.orEmpty(), routeGateMode(), BuildConfig.VERSION_CODE)
+
+    /** 已记住本机当前模式下 shell 没有音频路由权限 → true；记录已作废（换模式 / 升级 / 系统升级）则清除并记一行日志 */
+    fun shellRouteBlocked(ctx: Context): Boolean {
+        val key = routeGateKey()
+        val store = routeStore(ctx.applicationContext ?: ctx)
+        val old = store.get()
+        return when (ShellRouteGate.check(store, key)) {
+            ShellRouteGate.Check.BLOCKED -> true
+            ShellRouteGate.Check.CLEARED -> { L.i("MicInjector 授权模式或版本已变（$old → $key），清除「shell 没有音频路由权限」的记录，重新检测"); false }
+            ShellRouteGate.Check.NONE -> false
+        }
+    }
+
+    private fun rememberShellNoRoute(ctx: Context) {
+        val key = routeGateKey()
+        if (!ShellRouteGate.gated(routeGateMode())) return
+        ShellRouteGate.remember(routeStore(ctx.applicationContext ?: ctx), key)
+        L.w("MicInjector 记住：本机 shell 没有 MODIFY_AUDIO_ROUTING（$key），之后在这个模式下点开始直接弹说明、不再启动注入；换授权模式或升级 App 后重新检测")
+        main.post { onShellNoRoute?.invoke() }
+    }
+
+    /** 设置「重置换源」顺带清掉（给用户一个手动重新检测的入口） */
+    fun clearShellNoRoute(ctx: Context) { ShellRouteGate.clear(routeStore(ctx.applicationContext ?: ctx)) }
     @Volatile private var echoFired = false
     @Volatile private var stuckFired = false
     /** round7 N14：注入进程报「模型文件损坏：<文件名>」时通知界面（每个文件只报一次） */

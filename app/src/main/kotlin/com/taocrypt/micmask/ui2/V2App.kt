@@ -217,6 +217,8 @@ fun V2App(vm: MainViewModel) {
         LaunchedEffect(st.error) { st.error?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show(); vm.clearError() } }
 
         var sub by rememberSaveable { mutableStateOf<String?>(null) }
+        // 从说明弹窗打开使用教程时要跳到的小节锚点（null = 从头看）
+        var manualJump by rememberSaveable { mutableStateOf<String?>(null) }
         val shared by com.taocrypt.micmask.SharedIn.uris.collectAsStateWithLifecycle()
         LaunchedEffect(shared) {
             if (shared.isEmpty()) return@LaunchedEffect
@@ -262,7 +264,7 @@ fun V2App(vm: MainViewModel) {
                     "mim3" -> SubPage(tr("制作音效包"), { sub = null }) { Mim3Page(vm, st) }
                     "feedback" -> SubPage(tr("反馈问题"), { sub = null }) { FeedbackPage(st.aiTier, st.speakerMode) }
                     "privacy" -> SubPage(tr("隐私说明"), { sub = null }) { PrivacyPage() }
-                    "manual" -> SubPage(tr("使用教程"), { sub = null }) { ManualPage() }
+                    "manual" -> SubPage(tr("使用教程"), { sub = null; manualJump = null }) { ManualPage(manualJump) }
                     else -> MainTabs(vm, st, ui, mainPage, { mainPage = it }) { sub = it }
                 }
             }
@@ -286,6 +288,19 @@ fun V2App(vm: MainViewModel) {
                 top.yukonga.miuix.kmp.basic.TextButton(tr("知道了"), onClick = { vm.echoHintDone(false) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
                 top.yukonga.miuix.kmp.basic.TextButton(tr("不再提示"), onClick = { vm.echoHintDone(true) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+        }
+        // alpha.32：这台手机的系统不允许 shell（Shizuku / adb）注入麦克风
+        if (st.shellNoRouteAsk) {
+            WindowDialog(show = true, title = tr("这台手机不能用 Shizuku 注入"), onDismissRequest = { vm.dismissShellNoRoute() }) {
+                Text(tr("这台手机的系统没有给 shell（Shizuku / adb 启动的服务）音频路由权限（MODIFY_AUDIO_ROUTING），MicMask 没法把变声送进其他应用的麦克风，反复点开始也不会成功。\n\n解决办法：\n· 手机已 ROOT：刷入 MicMask 模块，在「设置 → 运行模式」开启「系统权限模式」（ROOT 模式注入时同样降为 shell 身份，单开 ROOT 模式通常也不行）。\n· 没有 ROOT：可以用普通模式（外放录播），或用传音让电脑 / 另一台手机变声。\n\n已记住这个结果：之后在当前模式下点开始会直接显示这条说明，不再启动注入。切换运行模式、升级 App 或在「设置 → 其他 → 重置换源」后会重新检测。"), fontSize = 14.sp)
+                top.yukonga.miuix.kmp.basic.TextButton(tr("知道了"), onClick = { vm.dismissShellNoRoute() }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
+                top.yukonga.miuix.kmp.basic.TextButton(tr("查看说明"), onClick = {
+                    vm.dismissShellNoRoute()
+                    manualJump = Md.slug(com.taocrypt.micmask.inject.ShellRouteGate.MANUAL_HEADING)
+                    sub = "manual"
+                }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             }
         }
         if (st.monSpeakerAsk) {

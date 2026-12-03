@@ -166,6 +166,8 @@ data class UiState(
     val echoAsk: Boolean = false,
     /** 外放时打开耳返的确认弹窗 */
     val monSpeakerAsk: Boolean = false,
+    /** alpha.32：这台手机的系统不允许 shell（Shizuku / adb）注入麦克风的说明弹窗 */
+    val shellNoRouteAsk: Boolean = false,
     val logMsg: String = "",
     val liveMsg: String = "",
     /** 状态行性能摘要与展开明细（实时 AI 变声中） */
@@ -379,6 +381,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }.start()
             }
+        }
+        // alpha.32：shell 没有 MODIFY_AUDIO_ROUTING（ROM 不允许 Shizuku / adb 注入）→ 弹说明；之后同设备同模式点开始直接弹，不再启动注入
+        com.taocrypt.micmask.inject.MicInjector.onShellNoRoute = {
+            _state.value = _state.value.copy(shellNoRouteAsk = true)
         }
         // 外放回音（两台外放、同时开麦 → 对方声音被收进麦克风再变声送回、越来越尖）：每次变声最多提示一次，可「不再提示」
         com.taocrypt.micmask.inject.MicInjector.onEchoRisk = {
@@ -1189,6 +1195,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = _state.value.copy(toast = tr("暂停使用：{0}", n.title.ifBlank { tr("公告") }))
             return
         }
+        // alpha.32：已记住这台手机的 shell 没有音频路由权限（同设备 + 同授权模式 + 同版本）→ 直接弹说明，不启动注入，日志只记这一行
+        if (inj.shellRouteBlocked(ctx)) {
+            L.i("UI 开始变声被拒：已记住本机系统不允许 shell 注入麦克风（${inj.routeGateMode()}），直接弹说明")
+            _state.value = _state.value.copy(liveMsg = tr("启动失败：{0}", tr("这台手机的系统不允许 Shizuku / adb 注入麦克风")), shellNoRouteAsk = true)
+            return
+        }
         val src = if (_state.value.liveAec) android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION else android.media.MediaRecorder.AudioSource.MIC
         // 传音发送中用的是 App 自己录的麦：先放掉，变声起来后改从 shell 取点
         com.taocrypt.micmask.link.LinkHub.onLiveStarting()
@@ -1914,6 +1926,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 com.taocrypt.micmask.inject.MicInjector.modeLabel = listOf(tr("AI 变声"), tr("普通变声"), tr("虚拟声卡")).getOrNull(_state.value.liveMode); LiveService.refresh(ctx) }
             return
         }
+        // alpha.32：已记住本机 shell 没有音频路由权限时，同一模式反复点开始不再记「UI 模式 →」，日志只留 toggleLive 的那一行
+        if (st.liveMode == mode && com.taocrypt.micmask.inject.MicInjector.shellRouteBlocked(ctx)) { toggleLive(); return }
         selectMode(mode); toggleLive()
     }
     /** 悬浮窗（普通模式）只切换录播用的模式，不启动 */
@@ -2244,6 +2258,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissBenchDialog() { _state.value = _state.value.copy(benchDialog = null) }
     fun baseMissing(): Boolean = ModelStore.locate(ctx, ModelStore.HUBERT) == null || ModelStore.locate(ctx, ModelStore.RMVPE) == null
     fun dismissBaseDialog() { _state.value = _state.value.copy(baseMissDialog = false) }
+    fun dismissShellNoRoute() { _state.value = _state.value.copy(shellNoRouteAsk = false) }
     /** 外放回音提示：关闭；[never] = 不再提示 */
     fun echoHintDone(never: Boolean) {
         if (never) { prefs.edit().putBoolean("echo_hint_off", true).apply(); L.i("UI 外放回音提示 → 不再提示") }

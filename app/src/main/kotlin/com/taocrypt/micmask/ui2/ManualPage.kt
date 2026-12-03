@@ -104,7 +104,7 @@ object ManualStore {
 }
 
 @Composable
-fun ManualPage() {
+fun ManualPage(jump: String? = null) {
     val ctx = LocalContext.current
     val first = remember { ManualStore.local(ctx) }
     var text by remember { mutableStateOf(first.first) }
@@ -123,6 +123,11 @@ fun ManualPage() {
     }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    // alpha.32：从说明弹窗进来时跳到对应小节（只跳一次；联网换了新版手册后不再抢用户的滚动位置）
+    var jumped by remember { mutableStateOf(false) }
+    LaunchedEffect(anchors, jump) {
+        if (!jumped && jump != null) anchors[jump.lowercase()]?.let { jumped = true; list.scrollToItem(it) }
+    }
     val onLink: (String) -> Unit = { url ->
         if (url.startsWith("#")) {
             val key = java.net.URLDecoder.decode(url.removePrefix("#"), "UTF-8").lowercase()
