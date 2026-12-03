@@ -168,6 +168,8 @@ data class UiState(
     val monSpeakerAsk: Boolean = false,
     /** alpha.32：这台手机的系统不允许 shell（Shizuku / adb）注入麦克风的说明弹窗 */
     val shellNoRouteAsk: Boolean = false,
+    /** alpha.32：这台手机装的是第三方 Shizuku 兼容版（它的启动器会把注入进程带崩，自启也不行）的说明弹窗 */
+    val shizukuCompatAsk: Boolean = false,
     val logMsg: String = "",
     val liveMsg: String = "",
     /** 状态行性能摘要与展开明细（实时 AI 变声中） */
@@ -385,6 +387,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // alpha.32：shell 没有 MODIFY_AUDIO_ROUTING（ROM 不允许 Shizuku / adb 注入）→ 弹说明；之后同设备同模式点开始直接弹，不再启动注入
         com.taocrypt.micmask.inject.MicInjector.onShellNoRoute = {
             _state.value = _state.value.copy(shellNoRouteAsk = true)
+        }
+        // alpha.32：第三方 Shizuku 兼容版。刚识别到 → 提示再点一次（下次改用自启）；自启也不行 → 弹说明
+        com.taocrypt.micmask.inject.MicInjector.onShizukuCompat = { blocked ->
+            _state.value = if (blocked) _state.value.copy(shizukuCompatAsk = true)
+                else _state.value.copy(liveMsg = tr("检测到第三方 Shizuku 兼容版：已改用自启方式启动注入进程，请再点一次开始"))
         }
         // 外放回音（两台外放、同时开麦 → 对方声音被收进麦克风再变声送回、越来越尖）：每次变声最多提示一次，可「不再提示」
         com.taocrypt.micmask.inject.MicInjector.onEchoRisk = {
@@ -1201,6 +1208,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = _state.value.copy(liveMsg = tr("启动失败：{0}", tr("这台手机的系统不允许 Shizuku / adb 注入麦克风")), shellNoRouteAsk = true)
             return
         }
+        // alpha.32：已记住本机是第三方 Shizuku 兼容版且自启也不行 → 直接弹说明，不启动注入，日志只记这一行
+        if (inj.shizukuCompatBlocked(ctx)) {
+            L.i("UI 开始变声被拒：已记住本机装的是第三方 Shizuku 兼容版（自启也不行），直接弹说明")
+            _state.value = _state.value.copy(liveMsg = tr("启动失败：{0}", tr("当前 Shizuku 不是官方版")), shizukuCompatAsk = true)
+            return
+        }
         val src = if (_state.value.liveAec) android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION else android.media.MediaRecorder.AudioSource.MIC
         // 传音发送中用的是 App 自己录的麦：先放掉，变声起来后改从 shell 取点
         com.taocrypt.micmask.link.LinkHub.onLiveStarting()
@@ -1927,7 +1940,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         // alpha.32：已记住本机 shell 没有音频路由权限时，同一模式反复点开始不再记「UI 模式 →」，日志只留 toggleLive 的那一行
-        if (st.liveMode == mode && com.taocrypt.micmask.inject.MicInjector.shellRouteBlocked(ctx)) { toggleLive(); return }
+        if (st.liveMode == mode && (com.taocrypt.micmask.inject.MicInjector.shellRouteBlocked(ctx) || com.taocrypt.micmask.inject.MicInjector.shizukuCompatBlocked(ctx))) { toggleLive(); return }
         selectMode(mode); toggleLive()
     }
     /** 悬浮窗（普通模式）只切换录播用的模式，不启动 */
@@ -2259,6 +2272,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun baseMissing(): Boolean = ModelStore.locate(ctx, ModelStore.HUBERT) == null || ModelStore.locate(ctx, ModelStore.RMVPE) == null
     fun dismissBaseDialog() { _state.value = _state.value.copy(baseMissDialog = false) }
     fun dismissShellNoRoute() { _state.value = _state.value.copy(shellNoRouteAsk = false) }
+    fun dismissShizukuCompat() { _state.value = _state.value.copy(shizukuCompatAsk = false) }
     /** 外放回音提示：关闭；[never] = 不再提示 */
     fun echoHintDone(never: Boolean) {
         if (never) { prefs.edit().putBoolean("echo_hint_off", true).apply(); L.i("UI 外放回音提示 → 不再提示") }
@@ -3003,7 +3017,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (!com.taocrypt.micmask.inject.MicInjector.shizukuRunning()) { toast(tr("Shizuku 没有运行，请先打开 Shizuku 并启动服务")); refreshInjectState(); return }
-        com.taocrypt.micmask.inject.MicInjector.requestShizuku { ok ->
+        com.taocrypt.micmask.inject.MicInjector.requestShizuku(ctx) { ok ->
             L.i("Shizuku 授权结果：$ok")
             if (!ok) toast(tr("Shizuku 授权被拒绝"))
             android.os.Handler(android.os.Looper.getMainLooper()).post { refreshInjectState() }

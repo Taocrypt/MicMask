@@ -188,7 +188,8 @@ object MicInjector {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
 
-    fun requestShizuku(onResult: (Boolean) -> Unit) {
+    fun requestShizuku(ctx: Context? = null, onResult: (Boolean) -> Unit) {
+        val appC = ctx?.applicationContext ?: appCtx
         if (privMode) { onResult(true); return }
         if (rootMode) { Thread { onResult(checkRoot()) }.start(); return }
         if (!shizukuRunning()) { onResult(false); return }
@@ -197,6 +198,8 @@ object MicInjector {
             override fun onRequestPermissionResult(requestCode: Int, grantResult: Int) {
                 if (requestCode != REQ_CODE) return
                 Shizuku.removeRequestPermissionResultListener(this)
+                // alpha.32：重新授权 Shizuku（多半是换装了官方版）→ 清掉「第三方兼容版」的记录，下次重新检测
+                if (grantResult == PackageManager.PERMISSION_GRANTED) appC?.let { app -> runCatching { if (shizukuCompatStore(app).get() != null) { clearShizukuCompat(app); L.i("MicInjector Shizuku 重新授权：清除「第三方 Shizuku 兼容版」的记录，下次重新检测") } } }
                 onResult(grantResult == PackageManager.PERMISSION_GRANTED)
             }
         }
@@ -228,6 +231,8 @@ object MicInjector {
             }
             val prev = binder
             binder = service
+            // alpha.32：这次连接是不是经 Shizuku 用户服务（兼容版的启动器只在这条路上）
+            connSelf = nextConnSelf || service is InjectorService; nextConnSelf = false
             // exitstuck：新注入进程的日志序号从 0 开始；以前沿用上一个进程的序号，新进程的日志要等它超过旧序号才出现（日志里看像「没有新进程」）
             shellSeq = 0L
             injPid = -1
@@ -272,6 +277,12 @@ object MicInjector {
             setPhase(Phase.ERROR, notReadyMsg())
             return
         }
+        // alpha.32：已记住本机是第三方 Shizuku 兼容版且自启也不行 → 不再启动注入进程（录音变声、传模型等不经过界面 toggleLive 的入口）
+        if (shizukuCompatBlocked(ctx)) {
+            setPhase(Phase.ERROR, tr("启动失败：{0}", tr("当前 Shizuku 不是官方版")))
+            main.post { onShizukuCompat?.invoke(true) }
+            return
+        }
         val first = synchronized(pendingAfterBind) { pendingAfterBind.add(then); pendingAfterBind.size == 1 }
         if (!first) return   // 已在连接中，排队
         setPhase(Phase.CONNECTING, tr("正在启动注入服务…"))
@@ -305,20 +316,31 @@ object MicInjector {
 
     /** 上次自启成功过 → 直接自启（省掉等 Shizuku 的 5 s）；不行再回退 Shizuku */
     private fun startConnect(app: Context) {
-        if (!selfPref(app).getBoolean("self_ok", false)) { doBind(app); return }
+        // alpha.32：识别到第三方 Shizuku 兼容版（它的用户服务启动器会把注入进程带崩）→ 改用自启，不走它的用户服务
+        val compat = shizukuCompatCheck(app) == ShizukuCompatGate.Check.SELF
+        if (!compat && !selfPref(app).getBoolean("self_ok", false)) { doBind(app); return }
         val attempt = ++bindAttempt
         selfLaunched = true
-        L.i("MicInjector 快速启动：直接自启注入进程（上次自启成功）")
+        L.i(if (compat) "MicInjector 第三方 Shizuku 兼容版：改用自启注入进程（不走它的用户服务）" else "MicInjector 快速启动：直接自启注入进程（上次自启成功）")
         Thread { selfLaunch(app) }.start()
         val t0 = android.os.SystemClock.elapsedRealtime()
         fun check() {
             if (binder?.pingBinder() == true || bindAttempt != attempt) return
             val waited = (android.os.SystemClock.elapsedRealtime() - t0) / 1000
-            if (waited >= 8) {
-                L.w("MicInjector 快速自启 ${waited}s 没交回 binder，回退 Shizuku 用户服务")
+            // 兼容版：自启是唯一的路，多等一会（首次自启可能要校验 dex）；普通快速自启 8 s 不行就回退 Shizuku 用户服务
+            if (waited >= (if (compat) 25 else 8)) {
                 Thread { L.w("MicInjector 自启日志：" + shell("tail -n 20 /data/local/tmp/micmask-models/shellmain.log")) }.start()
                 selfPref(app).edit().putBoolean("self_ok", false).apply()
                 selfLaunched = false
+                if (compat && ShizukuCompatGate.onSelfFailed(shizukuCompatStore(app), shizukuCompatKey(app))) {
+                    // 兼容版的用户服务已知会把注入进程带崩，自启也不行：不再回退，记住并弹说明
+                    L.w("MicInjector 第三方 Shizuku 兼容版：自启 ${waited}s 没交回 binder，记住（${shizukuCompatKey(app)}），之后在这个模式下点开始直接弹说明、不再启动注入")
+                    synchronized(pendingAfterBind) { pendingAfterBind.clear() }
+                    setPhase(Phase.ERROR, tr("启动失败：{0}", tr("当前 Shizuku 不是官方版")))
+                    main.post { onShizukuCompat?.invoke(true) }
+                    return
+                }
+                L.w("MicInjector 快速自启 ${waited}s 没交回 binder，回退 Shizuku 用户服务")
                 doBind(app)
             } else main.postDelayed({ check() }, 1000)
         }
@@ -373,6 +395,13 @@ object MicInjector {
         L.i("MicInjector 自启注入进程已交回 binder")
         appCtx?.let { selfPref(it).edit().putBoolean("self_ok", true).apply() }
         runCatching { b.linkToDeath({ main.post { if (binder === b) conn.onServiceDisconnected(null) } }, 0) }
+        nextConnSelf = true
+        if (!privMode && !rootMode) appCtx?.let { app ->
+            when {
+                ShizukuCompatGate.onSelfOk(shizukuCompatStore(app), shizukuCompatKey(app)) -> L.w("MicInjector 第三方 Shizuku 兼容版：自启注入进程超时后迟到交回 binder，撤销「自启也不行」的记录，之后继续用自启")
+                shizukuCompatCheck(app) == ShizukuCompatGate.Check.SELF -> L.i("MicInjector 第三方 Shizuku 兼容版：自启注入进程已交回 binder（绕开兼容版的用户服务成功）")
+            }
+        }
         main.post { conn.onServiceConnected(null, b) }
         return true
     }
@@ -672,10 +701,11 @@ object MicInjector {
         val since0 = connWallMs - 5000
         connWallMs = 0L
         val app = appCtx
-        Thread({ diagnoseDeath(app, pid, since0) }, "injector-death").apply { isDaemon = true; start() }
+        val viaShizuku = !connSelf && !rootMode
+        Thread({ diagnoseDeath(app, pid, since0, viaShizuku) }, "injector-death").apply { isDaemon = true; start() }
     }
 
-    private fun diagnoseDeath(app: Context?, pid: Int, sinceWallMs: Long) {
+    private fun diagnoseDeath(app: Context?, pid: Int, sinceWallMs: Long, viaShizuku: Boolean = false) {
         runCatching {
             Thread.sleep(1200)   // 给 crash_dump / tombstoned 写完、lmkd 出日志的时间
             val dir = InjectorGuard.DIR
@@ -685,6 +715,8 @@ object MicInjector {
             val n = lc.lines().count { it.isNotBlank() && !it.startsWith("ERR") }
             L.w("MicInjector 注入进程死亡诊断：pid=$pid /proc：$proc\n--- shell 侧 logcat（$n 行）---\n" + lc.ifBlank { "（无匹配：没有 tombstone / lmkd / avc 记录，可能是被 kill -9 或日志缓冲已滚动）" } +
                 (if (so.isNotBlank() && !so.startsWith("ERR")) "\n--- 注入进程 stdout/stderr 尾部 ---\n$so" else ""))
+            // alpha.32：经 Shizuku 用户服务起的注入进程带着第三方兼容版的特征死了 → 记住，下次改用自启（自启也不行再弹说明）
+            if (viaShizuku && app != null && ShizukuCompatGate.isCompatDeath(lc + "\n" + so)) onCompatDeath(app)
             // App 已抓过：删掉它的启动登记与 stdio，下个注入进程不再重复抓
             if (pid > 0) shell("rm -f $dir/inj.$pid.start $dir/stdio.$pid.log")
             importGuardLog(app)
@@ -741,6 +773,7 @@ object MicInjector {
             shell("rm -f " + names.joinToString(" ") { "/data/local/tmp/micmask-models/$it" } + " && echo ok").trim()
         }.getOrNull() else null
         runCatching { clearShellNoRoute(app) }
+        runCatching { clearShizukuCompat(app) }
         L.i("清除换源记录：注入进程=${viaSvc ?: "未连接/旧版"} shell=${viaShell ?: "不可用"}")
         return if (viaSvc != null || viaShell?.endsWith("ok") == true || privMode) tr("已重置换源，下次变声重新判定")
             else tr("没有 Shizuku / Root 授权，无法重置换源")
@@ -761,6 +794,7 @@ object MicInjector {
     private fun doBind(app: Context) {
         val attempt = ++bindAttempt
         L.i("MicInjector 绑定注入服务 第${attempt}次 version=${BuildConfig.VERSION_CODE}")
+        runCatching { logShizukuServer(app) }
         runCatching { Shizuku.bindUserService(args(app), conn) }
             .onFailure { L.e("bindUserService", it); setPhase(Phase.ERROR, tr("启动注入服务失败：{0}", it.message)); return }
         // 新装/升级后第一次起 shell 进程要编译校验整个 APK 的 dex，可能远超 5 s。
@@ -860,6 +894,11 @@ object MicInjector {
             L.i("MicInjector 实时变声没有启动：已记住本机 shell 没有 MODIFY_AUDIO_ROUTING（${routeGateMode()}），不再启动注入")
             main.post { onShellNoRoute?.invoke() }
             status(tr("启动失败：{0}", tr("这台手机的系统不允许 Shizuku / adb 注入麦克风"))); return
+        }
+        if (shizukuCompatBlocked(app)) {
+            L.i("MicInjector 实时变声没有启动：已记住本机是第三方 Shizuku 兼容版且自启也不行（${shizukuCompatKey(app)}），不再启动注入")
+            main.post { onShizukuCompat?.invoke(true) }
+            status(tr("启动失败：{0}", tr("当前 Shizuku 不是官方版"))); return
         }
         // 系统权限模式在 App 进程里录真麦，需要 App 自己的录音权限（Shizuku/ROOT 模式由 shell 录，不需要）
         if (privMode && app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -966,6 +1005,66 @@ object MicInjector {
 
     /** 设置「重置换源」顺带清掉（给用户一个手动重新检测的入口） */
     fun clearShellNoRoute(ctx: Context) { ShellRouteGate.clear(routeStore(ctx.applicationContext ?: ctx)) }
+
+    // ------------------------------------------------------------ 第三方 Shizuku 兼容版（alpha.32）
+
+    /** 识别到兼容版时回调（主线程）：false = 刚识别到、下次改用自启（界面提示再点一次）；true = 自启也不行，弹说明 */
+    @Volatile var onShizukuCompat: ((blocked: Boolean) -> Unit)? = null
+    /** 下一次 onServiceConnected 来自自启（ShellBinderProvider）；当前连接是否来自自启 / App 进程内 */
+    @Volatile private var nextConnSelf = false
+    @Volatile private var connSelf = false
+
+    private fun shizukuCompatStore(ctx: Context) = object : ShellRouteGate.Store {
+        private val sp = com.taocrypt.micmask.Prefs.main(ctx.applicationContext ?: ctx)
+        override fun get(): String? = sp.getString(ShizukuCompatGate.PREF, null)
+        override fun set(v: String?) { if (v == null) sp.edit().remove(ShizukuCompatGate.PREF).apply() else sp.edit().putString(ShizukuCompatGate.PREF, v).apply() }
+    }
+
+    /** 官方 Shizuku 管理器的安装戳（versionCode@安装/更新时间；没装 = none）：换装官方版后钥匙变，记录作废 */
+    private fun shizukuManagerStamp(ctx: Context): String = runCatching {
+        val pi = ctx.packageManager.getPackageInfo(ShizukuCompatGate.OFFICIAL_PKG, 0)
+        "${if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()}@${pi.lastUpdateTime}"
+    }.getOrDefault("none")
+
+    private fun shizukuCompatKey(ctx: Context): String = ShizukuCompatGate.key(android.os.Build.FINGERPRINT.orEmpty(),
+        ShizukuCompatGate.mode(privMode, rootMode), BuildConfig.VERSION_CODE, shizukuManagerStamp(ctx))
+
+    private fun shizukuCompatCheck(ctx: Context): ShizukuCompatGate.Check {
+        val store = shizukuCompatStore(ctx)
+        val old = store.get()
+        val key = shizukuCompatKey(ctx)
+        return ShizukuCompatGate.check(store, key).also {
+            if (it == ShizukuCompatGate.Check.CLEARED) L.i("MicInjector 授权模式、App 版本或 Shizuku 已变（$old → $key），清除「第三方 Shizuku 兼容版」的记录，重新检测")
+        }
+    }
+
+    /** 已记住本机是第三方 Shizuku 兼容版、而且自启也不行 → true（同设备 + Shizuku 模式 + 同版本 + 同一个 Shizuku 管理器） */
+    fun shizukuCompatBlocked(ctx: Context): Boolean = !privMode && !rootMode && shizukuCompatCheck(ctx) == ShizukuCompatGate.Check.BLOCKED
+
+    private fun onCompatDeath(ctx: Context) {
+        val key = shizukuCompatKey(ctx)
+        val store = shizukuCompatStore(ctx)
+        val before = ShizukuCompatGate.check(store, key)
+        val now = ShizukuCompatGate.onCompatDeath(store, key)
+        if (now == ShizukuCompatGate.Check.SELF && before != ShizukuCompatGate.Check.SELF) {
+            L.w("MicInjector 识别到第三方 Shizuku 兼容版（它的启动器 UserServiceStarter 交 binder 后读不到 moe.shizuku.api.BinderContainer 就退出，注入进程随之结束）：记住（$key），下次改用自启注入进程绕开它的用户服务；自启也不行再弹说明")
+            main.post { onShizukuCompat?.invoke(false) }
+        } else L.i("MicInjector 注入进程带着第三方 Shizuku 兼容版的特征结束（已记录阶段：$now）")
+    }
+
+    fun clearShizukuCompat(ctx: Context) { ShizukuCompatGate.clear(shizukuCompatStore(ctx)) }
+
+    @Volatile private var shzInfoLogged = false
+    /** 诊断：Shizuku 服务端信息（兼容版可以照抄这些值，不用来判定，只记日志；每个 App 进程记一次） */
+    private fun logShizukuServer(ctx: Context) {
+        if (shzInfoLogged) return
+        shzInfoLogged = true
+        val v = runCatching { Shizuku.getVersion() }.getOrDefault(-1)
+        val patch = runCatching { Shizuku.getServerPatchVersion() }.getOrDefault(-1)
+        val uid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
+        val se = runCatching { Shizuku.getSELinuxContext() }.getOrNull() ?: "?"
+        L.i("MicInjector Shizuku 服务端：version=$v patch=$patch uid=$uid selinux=$se 官方管理器(${ShizukuCompatGate.OFFICIAL_PKG})=${shizukuManagerStamp(ctx)}")
+    }
     @Volatile private var echoFired = false
     @Volatile private var stuckFired = false
     /** round7 N14：注入进程报「模型文件损坏：<文件名>」时通知界面（每个文件只报一次） */

@@ -7,6 +7,7 @@
 ## [未发布]
 
 - 「当前 ROM 的 shell 没有 MODIFY_AUDIO_ROUTING 权限」（部分华为 Android 12 等，系统不允许 Shizuku / adb 注入麦克风）不再让人反复点开始：第一次遇到时弹出说明（这台手机要 ROOT 后刷 MicMask 模块用系统权限模式；单开 ROOT 模式通常也不行，没有 ROOT 可用普通模式或传音），按钮「知道了」「查看说明」（跳到手册对应小节）；并按「设备 + 运行模式 + App 版本」记住，之后同一模式下点开始直接弹这条说明、不再启动注入进程，日志只记一行。切换运行模式、开关进程内供音、升级 App、系统升级或「设置 → 其他 → 重置换源」后重新检测；手册「常见问题」补一节
+- 第三方 Shizuku 兼容版（如 vivo Android 15 上见到的 shizukucompat）启动注入进程后立即退出（ClassNotFoundException moe.shizuku.api.BinderContainer，界面「传模型失败：调用失败」）：注入进程意外结束时从 shell 侧 logcat / stdout-stderr 尾部识别出兼容版，提示「请再点一次开始」并改用自启注入进程绕开兼容版的用户服务；自启也不行就弹「当前 Shizuku 不是官方版」（请卸载兼容版、安装 RikkaApps 官方 Shizuku 并重新授权），按钮「知道了」「查看说明」（跳手册小节），并按「设备 + 运行模式 + App 版本 + 官方 Shizuku 安装戳」记住，之后点开始直接弹说明、不再启动注入，日志只记一行。重新授权 Shizuku、换装官方版、切换运行模式、升级 App 或「重置换源」后重新检测；绑定时日志记一行 Shizuku 服务端信息（版本 / patch / uid / SELinux / 官方管理器）；手册「常见问题」补一节
 
 ## [2.1.1-alpha.31] - 2026-12-03
 
