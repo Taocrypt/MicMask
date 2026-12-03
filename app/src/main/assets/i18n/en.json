@@ -1728,7 +1728,7 @@
   "当前生效：{0}。27 版调度 = 和 2.1.1-alpha.27 一样：绑大核、处理跟不上时丢块补静音、不用测速配置；PR #3 调度 = 天玑优化：交给系统调度、用联合测速配置、积压与起播缓冲处理": "In effect: {0}. alpha.27 scheduling = same as 2.1.1-alpha.27: pin to big cores, drop a block and fill silence when inference falls behind, no benchmark profile. PR #3 scheduling = Dimensity tuning: system scheduling, joint benchmark profile, backlog and start-up buffering",
   "输入积压处理": "Input backlog handling",
   "1.5 块": "1.5 blocks",
-  "3 块（仅静音优先）": "3 blocks (silence first)",
+  "3 块": "3 blocks",
   "处理跟不上、录音越积越多时怎么办。积压超过 1.5 块就先压缩句间停顿（只删静音），超过上限才丢最旧的说话段。关 = 不处理（27 版行为），延迟可能越来越大。本路径默认：{0}": "What to do when inference falls behind and recorded audio piles up. Above 1.5 blocks, pauses between sentences are shortened first (silence only); only above the limit is the oldest speech dropped. Off = do nothing (alpha.27 behavior); latency may keep growing. Default for this path: {0}",
   "推理绑大核（允许测速比较核心分配）": "Pin inference to big cores (allow comparing core layouts in benchmark)",
   "27 版调度：开着就把推理固定在大核上（和 2.1.1-alpha.27 一样），关掉交给系统安排。PR #3 调度平时交给系统安排；测速时开着才允许比较几种核心分配。默认开；改后原有测速结果不再适用": "alpha.27 scheduling: when on, inference is pinned to the big cores (as in 2.1.1-alpha.27); when off, the system decides. PR #3 scheduling normally lets the system decide; during benchmarking, core layouts are compared only when this is on. On by default; changing it invalidates existing benchmark results",
