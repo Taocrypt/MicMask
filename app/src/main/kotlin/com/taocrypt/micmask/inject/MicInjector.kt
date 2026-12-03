@@ -1166,10 +1166,13 @@ object MicInjector {
         return err
     }
 
-    /** 性能测试：把模型交给 shell 后重新测速定档，返回摘要；阻塞调用，别在主线程 */
-    fun liveBench(ctx: Context, names: List<String>): String {
+    /**
+     * 性能测试：把模型交给 shell 后重新测速定档，返回摘要；阻塞调用，别在主线程。
+     * [tier] / [voc] / [feat] / [syn] 只对这一次测速生效（不改全局 tune 参数），供性能测试和后台线程寻优临时指定
+     */
+    fun liveBench(ctx: Context, names: List<String>, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn): String {
         sendLiveModels(ctx, names)?.let { return "失败：$it" }
-        return (runCatching { call(InjectorService.TX_LIVE_BENCH, { d -> writeTune(d) }) { r -> r.readString() } ?: "" }.getOrElse { "失败：${it.message}" }).also { noteCorrupt(it) }
+        return (runCatching { call(InjectorService.TX_LIVE_BENCH, { d -> writeTune(d, tier, voc, feat, syn) }) { r -> r.readString() } ?: "" }.getOrElse { "失败：${it.message}" }).also { noteCorrupt(it) }
     }
 
     fun calibrate(ctx: Context, names: List<String>, semitones: Float) = calibration(ctx, names, semitones, clear = false)
@@ -1284,7 +1287,7 @@ object MicInjector {
     @Volatile var tuneAdpf = true
     /** alpha.31 调度诊断（RvcSched.pack：调度方式 + 输入积压处理 + NPU 过载退 NEON）；0 = 不传（shell 按自动 + 平台默认） */
     @Volatile var tuneSched = 0
-    private fun writeTune(d: android.os.Parcel) { d.writeInt(tuneTier); d.writeFloat(tuneGate); d.writeInt(tuneFeat); d.writeInt(tuneSyn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(tuneVoc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(if (tuneDnIn) 1 else 0); d.writeInt(if (tuneDnOut) 1 else 0); d.writeInt(tuneMic)
+    private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(if (tuneDnIn) 1 else 0); d.writeInt(if (tuneDnOut) 1 else 0); d.writeInt(tuneMic)
         // 声纹门限（追加在末尾，旧版 shell 读到 tuneMic 就停，兼容）
         val e = tuneVpEmb
         d.writeInt(if (tuneVpOn) 1 else 0); d.writeFloat(tuneVpThr); d.writeInt(e?.size ?: 0); e?.forEach { d.writeFloat(it) }

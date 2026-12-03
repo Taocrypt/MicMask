@@ -160,6 +160,8 @@ data class UiState(
     val liveBenching: Boolean = false,
     /** 性能测试结束弹窗内容（null = 不弹） */
     val benchDialog: String? = null,
+    /** 性能测试主测速已出结果、线程寻优在后台跑 */
+    val benchTuning: Boolean = false,
     /** 缺基础模型（HuBERT/RMVPE）提示弹窗：只导入了自己的音色、没从仓库下过任何音色时出现（alpha.7） */
     val baseMissDialog: Boolean = false,
     /** 外放回音提示弹窗（每次变声最多一次，可「不再提示」） */
@@ -1212,6 +1214,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (inj.shizukuCompatBlocked(ctx)) {
             L.i("UI 开始变声被拒：已记住本机装的是第三方 Shizuku 兼容版（自启也不行），直接弹说明")
             _state.value = _state.value.copy(liveMsg = tr("启动失败：{0}", tr("当前 Shizuku 不是官方版")), shizukuCompatAsk = true)
+            return
+        }
+        // 2.1.1：性能测试的线程寻优还在后台跑 → 不和测速抢注入进程：请求停止寻优，测完手上这一组后自动开始
+        if (threadTune.deferStart()) {
+            L.i("UI 开始变声：线程寻优进行中，先结束寻优再开始")
+            _state.value = _state.value.copy(liveMsg = tr("正在结束后台线程寻优，测完当前这组后自动开始变声…"))
             return
         }
         val src = if (_state.value.liveAec) android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION else android.media.MediaRecorder.AudioSource.MIC
@@ -2321,7 +2329,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun calibrateVoice(clear: Boolean) {
         val inj = com.taocrypt.micmask.inject.MicInjector
         val st = _state.value
-        if (inj.liveOn || st.liveOn || st.liveBenching) return
+        if (inj.liveOn || st.liveOn || st.liveBenching || threadTune.isActive) return
         if (!LiveRvc.modelPresent(ctx) || baseMissing()) {
             _state.value = st.copy(benchDialog = tr("缺实时变声模型，先在模型页导入"))
             return
@@ -2349,68 +2357,119 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 2.1.1：性能测试的线程寻优在后台跑（主测速一完成就弹结果），寻优中点开始变声 = 停掉寻优、测完手上这组后自动开始 */
+    private val threadTune = BenchThreadTune()
+
     fun runLiveBench() {
         // 天玑走 PR #3 调度时「性能测试」= 联合测速；改成 27 版调度后回到 alpha.27 的测速
         if (CpuPin.mediaTek && aiSchedPr3()) { calibrateVoice(false); return }
-        if (com.taocrypt.micmask.inject.MicInjector.liveOn || _state.value.liveBenching) return
+        if (com.taocrypt.micmask.inject.MicInjector.liveOn || _state.value.liveBenching || threadTune.isActive) return
         if (!LiveRvc.modelPresent(ctx)) { _state.value = _state.value.copy(liveBench = tr("缺实时变声模型，先在模型页导入")); return }
         _state.value = _state.value.copy(liveBenching = true, liveMsg = tr("性能测试中，约 1–2 分钟…"))
         Thread {
             // 用「全自动」测：档位自动、声码器各方式都测，装了 NPU 组件就连 HuBERT 也试 NPU；测完把最快的配置存下来
+            // 档位 / 声码器只对这次测速临时指定（liveBench 参数），不改全局 tune 参数
             val inj = com.taocrypt.micmask.inject.MicInjector
-            val oldTier = inj.tuneTier; val oldVoc = inj.tuneVoc
-            inj.tuneTier = 0; inj.tuneVoc = if (npuInstalled()) 4 else 0
-            val raw = try { inj.liveBench(ctx, ModelStore.liveNames(ctx)) } finally { inj.tuneTier = oldTier; inj.tuneVoc = oldVoc }
+            val raw = runCatching { inj.liveBench(ctx, ModelStore.liveNames(ctx), tier = 0, voc = if (npuInstalled()) 4 else 0) }.getOrElse { "失败：${it.message}" }
             val r = raw.substringBefore('§')
             L.i("UI 性能测试结果：$raw")
+            val voice = _state.value.liveVoice
+            if (!r.startsWith("失败")) ctx.getSharedPreferences("live", 0).edit().putString("bench_$voice", r).apply()
+            val parts = raw.substringAfter('§', "").split(';').takeIf { it.size >= 2 && !r.startsWith("失败") }
+            if (parts == null) {
+                _state.value = _state.value.copy(liveBenching = false, liveBench = r, liveMsg = if (r.startsWith("失败")) r else tr("性能测试完成"),
+                    benchDialog = if (r.startsWith("失败")) r else listOf(tr("性能测试完成"), r).joinToString("\n\n"))
+                return@Thread
+            }
+            val kind = parts[0]; val hub = parts[1]
+            // phone15：NPU/NEON 是「试跑出错」才落到 ORT 时，不把 ORT 钉成设置，留「自动」（每次开变声重新测速选最快，出错的那次不影响下次）
+            val trialFailed = parts.getOrNull(2) == "fail" && kind == "ORT"
+            val v = when (kind) { "NEON" -> 2; "NPU" -> 3; else -> if (trialFailed) 0 else 1 }
+            if (trialFailed) L.w("UI 性能测试：拆分声码器试跑出错，声码器保持「自动」而不是钉成 ORT 整图")
+            prefs.edit().putString("ai_vocoder", when (v) { 2 -> "neon16"; 3 -> "npu"; 0 -> "auto"; else -> "ort" }).putBoolean("ai_hubert_npu", hub == "1").apply()
+            setAiTune(tier = 0)
+            inj.tuneVoc = aiTuneVoc(); commitAiTune()
+            val vocLabel = if (trialFailed) tr("自动（NPU 试跑出错，未固定为 ORT）") else kind
+            val hubLabel = if (hub == "1") "NPU" else "CPU"
+            // 线程寻优：在已选声码器下试几组「特征/合成」线程，取两段较慢者最小、其次总和最小的一组
+            val cores = Runtime.getRuntime().availableProcessors()
+            fun ms(x: String, k: String) = Regex("$k (\\d+)ms").find(x)?.groupValues?.get(1)?.toIntOrNull()
+            // round10 P1（7 Gen 3）：特征 / 合成是分开单测的，实际两段并行跑。绑大核时两段合计线程不超过大核数（4 大核上 4/4 = 8 线程互相抢核，实测慢 1.7–2 倍）；
+            // 不绑或大核不可区分时以核心数为上限。当前设置本身超限（旧版测出的手动 4/4）时不作为候选
+            // 大核数与平时「默认绑大核」用的是同一套判定（RvcDefaultPin.legacyBig），避免测出的线程按另一套核心数取上限
+            val nBig = if (aiPin()) CpuPin.legacyBigCores(CpuPin.topology()).size else 0
+            val thLim = if (nBig >= 2) nBig else cores
+            val curF = _state.value.aiFeatTh; val curS = _state.value.aiSynTh
+            val curDefault = curF == LiveRvc.FEAT_THREADS && curS == LiveRvc.SYN_THREADS   // 默认 3/4 由 LiveRvc.effThreads 自动串行 / 自适应，不算超限
+            val curOk = curDefault || curF + curS <= thLim
+            L.i("UI 性能测试：线程候选上限 两段合计 ≤ $thLim（${if (nBig >= 2) "绑大核，大核 $nBig 个" else "核心 $cores"}）；当前 $curF/$curS${if (curOk) "" else " 超限，不保留"}")
+            val cands = BenchThreadTune.candidates(thLim, curF, curS)
+            if (cands.isEmpty() || !threadTune.begin()) {
+                // 没有可试的线程组：直接出结果（与以前一样）
+                val applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程 {2}/{3}", vocLabel, hubLabel, curF, curS)
+                L.i("UI 性能测试：$applied（无线程候选）")
+                _state.value = _state.value.copy(liveBenching = false, liveBench = r, liveMsg = applied, benchDialog = listOf(applied, r).joinToString("\n\n"))
+                return@Thread
+            }
+            // 主测速完成：立刻弹结果，线程寻优在后台继续（以前要等最多 9 组线程都测完才弹，用户反馈「测完半天才弹」）
+            val head = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1}", vocLabel, hubLabel)
+            val tuningNote = tr("正在后台试 {0} 组线程，完成后自动采用最快的一组并提示；可以先关掉这个窗口。期间点「开始」会先结束寻优再开始变声", cands.size)
+            val shown = listOf(head, tuningNote, r).joinToString("\n\n")
+            _state.value = _state.value.copy(liveBenching = false, benchTuning = true, liveBench = r, liveMsg = tr("性能测试：试线程…"), benchDialog = shown)
+            L.i("UI 性能测试：$head；后台线程寻优 ${cands.size} 组")
+            var best = Triple(curF, curS, 0 to 0)
             var applied = ""
-            raw.substringAfter('§', "").split(';').takeIf { it.size >= 2 && !r.startsWith("失败") }?.let { parts ->
-                val kind = parts[0]; val hub = parts[1]
-                // phone15：NPU/NEON 是「试跑出错」才落到 ORT 时，不把 ORT 钉成设置，留「自动」（每次开变声重新测速选最快，出错的那次不影响下次）
-                val trialFailed = parts.getOrNull(2) == "fail" && kind == "ORT"
-                val v = when (kind) { "NEON" -> 2; "NPU" -> 3; else -> if (trialFailed) 0 else 1 }
-                if (trialFailed) L.w("UI 性能测试：拆分声码器试跑出错，声码器保持「自动」而不是钉成 ORT 整图")
-                prefs.edit().putString("ai_vocoder", when (v) { 2 -> "neon16"; 3 -> "npu"; 0 -> "auto"; else -> "ort" }).putBoolean("ai_hubert_npu", hub == "1").apply()
-                setAiTune(tier = 0)
-                inj.tuneVoc = aiTuneVoc(); commitAiTune()
-                // 线程寻优：在已选声码器下试几组「特征/合成」线程，取两段较慢者最小、其次总和最小的一组
-                val cores = Runtime.getRuntime().availableProcessors()
-                fun ms(x: String, k: String) = Regex("$k (\\d+)ms").find(x)?.groupValues?.get(1)?.toIntOrNull()
-                // round10 P1（7 Gen 3）：特征 / 合成是分开单测的，实际两段并行跑。绑大核时两段合计线程不超过大核数（4 大核上 4/4 = 8 线程互相抢核，实测慢 1.7–2 倍）；
-                // 不绑或大核不可区分时以核心数为上限。当前设置本身超限（旧版测出的手动 4/4）时不作为候选
-                // 大核数与平时「默认绑大核」用的是同一套判定（RvcDefaultPin.legacyBig），避免测出的线程按另一套核心数取上限
-                val nBig = if (aiPin()) CpuPin.legacyBigCores(CpuPin.topology()).size else 0
-                val thLim = if (nBig >= 2) nBig else cores
-                val curF = _state.value.aiFeatTh; val curS = _state.value.aiSynTh
-                val curDefault = curF == LiveRvc.FEAT_THREADS && curS == LiveRvc.SYN_THREADS   // 默认 3/4 由 LiveRvc.effThreads 自动串行 / 自适应，不算超限
-                val curOk = curDefault || curF + curS <= thLim
-                L.i("UI 性能测试：线程候选上限 两段合计 ≤ $thLim（${if (nBig >= 2) "绑大核，大核 $nBig 个" else "核心 $cores"}）；当前 $curF/$curS${if (curOk) "" else " 超限，不保留"}")
+            var pending = false
+            try {
                 // 基线 = 当前设置在平时的跑法（ai_pin 开时绑大核；默认 3/4 在大核少时按 alpha.27 规则串行，摘要里带「· 串行」）。
                 // 每块耗时：并行取两段较慢者，串行取两段之和（RvcDefaultPin.benchCost），以前一律按并行算会把串行基线算得过快
                 val curSerial = r.contains("· 串行")
-                var best = Triple(curF, curS, if (curOk) (ms(r, "特征") ?: 9999) to (ms(r, "合成") ?: 9999) else 99999 to 99999)
+                best = Triple(curF, curS, if (curOk) (ms(r, "特征") ?: 9999) to (ms(r, "合成") ?: 9999) else 99999 to 99999)
                 var bestCost = if (curOk) RvcDefaultPin.benchCost(best.third.first, best.third.second, curSerial) else 99999
                 L.i("UI 性能测试：基线 $curF/$curS${if (curSerial) " 串行" else " 并行"}${if (nBig >= 2) " 绑大核" else ""} 每块 ${bestCost}ms")
-                for ((f, s) in listOf(1 to 2, 2 to 2, 1 to 3, 2 to 3, 3 to 3, 3 to 4, 4 to 4, 2 to 4, 4 to 3)) {
-                    if (f + s > thLim || (f == best.first && s == best.second)) continue
+                val tier = _state.value.aiTier; val voc = inj.tuneVoc
+                var stopped = false
+                for ((f, s) in cands) {
+                    if (threadTune.shouldStop()) { stopped = true; break }
                     _state.value = _state.value.copy(liveMsg = tr("性能测试：试线程 {0}/{1}…", f, s))
-                    inj.tuneFeat = f; inj.tuneSyn = s
-                    val x = runCatching { inj.liveBench(ctx, ModelStore.liveNames(ctx)) }.getOrDefault("失败").substringBefore('§')
+                    // 线程只对这次测速生效：寻优中途开始变声 / 改设置都不会带着试验线程跑
+                    val x = runCatching { inj.liveBench(ctx, ModelStore.liveNames(ctx), tier = tier, voc = voc, feat = f, syn = s) }.getOrDefault("失败").substringBefore('§')
                     val a = ms(x, "特征") ?: continue; val b = ms(x, "合成") ?: continue
                     val cost = RvcDefaultPin.benchCost(a, b, x.contains("· 串行"))
                     L.i("UI 线程 $f/$s：特征 ${a}ms 合成 ${b}ms 每块 ${cost}ms${if (x.contains("· 串行")) "（串行）" else ""}")
                     val (pa, pb) = best.third
                     if (RvcDefaultPin.benchBetter(cost, a + b, bestCost, pa + pb)) { best = Triple(f, s, a to b); bestCost = cost }
                 }
-                setAiTune(feat = best.first, syn = best.second)
-                prefs.edit().putInt("ai_feat_th", best.first).putInt("ai_syn_th", best.second).apply()
-                syncTune(); commitAiTune()
-                applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程 {2}/{3}", if (trialFailed) tr("自动（NPU 试跑出错，未固定为 ORT）") else kind, if (hub == "1") "NPU" else "CPU", best.first, best.second)
+                if (stopped || threadTune.shouldStop()) L.i("UI 性能测试：线程寻优被中断（开始变声或界面关闭），按已测的最快一组采用")
+                val nowF = _state.value.aiFeatTh; val nowS = _state.value.aiSynTh
+                if (BenchThreadTune.userChanged(curF, curS, nowF, nowS)) {
+                    // 寻优期间用户手动改了线程：尊重用户，不覆盖
+                    applied = tr("线程寻优期间你手动改了线程，保留你的设置 {0}/{1}", nowF, nowS)
+                } else {
+                    setAiTune(feat = best.first, syn = best.second)
+                    prefs.edit().putInt("ai_feat_th", best.first).putInt("ai_syn_th", best.second).apply()
+                    syncTune(); commitAiTune()
+                    applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程 {2}/{3}", vocLabel, hubLabel, best.first, best.second)
+                }
                 L.i("UI 性能测试：$applied")
+            } catch (t: Throwable) {
+                L.w("UI 性能测试：线程寻优出错：${t.message}")
+                syncTune()
+                applied = tr("线程寻优出错，线程保持 {0}/{1}", _state.value.aiFeatTh, _state.value.aiSynTh)
+            } finally {
+                pending = threadTune.finish()
             }
-            if (!r.startsWith("失败")) ctx.getSharedPreferences("live", 0).edit().putString("bench_" + _state.value.liveVoice, r).apply()
-            _state.value = _state.value.copy(liveBenching = false, liveBench = r, liveMsg = if (r.startsWith("失败")) r else applied.ifEmpty { tr("性能测试完成") },
-                benchDialog = if (r.startsWith("失败")) r else listOf(applied.ifEmpty { tr("性能测试完成") }, r).joinToString("\n\n"))
+            val done = tr("线程寻优完成：{0}", applied)
+            val cur = _state.value
+            // 结果窗口还开着就原地更新，关掉了就用提示条告诉用户；不再二次弹窗
+            val dialogOpen = cur.benchDialog == shown
+            _state.value = cur.copy(benchTuning = false, liveMsg = if (pending) cur.liveMsg else applied,
+                benchDialog = if (dialogOpen) listOf(applied, r).joinToString("\n\n") else cur.benchDialog,
+                toast = if (dialogOpen) cur.toast else done)
+            if (pending) viewModelScope.launch(Dispatchers.Main) {
+                // 寻优中点过「开始」：现在补上（期间已经由别的入口开始了就不再切换，免得变成「停止」）
+                if (!_state.value.liveOn && !com.taocrypt.micmask.inject.MicInjector.liveOn) { L.i("UI 线程寻优已结束，补上刚才的「开始变声」"); toggleLive() }
+            }
         }.start()
     }
 
@@ -2800,6 +2859,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setLiveVoice(v: String) {
         if (_state.value.liveBenching || voiceSwitching) return
         if (v == _state.value.liveVoice) return
+        if (threadTune.isActive) { _state.value = _state.value.copy(toast = tr("正在后台试线程（性能测试），完成后再换音色")); return }
         val inj = com.taocrypt.micmask.inject.MicInjector
         val hot = inj.liveOn && _state.value.liveAi
         val old = _state.value.liveVoice
@@ -4270,6 +4330,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         if (current === this) current = null
+        threadTune.cancel()
         super.onCleared()
         recorder.release()
         engine?.close()
