@@ -1964,6 +1964,8 @@ private fun VoiceprintCard(vm: MainViewModel, st: UiState, mode: Int, setMode: (
             Slider(value = thr, onValueChange = { thr = (it * 20).roundToInt() / 20f; vm.setVpThr(thr) }, valueRange = 0.1f..0.7f, steps = 11,
                 onValueChangeFinished = { vm.commitAiTune() })
             Text(tr("相似度（近两次平均）高于放行阈值判为本人；低于压低阈值（放行 − 0.07）判为旁人，变声后的声音压低 20 dB；两者之间保持上一判定，本人说完再放行 0.7 秒。本人的字被压低就调低，旁人声音漏进来就调高。默认 {0}", "%.2f".format(com.taocrypt.micmask.SpeakerGate.DEFAULT_THR)), fontSize = 12.sp, color = Summary)
+            // after-211：按录入后本人说话时实测的相似度给建议阈值，一键采用；不自动改
+            if (data != null) VpSuggestRow(vm, st, gen, thr) { thr = it }
         }
         if (data != null && !busy) ArrowPreference(title = tr("删除声纹"), summary = tr("删除录入的声纹并关闭声纹门限"),
             onClick = { vm.vpDelete(); setMode(0); gen++ })
@@ -1981,6 +1983,35 @@ private fun VoiceprintCard(vm: MainViewModel, st: UiState, mode: Int, setMode: (
         if (st.liveOn) Text(tr("变声中不能录入，先关闭变声"), Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = Summary)
         if (fTime != null && !busy) ArrowPreference(title = tr("删除声纹（Alkove）"), summary = tr("删除后按就近人声运行"),
             onClick = { vm.focusDelete(); gen++ })
+    }
+}
+
+/** 声纹门限建议阈值（after-211）：变声中每 5 秒向注入进程取一次录入后本人语音的相似度，攒够后显示建议值和「采用」 */
+@Composable
+private fun VpSuggestRow(vm: MainViewModel, st: UiState, gen: Int, thr: Float, apply: (Float) -> Unit) {
+    var sug by remember(gen) { mutableStateOf(vm.vpSuggestion(refresh = false)) }
+    LaunchedEffect(gen, st.liveOn) {
+        while (st.liveOn) {
+            sug = withContext(Dispatchers.IO) { vm.vpSuggestion(refresh = true) }
+            kotlinx.coroutines.delay(5000)
+        }
+    }
+    val s = sug
+    Column(Modifier.padding(top = 8.dp)) {
+        if (s == null) {
+            if (st.liveOn) Text(tr("建议阈值：开着声纹门限正常说话，攒够 {0} 次你本人语音的相似度后在这里给出", com.taocrypt.micmask.VpSuggest.MIN_SAMPLES), fontSize = 12.sp, color = Summary)
+            return@Column
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("建议放行阈值 {0}", "%.2f".format(s.thr)), Modifier.weight(1f), fontSize = 14.sp)
+            if (kotlin.math.abs(s.thr - thr) >= 0.001f)
+                top.yukonga.miuix.kmp.basic.TextButton(tr("采用"), onClick = { apply(s.thr); vm.vpApplySuggestion(s.thr) })
+            else Text(tr("已采用"), color = Summary)
+        }
+        Text(tr("根据录入后你本人说话时实测的 {0} 次相似度（低分位 {1}、中位 {2}）减去余量 {3} 得出，范围 {4}–{5}；只在你点「采用」时修改。录入后这段时间旁人说话多的话，建议值会偏低",
+            s.n, "%.2f".format(s.low), "%.2f".format(s.median), "%.2f".format(com.taocrypt.micmask.VpSuggest.MARGIN),
+            "%.2f".format(com.taocrypt.micmask.VpSuggest.LO), "%.2f".format(com.taocrypt.micmask.VpSuggest.HI)), fontSize = 12.sp, color = Summary)
+        if (s.clamp < 0) Text(tr("你本人的相似度偏低，建议值已到下限：建议在平时使用的环境里开着变声重新录入声纹"), fontSize = 12.sp, color = Summary)
     }
 }
 

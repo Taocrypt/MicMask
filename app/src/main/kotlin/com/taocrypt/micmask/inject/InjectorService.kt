@@ -121,6 +121,8 @@ class InjectorService : Binder {
          */
         const val TX_VP_ENROLL = 26
         const val VP_ENROLL_MAGIC = 0x56504531
+        /** TX_VP_ENROLL op=3（after-211）：应答末尾的相似度列表标记；旧版 shell 不认 op=3，按查询处理、不写这段 */
+        const val VP_SCORES_MAGIC = 0x56505331
         /**
          * 传音（2.1.1-alpha.11）：op(int) 1 = 接收模式开关 on(int)（在 TX_LIVE_START 之前设，影响预缓冲与积压裁剪）；
          * 2 = 发送取点开关 on(int)（把写进注入轨道前的 tapBuf 复制进 linkRing）；3 = 拉取取点 PCM max(int) → byte[]（48k 单声道 s16le）。
@@ -465,6 +467,7 @@ class InjectorService : Binder {
                     // 合成器换了（文件不同，哪怕名字一样，或 流式↔兼容）：标记，下次启动推理时先丢掉旧合成器会话
                     val newSynth = models.filterKeys { it.contains("_stream") }.mapValues { it.value.absolutePath }
                     if (newSynth != oldSynth && engine != null) synthDirty = true
+                    if (newSynth != oldSynth) clearSessionTier("换了音色")
                     pruneSynthDirs()
                     slog('I', "收到模型 ${got.joinToString()}")
                     reply?.writeNoException()
@@ -565,6 +568,11 @@ class InjectorService : Binder {
                     if (st == 3) {
                         val e = vpEnEmb ?: FloatArray(0)
                         reply?.writeFloat(vpEnCons); reply?.writeInt(vpEnWin); reply?.writeInt(e.size); e.forEach { reply?.writeFloat(it) }
+                    }
+                    // after-211 op=3：再跟 [VP_SCORES_MAGIC] n(int) n×float = 当前声纹录入后实测的相似度（App 算建议阈值）
+                    if (op == 3) {
+                        val sims = com.taocrypt.micmask.SpeakerGate.calibNow()
+                        reply?.writeInt(VP_SCORES_MAGIC); reply?.writeInt(sims.size); sims.forEach { reply?.writeFloat(it) }
                     }
                     return true
                 }
@@ -1816,6 +1824,16 @@ class InjectorService : Binder {
         return result.report
     }
 
+    /** after-211：本次变声会话已降档成功的记录（[LiveRvc.sessionTier]）；停止变声 / 换音色时清除 */
+    @Volatile private var sessionTier: com.taocrypt.micmask.RvcSessionTier? = null
+
+    private fun clearSessionTier(why: String) {
+        val st = sessionTier ?: return
+        sessionTier = null
+        engine?.sessionTier = null
+        slog('I', "RVC_TIER_SESSION action=CLEAR reason=$why from=${st.from} to=${st.to}")
+    }
+
     private fun retireEngine() {
         engine?.let { old ->
             rebuildEngine = true
@@ -1838,6 +1856,15 @@ class InjectorService : Binder {
             it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut
             it.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
             it.focus = focus
+            // after-211：本次变声会话的降档记录跨引擎重建保留（改参数重载后直接沿用降后的块长），停止变声时清除
+            it.sessionTier = sessionTier
+            val owner = it
+            it.onTierKept = { st ->
+                if (running && engine === owner) {
+                    sessionTier = st
+                    slog('I', "RVC_TIER_SESSION action=REMEMBER from=${st.from} to=${st.to} toMs=${st.toBlockMs}（本次变声会话内改参数重载直接沿用，停止变声后清除）")
+                }
+            }
             it.hintCtx = { shellCtx }
             it.qnnDirProvider = { if (inApp) com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName, MODEL_DIR, ctx?.filesDir) else com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName) }
         }
@@ -4445,6 +4472,7 @@ class InjectorService : Binder {
         synchronized(capLock) { capturePreview?.finish("cancelled"); capturePreview = null; previewOrigin = null }
         sfx = null
         slog('I', "DISARM ($why)")
+        clearSessionTier("停止变声")
         micHint = ""
         startSeq.incrementAndGet()   // exitstuck：作废还在排队 / 加载中的推理启动（重载模型期间按停止，加载完也不会再启动）
         engine?.stop()

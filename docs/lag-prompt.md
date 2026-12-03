@@ -28,6 +28,8 @@
   - 「RVC_INPUT_PRESSURE」「RVC_BACKPRESSURE」「RVC_CAPTURE_OVERRUN」「RVC_QUEUE」：录音积压 / 输出积压计数。积压时会先丢静音、再降负载；CAPTURE_OVERRUN 持续增长 = 推理长期跟不上，新录音覆盖了还没处理的旧录音（会吞字）。
   - 「RVC_HUBERT head=feat9 …」：v1 音色用 HuBERT 的第 9 层子图（首次使用会在 .ortcache 生成约 100 MB 的派生模型并与完整模型逐位比对）；「fallback=full」= 没用子图，照常用完整 HuBERT。
   - 「RVC_TIER_TRIAL」「RVC_BACKEND_TRIAL」「RVC_HOT_BACKEND」「RVC_NEON_LAYOUT」：加载时档位 / 声码器后端的联合试跑与「NEON 合并计算」的声音校验；校验不通过会自动退回原方式。
+  - 自动降档试用（after-211 起）：「RVC_TIER_TRIAL action=TRY … standardBlockMs= standardBlocks= standardOverBudget= standardWorkP50Ms= standardTroubles60s= standardOverloaded=」= 开始试用大块长时原档的快照（最近 ≤30 个、120 s 内的原档推理块数、其中关键路径超过块长的块数、关键路径中位数、近 60 s 断流 / 丢块次数，以及是否判为持续超预算：≥8 块且超预算占比 ≥50%，或断流 / 丢块 ≥3 次且超预算占比 ≥25%）。「action=KEEP reason=faster」= 比出来更快，保留；「action=REQUEST_RESTORE reason=insufficient-contiguous-speech / slower / no-clear-gain / capture-loss-increased」= 切回原档（随后有 CAPTURE_SWITCH、RESTORED）；「action=KEEP reason=insufficient-speech-standard-overloaded trialReason=insufficient-contiguous-speech」= 试用期间连续说话不够、比不出来，但原档试用前已持续超预算，所以保留大块长不切回（同时有一条「live 大块长试用期间连续说话不够…→ 保留大块长」）。用户说「一直卡、一直断」而日志反复出现 REQUEST_RESTORE reason=insufficient-contiguous-speech，多半是旧版本这个问题。
+  - 「RVC_TIER_SESSION action=REMEMBER from= to= toMs=」/「action=CLEAR reason=停止变声 / 换了音色」：注入进程记下 / 清除「本次变声会话已降档成功」；「RVC_TIER_RESUME from= to= toMs= reason=session-downshift-kept」= 改参数重新加载模型时直接沿用降后的块长（汇总行的档位说明带「沿用本次降档」），不再从 300 ms 重新开始。
   - 状态行：alpha.28/29 是「至混音器待播 X ms · 阶段负载 Y ms（R×块长）」；alpha.29 之后的版本第一行改回「延迟约 E ms · 实时率 R」（E = 块长 + 块就绪至推送 + 至混音器待播，R = 阶段负载 ÷ 块长），原来那行挪到点开后的明细第一行。待播 = 推理完还在输出缓冲里等系统混音器取走的长度；R 接近 1 会断音。日志字段名不变。
 - 「特征=」包含 HuBERT、检索和音高提取。音高默认 RMVPE；块日志和「live 测速」行里出现「f0=FCPE」时音高用的是 FCPE（2.1.1-alpha.27 起可选），这时「rmvpe=」字段记的是 FCPE 的耗时，一般只有 RMVPE 的 1/4 左右。「live FCPE 不可用（…），用 RMVPE」= 选了 FCPE 但模型缺失或加载失败，已自动退回。「保护=N」= 这块有 N 帧按「无声段保护」混回了原特征（只在检索开启且保护 < 0.5 时出现）。
 - 特征或合成经常接近或超过块长，说明算力跟不上，会出现「超预算」「丢弃」「断流」。被丢弃的块用静音补上，听起来就是断音或吞字。
@@ -115,6 +117,7 @@
 - 「供音：… 平滑拼接=N 次」「（AAudio 独占已降级为共享）」「（应用请求过 AAudio 独占/低延迟）」（进程内供音，第 6 轮）：读取端在切换 / 前跳时做了交叉淡化（N 慢慢涨正常）；独占降级说明这台手机上 AAudio 的挂钩没装全，用了兜底。
 - 「传音：Tailscale：插件崩溃原因：panic: …」（第 6 轮）：插件进程退出时从 tailscale-stderr.log 取的最后一个 panic 行，带上这一行反馈。
 - 「声纹 10s：」行（声纹门限）：相似度均值/最低/最高、放行阈值、拦截阈值、有声电平、放行/压低块数。判为旁人的块不会静音，而是压低 20 dB；本人说话时「压低」很多说明放行阈值太高或声纹该重新录入（开着变声录入更准）。
+- 「声纹 建议阈值：录入后实测 N 次相似度 低分位P10=… 中位=… → 建议放行阈值 X（已到下限 / 上限），当前放行阈值 Y（不自动修改…）」（after-211 起，第 20、60、120 次各一条）：按录入后本人语音的相似度算出的建议值（P10 − 0.05，按 0.05 向下取整，0.25–0.70）。App 侧「UI 声纹建议阈值 …」= 界面拿到了建议值；「UI 声纹 采用建议阈值 A → B」= 用户点了「采用」。当前阈值明显高于建议值、同时「压低」很多时，让用户在声纹设置里点「采用」。
 - 外放回音（「回音互传」）相关（2.1.1 [未发布] 起）：
   - 「输出设备（开始）：扬声器 / 听筒 / 有线 / 蓝牙 / USB（耳返实际路由 N / 通话设备 N / 按已连接设备推断 …）」与「输出设备变化：A → B（…）」：开始变声时和输出变化时各一行。「按已连接设备推断」是没开耳返、不在通话模式时按已连接设备猜的（蓝牙 > USB > 有线 > 扬声器），不是实际路由。
   - 「系统回声消除未生效，改用软件回声消除（录音源 7，系统 AEC 已开=null/false）」：录音源 7 的系统 AEC 没建成（部分 vivo 实测创建失败 status -1），软件回声消除（AEC3）不再按「源 7 已有系统回声消除」旁路。注意 AEC3 只拿耳返 / 预览当参考，消不掉 QQ 等应用外放的对方声音。

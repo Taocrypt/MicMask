@@ -1776,5 +1776,11 @@
   "恢复失败：{0}。部分内容可能已写入，建议重新恢复一次": "Restore failed: {0}. Some content may already have been written; please restore again",
   "恢复完成": "Restore complete",
   "需要重启 App 才能生效。": "Restart the app for the changes to take effect.",
-  "立即重启": "Restart now"
+  "立即重启": "Restart now",
+  "建议阈值：开着声纹门限正常说话，攒够 {0} 次你本人语音的相似度后在这里给出": "Suggested threshold: keep the voiceprint gate on and talk normally; a suggestion appears here after {0} similarity scores of your own voice",
+  "建议放行阈值 {0}": "Suggested pass threshold {0}",
+  "采用": "Apply",
+  "已采用": "Applied",
+  "根据录入后你本人说话时实测的 {0} 次相似度（低分位 {1}、中位 {2}）减去余量 {3} 得出，范围 {4}–{5}；只在你点「采用」时修改。录入后这段时间旁人说话多的话，建议值会偏低": "Based on {0} similarity scores measured while you spoke after enrollment (low percentile {1}, median {2}) minus a margin of {3}, limited to {4}–{5}. Your threshold changes only when you tap \"Apply\". If other people talked a lot during this time, the suggestion will be too low",
+  "你本人的相似度偏低，建议值已到下限：建议在平时使用的环境里开着变声重新录入声纹": "Your own similarity scores are low and the suggestion hit the lower limit: re-enroll your voiceprint with voice changing on, in the environment you normally use"
 }

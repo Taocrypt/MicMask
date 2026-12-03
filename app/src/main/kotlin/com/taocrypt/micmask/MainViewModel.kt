@@ -1579,6 +1579,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    /**
+     * after-211：声纹门限建议阈值。[refresh] = 变声中向 shell 取当前声纹录入后实测的相似度重新算（IO 线程调）；
+     * 算出的建议按声纹录入时间存在 prefs，停止变声后仍显示；重新录入后作废。只建议，不改用户设的阈值
+     */
+    fun vpSuggestion(refresh: Boolean): VpSuggest.Result? {
+        val d = Voiceprint.load(ctx) ?: return null
+        if (refresh && _state.value.liveOn && vpOn()) {
+            val sims = com.taocrypt.micmask.inject.MicInjector.vpScores()
+            val r = sims?.let { VpSuggest.suggest(it) }
+            if (r != null) {
+                val old = prefs.getFloat("vp_sug_thr", -1f).takeIf { prefs.getLong("vp_sug_t", 0L) == d.time }
+                val oldN = prefs.getInt("vp_sug_n", 0)
+                // 已有同一声纹的建议时，只有样本更多才覆盖（换了引擎 / shell 重启后重新攒的少量分数不顶掉之前的）
+                if (old == null || r.n >= oldN) {
+                    prefs.edit().putLong("vp_sug_t", d.time).putFloat("vp_sug_thr", r.thr).putFloat("vp_sug_low", r.low)
+                        .putFloat("vp_sug_med", r.median).putInt("vp_sug_n", r.n).putInt("vp_sug_clamp", r.clamp).apply()
+                    if (old == null || old != r.thr) L.i("UI 声纹建议阈值 ${"%.2f".format(r.thr)}（实测 ${r.n} 次 P10=${"%.2f".format(r.low)} 中位=${"%.2f".format(r.median)}，当前 ${"%.2f".format(vpThr())}）")
+                }
+            }
+        }
+        if (prefs.getLong("vp_sug_t", 0L) != d.time) return null
+        val thr = prefs.getFloat("vp_sug_thr", -1f).takeIf { it > 0f } ?: return null
+        return VpSuggest.Result(thr, prefs.getFloat("vp_sug_low", 0f), prefs.getFloat("vp_sug_med", 0f), prefs.getInt("vp_sug_n", 0), prefs.getInt("vp_sug_clamp", 0))
+    }
+    /** 一键采用建议阈值（用户点了才改），推给运行中的引擎 */
+    fun vpApplySuggestion(thr: Float) {
+        val old = vpThr()
+        setVpThr(thr); commitAiTune()
+        L.i("UI 声纹 采用建议阈值 ${"%.2f".format(old)} → ${"%.2f".format(vpThr())}")
+    }
     /** 删除录入的声纹（并关闭声纹门限） */
     fun vpDelete() {
         Voiceprint.delete(ctx)

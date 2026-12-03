@@ -74,3 +74,76 @@ class VpDecision(
         }
     }
 }
+
+/**
+ * 声纹门限的建议放行阈值（after-211，纯 Kotlin，可单测）。
+ *
+ * 背景（kadun-0000）：用户把放行阈值设在 0.7，而本人在实时链路上的相似度只有 0.4–0.6，一晚上把本人的声音压低了 165 块。
+ * 这里用「录入之后本人说话时实测的相似度」（[VpCalib] 收集）给一个建议值：
+ *   建议放行阈值 = 本人相似度第 [PCT_PERMILLE]‰ 分位（P10）− 余量 [MARGIN]，按滑块步长 [STEP] 向下取整，夹在 [LO]–[HI]。
+ *  - 用低分位而不是均值：本人偶尔偏低的分数也要放行；判定是两次平滑 + 拦截阈值（放行 − 0.07），所以 P10 − 0.05 时
+ *    本人只有在连续两次都低于 P10 − 0.12 时才会被压低；
+ *  - 下限 [LO]=0.25（拦截 0.18）：再低基本拦不住旁人（MT6896 上旁人最高到 0.46），到下限时界面建议重新录入；
+ *  - 上限 [HI]=0.70：滑块最大值；
+ *  - 至少 [MIN_SAMPLES] 次有效分数才给建议。只建议、不自动改用户设的阈值（界面一键采用）。
+ */
+object VpSuggest {
+    const val MIN_SAMPLES = 20
+    const val MAX_SAMPLES = 120
+    const val PCT_PERMILLE = 100
+    const val MARGIN = 0.05f
+    const val LO = 0.25f
+    const val HI = 0.70f
+    const val STEP = 0.05f
+
+    /** [clamp]：-1 到了下限，1 到了上限，0 没夹 */
+    data class Result(val thr: Float, val low: Float, val median: Float, val n: Int, val clamp: Int)
+
+    fun percentile(sorted: List<Float>, permille: Int): Float {
+        require(sorted.isNotEmpty())
+        val i = ((sorted.size - 1) * permille.toLong() / 1000).toInt().coerceIn(0, sorted.size - 1)
+        return sorted[i]
+    }
+
+    fun suggest(sims: List<Float>): Result? {
+        val v = sims.filter { it.isFinite() }.sorted()
+        if (v.size < MIN_SAMPLES) return null
+        val low = percentile(v, PCT_PERMILLE)
+        val med = percentile(v, 500)
+        val raw = low - MARGIN
+        // 向下取到滑块步长（0.05）：宁可略低也不比算出来的高；+1e-4 防浮点把 0.35 算成 0.3499
+        val stepped = Math.floor((raw + 1e-4) / STEP).toFloat() * STEP
+        val clamp = when { stepped < LO -> -1; stepped > HI -> 1; else -> 0 }
+        val thr = (Math.round(stepped.coerceIn(LO, HI) * 100f) / 100f)
+        return Result(thr, low, med, v.size, clamp)
+    }
+}
+
+/**
+ * 收集当前声纹的实测相似度（shell 进程里一份，跨引擎重建保留；after-211）。[key] = 声纹嵌入的指纹，换了声纹（重新录入）就清空重来；
+ * 只留换声纹之后的前 [cap] 个有效分数（录入后的这段时间默认是本人在说话）。线程安全。
+ */
+class VpCalib(private val cap: Int = VpSuggest.MAX_SAMPLES) {
+    private var key = 0
+    private var have = false
+    private val sims = ArrayList<Float>()
+
+    /** 记一个分数；返回记下后的个数（没记返回 0，已满也返回 0） */
+    @Synchronized fun note(k: Int, sim: Float): Int {
+        if (!have || k != key) { key = k; have = true; sims.clear() }
+        if (!sim.isFinite() || sims.size >= cap) return 0
+        sims += sim
+        return sims.size
+    }
+
+    @Synchronized fun snapshot(k: Int): List<Float> = if (have && k == key) sims.toList() else emptyList()
+
+    companion object {
+        /** 声纹指纹：嵌入按 1e-4 量化后的哈希（App 与 shell 两边各自归一化，末位可能不同） */
+        fun keyOf(emb: FloatArray): Int {
+            var h = 17
+            for (x in emb) h = h * 31 + Math.round(x * 10000f)
+            return h
+        }
+    }
+}

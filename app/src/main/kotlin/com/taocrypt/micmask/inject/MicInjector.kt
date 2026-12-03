@@ -1321,6 +1321,20 @@ object MicInjector {
         }
     }.getOrNull()
 
+    /**
+     * after-211：取 shell 里当前声纹录入后实测的相似度（TX_VP_ENROLL op=3）。注入服务太旧或没在变声返回 null
+     */
+    fun vpScores(): List<Float>? = runCatching {
+        call(InjectorService.TX_VP_ENROLL, { d -> d.writeInt(3) }) { r ->
+            if (r.dataAvail() < 4 || r.readInt() != InjectorService.VP_ENROLL_MAGIC) return@call null
+            val st = r.readInt(); r.readInt(); r.readFloat(); r.readInt(); r.readString()
+            if (st == 3) { r.readFloat(); r.readInt(); val n = r.readInt(); if (n in 1..1024) repeat(n) { r.readFloat() } }
+            if (r.dataAvail() < 8 || r.readInt() != InjectorService.VP_SCORES_MAGIC) return@call null
+            val n = r.readInt()
+            if (n !in 0..1024) null else List(n) { r.readFloat() }
+        }
+    }.getOrNull()
+
     fun pushTune() {
         if (!liveOn) return
         runCatching { call(InjectorService.TX_LIVE_TUNE, { d -> writeTune(d) }) { } }

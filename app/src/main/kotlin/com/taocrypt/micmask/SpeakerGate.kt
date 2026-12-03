@@ -71,6 +71,13 @@ class SpeakerGate(private val modelFile: () -> File?) {
             return embs
         }
 
+        /** after-211：录入后本人语音的实测相似度（[VpSuggest] 算建议阈值用），shell 进程里一份，引擎重建不丢 */
+        val calib = VpCalib()
+        /** 最近一次配置的声纹指纹（[VpCalib.keyOf]）；没有声纹为 null */
+        @Volatile var calibKey: Int? = null; private set
+        /** 当前声纹已收集到的相似度（TX_VP_ENROLL op=3 回给 App） */
+        fun calibNow(): List<Float> = calibKey?.let { calib.snapshot(it) } ?: emptyList()
+
         /** 各窗嵌入 → (参考嵌入, 自洽度) */
         fun meanRef(embs: List<FloatArray>): Pair<FloatArray, Float> {
             val mean = FloatArray(SpeakerEmbedder.DIM)
@@ -85,6 +92,7 @@ class SpeakerGate(private val modelFile: () -> File?) {
     /** 拦截阈值（放行阈值 - 0.07） */
     val blockThreshold: Float get() = VpDecision.thresholds(threshold).second
     @Volatile private var ref: FloatArray? = null
+    @Volatile private var refKey = 0
     @Volatile private var broken = false
     val active: Boolean get() = enabled && ref != null && !broken
     private val dec = VpDecision(DEFAULT_THR, VpDecision.thresholds(DEFAULT_THR).second, SR.toLong() * HOLD_MS / 1000, STALE.toLong())
@@ -94,6 +102,7 @@ class SpeakerGate(private val modelFile: () -> File?) {
         val r = emb?.takeIf { it.size == SpeakerEmbedder.DIM }?.let { SpeakerFbank.normalize(it) }
         val was = active
         enabled = on; threshold = thr.coerceIn(0.05f, 0.95f); ref = r
+        if (r != null) { refKey = VpCalib.keyOf(r); calibKey = refKey }
         val (p, b) = VpDecision.thresholds(threshold); dec.passThr = p; dec.blockThr = b
         if (on && emb != null && r == null) L.w("声纹门限：声纹维度 ${emb.size} ≠ ${SpeakerEmbedder.DIM}，忽略（请重新录入）")
         if (active != was || on) L.i("声纹门限：${if (active) "开" else "关"} 放行阈值=${"%.2f".format(p)} 拦截阈值=${"%.2f".format(b)} 拖尾=${HOLD_MS}ms " +
@@ -188,6 +197,11 @@ class SpeakerGate(private val modelFile: () -> File?) {
         lastSim = r.sim; lastPos = r.end
         val sm = dec.add(r.end, r.sim)
         stSim += r.sim; stCost += r.costMs; stLv += r.levelDb
+        val n = calib.note(refKey, r.sim)
+        if (n == VpSuggest.MIN_SAMPLES || n == 60 || n == VpSuggest.MAX_SAMPLES) VpSuggest.suggest(calib.snapshot(refKey))?.let { sg ->
+            L.i("声纹 建议阈值：录入后实测 ${sg.n} 次相似度 低分位P10=${"%.2f".format(sg.low)} 中位=${"%.2f".format(sg.median)} → 建议放行阈值 ${"%.2f".format(sg.thr)}" +
+                "${if (sg.clamp < 0) "（已到下限 ${VpSuggest.LO}）" else if (sg.clamp > 0) "（已到上限 ${VpSuggest.HI}）" else ""}，当前放行阈值 ${"%.2f".format(dec.passThr)}（不自动修改，在声纹设置里一键采用）")
+        }
         L.m("声纹 计算：分数=${"%.2f".format(r.sim)} 平滑=${"%.2f".format(sm)} 判定=${if (dec.passing) "本人" else "他人"} 有声=${r.speechMs}ms " +
             "电平=${"%.0f".format(r.levelDb)}dB 耗时=${r.costMs}ms（放行 ${"%.2f".format(dec.passThr)} / 拦截 ${"%.2f".format(dec.blockThr)}）")
     }

@@ -451,3 +451,80 @@ internal object Rvc27Admit {
     fun headroom(featP50: Long, synP50: Long, samples: Int, blockMs: Int): Boolean =
         samples >= 8 && featP50 <= blockMs * 3 / 4 && synP50 <= blockMs * 3 / 4
 }
+
+/**
+ * 降档试用「证据不足」时的保留判定（after-211）。
+ *
+ * 背景（kadun-0000，Xiaomi 23046PNC9C 天玑 MT6896）：300 ms 档合成 p50≈340 ms、已持续超预算并断流，自动降到 500 ms 后，
+ * 用户恰好没在连续说话，[RvcTierTrial] 凑不满 4 块连续完成，14 个块长后以 insufficient-contiguous-speech 撤回到 300 ms，
+ * 于是一晚上停在跟不上的 300 ms 档。这里在「开始试用」那一刻给原档拍一张超预算 / 断流快照：试用因证据不足结束、
+ * 而原档在试用前已经持续超预算时，不撤回，保留大块长（reason=[REASON]）。比出「更慢 / 没收益 / 断流变多」仍照常撤回。
+ *
+ * 判定（只看原档块长的推理块，静音跳过的块不算）：
+ *  - 样本：最近 [MAX_BLOCKS] 个、且在 [MAX_AGE_MS] 内的推理块，至少 [MIN_BLOCKS] 个；
+ *  - 超预算块 = 关键路径（并行取特征 / 合成较慢一段，串行取两段之和，与「吞吐超预算」同口径）> 块长；
+ *  - 持续超预算：超预算块占比 ≥ [OVER_PERMILLE]‰（即关键路径中位数已超过块长）；
+ *  - 或：近 [TROUBLE_WINDOW_MS] ms 内断流 / 丢块 ≥ [MIN_TROUBLES] 次，且超预算块占比 ≥ [TROUBLE_OVER_PERMILLE]‰。
+ */
+internal class RvcTierOverload {
+    data class Snapshot(val blockMs: Int, val samples: Int, val overBudget: Int, val workP50: Long, val troubles: Int) {
+        val overloaded: Boolean get() = overloaded(samples, overBudget, troubles)
+        fun line() = "standardBlockMs=$blockMs standardBlocks=$samples standardOverBudget=$overBudget standardWorkP50Ms=$workP50 " +
+            "standardTroubles60s=$troubles standardOverloaded=$overloaded"
+    }
+
+    companion object {
+        const val MAX_BLOCKS = 30
+        const val MAX_AGE_MS = 120_000L
+        const val MIN_BLOCKS = 8
+        const val OVER_PERMILLE = 500
+        const val TROUBLE_WINDOW_MS = 60_000L
+        const val MIN_TROUBLES = 3
+        const val TROUBLE_OVER_PERMILLE = 250
+        const val INSUFFICIENT = "insufficient-contiguous-speech"
+        const val REASON = "insufficient-speech-standard-overloaded"
+
+        fun overloaded(samples: Int, overBudget: Int, troubles: Int): Boolean =
+            samples >= MIN_BLOCKS && (overBudget * 1000L >= samples.toLong() * OVER_PERMILLE ||
+                (troubles >= MIN_TROUBLES && overBudget * 1000L >= samples.toLong() * TROUBLE_OVER_PERMILLE))
+
+        /** 试用以 [reason] 结束、要求撤回时：true = 保留大块长 */
+        fun hold(reason: String, before: Snapshot?): Boolean = reason == INSUFFICIENT && before?.overloaded == true
+    }
+
+    private class Done(val ms: Long, val blockMs: Int, val workMs: Long)
+    private val blocks = ArrayDeque<Done>()
+    private val troubles = ArrayDeque<Long>()
+
+    @Synchronized fun clear() { blocks.clear(); troubles.clear() }
+
+    /** 一块推理完成：[workMs] = 关键路径耗时 */
+    @Synchronized fun block(nowMs: Long, blockMs: Int, workMs: Long) {
+        blocks.addLast(Done(nowMs, blockMs, workMs))
+        while (blocks.size > 4 * MAX_BLOCKS) blocks.removeFirst()
+    }
+
+    /** 一次断流 / 丢块 */
+    @Synchronized fun trouble(nowMs: Long) {
+        troubles.addLast(nowMs)
+        while (troubles.size > 64) troubles.removeFirst()
+    }
+
+    @Synchronized fun snapshot(nowMs: Long, blockMs: Int): Snapshot {
+        val recent = blocks.filter { it.blockMs == blockMs && nowMs - it.ms in 0..MAX_AGE_MS }.takeLast(MAX_BLOCKS)
+        val works = recent.map { it.workMs }.sorted()
+        val p50 = if (works.isEmpty()) 0L else works[works.size / 2]
+        val t = troubles.count { nowMs - it in 0..TROUBLE_WINDOW_MS }
+        return Snapshot(blockMs, recent.size, recent.count { it.workMs > blockMs }, p50, t)
+    }
+}
+
+/**
+ * 同一次变声会话里已降档成功（试用 KEEP，或 [RvcTierOverload] 判为保留）的记录（after-211）：[from] = 原档合成器，[to] = 降档后的合成器。
+ * 注入服务保存到用户停止变声（或换音色）为止；这期间改参数重载模型时，自动档本来会选 [from] 就直接换成 [to]，不再从 300 ms 起再试一次。
+ */
+internal data class RvcSessionTier(val from: String, val to: String, val toBlockMs: Int) {
+    /** 本次加载原本选中 [chosen]（自动档、无测速配置、不是性能测试）时是否改用 [to] */
+    fun applies(chosen: String?, tier: Int, fixedProfile: Boolean, force: Boolean, toAvailable: Boolean): Boolean =
+        chosen == from && to != from && tier == 0 && !fixedProfile && !force && toAvailable
+}

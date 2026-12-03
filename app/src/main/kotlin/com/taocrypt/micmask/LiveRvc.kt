@@ -306,15 +306,24 @@ class LiveRvc(private val open0: (String) -> Any?) {
             val decision = synchronized(trouble) {
                 if (!running || shifting) return
                 tierTrial.observe(id, finishedNs, blockMs, lost)?.also {
-                    if (!it.keep) { noB50Logged = true; shifting = true }
+                    if (!it.keep && !RvcTierOverload.hold(it.reason, trialEvidence)) { noB50Logged = true; shifting = true }
                 }
             }
             if (decision != null) {
                 val after = decision.after
-                L.i("RVC_TIER_TRIAL action=${if (decision.keep) "KEEP" else "REQUEST_RESTORE"} reason=${decision.reason} " +
+                val evidence = trialEvidence
+                trialEvidence = null
+                // after-211：试用期间连续说话不够（证据不足），但原档在试用前已持续超预算 → 不撤回，保留大块长
+                val hold = !decision.keep && RvcTierOverload.hold(decision.reason, evidence)
+                val action = if (decision.keep || hold) "KEEP" else "REQUEST_RESTORE"
+                val reason = if (hold) "${RvcTierOverload.REASON} trialReason=${decision.reason}" else decision.reason
+                L.i("RVC_TIER_TRIAL action=$action reason=$reason " +
                     "standardAudioMsPerSecond=${decision.before.audioMsPerSecond} trialAudioMsPerSecond=${after?.audioMsPerSecond} " +
-                    "standardLostMsPerSecond=${decision.before.lostMsPerSecond} trialLostMsPerSecond=${after?.lostMsPerSecond}")
-                if (decision.keep) discardStandard() else changeTier("大块长未改善持续产出", restore = true)
+                    "standardLostMsPerSecond=${decision.before.lostMsPerSecond} trialLostMsPerSecond=${after?.lostMsPerSecond}" +
+                    (evidence?.let { " ${it.line()}" } ?: ""))
+                if (hold && evidence != null) L.w("live 大块长试用期间连续说话不够（证据不足），但原档 ${evidence.blockMs}ms 试用前已持续超预算" +
+                    "（最近 ${evidence.samples} 块推理中 ${evidence.overBudget} 块超预算，关键路径中位 ${evidence.workP50}ms，近 60 s 断流/丢块 ${evidence.troubles} 次）→ 保留大块长，不切回原档")
+                if (decision.keep || hold) { discardStandard(); rememberKept() } else changeTier("大块长未改善持续产出", restore = true)
             }
             if (tierTrial.testing || decision != null) return
         }
@@ -569,6 +578,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         wWork.addLast(work); wFeat.addLast(feat); wSyn.addLast(syn); wLag.addLast(lag)
         while (wLag.size > 30) { wWork.removeFirst(); wFeat.removeFirst(); wSyn.removeFirst(); wLag.removeFirst() }
         nBlocks++; if (work > blockMs) nOver++
+        if (replay == null) tierOverload.block(System.nanoTime() / 1_000_000L, blockMs, work)
         stFeat.add(feat); stSyn.add(syn); stLag.add(lag); stLagIn.add(lagIn)
         if (stLag.size >= 20) {
             L.i("live 汇总(20块) 特征 p50=${pct(stFeat, .5)} p95=${pct(stFeat, .95)} max=${stFeat.max()}ms | 合成 p50=${pct(stSyn, .5)} p95=${pct(stSyn, .95)} max=${stSyn.max()}ms | " +
@@ -655,13 +665,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
     fun load(onLog: (String) -> Unit, force: Boolean = false) {
         val loadStart = System.nanoTime()
         if (!running && pump != null) awaitStoppedWork()
-        if (netG != null && loadComplete && !force && !temporaryTier) return
+        // after-211：按会话降档记录沿用了大块长、而记录已清掉（停止变声后重新开始）→ 重新加载回测速选的档位
+        if (netG != null && loadComplete && !force && !temporaryTier && !(resumedTier && sessionTier == null)) return
         check(!running) { "推理运行中不能重载" }
         if (netG != null || temporaryTier || force) {
             runCatching { voc?.close() }; voc = null
             runCatching { netG?.closeOwned() }; netG = null
             temporaryTier = false
         }
+        resumedTier = false
         loadComplete = false
         val fixed = profile
         check(pinBig || fixed == null || fixed.placement == CpuPolicy.SYSTEM) { "已关闭绑核" }
@@ -863,6 +875,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
             chosen = RvcGraphScreen.choose(pool, featMs, serial, tier == 0, vocoder == 2)
                 ?: throw IllegalStateException(if (badFile) "音色文件损坏或格式不对，请删除该音色后重新下载或导入" else "缺流式合成器模型，请导入实时变声模型包")
         }
+        // after-211：本次变声会话已降档成功（改参数重载 / 重新加载），自动档直接用降后的块长，不再从原档起再试一次
+        val session = sessionTier
+        val resume = session != null && session.applies(chosen?.name, tier, fixed != null, force, open(session.to) != null)
+        if (resume && session != null) {
+            L.i("RVC_TIER_RESUME from=${session.from} to=${session.to} toMs=${session.toBlockMs} reason=session-downshift-kept" +
+                "（本次变声会话已降档成功，重载后直接沿用 ${session.toBlockMs}ms，不再从 ${chosen?.blockMs}ms 起；停止变声后清除）")
+            chosen = RvcGraphScreen(session.to, -1, session.toBlockMs)
+        }
+        resumedTier = resume
         val pick = chosen!!
         val sameSession = resident == pick.name
         if (!sameSession) {
@@ -891,7 +912,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val screenedOrt = fixed == null && cached == null && pick.ortMs > 0 && pick.blockMs == (LEN - XF_FR) * 10
         val ortMs = when {
             screenedOrt -> pick.ortMs
-            (fixed == null && vocoder == 1) || fixed?.backend == "NEON" -> -1L
+            (fixed == null && vocoder == 1 && !resume) || fixed?.backend == "NEON" -> -1L
             else -> runCatching { synExec.measure {
                 fun infer() = compatOf(netG!!)?.let { runCompat(netG!!, it, ph0, pi, pf) } ?: runOrt(netG!!, ph0, pi, pf)
                 if (fixed != null) infer()  // Calibration retains its own warm-up and three timed trials.
@@ -930,7 +951,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
             if (grey != null) vocNote = " · ORT 整图" + greyNote(grey, "ORT")
             L.i("live 声码器：用 ORT 整图（${ortMs}ms）${if (cands.isNotEmpty()) "，拆分通路不更快" else ""}")
         }
-        if (fixed == null) runCatching {
+        // 会话降档沿用的不是测速选档，不写选档缓存（下次开始仍按测速结果）
+        if (fixed == null && !resume) runCatching {
             val f = pickCache ?: return@runCatching
             val old = pickRows().filter { it[0] != key }
             val ms = ortMs.takeIf { it > 0 } ?: pick.ortMs
@@ -941,7 +963,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }.onFailure { L.w("live 选档缓存未保存：${it.message}") }
         val tier = if (BLOCK <= 25) "高级" else if (BLOCK <= 30) "标准" else "省电"
         benchSummary = (if (compatOf(netG!!) != null) "兼容模式·" else "") + "${tier}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote" +
-            (if (hubNpuNote.isEmpty()) "" else " · $hubNpuNote")
+            (if (hubNpuNote.isEmpty()) "" else " · $hubNpuNote") + (if (resume) " · 沿用本次降档" else "")
         L.i("live 选用 ${pick.name} → $benchSummary")
         // phone15：第三段 fail = 有拆分通路（NPU/NEON）不是「更慢」而是「试跑出错」（如 QNN 6031/6033，NPU 被占用或上下文没释放）。
         // 性能测试据此不把「ORT 整图」钉死成用户设置（11-28 21:42 就是这样被钉成 ORT，之后一直没用上 NPU 声码器）
@@ -983,6 +1005,22 @@ class LiveRvc(private val open0: (String) -> Any?) {
         tierCleanup = tierCleanup.thenRunAsync { old.close() }
     }
     private val tierTrial = RvcTierTrial(SR)
+    /** after-211：原档超预算 / 断流统计（[RvcTierOverload]），试用开始时拍快照 [trialEvidence] */
+    private val tierOverload = RvcTierOverload()
+    @Volatile private var trialEvidence: RvcTierOverload.Snapshot? = null
+    /** after-211：本次变声会话已降档成功的记录（注入服务跨引擎重建保存，停止变声时清掉）；加载时自动档据此直接用降后的块长 */
+    @Volatile internal var sessionTier: RvcSessionTier? = null
+    /** 降档保留（试用 KEEP 或证据不足但原档持续超预算）时回调，交给注入服务记下 */
+    internal var onTierKept: ((RvcSessionTier) -> Unit)? = null
+    /** 当前合成器是按 [sessionTier] 直接沿用的降后块长 */
+    @Volatile private var resumedTier = false
+    private fun rememberKept() {
+        val from = originalStandard?.name ?: return
+        val to = curName ?: return
+        val st = RvcSessionTier(from, to, BLOCK * 10)
+        sessionTier = st
+        runCatching { onTierKept?.invoke(st) }.onFailure { L.e("live 降档记录回调失败", it) }
+    }
     private class TierBoundary(val samples: Int) {
         val captureReady = java.util.concurrent.CompletableFuture<Void>()
     }
@@ -990,7 +1028,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private var offlineMode = false
 
     /** 丢块或 shell 输出断流时调用 */
-    fun noteTrouble(src: String) = considerRecovery(src, sustained = false)
+    fun noteTrouble(src: String) {
+        if (running && ("断流" in src || "丢块" in src)) tierOverload.trouble(System.nanoTime() / 1_000_000L)
+        considerRecovery(src, sustained = false)
+    }
 
     private fun considerRecovery(src: String, sustained: Boolean, inputOverload: Boolean = false) {
         if (!running || shifting || replay != null || offlineMode) return
@@ -1134,7 +1175,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         check(heldStandard == null)
                         heldStandard = old; originalStandard = StandardGraph(old.name, old.frames)
                         tierTrial.begin(before)
-                        L.i("RVC_TIER_TRIAL action=TRY tier=$tier fromMs=${BLOCK * 10} toMs=${(next.frames - XF_FR) * 10} standardAudioMsPerSecond=${before.audioMsPerSecond}")
+                        val evidence = tierOverload.snapshot(System.nanoTime() / 1_000_000L, BLOCK * 10)
+                        trialEvidence = evidence
+                        L.i("RVC_TIER_TRIAL action=TRY tier=$tier fromMs=${BLOCK * 10} toMs=${(next.frames - XF_FR) * 10} standardAudioMsPerSecond=${before.audioMsPerSecond} ${evidence.line()}")
                     } else retired = old
                     netG = next.session; voc = next.split; LEN = next.frames; curName = next.name
                     if (restore) heldStandard = null else prepared = null
@@ -1181,7 +1224,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         if (running) return
         if (pump != null) awaitStoppedWork()
         if (temporaryTier) load({})
-        originalStandard = null; tierTrial.reset()
+        originalStandard = null; tierTrial.reset(); trialEvidence = null; tierOverload.clear()
         // A prepared graph may have waited idle before this start. Verify its workers on the control thread.
         netG?.let { hintPools = snapshotHintPools(it, voc) }
         resetRuntimeSchedule()
@@ -1472,6 +1515,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     val os = netG; val ov = voc
                     netG = ns; voc = earlyVoc; curName = pick; noB50Logged = false
                     if (previousVoiceStandard != null) temporaryTier = false
+                    resumedTier = false; trialEvidence = null
                     discardStandard(); originalStandard = null; tierTrial.reset()
                     resetRuntimeSchedule()
                     val blk0 = BLOCK
@@ -1630,7 +1674,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         if (pump == null && shiftWorker == null && netG == null && voc == null) return
         awaitStoppedWork()
         runCatching { voc?.close() }; voc = null; runCatching { netG?.closeOwned() }; netG = null
-        curName = null; noB50Logged = false; temporaryTier = false; index = null
+        curName = null; noB50Logged = false; temporaryTier = false; resumedTier = false; index = null
         L.i("live 换音色：保留特征模型，只重载合成器")
     }
 
