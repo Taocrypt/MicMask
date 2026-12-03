@@ -370,6 +370,14 @@ internal object PageJump {
 private fun MainTabs(vm: MainViewModel, st: UiState, ui: UiPrefs, page0: Int, onPage: (Int) -> Unit, open: (String) -> Unit) {
     val pager = rememberPagerState(initialPage = page0.coerceIn(0, Tabs.size - 1)) { Tabs.size }
     LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.collect { onPage(it) } }
+    // 模型仓库试听：离开「变声 › AI 变声」页（翻到别的栏、切到普通变声 / 声卡、进子页面、App 退到后台）就停
+    LaunchedEffect(pager.currentPage, st.voiceTab) { if (pager.currentPage != 0 || st.voiceTab != 0) vm.stopVoicePreview() }
+    val vpLife = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(vpLife) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) vm.stopVoicePreview() }
+        vpLife.lifecycle.addObserver(obs)
+        onDispose { vpLife.lifecycle.removeObserver(obs); vm.stopVoicePreview() }
+    }
     // 外部请求切页（第 6 轮：分享音频导入音效包后跳到音效包页）
     val jump = PageJump.req.intValue
     LaunchedEffect(jump) { if (jump > PageJump.done) { PageJump.done = jump; pager.animateScrollToPage(PageJump.page.coerceIn(0, Tabs.size - 1), animationSpec = tabSpring) } }
@@ -1257,6 +1265,7 @@ private fun LazyListScope.aiPage(vm: MainViewModel, st: UiState, open: (String) 
         Text(if (st.repoLoading) tr("正在获取…") else st.repoMsg, Modifier.padding(horizontal = 28.dp, vertical = 4.dp), fontSize = 13.sp, color = Summary)
     }
     if (st.repoModels.isNotEmpty()) item { RepoTabs(vm, st) }
+    if (st.repoModels.any { it.preview.isNotEmpty() }) item(key = "repo_preview_bar") { RepoPreviewBar(vm, st) }
     val shown = repoFiltered(st).filter { it.gender == st.repoTab }
     if (st.repoModels.isNotEmpty() && shown.isEmpty()) item {
         Text(if (st.repoQuery.isNotBlank()) tr("没有找到「{0}」", st.repoQuery.trim()) else tr("这个分类下还没有模型"), Modifier.padding(horizontal = 28.dp, vertical = 8.dp), fontSize = 13.sp, color = Summary)
@@ -1333,6 +1342,39 @@ private fun RepoTabs(vm: MainViewModel, st: UiState) {
                 fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
                 color = if (sel) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceContainer)
         }
+    }
+}
+
+/** 模型仓库试听：选「男声原素材 / 女声原素材」（记住上次选择）、播原声对比、说明（仓库里有试听才显示） */
+@Composable
+private fun RepoPreviewBar(vm: MainViewModel, st: UiState) {
+    val VP = com.taocrypt.micmask.repo.VoicePreview
+    val src = vm.prevSrc.value
+    val ps = st.repoPreviewSource
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(tr("试听素材"), fontSize = 13.sp, color = Summary)
+            for ((k, label) in listOf(VP.MALE to tr("男声原素材"), VP.FEMALE to tr("女声原素材"))) {
+                val sel = src == k
+                Text(label, Modifier.clip(RoundedCornerShape(12.dp))
+                    .background(if (sel) MiuixTheme.colorScheme.primary.copy(alpha = 0.15f) else MiuixTheme.colorScheme.surfaceContainer)
+                    .clickable { vm.setVpSrc(k) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    fontSize = 13.sp, maxLines = 1, color = if (sel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceContainer)
+            }
+            Spacer(Modifier.weight(1f))
+            // 原声对比：播当前所选素材转换前的录音
+            if (ps?.clips?.containsKey(src) == true) {
+                val tok = VP.token(null, src)
+                val on = vm.prevPlaying.value == tok; val loading = vm.prevLoading.value == tok
+                Text(when { loading -> tr("下载中…"); on -> tr("■ 停止"); else -> tr("▶ 原声") }, Modifier.clip(RoundedCornerShape(12.dp))
+                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.15f))
+                    .clickable { vm.toggleVoicePreview(null, src) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    fontSize = 13.sp, maxLines = 1, color = MiuixTheme.colorScheme.primary)
+            }
+        }
+        if (ps != null && vm.prevPlaying.value == VP.token(null, src)) LinearProgressIndicator(progress = vm.prevProgress.floatValue, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        Text(tr("试听由仓库维护者按 App 默认参数离线生成，用媒体音量在本机播放，不会送进麦克风；和真机实时变声（NEON/NPU 声码器、FCPE 音高、降噪、检索）可能略有差别。后面的数字是生成时用的音调（半音）。"),
+            Modifier.padding(top = 4.dp), fontSize = 11.sp, color = Summary)
     }
 }
 
@@ -2276,6 +2318,7 @@ private fun RepoItem(vm: MainViewModel, st: UiState, m: ModelRepo.RModel) {
             }
             if (m.desc.isNotBlank()) Text(m.desc, fontSize = 13.sp, color = Summary)
             if (m.license.isNotBlank()) Text(tr("授权：{0}", m.license), fontSize = 12.sp, color = Summary)
+            RepoPreviewRow(vm, m)
             if (busy) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(progress = st.dlProgress, modifier = Modifier.padding(end = 8.dp))
@@ -2289,6 +2332,27 @@ private fun RepoItem(vm: MainViewModel, st: UiState, m: ModelRepo.RModel) {
     }
 }
 
+
+/** 音色卡片里的试听按钮：播所选素材（缺了就用另一段）转换后的版本，显示音调；播放中显示进度、再点停止 */
+@Composable
+private fun RepoPreviewRow(vm: MainViewModel, m: ModelRepo.RModel) {
+    val VP = com.taocrypt.micmask.repo.VoicePreview
+    val key = VP.pickKey(vm.prevSrc.value, m.preview.keys) ?: return
+    val c = m.preview[key] ?: return
+    val tok = VP.token(m.id, key)
+    val on = vm.prevPlaying.value == tok
+    val loading = vm.prevLoading.value == tok
+    val primary = MiuixTheme.colorScheme.primary
+    val label = (if (key == VP.MALE) tr("男声原素材 {0}", VP.pitchText(c.pitch)) else tr("女声原素材 {0}", VP.pitchText(c.pitch)))
+    Row(Modifier.padding(top = 6.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(when { loading -> tr("下载中…"); on -> tr("■ 停止"); else -> tr("▶ 试听") }, Modifier.clip(RoundedCornerShape(10.dp))
+            .background(if (on) primary else primary.copy(alpha = 0.15f))
+            .clickable { vm.toggleVoicePreview(m, key) }.padding(horizontal = 10.dp, vertical = 4.dp),
+            fontSize = 12.sp, color = if (on) MiuixTheme.colorScheme.onPrimary else primary)
+        Text(label + if (c.duration > 0) " · %.0f s".format(c.duration) else "", Modifier.padding(start = 8.dp).weight(1f), fontSize = 12.sp, color = Summary, maxLines = 1)
+    }
+    if (on) LinearProgressIndicator(progress = vm.prevProgress.floatValue, modifier = Modifier.padding(top = 6.dp, end = 8.dp))
+}
 
 /** 仿真旋钮：上下拖动调值，270° 行程 */
 @Composable

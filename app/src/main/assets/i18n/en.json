@@ -1796,5 +1796,15 @@
   "在声卡页改旋钮推子，AI 变声中即时生效。": "Changes to the Sound Card knobs and faders apply to AI Voice immediately.",
   "所选来源开着噪声门（{0} dB）：AI 输出的字尾较轻，可能被切掉。不需要可到对应页把噪声门调到最左（关）。": "The selected source has its noise gate on ({0} dB): the quiet word endings of the AI output may get cut. If you don't need it, turn the noise gate all the way down (off) on that page.",
   "「录一句放一句」（普通模式）和传音「为对方变声」不使用后期效果。": "Record-then-play (Normal Mode) and Link \"Change voice for others\" don't use the post effect.",
-  "AI 变声的「后期效果」选了「声卡」：这里的参数也会套到 AI 输出上，AI 变声中改动即时生效。": "AI Voice's Post effect is set to \"Sound Card\": these settings are also applied to the AI output, and changes take effect immediately during AI Voice."
+  "AI 变声的「后期效果」选了「声卡」：这里的参数也会套到 AI 输出上，AI 变声中改动即时生效。": "AI Voice's Post effect is set to \"Sound Card\": these settings are also applied to the AI output, and changes take effect immediately during AI Voice.",
+  "试听下载失败：{0}": "Preview download failed: {0}",
+  "试听播放失败：{0}": "Couldn't play preview: {0}",
+  "试听素材": "Preview source",
+  "男声原素材": "Male source",
+  "女声原素材": "Female source",
+  "▶ 原声": "▶ Original",
+  "试听由仓库维护者按 App 默认参数离线生成，用媒体音量在本机播放，不会送进麦克风；和真机实时变声（NEON/NPU 声码器、FCPE 音高、降噪、检索）可能略有差别。后面的数字是生成时用的音调（半音）。": "Previews are rendered offline by the repository maintainers with the app's default settings. They play on this phone at media volume and are never sent to the mic. Live voice changing on your phone (NEON/NPU vocoder, FCPE pitch, denoise, index retrieval) may sound slightly different. The number after the source is the pitch shift (semitones) used to render it.",
+  "男声原素材 {0}": "Male source {0}",
+  "女声原素材 {0}": "Female source {0}",
+  "▶ 试听": "▶ Preview"
 }

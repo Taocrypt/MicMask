@@ -190,6 +190,8 @@ data class UiState(
     /** 多个模型仓库（按顺序合并，同名音色/文件以靠前的仓库为准），含备注名与开关 */
     val repos: List<RepoEntry> = emptyList(),
     val repoModels: List<com.taocrypt.micmask.repo.ModelRepo.RModel> = emptyList(),
+    /** 模型仓库清单顶层 previewSource（试听原声），没有为 null */
+    val repoPreviewSource: com.taocrypt.micmask.repo.VoicePreview.Source? = null,
     val repoLoading: Boolean = false,
     val repoMsg: String = "",
     /** 最近一次获取模型仓库成功（含部分仓库失败、仓库为空）；加载中/全部失败/未配置为 false（alpha92 repo_list 推荐位用） */
@@ -2055,6 +2057,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun previewSound(id: String) {
         if (_state.value.sfxPreview == id) { stopPreview(); return }
         val s = _state.value.sounds.firstOrNull { it.id == id } ?: return
+        stopVoicePreview()
         _state.value = _state.value.copy(sfxPreview = id)
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { SoundPreview.play(s.file, _state.value.sfxGain) { if (_state.value.sfxPreview == id) _state.value = _state.value.copy(sfxPreview = null) } }
@@ -2602,12 +2605,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val urls = _state.value.repos.filter { it.on }.map { it.url }
         if (urls.isEmpty()) {
             repoManifest = null
-            _state.value = _state.value.copy(repoModels = emptyList(), repoSounds = emptyList(), repoTtsSize = 0L, repoOk = false, repoMsg = if (_state.value.repos.isEmpty()) tr("还没填模型仓库地址（设置页）") else tr("模型仓库都已关闭（设置页）")); return
+            stopVoicePreview()
+            _state.value = _state.value.copy(repoModels = emptyList(), repoPreviewSource = null, repoSounds = emptyList(), repoTtsSize = 0L, repoOk = false, repoMsg = if (_state.value.repos.isEmpty()) tr("还没填模型仓库地址（设置页）") else tr("模型仓库都已关闭（设置页）")); return
         }
         _state.value = _state.value.copy(repoLoading = true, repoOk = false, repoMsg = tr("正在获取模型列表…"))
         viewModelScope.launch {
             val r = kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { com.taocrypt.micmask.repo.ModelRepo.fetchAll(urls) } }
-            r.onSuccess { repoManifest = it; _state.value = _state.value.copy(repoSounds = it.sounds, repoTtsSize = it.ttsSize) }
+            r.onSuccess { repoManifest = it; _state.value = _state.value.copy(repoSounds = it.sounds, repoTtsSize = it.ttsSize, repoPreviewSource = it.previewSource) }
             _state.value = _state.value.copy(repoLoading = false,
                 repoOk = r.getOrNull()?.let { m -> !(m.errors.isNotEmpty() && m.models.isEmpty()) } ?: false,
                 repoModels = r.getOrNull()?.models ?: _state.value.repoModels,
@@ -2615,6 +2619,69 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 repoMsg = r.fold({ m -> when { m.errors.isNotEmpty() && m.models.isEmpty() -> tr("获取失败：") + m.errors.joinToString("；")
                     m.errors.isNotEmpty() -> tr("部分仓库获取失败：") + m.errors.joinToString("；"); m.models.isEmpty() -> tr("仓库里还没有模型"); else -> "" } },
                     { L.e("模型仓库获取失败", it); tr("获取失败：{0}", it.message) }))
+        }
+    }
+
+    // ---- 模型仓库音色试听（VoicePreview / VoicePreviewPlayer）：按需下载到 cacheDir/previews，校验后用媒体音量外放，不进变声链路 ----
+    /** 正在播的试听（VoicePreview.token：「音色id/male」，原声「.source/male」） */
+    val prevPlaying = androidx.compose.runtime.mutableStateOf<String?>(null)
+    /** 正在下载 / 准备的试听 */
+    val prevLoading = androidx.compose.runtime.mutableStateOf<String?>(null)
+    /** 播放进度 0..1（单独的 Compose 状态，不刷整个 UiState） */
+    val prevProgress = androidx.compose.runtime.mutableFloatStateOf(0f)
+    /** 试听素材：male = 男声原素材，female = 女声原素材；记住上次选择 */
+    val prevSrc = androidx.compose.runtime.mutableStateOf(prefs.getString("repoPreviewSrc", null)?.takeIf { it in com.taocrypt.micmask.repo.VoicePreview.KEYS } ?: com.taocrypt.micmask.repo.VoicePreview.MALE)
+    private var prevJob: kotlinx.coroutines.Job? = null
+
+    fun setVpSrc(k: String) {
+        if (k !in com.taocrypt.micmask.repo.VoicePreview.KEYS || prevSrc.value == k) return
+        prevSrc.value = k; prefs.edit().putString("repoPreviewSrc", k).apply()
+        stopVoicePreview()
+    }
+
+    fun stopVoicePreview() {
+        prevJob?.cancel(); prevJob = null
+        VoicePreviewPlayer.stop()
+        if (prevPlaying.value != null) prevPlaying.value = null
+        if (prevLoading.value != null) prevLoading.value = null
+        prevProgress.floatValue = 0f
+    }
+
+    /** 试听 / 停止：[m] 为 null 播原声（previewSource）。再点同一个 = 停止；点别的先停当前的（同一时间只播一个） */
+    fun toggleVoicePreview(m: com.taocrypt.micmask.repo.ModelRepo.RModel?, key: String) {
+        val VP = com.taocrypt.micmask.repo.VoicePreview
+        val token = VP.token(m?.id, key)
+        val same = prevPlaying.value == token || prevLoading.value == token
+        stopVoicePreview()
+        if (same) return
+        val clip = (if (m == null) _state.value.repoPreviewSource?.clips?.get(key) else m.preview[key]) ?: return
+        stopPreview()   // 音效包的页面试听也停掉，免得两条一起响
+        val dst = VP.cacheFile(java.io.File(ctx.cacheDir, "previews"), m?.id, key)
+        prevLoading.value = token
+        val what = m?.name?.ifBlank { m.id } ?: tr("原声")
+        prevJob = viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching { VP.ensure(dst, clip) { _, f -> com.taocrypt.micmask.repo.ModelRepo.downloadPreview(clip, f) } }
+            }
+            if (prevLoading.value != token) return@launch
+            prevLoading.value = null
+            r.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) return@launch
+                L.w("试听下载失败 $token：${it.message}")
+                _state.value = _state.value.copy(toast = tr("试听下载失败：{0}", it.message ?: it.javaClass.simpleName)); return@launch
+            }
+            L.i("试听 $token（${if (r.getOrNull() == true) "缓存" else "已下载"}）${clip.size}B")
+            val ok = runCatching {
+                VoicePreviewPlayer.play(dst, onEnd = { if (prevPlaying.value == token) { prevPlaying.value = null; prevProgress.floatValue = 0f } },
+                    onError = { e -> L.w("试听播放出错 $token：$e"); if (prevPlaying.value == token) { prevPlaying.value = null; prevProgress.floatValue = 0f }
+                        _state.value = _state.value.copy(toast = tr("试听播放失败：{0}", what)) })
+            }.onFailure { L.w("试听播放失败 $token：${it.message}"); dst.delete(); _state.value = _state.value.copy(toast = tr("试听播放失败：{0}", what)) }.isSuccess
+            if (!ok) return@launch
+            prevPlaying.value = token; prevProgress.floatValue = 0f
+            while (prevPlaying.value == token) {
+                VoicePreviewPlayer.position()?.let { (p, d) -> prevProgress.floatValue = VP.progress(p, d) }
+                kotlinx.coroutines.delay(200)
+            }
         }
     }
 
@@ -4391,6 +4458,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         if (current === this) current = null
+        stopVoicePreview()
         threadTune.cancel()
         super.onCleared()
         recorder.release()

@@ -42,6 +42,8 @@ object ModelRepo {
         val gender: String = "other",
         /** 来自哪个仓库（地址，fetchAll 填） */
         val repo: String = "",
+        /** 可选试听：清单 "preview":{"male":{…},"female":{…}}，键只有 male / female；没有就是空（不显示试听），见 VoicePreview */
+        val preview: Map<String, VoicePreview.Clip> = emptyMap(),
     ) {
         val totalSize: Long get() = files.sumOf { it.size }
     }
@@ -57,7 +59,9 @@ object ModelRepo {
                         /** 可选音高模型（FCPE），清单 "pitch":[…]；fetchAll 不去重，按仓库顺序保留各仓库的条目，下载时依次回退 */
                         val pitch: List<RFile> = emptyList(),
                         /** fetchAll：拿不到的仓库及原因 */
-                        val errors: List<String> = emptyList()) {
+                        val errors: List<String> = emptyList(),
+                        /** 可选：顶层 "previewSource"（试听用的原声），没有为 null */
+                        val previewSource: VoicePreview.Source? = null) {
         val ttsSize: Long get() = tts.sumOf { it.size }
     }
 
@@ -129,9 +133,17 @@ object ModelRepo {
         }
         if (ok.isEmpty()) throw java.io.IOException(err.joinToString("；"))
         fun <T, K> merge(sel: (Manifest) -> List<T>, key: (T) -> K) = ok.flatMap(sel).distinctBy(key)
-        return Manifest(base = merge({ it.base }, { it.name }), models = merge({ it.models }, { it.id }),
+        // 试听：以优先级最高的仓库为准，其它仓库里同 id、同 sha256 / size 的试听当镜像（魔搭 / CNB / 自建仓库按顺序回退）
+        val allModels = ok.flatMap { it.models }
+        val models = merge({ it.models }, { it.id }).map { m ->
+            if (m.preview.isEmpty()) m else m.copy(preview = m.preview.mapValues { (k, c) ->
+                VoicePreview.withMirrors(c, allModels.filter { it.id == m.id }.mapNotNull { it.preview[k] }) })
+        }
+        val srcs = ok.mapNotNull { it.previewSource }
+        val previewSource = srcs.firstOrNull()?.let { s -> s.copy(clips = s.clips.mapValues { (k, c) -> VoicePreview.withMirrors(c, srcs.mapNotNull { it.clips[k] }) }) }
+        return Manifest(base = merge({ it.base }, { it.name }), models = models,
             sounds = merge({ it.sounds }, { it.id }), tts = merge({ it.tts }, { it.path }), file = merge({ it.file }, { it.name }),
-            pitch = ok.flatMap { it.pitch }, errors = err)
+            pitch = ok.flatMap { it.pitch }, errors = err, previewSource = previewSource)
     }
 
     fun fetch(repoInput: String): Manifest {
@@ -141,7 +153,13 @@ object ModelRepo {
         val root = JSONObject(text)
         val baseDir = mu.substringBeforeLast('/') + "/"
         // 相对路径按清单所在目录解析；"/…" 按清单所在站点解析（同一份清单国内 cnb.cool / 国际 cnb.build 通用）
-        fun abs(raw: String): String = if (raw.startsWith("http")) raw else URL(URL(mu), raw).toString()
+        fun abs(raw: String): String = VoicePreview.resolve(mu, raw)
+        // 试听段：{"male":{…},"female":{…}}；字段不全的那段忽略（VoicePreview.clipOf），整段缺失 = 无试听
+        fun clips(o: JSONObject?): Map<String, VoicePreview.Clip> = if (o == null) emptyMap() else VoicePreview.KEYS.mapNotNull { k ->
+            val c = o.optJSONObject(k) ?: return@mapNotNull null
+            VoicePreview.clipOf(mu, c.optString("url", ""), c.optString("sha256", ""), c.optLong("size", 0L),
+                c.optDouble("duration", 0.0), c.optInt("pitch", 0))?.let { k to it }
+        }.toMap()
         fun parts(o: JSONObject): List<String> = o.optJSONArray("parts")?.let { a -> (0 until a.length()).map { abs(a.getString(it)) } } ?: emptyList()
         fun files(a: org.json.JSONArray?): List<RFile> = if (a == null) emptyList() else (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
@@ -154,7 +172,8 @@ object ModelRepo {
             val o = ms.getJSONObject(i)
             RModel(o.getString("id"), o.optString("name", o.getString("id")), o.optString("author", ""),
                 o.optString("desc", ""), o.optString("license", ""), files(o.optJSONArray("files")),
-                o.optString("gender", "").lowercase().let { if (it in setOf("female", "male", "anime")) it else "other" })
+                o.optString("gender", "").lowercase().let { if (it in setOf("female", "male", "anime")) it else "other" },
+                preview = clips(o.optJSONObject("preview")))
         }
         val ss = root.optJSONArray("sounds")
         val sounds = if (ss == null) emptyList() else (0 until ss.length()).map { i ->
@@ -169,8 +188,11 @@ object ModelRepo {
                 o.optString("sha256", ""), o.optLong("size", 0L), parts(o))
         }
         val pitch = files(root.optJSONArray("pitch"))
-        L.i("模型仓库 $mu：${models.size} 个音色，基础文件 ${root.optJSONArray("base")?.length() ?: 0} 个，素材 ${sounds.size} 个，TTS ${tts.size} 个，音高模型 ${pitch.size} 个")
-        return Manifest(files(root.optJSONArray("base")), models, sounds, tts, files(root.optJSONArray("file")), pitch)
+        val previewSource = root.optJSONObject("previewSource")?.let { o ->
+            VoicePreview.Source(o.optString("text", ""), o.optString("license", ""), o.optString("tts", ""), clips(o))
+        }?.takeIf { it.clips.isNotEmpty() }
+        L.i("模型仓库 $mu：${models.size} 个音色，基础文件 ${root.optJSONArray("base")?.length() ?: 0} 个，素材 ${sounds.size} 个，TTS ${tts.size} 个，音高模型 ${pitch.size} 个，试听 ${models.count { it.preview.isNotEmpty() }} 个")
+        return Manifest(files(root.optJSONArray("base")), models, sounds, tts, files(root.optJSONArray("file")), pitch, previewSource = previewSource)
     }
 
     /** 本地是否已装该音色（至少一个合成器文件在） */
@@ -279,6 +301,13 @@ object ModelRepo {
         downloadMirrors(src, dst, first.sha256, first.size, progress)
         return true
     }
+
+    /**
+     * 下载一段试听到 [dst]（缓存目录）：按 [VoicePreview.Clip.sources]（本仓库地址 + 其它仓库的同 sha 镜像）依次试，
+     * 走与模型相同的 receive（.part → 校验 size / sha256 → 改名）。全部失败抛异常。
+     */
+    fun downloadPreview(c: VoicePreview.Clip, dst: File) =
+        downloadMirrors(c.sources.map { listOf(it) }, dst, c.sha256, c.size) { }
 
     /** [sources] 每项是同一文件的一个来源（单个地址或按顺序拼接的分片），按顺序试，第一个成功的为准 */
     private fun downloadMirrors(sources: List<List<String>>, dst: File, sha256: String, size: Long, progress: (Float) -> Unit) {
