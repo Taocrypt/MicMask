@@ -1,8 +1,8 @@
 {
  "format": 1,
- "updated": 1796090340,
- "count": 10,
- "total": 60.0,
+ "updated": 1796281995,
+ "count": 12,
+ "total": 70.0,
  "sponsors": [
   {
    "name": "爱发电用户_VmhX",
@@ -90,6 +90,24 @@
    "since": 1796089529,
    "last": 1796089529,
    "expire": 1798681529
+  },
+  {
+   "name": "YuMi",
+   "avatar": "https://pic1.afdiancdn.com/user/d1107c38ee0a11f192ad5254001e7c00/avatar/aa12ae7587eb1c08136b6973e0719b4b_w1436_h982_s1857.png",
+   "amount": 5.0,
+   "since": 1796186569,
+   "last": 1796186569,
+   "expire": 1798778569,
+   "remark": "支持火花花谢谢喵"
+  },
+  {
+   "name": "爱发电用户_80b46",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "amount": 5.0,
+   "since": 1796227442,
+   "last": 1796227442,
+   "expire": 1798819442,
+   "remark": "真是一个伟大的项目"
   }
  ]
 }
