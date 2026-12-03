@@ -1655,6 +1655,7 @@
   "分享的文件是空的": "The shared file is empty",
   "这是 QQ/微信的 SILK 语音，手机系统解不开，请先转成 mp3/wav": "This is a QQ/WeChat SILK voice clip, which Android can't decode. Convert it to mp3/wav first",
   "可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载": "Optional fast pitch extraction model (MIT), converted to ONNX and quantized by MicMask, downloaded on demand",
+  "可选的声纹聚焦（端侧目标人声提取，Apache-2.0），原生库随 APK，模型按需下载": "Optional voice focus (on-device target speaker extraction, Apache-2.0); native library ships in the APK, models download on demand",
   "检索开着时，没有音高的字头、辅音和呼吸声少用检索特征，减少咬字发糊、气声被唱出音调。越小保护越强，0.5 为关闭；检索比例为 0 时不起作用。默认 0.33": "When index retrieval is on, unvoiced onsets, consonants and breaths use less of the retrieved features, so words stay crisp and breaths don't get a pitch. Lower means stronger protection, 0.5 turns it off; no effect when the index ratio is 0. Default 0.33",
   "音高算法": "Pitch algorithm",
   "FCPE：提取音高更快（约为 RMVPE 的 1/4）、模型小，冷启动更快；和 RMVPE 有少量音高差别，个别音色可能听起来略不同，不满意就切回 RMVPE。变声中切换即时生效": "FCPE: faster pitch extraction (about 1/4 of RMVPE), a smaller model and a quicker cold start. Its pitch differs slightly from RMVPE, so some voices may sound a little different; switch back to RMVPE if you don't like it. Switching takes effect immediately, even while changing voice",

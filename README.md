@@ -121,6 +121,7 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 - [RVC WebUI](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI)：Retrieval-based Voice Conversion 音色转换
 - [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS)：文本转语音
 - [FCPE](https://github.com/CNChTu/FCPE)：可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载
+- [Alkove](https://github.com/alkove-ai/alkove)：可选的声纹聚焦（端侧目标人声提取，Apache-2.0），原生库随 APK，模型按需下载
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime)：端侧推理引擎
 - [Shizuku](https://github.com/RikkaApps/Shizuku)：免 Root 获取 shell 权限
 - [Miuix](https://github.com/compose-miuix-ui/miuix)：界面组件库

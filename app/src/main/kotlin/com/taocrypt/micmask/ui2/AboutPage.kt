@@ -100,7 +100,7 @@ object AboutLinks {
         "https://cdn.jsdelivr.net/gh/Taocrypt/MicMask@main/sponsors/sponsors.json",
     )
 
-    /** 参考项目（关于页摘要、参考项目页共用；README 致谢同顺序）：mobile-rvc 在 RVC-Android 之前，FCPE 在 GPT-SoVITS 之后 */
+    /** 参考项目（关于页摘要、参考项目页共用；README 致谢同顺序）：mobile-rvc 在 RVC-Android 之前，FCPE 在 GPT-SoVITS 之后、Alkove 紧随 FCPE */
     val REFS get() = listOf(
         Triple("atri-vc", tr("本项目的起点，实时 RVC 安卓实现"), "https://github.com/spider996/atri-vc"),
         Triple("mobile-rvc", tr("手机端实时变声参考（状态行、分享导入、文件变声分段等思路）；原生 NEON fp16 声码器内核移植自此项目（MIT）"), "https://github.com/nasuiyile/mobile-rvc"),
@@ -108,6 +108,7 @@ object AboutLinks {
         Triple("RVC WebUI", tr("Retrieval-based Voice Conversion 音色转换"), "https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI"),
         Triple("GPT-SoVITS", tr("文本转语音与语气参考"), "https://github.com/RVC-Boss/GPT-SoVITS"),
         Triple("FCPE", tr("可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载"), "https://github.com/CNChTu/FCPE"),
+        Triple("Alkove", tr("可选的声纹聚焦（端侧目标人声提取，Apache-2.0），原生库随 APK，模型按需下载"), "https://github.com/alkove-ai/alkove"),
         Triple("ONNX Runtime", tr("端侧推理引擎"), "https://github.com/microsoft/onnxruntime"),
         Triple("Shizuku", tr("免 Root 获取 shell 权限，注入麦克风"), "https://github.com/RikkaApps/Shizuku"),
         Triple("Miuix", tr("界面组件库"), "https://github.com/compose-miuix-ui/miuix"),

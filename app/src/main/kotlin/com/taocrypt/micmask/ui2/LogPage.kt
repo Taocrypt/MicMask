@@ -195,8 +195,8 @@ fun LogPage(vm: MainViewModel) {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }
-            // 单击：填写标题和遇到的具体问题后导出；双击：直接导出（不填写，界面与手册均不提示）
-            Action(tr("导出"), onDoubleClick = { quickExport() }) { exportAsk = true }
+            // 单击：填写标题和遇到的具体问题后导出；长按：直接导出（不填写，界面与手册均不提示）
+            Action(tr("导出"), onLongClick = { quickExport() }) { exportAsk = true }
             Action(tr("清屏")) { L.clearView(); expanded = emptySet() }
             Action(tr("自检")) { selfCheck = true }
         }
@@ -208,7 +208,7 @@ fun LogPage(vm: MainViewModel) {
     }
 }
 
-/** 打包并唤起系统分享；[quick] = 双击直接导出（未填写） */
+/** 打包并唤起系统分享；[quick] = 长按直接导出（未填写） */
 private fun doExportImpl(ctx: Context, scope: kotlinx.coroutines.CoroutineScope, title: String, problem: String, quick: Boolean, qq: String = "") {
     scope.launch {
         val r = withContext(Dispatchers.IO) { runCatching { L.exportForShare(ctx, title, problem, quick, qq) } }
@@ -309,10 +309,10 @@ private fun AdbSelfCheckDialog(onDismiss: () -> Unit) {
 
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun Action(t: String, onDoubleClick: (() -> Unit)? = null, onClick: () -> Unit) {
+private fun Action(t: String, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     Text(t, fontSize = 14.sp, color = MiuixTheme.colorScheme.primary, fontWeight = FontWeight.Medium,
         modifier = Modifier.clip(RoundedCornerShape(10.dp))
-            .then(if (onDoubleClick == null) Modifier.clickable(onClick = onClick)
-                else Modifier.combinedClickable(onClick = onClick, onDoubleClick = onDoubleClick))
+            .then(if (onLongClick == null) Modifier.clickable(onClick = onClick)
+                else Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick))
             .padding(horizontal = 12.dp, vertical = 8.dp))
 }
