@@ -84,7 +84,7 @@ fun LogPage(vm: MainViewModel) {
     var selfCheck by remember { mutableStateOf(false) }
     var exportAsk by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    fun doExport(title: String, problem: String, quick: Boolean) = doExportImpl(ctx, scope, title, problem, quick)
+    fun doExport(title: String, problem: String, quick: Boolean, qq: String = "") = doExportImpl(ctx, scope, title, problem, quick, qq)
     fun quickExport() { exportAsk = false; doExport("", "", true) }
     var all by remember { mutableStateOf(L.entries()) }
     var levels by remember { mutableStateOf(setOf('E', 'W', 'I', 'D')) }   // 指标默认不看，太多
@@ -195,23 +195,23 @@ fun LogPage(vm: MainViewModel) {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }
-            // 单击：填写标题和原因后导出；双击：直接导出（不填写，界面与手册均不提示）
+            // 单击：填写标题和遇到的具体问题后导出；双击：直接导出（不填写，界面与手册均不提示）
             Action(tr("导出"), onDoubleClick = { quickExport() }) { exportAsk = true }
             Action(tr("清屏")) { L.clearView(); expanded = emptySet() }
             Action(tr("自检")) { selfCheck = true }
         }
     }
     if (selfCheck) AdbSelfCheckDialog { selfCheck = false }
-    if (exportAsk) ExportLogDialog(onDismiss = { exportAsk = false }) { title, problem ->
+    if (exportAsk) ExportLogDialog(onDismiss = { exportAsk = false }) { title, problem, qq ->
         exportAsk = false
-        doExport(title, problem, false)
+        doExport(title, problem, false, qq)
     }
 }
 
 /** 打包并唤起系统分享；[quick] = 双击直接导出（未填写） */
-private fun doExportImpl(ctx: Context, scope: kotlinx.coroutines.CoroutineScope, title: String, problem: String, quick: Boolean) {
+private fun doExportImpl(ctx: Context, scope: kotlinx.coroutines.CoroutineScope, title: String, problem: String, quick: Boolean, qq: String = "") {
     scope.launch {
-        val r = withContext(Dispatchers.IO) { runCatching { L.exportForShare(ctx, title, problem, quick) } }
+        val r = withContext(Dispatchers.IO) { runCatching { L.exportForShare(ctx, title, problem, quick, qq) } }
         r.onSuccess { (f, saved) ->
             Toast.makeText(ctx, if (saved != null) tr("已导出到 ") + saved else tr("已打包 {0}", f.name), Toast.LENGTH_LONG).show()
             runCatching {
@@ -228,38 +228,45 @@ private fun doExportImpl(ctx: Context, scope: kotlinx.coroutines.CoroutineScope,
     }
 }
 
-/** 导出日志前填写标题（作文件名）和具体问题（写进 report.txt），确定后打包并唤起系统分享 */
+/** 导出日志前填写标题（作文件名）、遇到的具体问题和选填 QQ 号（写进 report.txt），确定后打包并唤起系统分享 */
 @Composable
-private fun ExportLogDialog(onDismiss: () -> Unit, onConfirm: (String, String) -> Unit) {
+private fun ExportLogDialog(onDismiss: () -> Unit, onConfirm: (String, String, String) -> Unit) {
     var title by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf("") }
+    var qq by remember { mutableStateOf("") }
     var tried by remember { mutableStateOf(false) }
     val chk = remember(title, problem) { com.taocrypt.micmask.LogExportCheck.check(title, problem) }
+    val qqOk = com.taocrypt.micmask.LogExportCheck.qqValid(qq)
     WindowDialog(show = true, title = tr("导出日志"),
-        summary = tr("标题用作导出文件名；原因会写进压缩包里的 report.txt，请写清楚遇到了什么、怎么复现（至少 20 字）。日志不含录音。"),
+        summary = tr("标题用作导出文件名；遇到的具体问题会写进压缩包里的 report.txt（至少 20 字）。日志不含录音。"),
         onDismissRequest = onDismiss) {
         Column {
             TextField(value = title, onValueChange = { title = it.replace('\n', ' ').take(60) }, label = tr("标题（必填）"),
                 singleLine = true, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(8.dp))
-            TextField(value = problem, onValueChange = { problem = it.take(2000) }, label = tr("原因：遇到的具体问题、怎么复现（必填，至少 20 字）"),
+            Text(tr("请尽量详细描述情况或复现步骤（做了什么、出现了什么、什么时候开始），并建议留下 QQ 号方便联系，否则反馈可能被忽略。"),
+                fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp, start = 4.dp))
+            TextField(value = problem, onValueChange = { problem = it.take(2000) }, label = tr("遇到的具体问题（必填，至少 20 字）"),
                 minLines = 4, maxLines = 10, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(8.dp))
+            TextField(value = qq, onValueChange = { v -> qq = v.filter { !it.isWhitespace() }.take(20) }, label = tr("QQ 号（选填）"),
+                singleLine = true, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth())
             val fn = L.safeExportName(title)
             Text(tr("文件名：{0}", (fn ?: "micmask-logs-" + tr("时间")) + ".zip"), fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.padding(top = 6.dp, start = 4.dp))
             val hint = when (chk.issue) {
-                com.taocrypt.micmask.LogExportCheck.Issue.NONE -> null
+                com.taocrypt.micmask.LogExportCheck.Issue.NONE -> if (!qqOk) tr("QQ 号应为 5–12 位数字，不想留可以清空") else null
                 com.taocrypt.micmask.LogExportCheck.Issue.TITLE_EMPTY -> tr("请填写标题")
-                com.taocrypt.micmask.LogExportCheck.Issue.REASON_SHORT -> tr("原因至少 {0} 字（现在 {1} 字，标点和空格不算）", com.taocrypt.micmask.LogExportCheck.MIN_REASON, chk.reasonCount)
+                com.taocrypt.micmask.LogExportCheck.Issue.REASON_SHORT -> tr("遇到的具体问题至少 {0} 字（现在 {1} 字，标点和空格不算）", com.taocrypt.micmask.LogExportCheck.MIN_REASON, chk.reasonCount)
                 com.taocrypt.micmask.LogExportCheck.Issue.REASON_REPEAT -> tr("请不要用重复的字或句子凑字数，具体说说遇到了什么、怎么复现")
             }
-            // 没点过「导出」时只在原因已经开始写之后提示，避免一打开就满屏红字
-            if (hint != null && (tried || problem.isNotBlank())) Text(hint, fontSize = 12.sp, color = MiuixTheme.colorScheme.error,
+            // 没点过「导出」时只在具体问题已经开始写（或 QQ 号已填）之后提示，避免一打开就满屏红字
+            if (hint != null && (tried || problem.isNotBlank() || qq.isNotBlank())) Text(hint, fontSize = 12.sp, color = MiuixTheme.colorScheme.error,
                 modifier = Modifier.padding(top = 4.dp, start = 4.dp))
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(tr("取消"), onClick = onDismiss, modifier = Modifier.weight(1f))
-                TextButton(tr("导出并分享"), onClick = { tried = true; if (chk.ok) onConfirm(title, problem) },
+                TextButton(tr("导出并分享"), onClick = { tried = true; if (chk.ok && qqOk) onConfirm(title, problem, qq.trim()) },
                     modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }

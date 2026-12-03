@@ -1,7 +1,8 @@
 package com.taocrypt.micmask
 
 /**
- * 导出日志前的填写校验（纯逻辑，便于单测）：标题、原因必填；原因至少 [MIN_REASON] 个「有效字」，且不能靠重复凑字数。
+ * 导出日志前的填写校验（纯逻辑，便于单测）：标题、「遇到的具体问题」必填；具体问题至少 [MIN_REASON] 个「有效字」，且不能靠重复凑字数。
+ * 选填的 QQ 号见 [qqValid]。
  *
  * 判重规则（大小写不敏感，只数字母 / 数字 / 汉字，空白和标点不算）：
  * 1. **有效字数** ≥ 20：只数 [Character.isLetterOrDigit] 的字符（汉字、英文字母、数字），空格、标点、表情不算。
@@ -16,6 +17,9 @@ object LogExportCheck {
     const val MIN_REASON = 20
     const val MIN_TITLE = 2
     const val MIN_DISTINCT = 8
+
+    /** 选填 QQ 号：留空通过；填了必须是 5–12 位数字（前后空格忽略） */
+    fun qqValid(qq: String): Boolean = qq.trim().let { it.isEmpty() || Regex("[0-9]{5,12}").matches(it) }
     /** 校验只看前这么多有效字：足够判定，又不让很长的描述在每次按键时拖慢界面 */
     private const val SCAN_LIMIT = 600
 
@@ -79,7 +83,7 @@ object LogExportCheck {
         return score
     }
 
-    /** 原因的「有效内容」字数（已按规则 2、3 去掉凑数部分）；最多数到 [cap] */
+    /** 「遇到的具体问题」的「有效内容」字数（已按规则 2、3 去掉凑数部分）；最多数到 [cap] */
     fun reasonCount(reason: String, cap: Int = Int.MAX_VALUE): Int = novelty(collapse(effective(reason)), cap)
 
     fun check(title: String, reason: String): Result {
