@@ -162,7 +162,7 @@
         <service
             android:name=".link.LinkService"
             android:exported="false"
-            android:foregroundServiceType="mediaPlayback|microphone" />
+            android:foregroundServiceType="mediaPlayback|microphone|dataSync" />
         <!-- Shizuku：免 root 获得 shell 身份，跑麦克风注入服务 -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

@@ -748,7 +748,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     Row(Modifier.fillMaxWidth().padding(top = 14.dp).clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(tr("高级"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-        val custom = st.aiTier != 0 || st.aiGate != com.taocrypt.micmask.LiveRvc.GATE_DB || st.aiFeatTh != 3 || st.aiSynTh != 4 || vm.aiVocoder() != 0 || vm.aiHubNpu() || vm.indexCap() != com.taocrypt.micmask.IndexConvert.CAP_DEFAULT
+        val custom = st.aiTier != 0 || st.aiGate != com.taocrypt.micmask.LiveRvc.GATE_DB || st.aiFeatTh != 3 || st.aiSynTh != 4 || vm.aiVocoder() != 0 || vm.aiHubNpu() || vm.indexCap() != com.taocrypt.micmask.IndexConvert.CAP_DEFAULT ||
+            vm.aiSchedCustom()
         if (!open && custom) Text(tr("已自定义  "), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
         Text(if (open) tr("收起 ▴") else tr("展开 ▾"), fontSize = 13.sp, color = Summary)
     }
@@ -780,12 +781,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         onValueChangeFinished = { vm.commitAiTune() })
     Text(tr("本机系统报告 {0} 个可用核心。保持默认 3 / 4 时会按本机核心自动调小，一般不用改。要手动改的话：特征和合成两段同时在跑，加起来别超过大核数；拿不准就点「性能测试」让它比较。改档位或线程会重新加载模型，变声中会停顿几秒", cores),
         fontSize = 12.sp, color = Summary)
-    var pin by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPin()) }
-    SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it) }, title = tr("允许测速比较核心分配"),
-        summary = tr("原「推理绑大核」，开关状态已沿用。平时：开着就把推理固定在大核上，和以前一样（天玑机型平时仍交给系统安排）；关掉就交给系统安排。测速时：开着才允许比较几种核心分配（固定在较快的核心上，或特征、合成分开用不同核心），更稳就采用，测出的配置优先。改后原有测速结果不再适用"))
-    var adpf by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiAdpfTight()) }
-    SwitchPreference(checked = adpf, onCheckedChange = { adpf = it; vm.setAiAdpfTight(it) }, title = tr("性能提示收紧目标（ADPF）"),
-        summary = tr("开（默认）：告诉系统每块推理要在块长的 60% 内做完，系统更少主动降频，留出发热时的余量；关：目标为整块（旧版行为），更省电但更容易跟不上。即时生效，不影响测速配置"))
+    // 绑大核 / ADPF 两个开关 alpha.31 起移到「实验功能 → 调度诊断」（与调度方式、积压处理放在一起，骁龙/天玑默认不同）
 
     // ② 音质与音色：静音门限、检索比例最常用；检索条数上限只影响之后的导入，放最后
     AdvGroupTitle(tr("音质与音色"), tr("像不像原音色、吞字和底噪；多数可在变声中直接调"))
@@ -880,10 +876,11 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     // ④ 实验功能：默认收起（展开状态按 rememberSaveable 保留，不新增设置键）
     var expOpen by rememberSaveable { mutableStateOf(false) }
     val expCustom = remember(vm.aiResetGen.intValue, expOpen) {
-        vm.aiRms() > 0.01f || kotlin.math.abs(vm.aiFormant()) >= 0.05f || vm.aiPhaseLock() || vm.aiFusedNeon()
+        vm.aiRms() > 0.01f || kotlin.math.abs(vm.aiFormant()) >= 0.05f || vm.aiPhaseLock() || vm.aiFusedNeon() || vm.aiSchedCustom()
     }
-    AdvFoldTitle(tr("实验功能"), tr("效果和稳定性还在验证，默认都关着，一般不需要动"), expOpen, expCustom) { expOpen = !expOpen }
+    AdvFoldTitle(tr("实验功能"), tr("效果和稳定性还在验证，一般不需要动；调度诊断几项骁龙和天玑的默认不同"), expOpen, expCustom) { expOpen = !expOpen }
     if (expOpen) {
+        SchedDiag(vm)
         var rms by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiRms()) }
         Row(Modifier.padding(top = 14.dp)) { Text(tr("响度跟随"), Modifier.weight(1f), fontSize = 14.sp)
             Text(if (rms <= 0.01f) tr("关") else "%.2f".format(rms), color = Summary) }
@@ -916,7 +913,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             },
             title = tr("NEON 合并计算（实验）"),
             summary = tr("实验功能，默认关，一般不需要打开。把合成声音的几步计算合成一步，可能少卡一点、延迟低一点。") + " " + status)
-        if (!com.taocrypt.micmask.CpuPin.mediaTek) {
+        // alpha.31：只有走 PR #3 调度时测速配置才会被用到（27 版调度不读它），所以 27 版路径下不显示
+        if (!com.taocrypt.micmask.CpuPin.mediaTek && vm.aiSchedPr3()) {
             Text(tr("实验：CPU／NEON 联合测速（默认不需要）"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
             Text(tr("用一段内置人声把线程数、核心分配和声码器的几种组合都试一遍，挑最不卡的一组。只在你点按钮时运行，结果只对当前音色和当前设置有效；需要先停止变声。用了反而更卡，就点「清除当前测速配置」回到原来的自动方式"),
                 fontSize = 12.sp, color = Summary)
@@ -931,6 +929,57 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
 
     Text(tr("恢复默认"), Modifier.padding(top = 12.dp).clip(RoundedCornerShape(8.dp)).clickable { vm.resetAiTune() }.padding(vertical = 4.dp),
         fontSize = 14.sp, color = MiuixTheme.colorScheme.primary)
+}
+
+/**
+ * alpha.31 调度诊断（实验功能里）：调度方式、输入积压处理、绑大核、ADPF、NPU 过载退 NEON。
+ * 默认值跟着「实际生效的调度方式」走：自动 = 天玑走 PR #3 调度，其余机型（骁龙等）走 27 版调度
+ */
+@Composable
+private fun SchedDiag(vm: MainViewModel) {
+    var gen by remember { mutableIntStateOf(0) }
+    val g = gen + vm.aiResetGen.intValue
+    val mode = remember(g) { vm.aiSchedMode() }
+    val pr3 = remember(g) { vm.aiSchedPr3() }
+    val backlog = remember(g) { vm.aiBacklog() }
+    val mtk = com.taocrypt.micmask.CpuPin.mediaTek
+    Text(tr("调度诊断"), Modifier.padding(top = 12.dp), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    Text(tr("排查卡顿、延迟、咬字变差用。本机默认：{0}。改调度方式会重新加载模型", if (mtk) tr("天玑，走 PR #3 调度（积压 3 块、静音优先）") else tr("非天玑，走 27 版调度（积压不处理）")),
+        fontSize = 12.sp, color = Summary)
+    Text(tr("调度方式"), Modifier.padding(top = 10.dp), fontSize = 14.sp)
+    SchedChips(listOf(0 to tr("自动"), 1 to tr("27 版调度"), 2 to tr("PR #3 调度")), mode) { vm.setAiSchedMode(it); gen++ }
+    Text(tr("当前生效：{0}。27 版调度 = 和 2.1.1-alpha.27 一样：绑大核、处理跟不上时丢块补静音、不用测速配置；PR #3 调度 = 天玑优化：交给系统调度、用联合测速配置、积压与起播缓冲处理",
+        if (pr3) tr("PR #3 调度") else tr("27 版调度")), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+    Text(tr("输入积压处理"), Modifier.padding(top = 10.dp), fontSize = 14.sp)
+    SchedChips(listOf(0 to tr("关"), 1 to tr("1.5 块"), 2 to tr("3 块（仅静音优先）")), backlog) { vm.setAiBacklog(it); gen++ }
+    Text(tr("处理跟不上、录音越积越多时怎么办。积压超过 1.5 块就先压缩句间停顿（只删静音），超过上限才丢最旧的说话段。关 = 不处理（27 版行为），延迟可能越来越大。本路径默认：{0}",
+        if (com.taocrypt.micmask.RvcSched.defaultBacklog(pr3) == com.taocrypt.micmask.RvcBacklog.OFF) tr("关") else tr("3 块（仅静音优先）")),
+        fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+    var pin by remember(g) { mutableStateOf(vm.aiPin()) }
+    SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it); gen++ }, title = tr("推理绑大核（允许测速比较核心分配）"),
+        summary = tr("27 版调度：开着就把推理固定在大核上（和 2.1.1-alpha.27 一样），关掉交给系统安排。PR #3 调度平时交给系统安排；测速时开着才允许比较几种核心分配。默认开；改后原有测速结果不再适用"))
+    var adpf by remember(g) { mutableStateOf(vm.aiAdpfTight()) }
+    SwitchPreference(checked = adpf, onCheckedChange = { adpf = it; vm.setAiAdpfTight(it); gen++ }, title = tr("性能提示收紧目标（ADPF）"),
+        summary = tr("开：告诉系统每块推理要在块长的 60% 内做完，系统更少主动降频，但更热；关：目标为整块（27 版行为）。本路径默认：{0}。即时生效", if (com.taocrypt.micmask.RvcSched.defaultAdpfTight(pr3)) tr("开") else tr("关")))
+    var grey by remember(g) { mutableStateOf(vm.aiNpuGrey()) }
+    SwitchPreference(checked = grey, onCheckedChange = { grey = it; vm.setAiNpuGrey(it); gen++ }, title = tr("NPU 校验不够时退 NEON"),
+        summary = tr("NPU 声码器校验差一点（15–20 dB）没通过时，先试 NEON fp16（跟得上才用），否则用 ORT。关 = 27 版行为（直接按测速选）。只对骁龙 NPU 有用。本路径默认：{0}。下次加载模型生效", if (com.taocrypt.micmask.RvcSched.defaultNpuGrey(pr3)) tr("开") else tr("关")))
+}
+
+/** 调度诊断里的一排选项块 */
+@Composable
+private fun SchedChips(items: List<Pair<Int, String>>, sel: Int, onPick: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.forEach { (i, t) ->
+            val on = sel == i
+            Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
+                .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
+                .clickable { onPick(i) }, contentAlignment = Alignment.Center) {
+                Text(t, fontSize = 12.sp, maxLines = 1,
+                    color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+            }
+        }
+    }
 }
 
 /** 高级页分组小标题 + 一行说明 */
@@ -1242,7 +1291,7 @@ private fun ImportRow(vm: MainViewModel, st: UiState) {
             enabled = !st.liveBenching && !st.liveOn, modifier = Modifier.weight(1f))
     }
     // 非联发科机型：实验测速和清除配置放在「高级 → 实验」里（sidefx 修正），这里只给天玑机型（性能测试即联合测速）留清除按钮
-    if (com.taocrypt.micmask.CpuPin.mediaTek) Row(Modifier.fillMaxWidth().padding(PagePad), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (com.taocrypt.micmask.CpuPin.mediaTek && vm.aiSchedPr3()) Row(Modifier.fillMaxWidth().padding(PagePad), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(tr("清除当前测速配置"), onClick = { vm.calibrateVoice(true) }, enabled = !st.liveBenching && !st.liveOn,
             modifier = Modifier.weight(1f))
     }

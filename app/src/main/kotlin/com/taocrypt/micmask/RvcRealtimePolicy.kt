@@ -57,6 +57,13 @@ internal class RvcBlockOrder {
         return Block(samples, System.nanoTime() - start)
     }
 
+    /** 27 版调度：在途不足 [cap] 块才放行，满了返回 null（调用方丢块补静音，不等名额） */
+    fun tryAcquire(samples: Int, cap: Int): Block? {
+        require(samples > 0)
+        if (pending >= cap.coerceIn(1, capacity)) return null
+        return if (slots.tryAcquire()) Block(samples, 0L) else null
+    }
+
     fun finish() {
         check(pending > 0)
         slots.release()
@@ -295,4 +302,152 @@ internal fun rvcBackendLabel(vocKind: String?, residentOrt: Boolean, graph: Stri
     vocKind == "NEON" && !residentOrt -> "NEON fp16"
     graph != null && graph.endsWith("_qdq.onnx") -> "ORT int8 整图"
     else -> "ORT 整图"
+}
+
+/**
+ * 调度方式（alpha.31）：自动 = 天玑走 PR #3 调度（系统调度 + 联合测速配置 + 积压/起播处理 + 过载保护），
+ * 其余机型（骁龙等）走 alpha.27 调度（c29129b：绑大核、按在途块数丢块、不读 PR #3 测速配置、注入侧不做 PR #3 的输入裁剪/起播缓冲）。
+ * 诊断用：「AI → 高级 → 实验功能」里可强制 27 版 / PR #3。下面几项的默认值都跟着「实际生效的调度方式」走。
+ */
+object RvcSched {
+    const val AUTO = 0
+    const val A27 = 1
+    const val PR3 = 2
+    private const val MAGIC = 0x5A31
+
+    fun usePr3(mode: Int, mediaTek: Boolean): Boolean = when (mode) { A27 -> false; PR3 -> true; else -> mediaTek }
+    fun label(mode: Int): String = when (mode) { A27 -> "27 版调度"; PR3 -> "PR #3 调度"; else -> "自动" }
+    fun pathLabel(pr3: Boolean): String = if (pr3) "PR #3 调度" else "27 版调度"
+    /** 输入积压处理默认：PR #3 路径 3 块（静音优先），27 版路径关（alpha.27 不丢积压） */
+    fun defaultBacklog(pr3: Boolean): Int = if (pr3) RvcBacklog.CAP_3 else RvcBacklog.OFF
+    /** ADPF 收紧目标默认：PR #3 路径开（块长 60%），27 版路径关（整块，alpha.27 行为） */
+    fun defaultAdpfTight(pr3: Boolean): Boolean = pr3
+    /** NPU 校验灰区退 NEON 默认：PR #3 路径开，27 版路径关（alpha.27 没有这一步） */
+    fun defaultNpuGrey(pr3: Boolean): Boolean = pr3
+
+    /** tune Parcel 末尾的一个 int：魔数 + 调度方式 + 积压处理 + NPU 退 NEON。旧版 shell 不读，旧版 App 不传 → 全按默认 */
+    fun pack(mode: Int, backlog: Int, npuGrey: Boolean): Int =
+        (MAGIC shl 16) or ((if (npuGrey) 1 else 0) shl 4) or ((backlog and 3) shl 2) or (mode and 3)
+    /** 返回 (调度方式, 积压处理, NPU 退 NEON)；不是本格式返回 null */
+    fun unpack(v: Int): Triple<Int, Int, Boolean>? {
+        if (v ushr 16 != MAGIC) return null
+        val mode = v and 3; val backlog = (v shr 2) and 3
+        if (mode > PR3 || !RvcBacklog.valid(backlog)) return null
+        return Triple(mode, backlog, (v shr 4) and 1 != 0)
+    }
+}
+
+/**
+ * 输入积压处理（alpha.31，取代 alpha.30 固定的「1.5 块丢最旧」[RvcInputCap]）：
+ * 录音积压超过 1.5 块（[silenceTrigger]）时 ① 先压缩积压里的句间静音（低于静音门限、连续 ≥ [MIN_RUN_MS] 的段，两头各留 [KEEP_MS]），目标追平到 1 块；
+ * ② 压完仍超过上限，才丢说话段（积压里最旧的整块，接缝淡出淡入），单独计数并记日志。
+ * 模式：[OFF] 不处理（alpha.27 行为）/ [CAP_1_5] 上限 1.5 块 / [CAP_3] 上限 3 块（静音优先）。开局 [GRACE_MS] 内不处理。
+ */
+object RvcBacklog {
+    const val OFF = 0
+    const val CAP_1_5 = 1
+    const val CAP_3 = 2
+    const val FADE_MS = 10
+    const val GRACE_MS = 2000L
+    const val FRAME_MS = 10
+    /** 只压缩 ≥200 ms 的静音段（句间停顿）；字间的短停顿不动 */
+    const val MIN_RUN_MS = 200
+    /** 每段静音两头各留 60 ms：压缩后的停顿至少约 120 ms，不会把两句话粘在一起 */
+    const val KEEP_MS = 60
+
+    fun valid(mode: Int) = mode in OFF..CAP_3
+    fun label(mode: Int): String = when (mode) { CAP_1_5 -> "1.5 块"; CAP_3 -> "3 块（仅静音优先）"; else -> "关" }
+    fun limitSamples(mode: Int, block: Int): Int = when (mode) { CAP_1_5 -> block * 3 / 2; CAP_3 -> block * 3; else -> Int.MAX_VALUE }
+
+    /**
+     * 开始压缩静音的积压：1.5 块。「3 块（仅静音优先）」在 1.5–3 块之间只压静音、不丢说话段，超过 3 块才丢说话段；
+     * 「1.5 块」两者都是 1.5 块。（只在上限处才压静音的话，一句话长于上限时积压里全是说话，压不到停顿就只能丢说话段）
+     */
+    fun silenceTrigger(mode: Int, block: Int): Int = minOf(limitSamples(mode, block), block * 3 / 2)
+
+    /** 要压缩掉的静音量（积压超过 [silenceTrigger] 时追平到 1 块）；0 = 不处理 */
+    fun silenceWant(mode: Int, queued: Int, block: Int, sinceStartMs: Long): Int {
+        if (mode == OFF || block <= 0 || sinceStartMs < GRACE_MS || queued <= silenceTrigger(mode, block)) return 0
+        return queued - block
+    }
+
+    /** 静音压缩之后积压仍为 [queued]：要丢的说话段样本数（整块倍数）；不超上限或留不出淡入淡出空间返回 0 */
+    fun speechDrop(mode: Int, queued: Int, block: Int, rate: Int, sinceStartMs: Long): Int {
+        if (mode == OFF || block <= 0 || rate <= 0 || sinceStartMs < GRACE_MS) return 0
+        val limit = limitSamples(mode, block)
+        if (queued <= limit) return 0
+        val fade = rate * FADE_MS / 1000
+        var k = ((queued - limit + block - 1) / block).coerceAtLeast(1)
+        while (k > 0 && queued - k.toLong() * block < 2L * fade) k--
+        return k * block
+    }
+
+    /**
+     * 在 pcm[keepHead, size) 里找可压缩的静音段。按 [frame] 样本一帧算均方能量（dBFS，与静音门限同口径），
+     * 连续静音帧总长 ≥ [minRun] 的段去掉两头各 [keep] 之后的中间部分；最旧的段先压，总量不超过 [want]。
+     * 返回升序、不重叠的 [start, end)（pcm 下标）
+     */
+    fun planSilence(pcm: ShortArray, keepHead: Int, want: Int, frame: Int, thresholdDb: Float, minRun: Int, keep: Int): List<IntRange> {
+        require(frame > 0 && minRun >= 0 && keep >= 0 && keepHead >= 0)
+        if (want <= 0 || pcm.size - keepHead < minRun) return emptyList()
+        val thr = Math.pow(10.0, thresholdDb / 10.0) * 32768.0 * 32768.0
+        val cuts = ArrayList<IntRange>()
+        var left = want
+        var pos = keepHead
+        var runStart = -1
+        fun close(end: Int) {
+            if (runStart < 0) return
+            val len = end - runStart
+            if (len >= minRun && len > 2 * keep && left > 0) {
+                val a = runStart + keep
+                val b = minOf((end - keep).toLong(), a.toLong() + left).toInt()
+                if (b > a) { cuts += a until b; left -= b - a }
+            }
+            runStart = -1
+        }
+        while (pos + frame <= pcm.size && left > 0) {
+            var e = 0.0
+            for (i in pos until pos + frame) { val x = pcm[i].toDouble(); e += x * x }
+            if (e / frame < thr) { if (runStart < 0) runStart = pos } else close(pos)
+            pos += frame
+        }
+        close(pos)
+        return cuts
+    }
+
+    /** 去掉 [cuts]，每个接缝前 [fade] 个样本淡出、后 [fade] 个淡入（接缝在静音里，淡变只为防万一的咔声） */
+    fun applyCuts(pcm: ShortArray, cuts: List<IntRange>, fade: Int): ShortArray {
+        if (cuts.isEmpty()) return pcm
+        val removed = cuts.sumOf { it.last - it.first + 1 }
+        val out = ShortArray(pcm.size - removed)
+        var src = 0; var dst = 0
+        val joins = ArrayList<Int>()
+        for (c in cuts) {
+            val n = c.first - src
+            System.arraycopy(pcm, src, out, dst, n); dst += n
+            joins += dst
+            src = c.last + 1
+        }
+        System.arraycopy(pcm, src, out, dst, pcm.size - src)
+        for (j in joins) {
+            for (i in 0 until fade) {
+                val o = j - fade + i
+                if (o >= 0) out[o] = (out[o] * (fade - i) / (fade + 1)).toShort()
+                val p = j + i
+                if (p < out.size) out[p] = (out[p] * (i + 1) / (fade + 1)).toShort()
+            }
+        }
+        return out
+    }
+}
+
+/**
+ * alpha.27 的在途块上限（c29129b pumpLoop，「27 版调度」原样沿用）：开始后 2 s 内、或稳态有余量时容 3 块在途，否则 2 块；
+ * 在途已满就丢这一块、补一块静音（不排队等名额，延迟不会越积越多）
+ */
+internal object Rvc27Admit {
+    fun cap(sinceStartNs: Long, steadyHeadroom: Boolean): Int = if (sinceStartNs < 2_000_000_000L || steadyHeadroom) 3 else 2
+    /** 稳态余量：最近窗口（≥8 块）特征 / 合成中位数都不超过块长的 75% */
+    fun headroom(featP50: Long, synP50: Long, samples: Int, blockMs: Int): Boolean =
+        samples >= 8 && featP50 <= blockMs * 3 / 4 && synP50 <= blockMs * 3 / 4
 }

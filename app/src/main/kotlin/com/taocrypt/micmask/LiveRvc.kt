@@ -67,6 +67,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         fun silencePaceCredit(blockSamples: Int): Int = 0
         /** 输入排队上限（[RvcInputCap]）：保留积压最前面 keepHead 个，丢掉其后 drop 个，接缝淡出/淡入 fade 个；返回实际丢掉的样本数 */
         fun dropQueuedInput(keepHead: Int, drop: Int, fade: Int): Int = 0
+        /** 输入积压处理（[RvcBacklog]，alpha.31）：保留积压最前面 keepHead 个，在其后压缩低于 thresholdDb 的句间静音，最多 want 个；返回实际去掉的样本数 */
+        fun compressQueuedSilence(keepHead: Int, want: Int, thresholdDb: Float, fade: Int): Int = 0
     }
     @Volatile var io: Io? = null
     /**
@@ -252,7 +254,16 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile private var baseSerial = false
     /** 本引擎的默认绑核决定（键 = 当时的 pinBig） */
     private var pinPlan: Pair<Boolean, RvcDefaultPin.Plan>? = null
-    private val adaptiveCpu get() = CpuPin.mediaTek || profile != null
+    /**
+     * alpha.31 调度方式（[RvcSched]）：true = PR #3 调度（天玑默认），false = 27 版调度（骁龙等默认，c29129b 行为）。
+     * 由注入服务在建引擎时按设置「调度方式」与平台定；同一引擎不变（改设置会重建引擎）
+     */
+    @Volatile var schedPr3 = CpuPin.mediaTek
+    /** 输入积压处理（[RvcBacklog]）：关 / 1.5 块 / 3 块（静音优先）。即时生效 */
+    @Volatile var backlogMode = RvcBacklog.OFF
+    /** NPU 声码器校验灰区（15–20 dB）退 NEON fp16（rt-overload [RvcNpuGrey]）：关 = alpha.27 行为（不进灰区判断）。下次加载 / 热切换生效 */
+    @Volatile var npuGreyNeon = true
+    private val adaptiveCpu get() = schedPr3 || profile != null
     @Volatile private var lastInputOverloadNs = 0L
     private var scheduleTrial = RvcScheduleTrial()
     private var backendTrial: RvcScheduleTrial? = RvcScheduleTrial()
@@ -513,6 +524,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** 输入排队上限丢掉的块数 / 样本数（本次运行累计，[RvcInputCap]）；样本数也算进各试跑的「丢失」 */
     @Volatile private var capDrops = 0L
     @Volatile private var capDroppedSamples = 0L
+    /** alpha.31 积压处理：压缩掉的句间静音样本数（本次运行累计；不算丢块）与本窗口毫秒；说话段丢弃仍记在 capDrops / capDroppedSamples */
+    @Volatile private var silenceTrimmedSamples = 0L
+    private var stSilMs = 0L
+    /** 27 版调度：在途已满丢掉的块（alpha.27「丢块」，说话段也会丢；静音块被丢不计） */
+    @Volatile private var admitDrops = 0L
     /** 本次 start() 的时刻（输入上限的开局宽限用；startT 会在换档 / 热切换时重置，这个不会） */
     @Volatile private var runStartNs = 0L
     /** 每 20 块汇总：块凑齐时的录音积压（ms）、拉取等在途名额的时间（ms）、本窗口里上限丢弃的块数与毫秒、含输入排队的延迟 */
@@ -544,6 +560,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return "blk:${BLOCK * 10};feat:${pct(wFeat.toList(), .5)};syn:${pct(wSyn.toList(), .5)};lag:${pct(wLag.toList(), .5)};" +
             "fp95:${pct(wFeat.toList(), .95)};sp95:${pct(wSyn.toList(), .95)};lp95:${pct(wLag.toList(), .95)};work:${pct(wWork.toList(), .5)};over:$nOver;n:$nBlocks;drop:$dropped;gated:$gated"
     }
+    /** 27 版调度（alpha.27 phone15）：偶发尖峰多容 1 块在途的次数 */
+    @Volatile private var spikeTolerated = 0L
+    /** 27 版调度：稳态余量（最近 ≥8 块特征 / 合成中位数都 ≤ 块长 75%，alpha.27 steadyHeadroom 原样） */
+    @Synchronized private fun steadyHeadroom(): Boolean =
+        Rvc27Admit.headroom(pct(wFeat.toList(), .5), pct(wSyn.toList(), .5), wLag.size, BLOCK * 10)
     @Synchronized private fun record(feat: Long, syn: Long, lag: Long, blockMs: Int, work: Long, lagIn: Long = lag) {
         wWork.addLast(work); wFeat.addLast(feat); wSyn.addLast(syn); wLag.addLast(lag)
         while (wLag.size > 30) { wWork.removeFirst(); wFeat.removeFirst(); wSyn.removeFirst(); wLag.removeFirst() }
@@ -557,10 +578,13 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 // rt-overload：实际后端、输入排队与上限丢弃、含输入排队的延迟、大核频率、ADPF 目标
                 " | 后端 ${rvcBackendLabel(voc?.kind, useResidentOrt, curName)}" +
                 (if (stQueue.isNotEmpty()) " | 输入排队 p50=${pct(stQueue, .5)} p95=${pct(stQueue, .95)} max=${stQueue.max()}ms 等名额 max=${stWait.max()}ms" else "") +
-                " 上限丢弃 ${stCapDrops} 块/${stCapMs}ms（累计 $capDrops 块/${capDroppedSamples * 1000 / SR}ms，上限 ${RvcInputCap.limitSamples(BLOCK_S) * 1000 / SR}ms）" +
+                // alpha.31：积压处理分开记「静音压缩」与「说话段丢弃」；27 版调度另记在途满丢块
+                " 积压处理 ${RvcBacklog.label(backlogMode)}：静音压缩 ${stSilMs}ms（累计 ${silenceTrimmedSamples * 1000 / SR}ms）说话段丢弃 ${stCapDrops} 块/${stCapMs}ms" +
+                "（累计 $capDrops 块/${capDroppedSamples * 1000 / SR}ms，说话段丢弃样本 $capDroppedSamples，上限 ${if (backlogMode == RvcBacklog.OFF) "无" else "${RvcBacklog.limitSamples(backlogMode, BLOCK_S) * 1000 / SR}ms"}）" +
+                (if (!adaptiveCpu) " 在途满丢块累计 $admitDrops" else "") +
                 " | 含输入排队 p50=${pct(stLagIn, .5)} p95=${pct(stLagIn, .95)}ms" +
                 " | 大核MHz(当前/上限) ${CpuFreq.bigLine()} | ADPF 目标 ${RvcAdpf.targetNs(BLOCK * 10, adpfTight) / 1_000_000}ms（${RvcAdpf.label(adpfTight)}）")
-            stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0
+            stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; stSilMs = 0
         }
     }
 
@@ -645,7 +669,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             // 无测速配置、非天玑、开关开：恢复 alpha.27 的「推理绑大核」（RvcDefaultPin）；有测速配置时以配置的核心分配为准
             // 同一引擎只定一次（加载中途失败后重试时 CpuPin 已启动，策略不能变）
             val pin = pinPlan?.takeIf { fixed == null && it.first == pinBig }?.second
-                ?: RvcDefaultPin.plan(CpuPin.mediaTek, fixed != null, pinBig, android.os.Process.myUid() == 2000,
+                ?: RvcDefaultPin.plan(schedPr3, fixed != null, pinBig, android.os.Process.myUid() == 2000,
                     NeonVocoder.available()) { CpuPin.legacyBigCores(affinity.layout) }.also { if (fixed == null) pinPlan = pinBig to it }
             pinCores = emptyList()
             if (pin.pinned && affinity.configure(CpuPolicy.FAST, cores = pin.cores)) {
@@ -656,7 +680,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 L.w("绑大核（无测速配置）：设置亲和性不可用，改用系统调度：${affinity.report()}")
                 check(affinity.configure(CpuPolicy.SYSTEM, inspectSystem = tracksHintPools())) { "调度策略不可用：${affinity.report()}" }
             } else {
-                if (fixed == null && !CpuPin.mediaTek) L.i("绑大核：跳过（${pin.reason}），系统调度")
+                if (fixed == null && !schedPr3) L.i("绑大核：跳过（${pin.reason}），系统调度")
                 check(affinity.configure(fixed?.placement ?: CpuPolicy.SYSTEM, inspectSystem = fixed != null || tracksHintPools())) { "调度策略不可用：${affinity.report()}" }
             }
             // Start both inference executors from this unrestricted control thread, before creating any pool.
@@ -1167,8 +1191,14 @@ class LiveRvc(private val open0: (String) -> Any?) {
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if (tier == 3 && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
         history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
-            stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0 }
+            stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
+            stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0 }
         runStartNs = System.nanoTime()
+        // alpha.31：一行记下本次实际生效的调度（反馈日志一眼看清走的是哪条路径）
+        L.i("RVC_SCHED 调度方式=${RvcSched.pathLabel(adaptiveCpu)}${if (profile != null && !schedPr3) "（有测速配置）" else ""} 积压处理=${RvcBacklog.label(backlogMode)} " +
+            "ADPF=${RvcAdpf.label(adpfTight)} 绑核=${if (pinCores.isNotEmpty()) "大核 cpu${pinCores.joinToString(",")}" else if (profile != null) "测速配置 ${profile?.placement}" else "系统调度"} " +
+            "NPU退NEON=${if (npuGreyNeon) "开" else "关"} 块长=${BLOCK * 10}ms 线程=$effF/$effS${if (serial) " 串行" else ""} " +
+            "平台=${if (CpuPin.mediaTek) "天玑" else "非天玑"} 在途上限=${if (adaptiveCpu) "3（排队等名额）" else "2–3（满则丢块，alpha.27）"}")
         spk.reset(); focus?.reset()
         synExec.execute { outGain = 1f; hint.start(affinity.stageTids, activeHintHelpers(), RvcAdpf.targetNs(BLOCK * 10, adpfTight), RvcAdpf.label(adpfTight)) }
         // 停了一阵再开始（没重新 load）：首块到来前在特征线程上先跑一遍热身，与首块录音并行
@@ -1676,44 +1706,76 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 fresh = 0
                 val id = ++blkSeq
                 val readyNs = replay?.readyNs(id) ?: System.nanoTime()
-                val block = blockOrder.acquire(step)
+                // 27 版调度（alpha.27 c29129b 原样）：在途满了就丢这一块、补一块静音，不排队等名额
+                val legacyAdmit = !adaptiveCpu && replay == null && !offlineMode
+                val block = if (!legacyAdmit) blockOrder.acquire(step) else {
+                    val cap = Rvc27Admit.cap(System.nanoTime() - startT, steadyHeadroom())
+                    if (cap == 3 && blockOrder.pending == 2 && System.nanoTime() - startT >= 2_000_000_000L) {
+                        spikeTolerated++
+                        if (spikeTolerated % 20 == 1L) L.i("live 块#$id 尖峰容忍：在途 2 块但稳态有余量，多排 1 块不丢（累计 $spikeTolerated 次）")
+                    }
+                    blockOrder.tryAcquire(step, cap) ?: run {
+                        synchronized(this) { dropped++; admitDrops++ }
+                        L.w("live 块#$id 丢弃：处理跟不上（在途 ${blockOrder.pending}），补静音 ${step * 1000 / SR}ms")
+                        io?.push(ShortArray(step)); noteTrouble("丢块")
+                        null
+                    }
+                }
+                if (block == null) continue
                 val buffered = io as? BufferedIo
-                val queued = buffered?.queuedInputSamples() ?: 0
+                val queued0 = buffered?.queuedInputSamples() ?: 0
                 val overwrite = buffered?.overwrittenInputSamples() ?: 0L
                 val blockMs = step * 1000 / SR
                 if (block.waitNs > 0) {
-                    L.m("RVC_BACKPRESSURE block=$id waitMs=${block.waitNs / 1_000_000} inputQueuedSamples=$queued blockMs=$blockMs")
+                    L.m("RVC_BACKPRESSURE block=$id waitMs=${block.waitNs / 1_000_000} inputQueuedSamples=$queued0 blockMs=$blockMs")
                 }
                 if (overwrite > previousOverwrite) {
                     L.w("RVC_CAPTURE_OVERRUN block=$id lostSamples=${overwrite - previousOverwrite} totalSamples=$overwrite")
                 }
                 previousOverwrite = overwrite
-                // 输入排队上限（rt-overload）：积压超过 1.5 块就从最旧处整块丢掉（带淡入淡出），不等录音环被覆盖。
-                // 测速回放 / 离线 / 档位切换的边界块不丢（回放要量的就是真实积压；边界块的块长与采集不一致）
+                // 输入积压处理（alpha.31，RvcBacklog；取代 alpha.30 固定的 1.5 块丢最旧）：积压超过上限时
+                // ① 先压缩积压里的句间静音（低于静音门限的长停顿），追平到 1 块；② 仍超上限才丢说话段（最旧整块，淡入淡出），单独计数。
+                // 测速回放 / 离线 / 档位切换的边界块不处理（回放要量的就是真实积压；边界块的块长与采集不一致）
                 var capDrop = 0
-                if (buffered != null && replay == null && !offlineMode && step == BLOCK_S) {
-                    val want = RvcInputCap.drop(queued, step, SR, (System.nanoTime() - runStartNs) / 1_000_000)
+                var silCut = 0
+                val mode = backlogMode
+                if (buffered != null && replay == null && !offlineMode && step == BLOCK_S && mode != RvcBacklog.OFF) {
+                    val since = (System.nanoTime() - runStartNs) / 1_000_000
+                    val fade = SR * RvcBacklog.FADE_MS / 1000
+                    val silWant = RvcBacklog.silenceWant(mode, queued0, step, since)
+                    if (silWant > 0) {
+                        silCut = buffered.compressQueuedSilence(fade, silWant, gateDb, fade)
+                        if (silCut > 0) {
+                            synchronized(this) { silenceTrimmedSamples += silCut; stSilMs += silCut * 1000L / SR }
+                            L.i("RVC_BACKLOG_SILENCE block=$id trimmedMs=${silCut * 1000 / SR} queuedMs=${queued0 * 1000 / SR} limitMs=${RvcBacklog.limitSamples(mode, step) * 1000 / SR} " +
+                                "gateDb=${gateDb} totalMs=${silenceTrimmedSamples * 1000 / SR}（积压超过上限，先压缩句间静音）")
+                        }
+                    }
+                    val left = (queued0 - silCut).coerceAtLeast(0)
+                    val want = RvcBacklog.speechDrop(mode, left, step, SR, since)
                     if (want > 0) {
-                        val fade = SR * RvcInputCap.FADE_MS / 1000
                         capDrop = buffered.dropQueuedInput(fade, want, fade)
                         if (capDrop > 0) {
                             val blocks = (capDrop + step - 1) / step
                             synchronized(this) { dropped += blocks; capDrops += blocks; capDroppedSamples += capDrop; stCapDrops += blocks; stCapMs += capDrop * 1000L / SR }
-                            L.w("RVC_INPUT_CAP block=$id droppedMs=${capDrop * 1000 / SR} queuedMs=${queued * 1000 / SR} limitMs=${RvcInputCap.limitSamples(step) * 1000 / SR} " +
-                                "fadeMs=${RvcInputCap.FADE_MS} inFlight=${blockOrder.pending} totalDrops=$capDrops totalDroppedMs=${capDroppedSamples * 1000 / SR}" +
-                                "（输入积压超过上限，丢掉最旧 ${capDrop * 1000 / SR}ms 录音）")
+                            L.w("RVC_INPUT_CAP block=$id droppedMs=${capDrop * 1000 / SR} queuedMs=${queued0 * 1000 / SR} afterSilenceMs=${left * 1000 / SR} " +
+                                "limitMs=${RvcBacklog.limitSamples(mode, step) * 1000 / SR} mode=${RvcBacklog.label(mode)} fadeMs=${RvcBacklog.FADE_MS} inFlight=${blockOrder.pending} " +
+                                "totalDrops=$capDrops totalDroppedMs=${capDroppedSamples * 1000 / SR} speechDroppedSamples=$capDroppedSamples" +
+                                "（压缩静音后积压仍超过上限，丢掉最旧 ${capDrop * 1000 / SR}ms 说话段）")
                             // 无测速配置时与 alpha.26 的「丢块」一样计入 10 s 内三次的降负判断（considerRecovery → 换更大块长）。
                             // 有测速配置（天玑）时不计：配置的停用仍按它原来的健康判断，不因这里新增的丢块提前停用
                             if (profile == null) noteTrouble("输入积压超上限丢块")
                         }
                     }
                 }
+                val queued = queued0 - silCut
                 val qMs = (queued - capDrop).coerceAtLeast(0) * 1000L / SR
-                synchronized(this) { stQueue.add(queued * 1000L / SR); stWait.add(block.waitNs / 1_000_000) }
+                synchronized(this) { stQueue.add(queued0 * 1000L / SR); stWait.add(block.waitNs / 1_000_000) }
                 if (buffered != null && replay == null && !offlineMode && step == BLOCK_S) {
                     val now = System.nanoTime()
                     // 丢掉的录音和被覆盖的一样算「丢失」：否则上限把积压压住后，持续过载就不再触发降档
-                    if (inputPace.slowing(step, queued - capDrop, overwrite + capDroppedSamples, now)) {
+                    // 压缩掉的静音也算「丢失」：持续过载时仍要能触发降档
+                    if (inputPace.slowing(step, queued - capDrop, overwrite + capDroppedSamples + silenceTrimmedSamples, now)) {
                         lastInputOverloadNs = now
                         L.m("RVC_INPUT_PRESSURE block=$id blockMs=$blockMs admittedMs=${3 * blockMs} " +
                             "elapsedMs=${inputPace.elapsedMs} queuedMs=${queued * 1000 / SR} " +
@@ -2263,7 +2325,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     (ref ?: NeonVocoder.open(sp.blob, effS, false).also { ref = it }).run(a, b, c, d)
                 }
             } finally { runCatching { ref?.close() } }
-            if (dec == null) { npuGrey.set(QnnVocoder.lastRejectSnr()); pre.closeOwned(); return null }
+            // alpha.31：「NPU 过载退 NEON」关时不记灰区 SNR → 下游按 alpha.27 逻辑（不进灰区判断）
+            if (dec == null) { npuGrey.set(if (npuGreyNeon) QnnVocoder.lastRejectSnr() else null); pre.closeOwned(); return null }
             L.i("live NPU 声码器就绪 ${f.name}：${dec.desc}，用时 ${(System.nanoTime() - t) / 1_000_000}ms")
             return VocPath(owner, pre, sp, dec.desc, "NPU", { a, b, c, d -> dec.run(a, b, c, d) }, { dec.close() })
         } catch (e: Throwable) { pre.closeOwned(); throw e }

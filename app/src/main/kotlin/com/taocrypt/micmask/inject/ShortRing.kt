@@ -93,6 +93,30 @@ class ShortRing(cap: Int) {
         return drop
     }
 
+    /**
+     * 输入积压处理（alpha.31，[com.taocrypt.micmask.RvcBacklog]）：保留最前面 [keepHead] 个样本，在其后的积压里压缩句间静音，
+     * 最多去掉 [want] 个；接缝淡出/淡入 [fade] 个。计入 [trimmedSamples]（录制预览按它对齐）。返回实际去掉的样本数
+     */
+    @Synchronized fun compressSilence(keepHead: Int, want: Int, frame: Int, thresholdDb: Float, minRun: Int, keep: Int, fade: Int): Int {
+        require(keepHead >= 0 && want >= 0 && fade >= 0)
+        if (want == 0 || n <= keepHead + minRun) return 0
+        val cap = buf.size
+        val tmp = ShortArray(n)
+        val first = minOf(n, cap - r)
+        System.arraycopy(buf, r, tmp, 0, first)
+        System.arraycopy(buf, 0, tmp, first, n - first)
+        val cuts = com.taocrypt.micmask.RvcBacklog.planSilence(tmp, keepHead, want, frame, thresholdDb, minRun, keep)
+        if (cuts.isEmpty()) return 0
+        val out = com.taocrypt.micmask.RvcBacklog.applyCuts(tmp, cuts, fade)
+        val removed = n - out.size
+        val w1 = minOf(out.size, cap - r)
+        System.arraycopy(out, 0, buf, r, w1)
+        System.arraycopy(out, w1, buf, 0, out.size - w1)
+        n = out.size
+        trimmedSamples += removed
+        return removed
+    }
+
     /** Remove at most the excess observed by the consumer. */
     @Synchronized fun trimTo(keep: Int, maxDrop: Int = Int.MAX_VALUE): Int {
         require(keep >= 0 && maxDrop >= 0)

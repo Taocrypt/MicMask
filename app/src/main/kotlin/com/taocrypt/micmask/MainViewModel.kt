@@ -1377,6 +1377,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneIdx = aiIndex()
         inj.tuneProtect = aiProtect()
         inj.tuneAdpf = aiAdpfTight()
+        inj.tuneSched = com.taocrypt.micmask.RvcSched.pack(aiSchedMode(), aiBacklog(), aiNpuGrey())
         inj.tuneVoc = aiTuneVoc()
         inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnOut = aiDnOut()
         inj.tuneMic = aiMic()
@@ -1830,11 +1831,52 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun btConnectGranted(): Boolean = android.os.Build.VERSION.SDK_INT < 31 ||
         ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
     fun aiPin(): Boolean = prefs.getBoolean("ai_pin", true)
-    /** ADPF 目标收紧（rt-overload）：开 = 块长 × 60%（默认），关 = 整块（alpha.27/28 行为）；即时生效，不影响测速配置 */
-    fun aiAdpfTight(): Boolean = prefs.getBoolean("ai_adpf_tight", true)
+    // ---- alpha.31 调度诊断（AI → 高级 → 实验功能）：默认值跟着「实际生效的调度方式」走（自动 = 天玑 PR #3、其余 27 版） ----
+    /** 调度方式 0 自动 / 1 27 版调度 / 2 PR #3 调度（[com.taocrypt.micmask.RvcSched]） */
+    fun aiSchedMode(): Int = prefs.getInt("ai_sched", com.taocrypt.micmask.RvcSched.AUTO).coerceIn(0, 2)
+    /** 实际生效：true = PR #3 调度 */
+    fun aiSchedPr3(): Boolean = com.taocrypt.micmask.RvcSched.usePr3(aiSchedMode(), CpuPin.mediaTek)
+    /** 把调度诊断几项写进注入参数（调度方式变了，跟着它走默认的 ADPF 也要重算） */
+    private fun syncSched() {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        inj.tuneSched = com.taocrypt.micmask.RvcSched.pack(aiSchedMode(), aiBacklog(), aiNpuGrey())
+        inj.tuneAdpf = aiAdpfTight()
+    }
+    fun setAiSchedMode(m: Int) {
+        if (m == aiSchedMode()) return
+        prefs.edit().apply { if (m == com.taocrypt.micmask.RvcSched.AUTO) remove("ai_sched") else putInt("ai_sched", m) }.apply()
+        syncSched(); L.i("调度方式 → ${com.taocrypt.micmask.RvcSched.label(m)}（实际 ${com.taocrypt.micmask.RvcSched.pathLabel(aiSchedPr3())}）")
+        commitAiTune()
+    }
+    /** 输入积压处理 0 关 / 1 1.5 块 / 2 3 块（静音优先）；没设过按调度路径默认（PR #3 → 3 块，27 版 → 关） */
+    fun aiBacklog(): Int = prefs.getInt("ai_backlog", -1).takeIf { com.taocrypt.micmask.RvcBacklog.valid(it) }
+        ?: com.taocrypt.micmask.RvcSched.defaultBacklog(aiSchedPr3())
+    fun setAiBacklog(m: Int) {
+        if (m == aiBacklog() && prefs.contains("ai_backlog")) return
+        prefs.edit().apply { if (m == com.taocrypt.micmask.RvcSched.defaultBacklog(aiSchedPr3())) remove("ai_backlog") else putInt("ai_backlog", m) }.apply()
+        syncSched(); L.i("输入积压处理 → ${com.taocrypt.micmask.RvcBacklog.label(m)}")
+        commitAiTune()
+    }
+    /** NPU 过载退 NEON（rt-overload 灰区）：没设过按调度路径默认（PR #3 开，27 版关） */
+    fun aiNpuGrey(): Boolean = if (prefs.contains("ai_npu_grey_neon")) prefs.getBoolean("ai_npu_grey_neon", true)
+        else com.taocrypt.micmask.RvcSched.defaultNpuGrey(aiSchedPr3())
+    fun setAiNpuGrey(on: Boolean) {
+        prefs.edit().apply { if (on == com.taocrypt.micmask.RvcSched.defaultNpuGrey(aiSchedPr3())) remove("ai_npu_grey_neon") else putBoolean("ai_npu_grey_neon", on) }.apply()
+        syncSched(); L.i("NPU 过载退 NEON → $on")
+        commitAiTune()
+    }
+    /** 实验功能里调度这几项有没有偏离默认（「已自定义」标记用）：调度方式非自动、或积压 / ADPF / NPU 退回存了与默认不同的值、或关了绑大核 */
+    fun aiSchedCustom(): Boolean = aiSchedMode() != com.taocrypt.micmask.RvcSched.AUTO ||
+        (prefs.contains("ai_backlog") && aiBacklog() != com.taocrypt.micmask.RvcSched.defaultBacklog(aiSchedPr3())) ||
+        (prefs.contains("ai_adpf_tight") && aiAdpfTight() != com.taocrypt.micmask.RvcSched.defaultAdpfTight(aiSchedPr3())) ||
+        (prefs.contains("ai_npu_grey_neon") && aiNpuGrey() != com.taocrypt.micmask.RvcSched.defaultNpuGrey(aiSchedPr3())) ||
+        !aiPin()
+    /** ADPF 目标收紧（rt-overload）：开 = 块长 × 60%，关 = 整块（alpha.27 行为）；没设过按调度路径默认（alpha.31：PR #3 开、27 版关）。即时生效，不影响测速配置 */
+    fun aiAdpfTight(): Boolean = if (prefs.contains("ai_adpf_tight")) prefs.getBoolean("ai_adpf_tight", true)
+        else com.taocrypt.micmask.RvcSched.defaultAdpfTight(aiSchedPr3())
     fun setAiAdpfTight(on: Boolean) {
-        if (on == aiAdpfTight()) return
-        prefs.edit().putBoolean("ai_adpf_tight", on).apply()
+        if (on == aiAdpfTight() && prefs.contains("ai_adpf_tight")) return
+        prefs.edit().apply { if (on == com.taocrypt.micmask.RvcSched.defaultAdpfTight(aiSchedPr3())) remove("ai_adpf_tight") else putBoolean("ai_adpf_tight", on) }.apply()
         com.taocrypt.micmask.inject.MicInjector.tuneAdpf = on
         L.i("ADPF 目标收紧 → $on")
         commitAiTune()
@@ -1849,7 +1891,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 高级页「恢复默认」后自增，界面据此刷新本地开关状态 */
     val aiResetGen = androidx.compose.runtime.mutableIntStateOf(0)
     fun resetAiTune() {
-        setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiIndex(0.3f); setAiProtect(0.33f); setAiVocoder(0); setAiHubNpu(false); setAiF0(false); setAiFusedNeon(false); setAiAdpfTight(true)
+        setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiIndex(0.3f); setAiProtect(0.33f); setAiVocoder(0); setAiHubNpu(false); setAiF0(false); setAiFusedNeon(false)
+        // alpha.31：调度诊断几项回到「自动 + 按平台默认」（清掉键，默认跟着调度路径走）
+        prefs.edit().remove("ai_sched").remove("ai_backlog").remove("ai_adpf_tight").remove("ai_npu_grey_neon").apply()
+        syncSched()
         setAiRms(0f); setAiFormant(0f); setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_phase_lock", false).putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).apply()
         com.taocrypt.micmask.inject.MicInjector.tunePl = false; com.taocrypt.micmask.inject.MicInjector.tuneDnIn = false; com.taocrypt.micmask.inject.MicInjector.tuneDnOut = false
@@ -2252,7 +2297,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = st.copy(benchDialog = tr("缺实时变声模型，先在模型页导入"))
             return
         }
-        _state.value = st.copy(liveBenching = true, liveMsg = if (clear) tr("正在清除测速配置…") else if (CpuPin.mediaTek) tr("正在用内置人声测速，中断后 30 分钟内再点「性能测试」可接着测")
+        _state.value = st.copy(liveBenching = true, liveMsg = if (clear) tr("正在清除测速配置…") else if (CpuPin.mediaTek && aiSchedPr3()) tr("正在用内置人声测速，中断后 30 分钟内再点「性能测试」可接着测")
             else tr("正在用内置人声测速，中断后 30 分钟内再点「CPU／NEON 实验测速」可接着测"))
         syncTune()
         viewModelScope.launch {
@@ -2276,7 +2321,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun runLiveBench() {
-        if (CpuPin.mediaTek) { calibrateVoice(false); return }
+        // 天玑走 PR #3 调度时「性能测试」= 联合测速；改成 27 版调度后回到 alpha.27 的测速
+        if (CpuPin.mediaTek && aiSchedPr3()) { calibrateVoice(false); return }
         if (com.taocrypt.micmask.inject.MicInjector.liveOn || _state.value.liveBenching) return
         if (!LiveRvc.modelPresent(ctx)) { _state.value = _state.value.copy(liveBench = tr("缺实时变声模型，先在模型页导入")); return }
         _state.value = _state.value.copy(liveBenching = true, liveMsg = tr("性能测试中，约 1–2 分钟…"))

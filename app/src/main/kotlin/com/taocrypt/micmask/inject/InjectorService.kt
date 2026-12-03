@@ -1599,7 +1599,16 @@ class InjectorService : Binder {
     @Volatile private var tuneSyn = com.taocrypt.micmask.LiveRvc.SYN_THREADS
     @Volatile private var tunePin = true
     /** ADPF 目标：true = 块长 × 60%（默认，rt-overload），false = 整块；不属于测速配置身份，即时生效 */
-    @Volatile private var tuneAdpf = true
+    @Volatile private var tuneAdpf = CpuPin.mediaTek
+    /**
+     * alpha.31 调度诊断（[com.taocrypt.micmask.RvcSched]，tune Parcel 末尾一个 int）：调度方式（自动 / 27 版 / PR #3）、
+     * 输入积压处理（关 / 1.5 块 / 3 块）、NPU 过载退 NEON。旧版 App 不传 → 自动 + 按平台默认
+     */
+    @Volatile private var tuneSchedMode = com.taocrypt.micmask.RvcSched.AUTO
+    @Volatile private var tuneBacklog = com.taocrypt.micmask.RvcSched.defaultBacklog(CpuPin.mediaTek)
+    @Volatile private var tuneNpuGrey = com.taocrypt.micmask.RvcSched.defaultNpuGrey(CpuPin.mediaTek)
+    /** 实际生效的调度：true = PR #3 调度，false = 27 版调度 */
+    private val schedPr3 get() = com.taocrypt.micmask.RvcSched.usePr3(tuneSchedMode, CpuPin.mediaTek)
     @Volatile private var tuneIdx = 0.3f
     /** 无声段保护（RVC protect，0..0.5，0.5 = 关）；追加在通话接管之后（旧版 App 不传 → 0.33）；即时生效 */
     @Volatile private var tuneProtect = 0.33f
@@ -1686,6 +1695,7 @@ class InjectorService : Binder {
     private fun readTune(d: android.os.Parcel): Boolean {
         val previousSettings = calibrationSettings()
         val previousPin = tunePin
+        val previousPr3 = schedPr3
         tuneTier = d.readInt(); tuneGate = d.readFloat(); tuneFeat = d.readInt(); tuneSyn = d.readInt()
         if (d.dataAvail() >= 4) tunePin = d.readInt() != 0
         if (d.dataAvail() >= 4) tuneIdx = d.readFloat()
@@ -1722,6 +1732,10 @@ class InjectorService : Binder {
                         if (d.dataAvail() >= 4) tuneProtect = d.readFloat().let { if (it.isNaN()) 0.33f else it.coerceIn(0f, 0.5f) }
                         // ADPF 目标（rt-overload）：追加在无声段保护之后（旧版 App 不传 → 默认 60%）
                         if (d.dataAvail() >= 4) tuneAdpf = d.readInt() != 0
+                        // alpha.31 调度诊断：追加在 ADPF 之后（旧版 App 不传 → 自动 + 平台默认）
+                        if (d.dataAvail() >= 4) com.taocrypt.micmask.RvcSched.unpack(d.readInt())?.let { (m, b, g) ->
+                            tuneSchedMode = m; tuneBacklog = b; tuneNpuGrey = g
+                        }
                     }
                 }
             }
@@ -1732,8 +1746,9 @@ class InjectorService : Binder {
         engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut }
         slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 相位锁定=$tunePl 输入降噪=$tuneDnIn 输出降噪=$tuneDnOut")
         engine?.indexRate = tuneIdx; engine?.protect = tuneProtect; engine?.adpfTight = tuneAdpf
+        engine?.backlogMode = tuneBacklog; engine?.npuGreyNeon = tuneNpuGrey
         // 声码器只看低 2 位（4 = HuBERT NPU、8 = 音高 FCPE、16 = NEON 合并计算）
-        slog('I', "高级参数：档位=${listOf("自动", "标准", "省电", "高级0.25s").getOrElse(tuneTier) { "?" }} 静音门限=${tuneGate}dB 线程=$tuneFeat/$tuneSyn 绑大核=$tunePin 检索=$tuneIdx 无声段保护=${if (tuneProtect >= 0.5f) "关" else "%.2f".format(tuneProtect)} 声码器=${listOf("自动", "ORT", "NEON fp16", "NPU").getOrElse(tuneVoc and 3) { "?" }}${if (tuneVoc and 4 != 0) " HuBERT=NPU" else ""} 音高=${if (tuneVoc and LiveRvc.FCPE_FLAG != 0) "FCPE" else "RMVPE"} 请求合并计算=${(tuneVoc and LiveRvc.FUSED_NEON_FLAG) != 0} ADPF目标=${com.taocrypt.micmask.RvcAdpf.label(tuneAdpf)}")
+        slog('I', "高级参数：档位=${listOf("自动", "标准", "省电", "高级0.25s").getOrElse(tuneTier) { "?" }} 静音门限=${tuneGate}dB 线程=$tuneFeat/$tuneSyn 绑大核=$tunePin 检索=$tuneIdx 无声段保护=${if (tuneProtect >= 0.5f) "关" else "%.2f".format(tuneProtect)} 声码器=${listOf("自动", "ORT", "NEON fp16", "NPU").getOrElse(tuneVoc and 3) { "?" }}${if (tuneVoc and 4 != 0) " HuBERT=NPU" else ""} 音高=${if (tuneVoc and LiveRvc.FCPE_FLAG != 0) "FCPE" else "RMVPE"} 请求合并计算=${(tuneVoc and LiveRvc.FUSED_NEON_FLAG) != 0} ADPF目标=${com.taocrypt.micmask.RvcAdpf.label(tuneAdpf)} 调度方式=${com.taocrypt.micmask.RvcSched.label(tuneSchedMode)}→${com.taocrypt.micmask.RvcSched.pathLabel(schedPr3)} 积压处理=${com.taocrypt.micmask.RvcBacklog.label(tuneBacklog)} NPU退NEON=$tuneNpuGrey")
         val measured = profileKey != null || safeKey != null
         val e = engine
         // 音高算法（alpha.27）不属于测速配置：任何时候都直接交给引擎热切换，不触发重建
@@ -1743,7 +1758,9 @@ class InjectorService : Binder {
         // 有测速配置时档位 / 线程由配置决定（改了会走下面的 rebuild），静音门限仍即时生效
         if (measured) e?.setGate(tuneGate)
         if (plChanged) synthDirty = true
-        if (previousPin != tunePin || vocChanged || threadsChanged ||
+        // 调度方式改了：引擎的调度路径（绑核、在途规则、是否读测速配置）建引擎时定，必须重建
+        if (previousPr3 != schedPr3) slog('I', "调度方式 → ${com.taocrypt.micmask.RvcSched.pathLabel(schedPr3)}（重建引擎）")
+        if (previousPin != tunePin || previousPr3 != schedPr3 || vocChanged || threadsChanged ||
             (measured && previousSettings != calibrationSettings())) rebuildEngine = true
         return rebuildEngine
     }
@@ -1752,11 +1769,13 @@ class InjectorService : Binder {
     private fun calibrationSettings() = com.taocrypt.micmask.RvcCalSettings.of(tuneTier, tuneFeat, tuneSyn, tunePin, tuneIdx, tuneVoc)
 
     /** 无测速配置时平时的「默认绑大核」决定（同一开关状态只算一次：读 /proc/cpuinfo 与 cpufreq） */
-    private var defaultPinMemo: Pair<Boolean, com.taocrypt.micmask.RvcDefaultPin.Plan>? = null
-    private fun defaultPinPlan(): com.taocrypt.micmask.RvcDefaultPin.Plan =
-        defaultPinMemo?.takeIf { it.first == tunePin }?.second ?: com.taocrypt.micmask.RvcDefaultPin.plan(CpuPin.mediaTek, false, tunePin,
+    private var defaultPinMemo: Pair<Pair<Boolean, Boolean>, com.taocrypt.micmask.RvcDefaultPin.Plan>? = null
+    private fun defaultPinPlan(): com.taocrypt.micmask.RvcDefaultPin.Plan {
+        val k = tunePin to schedPr3
+        return defaultPinMemo?.takeIf { it.first == k }?.second ?: com.taocrypt.micmask.RvcDefaultPin.plan(schedPr3, false, tunePin,
             Process.myUid() == 2000, com.taocrypt.micmask.NeonVocoder.available()) { CpuPin.legacyBigCores(CpuPin.topology()) }
-            .also { defaultPinMemo = tunePin to it }
+            .also { defaultPinMemo = k to it }
+    }
     /** 测速口径：平时绑大核的机型用新口径（旧配置没和默认绑大核比较过，作废重测），其余不变 */
     private fun calLogic() = com.taocrypt.micmask.RvcTuner.calLogic(defaultPinPlan().pinned)
 
@@ -1815,6 +1834,7 @@ class InjectorService : Binder {
         return LiveRvc { n -> resolve(n)?.takeIf(File::isFile) }.also {
             it.tune(tuneTier, tuneGate, tuneFeat, tuneSyn)
             it.pinBig = tunePin; it.indexRate = tuneIdx; it.protect = tuneProtect; it.adpfTight = tuneAdpf; it.setVocoder(tuneVoc)
+            it.schedPr3 = schedPr3; it.backlogMode = tuneBacklog; it.npuGreyNeon = tuneNpuGrey
             it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut
             it.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
             it.focus = focus
@@ -1886,6 +1906,8 @@ class InjectorService : Binder {
     }
 
     private fun calibrationKey(semitones: Float = liveSemis): String? {
+        // 27 版调度：不读、不用 PR #3 的测速配置（alpha.27 没有这一套）
+        if (!schedPr3) return null
         return runCatching { RvcTuner.cacheKey(models, CpuPin.topology(), calibrationSettings() + "|pitch=$semitones", calLogic()) }
             .onFailure { slog('W', "测速缓存不可用：${describe(it)}") }.getOrNull()
     }
@@ -1961,13 +1983,19 @@ class InjectorService : Binder {
             val e = loadEngine(liveSemis) { my == startSeq.get() && running }
             e.io = object : LiveRvc.BufferedIo {
                 private val session = armGen
-                private val adaptiveRvcInput = CpuPin.mediaTek || profileKey != null
+                private val adaptiveRvcInput = schedPr3 || profileKey != null
                 override fun queuedInputSamples() = micRing.size()
                 override fun overwrittenInputSamples() = micRing.overwrittenSamples
                 override fun silencePaceCredit(blockSamples: Int) = outRing.silencePaceCredit(micRing.size(), blockSamples)
                 // 输入排队上限（rt-overload，LiveRvc / RvcInputCap）：只丢本会话 micRing 里还没取走的录音
                 override fun dropQueuedInput(keepHead: Int, drop: Int, fade: Int) =
                     synchronized(micRing) { if (running && session == armGen) micRing.spliceOut(keepHead, drop, fade) else 0 }
+                // 输入积压处理（alpha.31，RvcBacklog）：先压缩积压里的句间静音（10 ms 帧、≥200 ms 的段、两头各留 60 ms）
+                override fun compressQueuedSilence(keepHead: Int, want: Int, thresholdDb: Float, fade: Int) =
+                    synchronized(micRing) {
+                        if (running && session == armGen) micRing.compressSilence(keepHead, want, SR * com.taocrypt.micmask.RvcBacklog.FRAME_MS / 1000, thresholdDb,
+                            SR * com.taocrypt.micmask.RvcBacklog.MIN_RUN_MS / 1000, SR * com.taocrypt.micmask.RvcBacklog.KEEP_MS / 1000, fade) else 0
+                    }
                 override fun pull(max: Int): ShortArray {
                     var silence = 0
                     val pcm = micRing.pullForSession(max) {
@@ -3669,7 +3697,7 @@ class InjectorService : Binder {
                     liveLevelDb = (10 * Math.log10(e2 / hop + 1e-12)).toFloat()
                     liveFrames++
                     prime = SR * livePrimeMs / 1000
-                    val bufferedAi = liveRvcHere && !linkRx && (CpuPin.mediaTek || profileKey != null)
+                    val bufferedAi = liveRvcHere && !linkRx && (schedPr3 || profileKey != null)
                     val under: Boolean
                     val k: Int
                     if (bufferedAi) {
