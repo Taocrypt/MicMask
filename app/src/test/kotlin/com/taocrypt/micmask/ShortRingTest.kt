@@ -154,6 +154,17 @@ class ShortRingTest {
         val remaining = ShortArray(17)
         check(protected.read(remaining, 0, 17) == 17 && remaining[12] == 1.toShort())
         check(protected.stats().trimmed == 7L && protected.stats().overwritten == 0L)
+        run {
+            val q = ShortRing(64)
+            q.write(ShortArray(20) { if (it % 2 == 0) 100 else -100 }, 0, 20)
+            q.write(ShortArray(10) { 5000 }, 0, 10)
+            check(q.trimQuietPrefix(0, 64, 4, 330) == 20)       // 整帧裁 20 个底噪，停在人声前
+            check(q.trimQuietPrefix(0, 64, 4, 330) == 0)        // 开头是人声，不裁
+            val q2 = ShortRing(64); q2.write(ShortArray(30) { 50 }, 0, 30)
+            check(q2.trimQuietPrefix(18, 64, 4, 330) == 12)     // 至少留 keep，只裁整帧
+            check(q2.trimQuietPrefix(0, 5, 4, 330) == 4)        // 上限 maxDrop
+            check(q2.size() == 14)
+        }
         checkBufferedSpeech()
         checkMeasuredStartup()
         checkRepeatedUnderrun()

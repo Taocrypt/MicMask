@@ -2115,6 +2115,8 @@ class InjectorService : Binder {
     /** 外部（AI）输出里最近一次出现人声的时刻；峰值约 -30 dBFS 以上算有声 */
     @Volatile private var lastVoicedNs = 0L
     private val VOICED_PEAK = 1000
+    /** after-211：积压裁剪时视为「安静」的峰值上限（约 -40 dBFS，远低于有声判定 VOICED_PEAK ≈ -30 dBFS） */
+    private val QUIET_TRIM_PEAK = 330
     @Volatile private var underruns = 0L
     @Volatile private var liveLevelDb = -120f
     @Volatile private var liveFrames = 0L
@@ -3068,6 +3070,16 @@ class InjectorService : Binder {
             var lastUnder = 0L; var lastRec = -1; var liveDrop0 = liveDropSamples
             // 输出积压裁剪（alpha.9）：当前 1 s 窗口内 / 上一个完整窗口的输出缓冲最小值（-1 = 还没有完整窗口）
             var trimWinMin = Int.MAX_VALUE; var trimLastMin = -1; var trimWinT = System.nanoTime()
+            var trimZeroLogNs = 0L; var lastQuietTrim = false
+            /** after-211：先裁纯 0；裁不动再按 10 ms 帧裁峰值 ≤ -40 dBFS 的底噪段（AI 静音块常是底噪，不是纯 0） */
+            fun trimQuietHead(keep: Int, maxDrop: Int): Int {
+                lastQuietTrim = false
+                val z = outRing.trimSilentPrefix(keep, maxDrop, hop)
+                if (z > 0) return z
+                val q = outRing.trimQuietPrefix(keep, maxDrop, hop, QUIET_TRIM_PEAK)
+                lastQuietTrim = q > 0
+                return q
+            }
             val rvcPlayout = RvcPlayout()
             val rvcValley = RvcQueueValley()
             var primed = false
@@ -3795,7 +3807,7 @@ class InjectorService : Binder {
                             else -> null
                         }
                         if (why == null) {
-                            val removed = if (bufferedAi) outRing.trimSilentPrefix(keep, minOf(blkS, obNow - keep), hop) else outRing.trimTo(keep, obNow - keep)
+                            val removed = if (bufferedAi) trimQuietHead(keep, minOf(blkS, obNow - keep)) else outRing.trimTo(keep, obNow - keep)
                             if (bufferedAi) rvcValley.trimmed(removed)
                             joinArm = removed > 0
                             slog('I', "目标开麦：裁掉旧积压 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms（近 1 s 谷底 ${valley * 1000 / SR}ms，预缓冲 ${livePrimeMs}ms + 余量 ${trimJit * 1000 / SR}ms）")
@@ -3808,12 +3820,18 @@ class InjectorService : Binder {
                     if (!joinArm && obNow > prime + blkS && valley > prime + trimOver && (linkRx || System.nanoTime() - lastVoicedNs > 500_000_000L)) {
                         val keep = maxOf(prime + trimJit, obNow - (valley - prime))
                         if (keep < obNow) {
-                            val removed = if (bufferedAi) outRing.trimSilentPrefix(keep, minOf(blkS, obNow - keep), hop) else outRing.trimTo(keep, obNow - keep)
+                            val removed = if (bufferedAi) trimQuietHead(keep, minOf(blkS, obNow - keep)) else outRing.trimTo(keep, obNow - keep)
                             if (bufferedAi) rvcValley.trimmed(removed)
                             if (linkRx && removed > 0) { joinArm = true; rxTrimS += removed.toLong() }   // 有声段也会裁：下一帧开头 5 ms 平滑接上
-                            slog('I', (if (linkRx) "传音：接收缓冲偏高（漂移/突发）" else "输出积压过多（静音段）") + "：近 1 s 谷底 ${valley * 1000 / SR}ms > 预缓冲 ${livePrimeMs}ms + 余量 ${trimJit * 1000 / SR}ms，" +
-                                "丢掉 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms")
-                            trimLastMin = -1; trimWinMin = Int.MAX_VALUE; trimWinT = nowRd
+                            if (bufferedAi && removed > 0 && lastQuietTrim) joinArm = true                 // 裁的是底噪不是纯 0：下一帧平滑接上
+                            // after-211：开头不是安静段裁不动时，每 5 s 最多记一条（以前每 10 ms 一条「丢掉 0ms」刷屏）
+                            if (removed > 0 || nowRd - trimZeroLogNs >= 5_000_000_000L) {
+                                if (removed == 0) trimZeroLogNs = nowRd
+                                slog('I', (if (linkRx) "传音：接收缓冲偏高（漂移/突发）" else "输出积压过多（静音段）") + "：近 1 s 谷底 ${valley * 1000 / SR}ms > 预缓冲 ${livePrimeMs}ms + 余量 ${trimJit * 1000 / SR}ms，" +
+                                    "丢掉 ${removed * 1000 / SR}ms${if (bufferedAi && removed > 0 && lastQuietTrim) "（底噪段）" else ""}，剩 ${outRing.size() * 1000 / SR}ms" +
+                                    (if (removed == 0) "（开头是人声，等安静段再裁，5 s 内不再重复记录）" else ""))
+                            }
+                            if (removed > 0) { trimLastMin = -1; trimWinMin = Int.MAX_VALUE; trimWinT = nowRd }
                         }
                     }
                     var pk = 0

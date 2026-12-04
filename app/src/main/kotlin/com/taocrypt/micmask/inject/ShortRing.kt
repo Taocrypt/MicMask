@@ -73,6 +73,25 @@ class ShortRing(cap: Int) {
     }
 
     /**
+     * after-211：AI 静音块常输出底噪而不是纯 0，[trimSilentPrefix] 裁不动，积压一直挂 1 s 以上（vivo V2417A 日志「丢掉 0ms」刷屏）。
+     * 按 [frame] 个样本一帧从开头数「峰值 ≤ [peakMax]」的安静帧，整帧裁掉，最多 [maxDrop]，裁后至少留 [keep]。返回实际丢掉的样本数
+     */
+    @Synchronized fun trimQuietPrefix(keep: Int, maxDrop: Int, frame: Int, peakMax: Int): Int {
+        require(keep >= 0 && maxDrop >= 0 && frame > 0 && peakMax >= 0)
+        val limit = (n - keep).coerceIn(0, maxDrop)
+        var count = 0
+        var pos = r
+        while (count + frame <= limit) {
+            var ok = true
+            var p = pos
+            for (i in 0 until frame) { val v = buf[p].toInt(); if (v > peakMax || v < -peakMax) { ok = false; break }; if (++p == buf.size) p = 0 }
+            if (!ok) break
+            count += frame; pos = p
+        }
+        return if (count == 0) 0 else trimTo(keep, count)
+    }
+
+    /**
      * 输入排队上限（rt-overload）：保留最前面 [keepHead] 个样本，丢掉其后的 [drop] 个（积压里最旧的一段），
      * 接缝前 [fade] 个样本线性淡出、接缝后 [fade] 个淡入。计入 [trimmedSamples]（录制预览按它对齐）。返回实际丢掉的样本数
      */
