@@ -1,8 +1,8 @@
 {
  "format": 1,
- "updated": 1796370850,
- "count": 16,
- "total": 95.0,
+ "updated": 1796417306,
+ "count": 17,
+ "total": 100.0,
  "sponsors": [
   {
    "name": "爱发电用户_VmhX",
@@ -144,6 +144,14 @@
    "last": 1796358552,
    "expire": 1798950552,
    "remark": "希望能优化IQoo天玑版本😊加油！"
+  },
+  {
+   "name": "爱发电用户_15fed",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "amount": 5.0,
+   "since": 1796398680,
+   "last": 1796398680,
+   "expire": 1798990680
   }
  ]
 }
