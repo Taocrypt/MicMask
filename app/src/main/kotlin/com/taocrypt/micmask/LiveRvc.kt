@@ -1773,8 +1773,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     }
                     blockOrder.tryAcquire(step, cap) ?: run {
                         synchronized(this) { dropped++; admitDrops++ }
-                        L.w("live 块#$id 丢弃：处理跟不上（在途 ${blockOrder.pending}），补静音 ${step * 1000 / SR}ms")
-                        io?.push(ShortArray(step)); noteTrouble("丢块")
+                        L.w("live 块#$id 丢弃：处理跟不上（在途 ${blockOrder.pending}），按顺序补静音 ${step * 1000 / SR}ms（淡出/淡入）")
+                        // after-212a3：以前在这里直接 push 整块全零——在途的 2–3 块还没送出，静音会插到它们前面（顺序错位），
+                        // 两头都是硬切，用户听到的「电音」。改为跟在在途块后面按顺序送出，并走 emit()：前一块尾巴淡出、下一块头淡入（XF）
+                        runCatching { featExec.execute { runCatching { synExec.execute { try { if (running) emit(FloatArray(step + XF)) } catch (e: Exception) { L.e("丢块补静音失败", e) } } } } }
+                        noteTrouble("丢块")
                         null
                     }
                 }
