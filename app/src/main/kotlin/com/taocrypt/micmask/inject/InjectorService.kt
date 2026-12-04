@@ -4659,7 +4659,7 @@ class InjectorService : Binder {
             "recPath=$recPath",
             "mic=$micHint",
             "echo=${if (echoFlag) 1 else 0}",
-            "note=${outHint.ifEmpty { if (tuneFocus != 0 && liveExternal) focus.note else "" }}",
+            "note=${outHint.ifEmpty { if (tuneFocus != 0 && liveExternal) focus.note else "" }.ifEmpty { engine?.tierNote.orEmpty() }}",
             "err=$lastError",
         ).joinToString("|")
     }

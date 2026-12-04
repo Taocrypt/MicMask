@@ -1212,6 +1212,8 @@
   "声纹模型还没送到变声进程：请停止变声后重新开始再试": "The voiceprint model has not reached the voice-changing process yet: stop voice changing, start it again and retry",
   "声纹维度不对，请重新录入": "Voiceprint has the wrong size; please enroll again",
   "声纹聚焦：本机性能不足，已降级": "Voice focus: this device is not fast enough; downgraded",
+  "此音色缺标准档（0.3 s）模型，已按 0.5 s 块长运行，延迟偏高；可重新下载该音色": "This voice has no Standard (0.3 s) model; running with 0.5 s blocks, so latency is higher. Re-download the voice to fix it",
+  "此音色缺省电档（0.5 s）模型，已按标准档运行": "This voice has no Power-saving (0.5 s) model; running at Standard",
   "已加入。只影响 App 进程（界面、悬浮窗），不影响 shell 注入进程里的变声推理": "Added. It only affects the app process (UI, floating window), not voice-changing inference in the shell injection process",
   "已录入（变声中） · {0}": "Enrolled (during voice changing) · {0}",
   "已录入（未变声时） · {0}。开着变声重新录入，分数更准": "Enrolled (without voice changing) · {0}. Re-enroll while voice changing is on for more accurate scores",

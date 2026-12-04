@@ -80,6 +80,17 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     // 档位由选中的合成器决定：标准 LEN=35（每步 0.3 s）/ 省电 LEN=55（每步 0.5 s，延迟 +0.2 s，算力约省 40%）
     @Volatile var LEN = 35; private set
+    /** after-211：手动档位但本音色没有该档块长的合成器（实测 OnePlus 选「高级 0.25s」却只有 b50，延迟 1.4 s）→ 界面状态行提示；空 = 无提示 */
+    @Volatile var tierNote = ""; private set
+    private fun updateTierNote() {
+        val blk = (LEN - XF_FR) * 10
+        tierNote = when {
+            (tier == 1 || tier == 3) && blk > 300 -> "此音色缺标准档（0.3 s）模型，已按 0.5 s 块长运行，延迟偏高；可重新下载该音色"
+            tier == 2 && blk <= 300 -> "此音色缺省电档（0.5 s）模型，已按标准档运行"
+            else -> ""
+        }
+        if (tierNote.isNotEmpty()) L.w("live $tierNote")
+    }
     /** 高级 0.25s：仍用标准档合成器，每步只前进 25 帧，丢掉输出最前面 CUT 帧（输出与窗口末端对齐，丢的是最旧的部分） */
     @Volatile var CUT = 0; private set
     /** 每块实际用到的输出帧数 = 块长 + 交叉淡化 */
@@ -901,6 +912,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         LEN = if (sameSession && fixed == null) pick.blockMs / 10 + XF_FR
               else synExec.measure { runNetG(phFor(netG!!), pi, pf).size / UPP }
         CUT = if (tier == 3 && LEN == 35) 5 else 0
+        updateTierNote()
         if (fixed != null && fixed.blockMs != BLOCK * 10) throw RvcBlockMismatch(BLOCK * 10)
         if (tier == 3 && CUT == 0) L.w("live 高级 0.25s 需要标准档（0.3 s）合成器，当前块长 ${(LEN - XF_FR) * 10}ms，按原块长运行")
         // 声码器：ORT 前半图 + 原生 NEON fp16 / 骁龙 NPU 跑 dec（失败或不划算就留在 ORT 整图）
@@ -1520,6 +1532,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     resetRuntimeSchedule()
                     val blk0 = BLOCK
                     LEN = nl; CUT = if (tier == 3 && nl == 35) 5 else 0
+                    updateTierNote()
                     bindHintPools(ortHints)
                     health.reset(); startT = System.nanoTime(); synchronized(trouble) { trouble.clear() }
                     if (BLOCK != blk0) onConfig?.invoke(BLOCK * 10)
