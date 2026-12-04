@@ -72,6 +72,10 @@ class LiveFloatService : Service() {
     private lateinit var stat: TextView
     private lateinit var modeRow: LinearLayout
     private lateinit var presetRow: LinearLayout
+    /** after-211：AI 模式开了「后期」时，在音色下面列出对应普通变声 / 声卡的预设 */
+    private lateinit var postRow: LinearLayout
+    private lateinit var postWrap: LinearLayout
+    private var lastPostKey = ""
     /** 普通模式（无 Shizuku）录播按钮：按住录音，松手转换并外放，上滑取消 */
     private lateinit var recBtn: TextView
     private lateinit var playBtn: TextView
@@ -143,6 +147,13 @@ class LiveFloatService : Service() {
         stat = TextView(this).apply { setTextColor(0xFFAAAAAA.toInt()); textSize = 10f * ps; typeface = Typeface.MONOSPACE; text = tr("读取中…") }
         modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        postRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        lastPostKey = ""
+        postWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            addView(space(6))
+            addView(HorizontalScrollView(this@LiveFloatService).apply { isHorizontalScrollBarEnabled = false; addView(postRow) })
+        }
         recBtn = recButton()
         playBtn = playButton()
         recRow = LinearLayout(this).apply {
@@ -169,6 +180,7 @@ class LiveFloatService : Service() {
             addView(modeRow)
             addView(recRow)
             addView(space(8)); addView(HorizontalScrollView(this@LiveFloatService).apply { isHorizontalScrollBarEnabled = false; addView(presetRow) })
+            addView(postWrap)
             sfxHead.clear()
             listOf(space(8), TextView(this@LiveFloatService).apply { text = tr("音效包"); setTextColor(0xFF999999.toInt()); textSize = 11f * ps }, space(2))
                 .forEach { v -> sfxHead += v; addView(v) }
@@ -522,6 +534,27 @@ class LiveFloatService : Service() {
                     list.forEach { so -> row.addView(chip((if (so.id == st.sfxPlaying) "▶ " else "") + so.name,
                         if (so.id == st.sfxPlaying) ACCENT else 0x33FFFFFF, onLong = { vm.playSoundSpeaker(so.id) }) { vm.playSound(so.id) }) }
                     sfxRow.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) })
+                }
+            }
+        }
+        // after-211：AI 模式 + 后期（普通 / 声卡）：音色下面再列一行对应模式的预设，点了即时套到 AI 输出
+        val pf = if (mode == 0 && st?.speakerMode != true) st?.aiPostFx ?: 0 else 0
+        val pm = when (pf) { com.taocrypt.micmask.AiPostFx.NORMAL -> 1; com.taocrypt.micmask.AiPostFx.CARD -> 2; else -> 0 }
+        val psel = when (pm) { 2 -> st?.fxCardPreset; 1 -> st?.fxPreset; else -> null }.orEmpty()
+        val pkey = "$pm|$psel|${st?.userPresets?.get(pm)?.size}"
+        if (force || pkey != lastPostKey) {
+            lastPostKey = pkey
+            postRow.removeAllViews()
+            postWrap.visibility = if (pm == 0 || vm == null || st == null) View.GONE else View.VISIBLE
+            if (pm != 0 && vm != null && st != null) {
+                postRow.addView(TextView(this).apply { text = if (pm == 2) tr("声卡") else tr("普通"); setTextColor(0xFFBBBBBB.toInt()); textSize = 10.5f * ps
+                    setPadding(0, 0, sdp(6), 0); layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_VERTICAL } })
+                if (pm == 1) {
+                    pitchPresets.forEach { p -> postRow.addView(chip(tr(p.name), if (p.name == psel) ACCENT else 0x33FFFFFF) { vm.setPitchSemis(p.semis); vm.applyFxPreset(1, p.name, p.fx) }) }
+                    st.userPresets[1].orEmpty().forEach { p -> postRow.addView(chip("★" + p.name, if (p.name == psel) ACCENT else 0x33FFFFFF) { vm.applyUserPreset(p) }) }
+                } else {
+                    cardPresets.forEach { (n, fx) -> postRow.addView(chip(tr(n), if (n == psel) ACCENT else 0x33FFFFFF) { vm.applyFxPreset(2, n, fx) }) }
+                    st.userPresets[2].orEmpty().forEach { p -> postRow.addView(chip("★" + p.name, if (p.name == psel) ACCENT else 0x33FFFFFF) { vm.applyUserPreset(p) }) }
                 }
             }
         }
