@@ -1509,7 +1509,9 @@ private fun VoiceExportDialog(vm: MainViewModel, v: String, onDismiss: () -> Uni
     var withBase by remember { mutableStateOf(false) }
     val mb = remember(withBase) { vm.voiceExportBytes(v, withBase) / 1048576f }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        // 先关弹窗再 launch 会让这个 launcher 随弹窗一起注销，选完位置收不到结果：SAF 已建好空文件，导出却从没开始（0 B zip）
         if (uri != null) vm.exportVoiceTo(v, uri, withBase)
+        onDismiss()
     }
     WindowDialog(show = true, title = tr("导出音色"),
         summary = tr("请勿传播未经授权的角色/真人音色。导出的 zip 可在另一台手机「导入模型」直接导入（含显示名与检索索引），本机测速与 NPU 缓存不会打包。"),
@@ -1520,7 +1522,7 @@ private fun VoiceExportDialog(vm: MainViewModel, v: String, onDismiss: () -> Uni
                 summary = tr("HuBERT / RMVPE，约 210 MB；对方还没有基础模型时才需要"))
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(tr("保存到文件"), onClick = { onDismiss(); saver.launch(vm.voiceExportName(v)) }, modifier = Modifier.weight(1f))
+                TextButton(tr("保存到文件"), onClick = { saver.launch(vm.voiceExportName(v)) }, modifier = Modifier.weight(1f))
                 TextButton(tr("分享"), onClick = {
                     onDismiss()
                     vm.exportVoiceForShare(v, withBase) { f ->
