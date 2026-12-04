@@ -388,7 +388,7 @@ private fun MainTabs(vm: MainViewModel, st: UiState, ui: UiPrefs, page0: Int, on
     val lastTap = remember { longArrayOf(0L, -1L) }  // [时间, 页]
     val tabTap: (Int) -> Unit = { i ->
         val now = android.os.SystemClock.uptimeMillis()
-        if (i == pager.currentPage && lastTap[1] == i.toLong() && now - lastTap[0] < 350L) { topReq[i]++; lastTap[0] = 0L }
+        if (i == pager.currentPage && lastTap[1] == i.toLong() && now - lastTap[0] < 400L) { topReq[i]++; lastTap[0] = 0L }
         else { lastTap[0] = now; lastTap[1] = i.toLong(); if (i != pager.targetPage) scope.launch { pager.animateScrollToPage(i, animationSpec = tabSpring) } }
     }
     val floating = Build.VERSION.SDK_INT >= 33
@@ -446,6 +446,7 @@ private fun MainTabs(vm: MainViewModel, st: UiState, ui: UiPrefs, page0: Int, on
                     selectedIndex = { pager.targetPage },
                     onSelected = { i -> if (i != pager.targetPage) scope.launch { pager.animateScrollToPage(i, animationSpec = tabSpring) } },
                     backdrop = backdrop,
+                    onReselect = { tabTap(pager.targetPage) },
                     tabsCount = Tabs.size,
                     isBlurEnabled = ui.glass,
                     isGaussianBlurEnabled = !ui.glass,

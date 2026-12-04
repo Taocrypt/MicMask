@@ -6,6 +6,7 @@ import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -157,6 +158,8 @@ fun FloatingBottomBar(
     selectedIndex: () -> Int,
     onSelected: (index: Int) -> Unit,
     backdrop: LayerBackdrop?,
+    // 点在当前选中的指示器上（没拖动）：选中栏下面的按钮被指示器盖住收不到点击，由这里转发
+    onReselect: () -> Unit = {},
     tabsCount: Int,
     isBlurEnabled: Boolean = true,
     // 液态玻璃关闭时的普通高斯模糊
@@ -204,6 +207,8 @@ fun FloatingBottomBar(
     }
 
     val holder = remember { DampedDragAnimationHolder() }
+    val tapTrack = remember { floatArrayOf(0f, 0f) }  // [累计拖动 px, 按下时间 ms]
+    val touchSlop = LocalViewConfiguration.current.touchSlop
 
     val dampedDragAnimation = remember(animationScope, tabsCount, density, isLtr) {
         DampedDragAnimation(
@@ -229,8 +234,10 @@ fun FloatingBottomBar(
                 }
                 globalTouchX in 0f..totalWidthPx
             },
-            onDragStarted = {},
+            onDragStarted = { tapTrack[0] = 0f; tapTrack[1] = (android.os.SystemClock.uptimeMillis() % 100_000_000L).toFloat() },
             onDragStopped = {
+                val held = (android.os.SystemClock.uptimeMillis() % 100_000_000L).toFloat() - tapTrack[1]
+                if (tapTrack[0] < touchSlop && held in 0f..400f) onReselect()
                 val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
                 currentIndex = targetIndex
                 animateToValue(targetIndex.toFloat())
@@ -239,6 +246,7 @@ fun FloatingBottomBar(
                 }
             },
             onDrag = { _, dragAmount ->
+                tapTrack[0] += abs(dragAmount.x) + abs(dragAmount.y)
                 if (tabWidthPx > 0) {
                     updateValue(
                         (targetValue + dragAmount.x / tabWidthPx * if (isLtr) 1f else -1f)
