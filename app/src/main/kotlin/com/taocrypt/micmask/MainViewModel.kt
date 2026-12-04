@@ -2597,6 +2597,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val e = RepoEntry(url.trim(), name.trim(), true); val l = _state.value.repos
         setRepos(if (old == null) l + e else l.map { if (it.url == old) e.copy(on = it.on) else it }, refresh = true)
     }
+    /** after-211：添加 / 修改仓库前检查清单；同一清单已在列表里也算错误 */
+    suspend fun checkRepo(old: String?, url: String): com.taocrypt.micmask.repo.ModelRepo.Check {
+        val R = com.taocrypt.micmask.repo.ModelRepo
+        val mu = R.manifestUrl(url)
+        _state.value.repos.firstOrNull { it.url != old && R.manifestUrl(it.url) == mu && mu.isNotEmpty() }?.let {
+            return com.taocrypt.micmask.repo.ModelRepo.Check(mu, tr("这个仓库已经添加过了（{0}）", it.label)) }
+        val c = kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { R.check(url) }.getOrElse { com.taocrypt.micmask.repo.ModelRepo.Check(mu, it.message ?: "?") } }
+        L.i("仓库检查 $mu：" + (c.error.ifEmpty { c.summary }) + if (c.warnings.isNotEmpty()) " · 提示 ${c.warnings.size} 条" else "")
+        return c
+    }
     fun removeRepo(url: String) = setRepos(_state.value.repos.filter { it.url != url }, refresh = true)
     fun toggleRepo(url: String, on: Boolean) = setRepos(_state.value.repos.map { if (it.url == url) it.copy(on = on) else it }, refresh = true)
     /** 拖动排序结束时调用 */

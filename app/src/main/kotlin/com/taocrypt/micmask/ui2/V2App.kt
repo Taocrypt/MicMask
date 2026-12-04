@@ -2243,17 +2243,40 @@ private fun RepoSetting(vm: MainViewModel, st: UiState) {
         val cur = st.repos.firstOrNull { it.url == old }
         var url by remember(old) { mutableStateOf(cur?.url.orEmpty()) }
         var name by remember(old) { mutableStateOf(cur?.name.orEmpty()) }
+        // after-211：保存前先检查清单；有错误 / 不规范时留在对话框里提示，可改地址或「仍然添加」
+        var checking by remember(old) { mutableStateOf(false) }
+        var chk by remember(old) { mutableStateOf<com.taocrypt.micmask.repo.ModelRepo.Check?>(null) }
+        var chkFor by remember(old) { mutableStateOf("") }
+        val scope = rememberCoroutineScope()
         WindowDialog(show = true, title = if (cur == null) tr("添加模型仓库") else tr("编辑模型仓库"),
             summary = tr("仓库为社区维护，请只添加你信任、有权使用的仓库"), onDismissRequest = { editing = null }) {
             Column {
                 TextField(value = name, onValueChange = { name = it.take(20) }, label = tr("备注名（可空）"), singleLine = true)
                 Spacer(Modifier.height(8.dp))
-                TextField(value = url, onValueChange = { url = it }, label = tr("仓库地址或 models.json 链接"), singleLine = true)
+                TextField(value = url, onValueChange = { url = it; chk = null }, label = tr("仓库地址或 models.json 链接"), singleLine = true)
+                if (checking) Text(tr("正在检查仓库…"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+                chk?.let { c ->
+                    val red = Color(0xFFE5484D)
+                    if (c.error.isNotEmpty()) Text("✕ " + c.error, fontSize = 12.sp, color = red, modifier = Modifier.padding(top = 6.dp))
+                    else {
+                        Text("✓ " + c.summary, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+                        c.warnings.forEach { Text("⚠ " + it, fontSize = 12.sp, color = Color(0xFFE8A33D), modifier = Modifier.padding(top = 2.dp)) }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (cur != null) TextButton(tr("删除"), onClick = { vm.removeRepo(old); editing = null }, modifier = Modifier.weight(1f))
                     else TextButton(tr("取消"), onClick = { editing = null }, modifier = Modifier.weight(1f))
-                    TextButton(tr("保存"), onClick = { vm.saveRepo(cur?.url, url, name); editing = null }, enabled = url.isNotBlank(),
+                    // 已检查过当前地址且有问题 → 按钮变「仍然添加」/「仍然保存」，再点直接存
+                    val flagged = chk != null && chkFor == url.trim() && (chk!!.error.isNotEmpty() || chk!!.warnings.isNotEmpty())
+                    TextButton(if (flagged) (if (cur == null) tr("仍然添加") else tr("仍然保存")) else tr("保存"), onClick = {
+                        if (flagged) { vm.saveRepo(cur?.url, url, name); editing = null }
+                        // 只改备注名不重新检查
+                        else if (cur != null && url.trim() == cur.url) { vm.saveRepo(cur.url, url, name); editing = null }
+                        else { checking = true; chk = null; val u = url.trim()
+                            scope.launch { val c = vm.checkRepo(cur?.url, u); checking = false; chk = c; chkFor = u
+                                if (c.error.isEmpty() && c.warnings.isEmpty()) { vm.saveRepo(cur?.url, u, name); editing = null } } }
+                    }, enabled = url.isNotBlank() && !checking,
                         modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
                 }
             }

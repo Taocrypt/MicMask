@@ -150,7 +150,48 @@ object ModelRepo {
         val mu = manifestUrl(repoInput)
         require(mu.isNotEmpty()) { tr("还没填模型仓库地址") }
         val text = open(mu).let { c -> c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }.also { c.disconnect() } }
-        val root = JSONObject(text)
+        return parse(mu, text)
+    }
+
+    /** 添加仓库时的检查结果：error 非空 = 不能用；warnings = 能用但不规范；summary = 内容概览 */
+    data class Check(val manifestUrl: String, val error: String = "", val warnings: List<String> = emptyList(), val summary: String = "")
+
+    /**
+     * after-211：添加 / 修改仓库前先拉一次清单并按格式检查，不规范的当场提示（不再等到刷新时报「部分仓库获取失败」）。
+     * 只读清单，不下载模型文件。
+     */
+    fun check(repoInput: String): Check {
+        val mu = manifestUrl(repoInput)
+        if (mu.isEmpty()) return Check(mu, tr("还没填模型仓库地址"))
+        if (!mu.startsWith("http://") && !mu.startsWith("https://")) return Check(mu, tr("地址要以 http:// 或 https:// 开头"))
+        val text = try { open(mu).let { c -> c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }.also { c.disconnect() } } }
+            catch (e: Exception) { return Check(mu, tr("打不开清单 {0}：{1}", mu, e.message ?: e.javaClass.simpleName)) }
+        return checkText(mu, text)
+    }
+
+    /** 纯文本检查（单测用） */
+    internal fun checkText(mu: String, text: String): Check {
+        val t = text.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+        if (t.startsWith("<")) return Check(mu, tr("这个地址返回的是网页，不是 models.json；请填仓库主页或清单的原始（raw）链接"))
+        if (t.startsWith("version https://git-lfs")) return Check(mu, tr("models.json 是 LFS 指针，请不要用 LFS 存清单"))
+        val root = try { JSONObject(t) } catch (e: Exception) { return Check(mu, tr("models.json 不是合法的 JSON：{0}", e.message ?: "")) }
+        val m = try { parse(mu, t) } catch (e: Exception) { return Check(mu, tr("清单字段缺失或类型不对：{0}", e.message ?: "")) }
+        val total = m.models.size + m.sounds.size + m.base.size + m.tts.size + m.file.size + m.pitch.size
+        if (total == 0) return Check(mu, tr("清单里没有任何内容（models、sounds、base 等都为空或缺失）"))
+        val w = ArrayList<String>()
+        val ids = m.models.groupBy { it.id }.filter { it.value.size > 1 }.keys
+        if (ids.isNotEmpty()) w += tr("音色 id 重复：{0}（只会显示第一个）", ids.take(3).joinToString("、"))
+        m.models.filter { it.files.isEmpty() }.takeIf { it.isNotEmpty() }?.let { l -> w += tr("{0} 个音色没有 files，下不了：{1}", l.size, l.take(3).joinToString("、") { it.id }) }
+        val all = m.models.flatMap { it.files } + m.base + m.file + m.pitch
+        all.filter { it.sha256.isEmpty() }.takeIf { it.isNotEmpty() }?.let { l -> w += tr("{0} 个文件没写 sha256，下载后无法校验：{1}", l.size, l.take(3).joinToString("、") { it.name }) }
+        all.filter { it.size <= 0L }.takeIf { it.isNotEmpty() }?.let { l -> w += tr("{0} 个文件没写 size，进度和完整性无法判断：{1}", l.size, l.take(3).joinToString("、") { it.name }) }
+        val sum = tr("{0} 个音色，{1} 个素材，基础文件 {2} 个", m.models.size, m.sounds.size, m.base.size)
+        return Check(mu, warnings = w, summary = sum)
+    }
+
+    /** 解析清单文本（fetch 与 check 共用） */
+    internal fun parse(mu: String, text: String): Manifest {
+        val root = JSONObject(text.trimStart('\uFEFF'))
         val baseDir = mu.substringBeforeLast('/') + "/"
         // 相对路径按清单所在目录解析；"/…" 按清单所在站点解析（同一份清单国内 cnb.cool / 国际 cnb.build 通用）
         fun abs(raw: String): String = VoicePreview.resolve(mu, raw)

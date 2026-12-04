@@ -1809,5 +1809,21 @@
   "男声原素材 {0}": "Male source {0}",
   "女声原素材 {0}": "Female source {0}",
   "▶ 试听": "▶ Preview",
-  "{0} 正在运行，先回到那一页停止，再在这里开始。": "{0} is running. Stop it on its page first, then start here."
+  "{0} 正在运行，先回到那一页停止，再在这里开始。": "{0} is running. Stop it on its page first, then start here.",
+  "这个仓库已经添加过了（{0}）": "This repository is already added ({0})",
+  "地址要以 http:// 或 https:// 开头": "The address must start with http:// or https://",
+  "打不开清单 {0}：{1}": "Can't open manifest {0}: {1}",
+  "这个地址返回的是网页，不是 models.json；请填仓库主页或清单的原始（raw）链接": "This address returns a web page, not models.json. Use the repository home page or the raw link to the manifest",
+  "models.json 是 LFS 指针，请不要用 LFS 存清单": "models.json is an LFS pointer. Don't store the manifest in LFS",
+  "models.json 不是合法的 JSON：{0}": "models.json is not valid JSON: {0}",
+  "清单字段缺失或类型不对：{0}": "Manifest field missing or wrong type: {0}",
+  "清单里没有任何内容（models、sounds、base 等都为空或缺失）": "The manifest is empty (models, sounds, base, etc. are all empty or missing)",
+  "音色 id 重复：{0}（只会显示第一个）": "Duplicate voice ids: {0} (only the first is shown)",
+  "{0} 个音色没有 files，下不了：{1}": "{0} voices have no files and can't be downloaded: {1}",
+  "{0} 个文件没写 sha256，下载后无法校验：{1}": "{0} files have no sha256, so downloads can't be verified: {1}",
+  "{0} 个文件没写 size，进度和完整性无法判断：{1}": "{0} files have no size, so progress and completeness can't be checked: {1}",
+  "{0} 个音色，{1} 个素材，基础文件 {2} 个": "{0} voices, {1} sounds, {2} base files",
+  "正在检查仓库…": "Checking repository…",
+  "仍然添加": "Add anyway",
+  "仍然保存": "Save anyway"
 }
