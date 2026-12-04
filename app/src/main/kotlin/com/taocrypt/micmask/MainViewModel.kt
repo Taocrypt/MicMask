@@ -2685,17 +2685,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun downloadRepoModel(m: com.taocrypt.micmask.repo.ModelRepo.RModel) {
+    fun downloadRepoModel(m: com.taocrypt.micmask.repo.ModelRepo.RModel, onlyMissing: Boolean = false) {
         val man = repoManifest ?: return
         if (_state.value.dlId != null || com.taocrypt.micmask.inject.MicInjector.liveOn) return
         _state.value = _state.value.copy(dlId = m.id, dlProgress = 0f, dlName = "")
         com.taocrypt.micmask.repo.DownloadService.start(ctx, m.name.ifBlank { m.id })
         viewModelScope.launch {
             val r = try { kotlinx.coroutines.withContext(Dispatchers.IO) {
-                runCatching { com.taocrypt.micmask.repo.ModelRepo.download(ctx, man, m) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
+                runCatching { com.taocrypt.micmask.repo.ModelRepo.download(ctx, man, m, onlyMissing) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
             } } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
             _state.value = _state.value.copy(dlId = null, dlName = "",
-                toast = r.fold({ tr("已下载：{0}", m.name) }, { L.e("模型下载失败", it); tr("下载失败：{0}", it.message) }))
+                toast = r.fold({ if (onlyMissing) tr("已补全：{0}", m.name) else tr("已下载：{0}", m.name) }, { L.e("模型下载失败", it); tr("下载失败：{0}", it.message) }))
             if (r.isSuccess && m.name.isNotBlank()) ModelStore.voices(ctx).firstOrNull { it == m.id }?.let { ModelStore.setVoiceAlias(ctx, it, m.name) }
             refreshModels()
         }
@@ -2797,6 +2797,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun repoInstalled(m: com.taocrypt.micmask.repo.ModelRepo.RModel): Boolean = com.taocrypt.micmask.repo.ModelRepo.installed(ctx, m)
+    fun repoMissing(m: com.taocrypt.micmask.repo.ModelRepo.RModel): Int = com.taocrypt.micmask.repo.ModelRepo.missing(ctx, m).size
 
     fun voiceLabel(v: String): String = ModelStore.voiceLabel(ctx, v)
     /** 只有兼容模式模型（w-okada 原版 ONNX，整段推理、比流式版慢很多） */

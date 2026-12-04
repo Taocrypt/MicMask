@@ -199,17 +199,24 @@ object ModelRepo {
     fun installed(ctx: Context, m: RModel): Boolean =
         m.files.any { ModelStore.locate(ctx, it.name) != null }
 
+    /** 已装音色里本机缺的合成器文件（如只下到 b50、缺标准档）；未装时返回空 */
+    fun missing(ctx: Context, m: RModel): List<RFile> {
+        val miss = m.files.filter { ModelStore.locate(ctx, it.name) == null }
+        return if (miss.size < m.files.size) miss else emptyList()
+    }
+
     /**
      * 下载一个音色（连同缺失的基础文件）。[progress] 回调 0..1。
      * 只认合法文件名（ModelStore 认识的或 <音色>_stream_…onnx），防止清单写出奇怪路径。
      */
-    fun download(ctx: Context, man: Manifest, m: RModel, progress: (Float, String) -> Unit) {
+    fun download(ctx: Context, man: Manifest, m: RModel, onlyMissing: Boolean = false, progress: (Float, String) -> Unit) {
         // 基础文件：缺的下；App 自己下到内部目录、但大小和清单不符的（仓库更新过，如 hubert 加了 v1 特征输出）也重下
         val inner = ModelStore.internalDir(ctx)
         val need = man.base.filter { b ->
             val cur = ModelStore.locate(ctx, b.name)
             cur == null || (b.size > 0 && cur.parentFile == inner && cur.length() != b.size)
-        } + m.files
+        } + (if (onlyMissing) m.files.filter { ModelStore.locate(ctx, it.name) == null } else m.files)
+        if (onlyMissing) L.i("补全音色 ${m.id}：缺 ${need.joinToString { it.name }}")
         for (f in need) {
             val okName = f.name == f.name.substringAfterLast('/') &&
                 (f.name in ModelStore.required || f.name in ModelStore.optional || ModelStore.VOICE_RE.matches(f.name))
@@ -236,7 +243,7 @@ object ModelRepo {
     /** 下载文件变声（句级）模型：合成器 + 索引 + 缺失的基础文件 */
     fun downloadFileModel(ctx: Context, man: Manifest, progress: (Float, String) -> Unit) {
         require(man.file.isNotEmpty()) { tr("仓库里没有句级模型") }
-        download(ctx, man, RModel("file", tr("句级模型"), "", "", "", man.file), progress)
+        download(ctx, man, RModel("file", tr("句级模型"), "", "", "", man.file), progress = progress)
     }
 
     /** TTS 文件名白名单（含 ref/ 子目录），防止清单写出奇怪路径 */

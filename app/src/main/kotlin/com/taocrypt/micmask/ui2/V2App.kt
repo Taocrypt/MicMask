@@ -2298,7 +2298,9 @@ private fun ThemePage(ui: UiPrefs) {
 @Composable
 private fun RepoItem(vm: MainViewModel, st: UiState, m: ModelRepo.RModel) {
     val busy = st.dlId == m.id
-    val installed = remember(st.liveVoices, m.id) { vm.repoInstalled(m) }
+    val installed = remember(st.liveVoices, m.id, st.dlId) { vm.repoInstalled(m) }
+    // 已装但缺部分合成器（如只有 0.5 s 档）：显示「缺 N 个文件」，按钮改为补全、只下缺的
+    val missing = remember(st.liveVoices, m.id, st.dlId) { vm.repoMissing(m) }
     Column {
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 8.dp)) {
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
@@ -2307,13 +2309,14 @@ private fun RepoItem(vm: MainViewModel, st: UiState, m: ModelRepo.RModel) {
                     Text(m.name, fontWeight = FontWeight.SemiBold)
                     val meta = listOfNotNull(m.author.takeIf { it.isNotBlank() }?.let { tr("作者 {0}", it) },
                         if (m.totalSize > 0) "%.0f MB".format(m.totalSize / 1048576f) else null,
-                        if (installed) tr("已安装") else null,
+                        if (installed && missing > 0) tr("缺 {0} 个文件", missing) else if (installed) tr("已安装") else null,
                         // 多仓库时标出来源
                         st.repos.takeIf { r -> r.count { it.on } > 1 }?.firstOrNull { it.url == m.repo }?.label).joinToString(" · ")
                     if (meta.isNotEmpty()) Text(meta, fontSize = 12.sp, color = Summary)
                 }
-                IconButton(onClick = { vm.downloadRepoModel(m) }, enabled = st.dlId == null && !st.liveOn) {
-                    Icon(if (installed) MiuixIcons.Refresh else MiuixIcons.Download, if (installed) tr("重新下载") else tr("下载"))
+                IconButton(onClick = { vm.downloadRepoModel(m, onlyMissing = missing > 0) }, enabled = st.dlId == null && !st.liveOn) {
+                    Icon(if (installed && missing == 0) MiuixIcons.Refresh else MiuixIcons.Download,
+                        if (missing > 0) tr("补全") else if (installed) tr("重新下载") else tr("下载"))
                 }
             }
             if (m.desc.isNotBlank()) Text(m.desc, fontSize = 13.sp, color = Summary)
