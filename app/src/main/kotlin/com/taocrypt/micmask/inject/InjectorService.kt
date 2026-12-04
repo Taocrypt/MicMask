@@ -2093,6 +2093,8 @@ class InjectorService : Binder {
     @Volatile private var livePrimeMs = 100
     /** 引擎定档后的预缓冲；第二次开始实时变声时引擎已在，不会再回调 onConfig，要沿用它（1.23 日志：退回 380ms 后连续断流） */
     @Volatile private var tierPrimeMs = 0
+    /** after-211：AI 实时（非 PR #3 播放器）预缓冲自适应——连续 20 s 无断流收 60 ms，断流放回 120 ms；下限 max(220, 块长×0.6) */
+    private var primeAdaptNs = 0L
     private val micRing = ShortRing(SR * 3)
     private val outRing = ShortRing(SR * 3)
     /** 传音接收模式：outRing 里是远端音频（App 经 TX_LIVE_PUSH 逐包推入），积压裁剪改用更紧的阈值做漂移校正 */
@@ -3773,6 +3775,20 @@ class InjectorService : Binder {
                         slog('W', "断流#$underruns：输出缓冲只剩 ${k * 1000 / SR}ms" + if (nearRb) "（重建录音后 1.5 s 内，不计入自动降档）" else "")
                         // round8 P1-b：换源 / 重建录音造成的断流不是算力不够，不算进降档
                         if (!nearRb) engine?.takeIf { engineState == "运行" }?.noteTrouble("断流") }
+                    // after-211：预缓冲自适应（天玑 0.5 s 档 outBuf 长期 500–1050 ms、整段断流 3 次，预缓冲 580 ms 偏保守）
+                    if (!bufferedAi && !linkRx && liveRvcHere && tierPrimeMs > 0 && (primed || under)) {
+                        val floor = maxOf(220, (tierPrimeMs - 80) * 6 / 10)
+                        if (primeAdaptNs == 0L) primeAdaptNs = nowRd
+                        if (under && System.nanoTime() - lastRecRebuildNs >= 1_500_000_000L) {
+                            val nv = minOf(tierPrimeMs, livePrimeMs + 120)
+                            if (nv != livePrimeMs) { slog('I', "预缓冲自适应：断流，${livePrimeMs}ms → ${nv}ms"); livePrimeMs = nv }
+                            primeAdaptNs = nowRd
+                        } else if (nowRd - primeAdaptNs >= 20_000_000_000L) {
+                            primeAdaptNs = nowRd
+                            val nv = maxOf(floor, livePrimeMs - 60)
+                            if (nv < livePrimeMs) { slog('I', "预缓冲自适应：20 s 无断流，${livePrimeMs}ms → ${nv}ms（下限 ${floor}ms）"); livePrimeMs = nv }
+                        }
+                    } else if (!primed) primeAdaptNs = 0L
                     // 积压超过「预缓冲 + 一块」就丢旧的回到预缓冲：启动时的积压不会一直挂着变成延迟（1.13 实测稳定在 0.7~1 s）
                     // alpha104：只在积压超 1 s 且最近 0.5 s 输出没有人声时才裁，裁掉的是静音而不是半句话
                     // alpha.6：阈值从「预缓冲 + 1 s」降到「预缓冲 + 一块」（至少 250 ms）。OnePlus 0.5 s 档 outBuf 长期 600–1150 ms，一直没到 1580 ms，多挂约半秒
