@@ -1808,5 +1808,6 @@
   "按默认参数离线生成，与实时效果略有差别；数字为音调（半音）。只在本机播放，不送麦。": "Generated offline with default settings, may differ slightly from live; the number is the pitch (semitones). Plays locally only, not sent to the mic.",
   "男声原素材 {0}": "Male source {0}",
   "女声原素材 {0}": "Female source {0}",
-  "▶ 试听": "▶ Preview"
+  "▶ 试听": "▶ Preview",
+  "{0} 正在运行，先回到那一页停止，再在这里开始。": "{0} is running. Stop it on its page first, then start here."
 }

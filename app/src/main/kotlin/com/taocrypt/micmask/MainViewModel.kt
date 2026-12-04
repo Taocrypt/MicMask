@@ -2005,7 +2005,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (st.liveMode == mode) { toggleLive(); return }
             val needRestart = (mode == 0) != (st.liveMode == 0)
             selectMode(mode)
-            if (needRestart) { toggleLive(); viewModelScope.launch { kotlinx.coroutines.delay(900); toggleLive() } }
+            // after-211：以前固定等 900 ms 再 toggleLive，注入进程没停完时第二次 toggleLive 会再走「停止」分支 → 变声被关掉。改为等它真停（最多 3 s）
+            if (needRestart) { toggleLive(); viewModelScope.launch {
+                var w = 0
+                while (com.taocrypt.micmask.inject.MicInjector.liveOn && w < 3000) { kotlinx.coroutines.delay(100); w += 100 }
+                kotlinx.coroutines.delay(300)
+                if (!_state.value.liveOn && !com.taocrypt.micmask.inject.MicInjector.liveOn) toggleLive()
+                else L.w("UI 切换模式：注入进程 ${w} ms 内未停完，不再自动重启") } }
             else { com.taocrypt.micmask.inject.MicInjector.setLiveSemis(_state.value.liveSemis); sendFx()
                 com.taocrypt.micmask.inject.MicInjector.modeLabel = listOf(tr("AI 变声"), tr("普通变声"), tr("虚拟声卡")).getOrNull(_state.value.liveMode); LiveService.refresh(ctx) }
             return

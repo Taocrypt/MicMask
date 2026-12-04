@@ -500,6 +500,8 @@ private fun HeroCard(vm: MainViewModel, st: UiState, mode: Int) {
                 if (st.liveBench.contains("音质可能下降")) tr("该音色的 NPU 声码器校验未通过，已改用 CPU 整图声码器，音质可能下降。可以在「高级」里把声码器设为 NEON fp16 试试")
                 else tr("该音色的 NPU 声码器校验未通过，已改用 NEON fp16 声码器（CPU 负载更高）。若出现卡顿，把档位改成省电"),
                 fontSize = 12.sp, color = fg2)
+            if (otherMode) Text(tr("{0} 正在运行，先回到那一页停止，再在这里开始。", listOf(tr("AI 变声"), tr("普通变声"), tr("虚拟声卡")).getOrElse(st.liveMode) { "" }),
+                fontSize = 12.sp, color = fg2)
             if (st.speakerMode && !st.liveOn && mode < 2) {
                 Text(tr("普通模式（录播）：按住下方按钮录一句，松手自动转换并从扬声器播放；悬浮窗里也能按住录音。"),
                     fontSize = 12.sp, color = fg2)
@@ -743,15 +745,16 @@ private fun ModeSwitch(vm: MainViewModel, st: UiState) {
             val bg by animateColorAsState(if (sel) primary else androidx.compose.ui.graphics.Color.Transparent, tween(260), label = "seg$i")
             Box(Modifier.weight(1f).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).background(bg)
                 .clickable {
-                    if (st.voiceTab != i) {
-                        vm.setVoiceTab(i)
-                        // 运行中切换 = 直接切到另一种变声
-                        // 外放模式（无 Shizuku）下声卡不可用：只切页，不重启
-                        if (st.liveOn && st.liveMode in 0..2 && st.liveMode != i && !(i == 2 && st.speakerMode)) vm.startMode(i)
-                    }
+                    // after-211：点段只翻页，不再运行中直接切换模式（以前 AI↔普通/声卡 要停+重启，偶发被当成停止）；
+                    // 另一模式运行中时该页提示「另一模式运行中」并灰掉开始按钮，正在运行的那段标题前加小圆点
+                    if (st.voiceTab != i) vm.setVoiceTab(i)
                 }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Text(n, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, softWrap = false,
-                    color = if (sel) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+                val fgSeg = if (sel) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (st.liveOn && st.liveMode == i) Box(Modifier.padding(end = 5.dp).size(6.dp).clip(CircleShape)
+                        .background(if (sel) MiuixTheme.colorScheme.onPrimary else primary))
+                    Text(n, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, softWrap = false, color = fgSeg)
+                }
             }
         }
     }

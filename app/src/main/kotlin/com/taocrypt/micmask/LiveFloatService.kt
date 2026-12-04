@@ -192,6 +192,17 @@ class LiveFloatService : Service() {
         tick(); scheduleHide()
     }
 
+    /** after-211：默认宽度（没手动拖过 / 双击恢复默认后）至少放得下整行模式按钮（加了「后期」后 268dp 放不下，最后一个被挤扁） */
+    private fun fitDefaultWidth() {
+        if (resizing || Prefs.main(applicationContext).getInt("lf_panel_w", 0) > 0) return
+        val p = panel.layoutParams as? LinearLayout.LayoutParams ?: return
+        modeRow.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val want = minOf(maxOf(dp(268), modeRow.measuredWidth + panel.paddingLeft + panel.paddingRight), screen().first - dp(8))
+        val base = minOf(dp(268), screen().first - dp(8))
+        val target = maxOf(base, want)
+        if (p.width != target) { p.width = target; panel.layoutParams = p; root?.post { place(true) } }
+    }
+
     private fun space(h: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, sdp(h)) }
 
     /** 正在拖「⤡」缩放：期间不重排底栏；松手后 relayBottom 重排一次 */
@@ -249,7 +260,11 @@ class LiveFloatService : Service() {
         var armed = false; var sx = 0f; var sy = 0f; var w0 = 0; var h0 = 0; var lastTap = 0L
         setOnClickListener {
             val now = SystemClock.uptimeMillis()
-            if (now - lastTap < 350) Prefs.main(applicationContext).edit().remove("lf_panel_w").remove("lf_panel_h").apply()
+            if (now - lastTap < 350) {
+                Prefs.main(applicationContext).edit().remove("lf_panel_w").remove("lf_panel_h").apply()
+                // after-211：恢复默认时宽度按整行模式按钮重算（含「后期」）
+                h.post { fitDefaultWidth() }
+            }
             lastTap = now
         }
         setOnLongClickListener { armed = true; resizing = true; w0 = panel.width; h0 = panel.height
@@ -484,6 +499,7 @@ class LiveFloatService : Service() {
                 modeRow.addView(chip(name, if (pf != 0) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.toggleAiPostFx() })
             }
         }
+        fitDefaultWidth()
         // 语音包
         val sk = "${st?.sfxPlaying}|${st?.sounds?.size}|${st?.sfxLoop}|${st?.packsOff}"
         if (force || sk != lastSfxKey) {
