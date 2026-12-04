@@ -65,6 +65,40 @@ object ModelRepo {
         val ttsSize: Long get() = tts.sumOf { it.size }
     }
 
+    /**
+     * after-211：自动修正用户填的仓库地址（添加 / 修改仓库时用）：
+     * 去掉所有空白和零宽字符；中文 / 全角标点改半角（：／。．，？＝＆＃％～＿－）；
+     * 协议头写错（htps、http:/、https//、hhttps、HTTPS、重复协议头等）改成 http(s)://；
+     * 没写协议头的补 https://（owner/repo 简写保持不变）。
+     */
+    fun normalizeInput(input: String): String {
+        var s = input.filterNot { it.isWhitespace() || it == '\u200B' || it == '\u200C' || it == '\u200D' || it == '\uFEFF' || it == '\u3000' }
+        val map = mapOf('：' to ':', '／' to '/', '。' to '.', '．' to '.', '，' to ',', '？' to '?', '＝' to '=', '＆' to '&',
+            '＃' to '#', '％' to '%', '～' to '~', '＿' to '_', '－' to '-', '＼' to '/', '\\' to '/')
+        s = s.map { map[it] ?: it }.joinToString("")
+        s = s.trim('"', '\'', '“', '”', '‘', '’', '<', '>', '(', ')', '（', '）', '[', ']', '【', '】', '《', '》')
+        // 协议头：字母部分像 http / https（允许多打少打字母、大小写），后面冒号和斜杠数量不对都修
+        val m = Regex("^([A-Za-z]{3,6})[:;]*/*", RegexOption.IGNORE_CASE).find(s)
+        if (m != null) {
+            val w = m.groupValues[1].lowercase()
+            val sep = m.value.substring(m.groupValues[1].length)
+            val looksHttp = w.length >= 3 && w.count { it == 't' } >= 1 && w.first() == 'h' && w.all { it in "htps" }
+            if (looksHttp && (sep.isNotEmpty() || w != "http" && w != "https")) {
+                s = (if ('s' in w) "https://" else "http://") + s.substring(m.value.length)
+            }
+        }
+        // 重复协议头 https://https://x
+        while (Regex("^https?://https?:/*", RegexOption.IGNORE_CASE).containsMatchIn(s))
+            s = s.replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+        // 主机名小写，路径保持原样
+        Regex("^(https?://)([^/?#]+)(.*)$").matchEntire(s)?.let { r -> s = r.groupValues[1] + r.groupValues[2].lowercase() + r.groupValues[3] }
+        if (!s.startsWith("http://") && !s.startsWith("https://") && s.isNotEmpty()) {
+            val shorthand = Regex("^[\\w-]+/[\\w.-]+$").matches(s)
+            if (!shorthand) s = "https://" + s.trimStart('/')
+        }
+        return s.replace(Regex("(?<!:)/{2,}"), "/")
+    }
+
     /** 用户填的仓库地址 → 清单 URL。支持直接给 models.json，或给 GitHub 仓库主页。 */
     fun manifestUrl(input: String): String {
         val s = input.trim().trimEnd('/')
@@ -161,7 +195,7 @@ object ModelRepo {
      * 只读清单，不下载模型文件。
      */
     fun check(repoInput: String): Check {
-        val mu = manifestUrl(repoInput)
+        val mu = manifestUrl(normalizeInput(repoInput))
         if (mu.isEmpty()) return Check(mu, tr("还没填模型仓库地址"))
         if (!mu.startsWith("http://") && !mu.startsWith("https://")) return Check(mu, tr("地址要以 http:// 或 https:// 开头"))
         val text = try { open(mu).let { c -> c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }.also { c.disconnect() } } }

@@ -1825,5 +1825,6 @@
   "{0} 个音色，{1} 个素材，基础文件 {2} 个": "{0} voices, {1} sounds, {2} base files",
   "正在检查仓库…": "Checking repository…",
   "仍然添加": "Add anyway",
-  "仍然保存": "Save anyway"
+  "仍然保存": "Save anyway",
+  "已自动修正地址（原来是 {0}）": "Address auto-corrected (was {0})"
 }

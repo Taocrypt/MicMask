@@ -2247,13 +2247,15 @@ private fun RepoSetting(vm: MainViewModel, st: UiState) {
         var checking by remember(old) { mutableStateOf(false) }
         var chk by remember(old) { mutableStateOf<com.taocrypt.micmask.repo.ModelRepo.Check?>(null) }
         var chkFor by remember(old) { mutableStateOf("") }
+        var fixedFrom by remember(old) { mutableStateOf("") }
         val scope = rememberCoroutineScope()
         WindowDialog(show = true, title = if (cur == null) tr("添加模型仓库") else tr("编辑模型仓库"),
             summary = tr("仓库为社区维护，请只添加你信任、有权使用的仓库"), onDismissRequest = { editing = null }) {
             Column {
                 TextField(value = name, onValueChange = { name = it.take(20) }, label = tr("备注名（可空）"), singleLine = true)
                 Spacer(Modifier.height(8.dp))
-                TextField(value = url, onValueChange = { url = it; chk = null }, label = tr("仓库地址或 models.json 链接"), singleLine = true)
+                TextField(value = url, onValueChange = { url = it; chk = null; fixedFrom = "" }, label = tr("仓库地址或 models.json 链接"), singleLine = true)
+                if (fixedFrom.isNotEmpty()) Text(tr("已自动修正地址（原来是 {0}）", fixedFrom), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
                 if (checking) Text(tr("正在检查仓库…"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
                 chk?.let { c ->
                     val red = Color(0xFFE5484D)
@@ -2273,7 +2275,10 @@ private fun RepoSetting(vm: MainViewModel, st: UiState) {
                         if (flagged) { vm.saveRepo(cur?.url, url, name); editing = null }
                         // 只改备注名不重新检查
                         else if (cur != null && url.trim() == cur.url) { vm.saveRepo(cur.url, url, name); editing = null }
-                        else { checking = true; chk = null; val u = url.trim()
+                        else { checking = true; chk = null
+                            // after-211：协议头写错、多空格、中文标点等先自动修正，并把修正后的地址回填到输入框
+                            val u = com.taocrypt.micmask.repo.ModelRepo.normalizeInput(url)
+                            if (u != url.trim()) { fixedFrom = url.trim(); url = u }
                             scope.launch { val c = vm.checkRepo(cur?.url, u); checking = false; chk = c; chkFor = u
                                 if (c.error.isEmpty() && c.warnings.isEmpty()) { vm.saveRepo(cur?.url, u, name); editing = null } } }
                     }, enabled = url.isNotBlank() && !checking,
