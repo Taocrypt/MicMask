@@ -382,6 +382,15 @@ private fun MainTabs(vm: MainViewModel, st: UiState, ui: UiPrefs, page0: Int, on
     val jump = PageJump.req.intValue
     LaunchedEffect(jump) { if (jump > PageJump.done) { PageJump.done = jump; pager.animateScrollToPage(PageJump.page.coerceIn(0, Tabs.size - 1), animationSpec = tabSpring) } }
     val scope = rememberCoroutineScope()
+    // after-211：底栏双击当前页 → 滚回顶部，并把本页临时展开的内容恢复成默认（重建本页列表；记在设置里的折叠分组保持用户选择）
+    val topReq = remember { androidx.compose.runtime.mutableStateListOf(*Array(Tabs.size) { 0 }) }
+    val resetGen = remember { androidx.compose.runtime.mutableStateListOf(*Array(Tabs.size) { 0 }) }
+    val lastTap = remember { longArrayOf(0L, -1L) }  // [时间, 页]
+    val tabTap: (Int) -> Unit = { i ->
+        val now = android.os.SystemClock.uptimeMillis()
+        if (i == pager.currentPage && lastTap[1] == i.toLong() && now - lastTap[0] < 350L) { topReq[i]++; lastTap[0] = 0L }
+        else { lastTap[0] = now; lastTap[1] = i.toLong(); if (i != pager.targetPage) scope.launch { pager.animateScrollToPage(i, animationSpec = tabSpring) } }
+    }
     val floating = Build.VERSION.SDK_INT >= 33
     val surface = MiuixTheme.colorScheme.surface
     val backdrop = rememberLayerBackdrop { drawRect(surface); drawContent() }
@@ -389,7 +398,7 @@ private fun MainTabs(vm: MainViewModel, st: UiState, ui: UiPrefs, page0: Int, on
         bottomBar = {
             if (!floating) NavigationBar {
                 Tabs.forEachIndexed { i, t -> NavigationBarItem(selected = pager.currentPage == i,
-                    onClick = { scope.launch { pager.animateScrollToPage(i, animationSpec = tabSpring) } }, icon = t.icon, label = t.title) }
+                    onClick = { tabTap(i) }, icon = t.icon, label = t.title) }
             }
         },
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0),
@@ -408,6 +417,12 @@ private fun MainTabs(vm: MainViewModel, st: UiState, ui: UiPrefs, page0: Int, on
                     contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0)) { pad ->
                     val bottom = if (floating) 100.dp else 16.dp
                     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    val req = topReq[page]
+                    val done = remember { intArrayOf(req) }
+                    LaunchedEffect(req) {
+                        if (req != done[0]) { done[0] = req; listState.animateScrollToItem(0); resetGen[page]++ }
+                    }
+                    androidx.compose.runtime.key(resetGen[page]) {
                     LazyColumn(
                         Modifier.fillMaxSize().overScrollVertical().nestedScroll(sb.nestedScrollConnection),
                         state = listState,
@@ -419,6 +434,7 @@ private fun MainTabs(vm: MainViewModel, st: UiState, ui: UiPrefs, page0: Int, on
                             2 -> soundBoardPage(vm, st, open)
                             else -> settingsPage(vm, st, open)
                         }
+                    }
                     }
                 }
             }
@@ -435,7 +451,7 @@ private fun MainTabs(vm: MainViewModel, st: UiState, ui: UiPrefs, page0: Int, on
                     isGaussianBlurEnabled = !ui.glass,
                 ) {
                     Tabs.forEachIndexed { i, t ->
-                        FloatingBottomBarItem(onClick = { scope.launch { pager.animateScrollToPage(i, animationSpec = tabSpring) } },
+                        FloatingBottomBarItem(onClick = { tabTap(i) },
                             modifier = Modifier.defaultMinSize(minWidth = 72.dp)) {
                             Icon(t.icon, t.title, tint = MiuixTheme.colorScheme.onSurface)
                             Text(t.title, fontSize = 11.sp, lineHeight = 14.sp, color = MiuixTheme.colorScheme.onSurface,
