@@ -1198,6 +1198,7 @@ object LinkHub {
         // 对方请求的是「代为变声」（发来的是原声）但本机节点没在跑（加载失败 / 关了）：原声不注入、不外放
         if (src is MmSession && src.peerCaps?.vcReq == true) return
         if (!rxRun) return
+        rxLevelAcc(pcm)
         val now = System.currentTimeMillis()
         val cur = rxSrc
         if (cur != null && cur !== src && now - rxSrcMs < 300) return
@@ -1232,6 +1233,24 @@ object LinkHub {
     }
 
     @Volatile private var rxIgnoreLogged = false
+
+    // after-212a2：收到的声音电平（每条接收统计行报一次：峰值 / 有声段均值 dBFS），用来分清「对方发来就小」还是本机处理变小
+    private var rxLvPk = 0; private var rxLvSq = 0.0; private var rxLvN = 0L; private var rxLvVoicedSq = 0.0; private var rxLvVoicedN = 0L
+    @Synchronized private fun rxLevelAcc(pcm: ShortArray) {
+        var pk = 0; var sq = 0.0
+        for (v in pcm) { val a = if (v < 0) -v.toInt() else v.toInt(); if (a > pk) pk = a; sq += v.toDouble() * v }
+        if (pk > rxLvPk) rxLvPk = pk
+        rxLvSq += sq; rxLvN += pcm.size
+        if (pk > 1036) { rxLvVoicedSq += sq; rxLvVoicedN += pcm.size }   // 帧峰值 > -30 dBFS 算有声
+    }
+    @Synchronized private fun rxLevelTake(): String {
+        fun db(x: Double) = if (x <= 1e-12) "-∞" else "%.0f".format(10 * Math.log10(x))
+        val pk = if (rxLvPk > 0) db((rxLvPk / 32768.0).let { it * it }) else "-∞"
+        val all = if (rxLvN > 0) db(rxLvSq / rxLvN / 32768.0 / 32768.0) else "-∞"
+        val vo = if (rxLvVoicedN > 0) db(rxLvVoicedSq / rxLvVoicedN / 32768.0 / 32768.0) else "无"
+        rxLvPk = 0; rxLvSq = 0.0; rxLvN = 0; rxLvVoicedSq = 0.0; rxLvVoicedN = 0
+        return "电平 峰值 ${pk}dBFS 均值 ${all}dBFS 有声段 ${vo}dBFS "
+    }
 
     /**
      * alpha.25 耳返规则：耳返 = 最终送进目标应用的那路。接收注入时放收到并注入的这路（例如电脑上第三方变声软件处理后传回的声音），
@@ -1378,7 +1397,7 @@ object LinkHub {
                 val total = s.packets + s.lost
                 L.i("传音：接收 ← ${s.peer}（${s.transport.ifEmpty { "?" }}，${if (rxProto == PROTO_MM) "自有协议" else "MicYou"}${s.extra}）包 ${s.packets}（+${s.packets - lastPk}）丢包 ${s.lost}（+${s.lost - lastLost}，" +
                     "${if (total > 0) "%.1f".format(s.lost * 100.0 / total) else "0.0"}%）乱序 ${s.reordered} 迟到 ${s.late} 抖动 ${"%.1f".format(s.jitterMs)}ms " +
-                    "缓冲 ${bufMs}ms（目标 $target）RTT ${rtt}ms 延迟估计 ${lat}ms " +
+                    "缓冲 ${bufMs}ms（目标 $target）RTT ${rtt}ms 延迟估计 ${lat}ms " + rxLevelTake() +
                     (if (injected) "注入=是 断流 ${MicInjector.underNow} 漂移丢 ${rxPush.droppedSamples / 48}ms 补 ${rxPush.insertedSamples / 48}ms（有声段平滑 ${rxDrift.forced} 次）" else if (playThread != null) "外放${if (rxSpeakerFallback) "（变声占用注入）" else ""} 断流 ${playBuf.underruns} 裁剪 ${playBuf.trimmedMs}ms 补 ${playBuf.insertedMs}ms（平滑 ${playBuf.smoothOps} 次）PLC ${playBuf.plcFrames}" else "注入=否") +
                     (if (s.opusPackets > 0) " Opus包(未解) ${s.opusPackets}" else "") + (if (s.rejected > 0) " 拒收 ${s.rejected}" else ""))
                 lastLog = now; firstLog = false; lastPk = s.packets; lastLost = s.lost
