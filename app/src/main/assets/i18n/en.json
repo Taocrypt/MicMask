@@ -1826,5 +1826,8 @@
   "正在检查仓库…": "Checking repository…",
   "仍然添加": "Add anyway",
   "仍然保存": "Save anyway",
-  "已自动修正地址（原来是 {0}）": "Address auto-corrected (was {0})"
+  "已自动修正地址（原来是 {0}）": "Address auto-corrected (was {0})",
+  "原样": "Original",
+  "耳返音量": "Monitor volume",
+  "对方传回的声音偏小时调大，只影响你自己听到的耳返，不改变送进目标应用和发给对方的声音；放大后自动软限幅，不会爆音": "Turn up if the audio sent back is too quiet. Only affects what you hear in the monitor, not what goes into the target app or to the other side; a soft limiter prevents clipping"
 }

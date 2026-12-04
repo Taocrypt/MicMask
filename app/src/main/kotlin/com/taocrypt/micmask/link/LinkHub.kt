@@ -108,6 +108,7 @@ data class LinkState(
     val plainOn: Boolean = false,
     /** 耳返：模式（LinkMonitor.MODE_*）、来源说明、延迟 */
     val monMode: Int = 0,
+    val monGain: Int = 0,
     val monSrc: String = "",
     val monMs: Int = -1,
     val jitterMs: Float = 0f,
@@ -258,9 +259,10 @@ object LinkHub {
         proto = prefs()?.getInt("link_proto", PROTO_MM)?.takeIf { it == PROTO_MM || it == PROTO_MICYOU } ?: PROTO_MM
         upd { it.copy(name = deviceName(), proto = proto, code = if (proto == PROTO_MM) pairCode() else "", saved = loadSaved(), auto = autoOn(),
             vcRemote = false, vcNode = prefs()?.getBoolean("link_vc_node", false) ?: false, rxWant = rxInj, vcAuto = vcAutoOn(),
-            plainOn = plainOn(), monMode = monMode(), overlay = prefs()?.getBoolean("link_overlay", false) ?: false,
+            plainOn = plainOn(), monMode = monMode(), monGain = monGain(), overlay = prefs()?.getBoolean("link_overlay", false) ?: false,
             vcNodeDn = prefs()?.getInt("link_vc_dn", 0) ?: 0, vcNodeGate = prefs()?.getBoolean("link_vc_gate", true) ?: true, vcNodeVp = prefs()?.getBoolean("link_vc_vp", true) ?: true) }
         LinkMonitor.mode = monMode()
+        LinkMonitor.gainDb = monGain() * 6
         // 远程连接（Tailscale，实验，第 5 轮）：上次开着且插件已下载 → 后台启动节点
         runCatching { LinkTailscale.init(ctx) }.onFailure { L.w("传音：Tailscale 初始化失败：${it.message}") }
     }
@@ -1691,6 +1693,14 @@ object LinkHub {
     }
     /** 耳返模式（prefs link_mon；没设过时跟随「实时耳返」开关：开 → 自动，关 → 关） */
     fun monMode(): Int = prefs()?.let { p -> if (p.contains("link_mon")) p.getInt("link_mon", 0).coerceIn(0, 2) else if (p.getBoolean("monitor", false)) LinkMonitor.MODE_AUTO else LinkMonitor.MODE_OFF } ?: 0
+    /** 耳返音量档（prefs link_mon_gain：0=原样 1=+6 dB 2=+12 dB 3=+18 dB） */
+    fun monGain(): Int = prefs()?.getInt("link_mon_gain", 0)?.coerceIn(0, 3) ?: 0
+    fun setMonGain(g: Int) {
+        prefs()?.edit()?.putInt("link_mon_gain", g)?.apply()
+        LinkMonitor.gainDb = g * 6
+        upd { it.copy(monGain = g) }
+        L.i("传音：耳返音量 → ${if (g == 0) "原样" else "+${g * 6} dB（软限幅）"}")
+    }
     fun setMonMode(m: Int) {
         prefs()?.edit()?.putInt("link_mon", m)?.apply()
         LinkMonitor.mode = m; if (m == LinkMonitor.MODE_OFF) LinkMonitor.stop()

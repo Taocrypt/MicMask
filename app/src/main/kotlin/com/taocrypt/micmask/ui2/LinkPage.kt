@@ -531,6 +531,9 @@ private fun LinkAdvanced(st: UiState) {
                     summary = tr("耳返放最终送进目标应用的那路：接收注入时放收到并注入的声音（例如电脑变声软件传回的）；只发送且本机在变声时放本机变声结果；只发送、没变声时请对方回传它收到的声音（低码率），都没有时可放本地原声（会标明是原声）。请戴耳机") +
                         if (ls.monSrc.isNotEmpty()) "\n" + tr("当前：{0}{1}", ls.monSrc, if (ls.monMs >= 0) tr(" · 延迟 {0} ms", ls.monMs) else "") else "",
                     onSelectedIndexChange = { LinkHub.setMonMode(it) })
+                if (ls.monMode != 0) WindowDropdownPreference(items = listOf(tr("原样"), "+6 dB", "+12 dB", "+18 dB"), selectedIndex = ls.monGain, title = tr("耳返音量"),
+                    summary = tr("对方传回的声音偏小时调大，只影响你自己听到的耳返，不改变送进目标应用和发给对方的声音；放大后自动软限幅，不会爆音"),
+                    onSelectedIndexChange = { LinkHub.setMonGain(it) })
             }
             val ctxA = LocalContext.current
             // round8：从系统授权页回来（ON_RESUME）时重新检查，已允许就直接打开，不用再点一次
