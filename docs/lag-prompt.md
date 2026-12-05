@@ -29,6 +29,7 @@
   - 「RVC_SCHEDULE action=… reason=… threads=F/S parallelIntervalMs=… serialIntervalMs=…」：特征与合成并行还是串行跑，以及依据的实测间隔。
   - 「RVC-CAL …」：「性能测试」（天玑）/「CPU／NEON 实验测速」的过程与结果，内置 6 秒人声回放，按连续出声、待混音积压和吞吐选档；结果按音色、模型版本和可用核心保存，「清除当前测速配置」可删掉。「RVC_PROFILE_FALLBACK」= 已存的测速配置跑不起来，已退回系统调度 + ORT 整图。
   - 「RVC_INPUT_PRESSURE」「RVC_BACKPRESSURE」「RVC_CAPTURE_OVERRUN」「RVC_QUEUE」：录音积压 / 输出积压计数。积压时会先丢静音、再降负载；CAPTURE_OVERRUN 持续增长 = 推理长期跟不上，新录音覆盖了还没处理的旧录音（会吞字）。
+  - RVC_QUEUE 的 startupPadSamples 是首段出声前补的静音采样数，rebufferPadSamples 是断流后补的采样数，outTargetSamples 是当前播放目标。按混音采样率换算成毫秒。
   - 「RVC_HUBERT head=feat9 …」：v1 音色用 HuBERT 的第 9 层子图（首次使用会在 .ortcache 生成约 100 MB 的派生模型并与完整模型逐位比对）；「fallback=full」= 没用子图，照常用完整 HuBERT。
   - 「RVC_TIER_TRIAL」「RVC_BACKEND_TRIAL」「RVC_HOT_BACKEND」「RVC_NEON_LAYOUT」：加载时档位 / 声码器后端的联合试跑与「NEON 合并计算」的声音校验；校验不通过会自动退回原方式。
   - 自动降档试用（after-211 起）：「RVC_TIER_TRIAL action=TRY … standardBlockMs= standardBlocks= standardOverBudget= standardWorkP50Ms= standardTroubles60s= standardOverloaded=」= 开始试用大块长时原档的快照（最近 ≤30 个、120 s 内的原档推理块数、其中关键路径超过块长的块数、关键路径中位数、近 60 s 断流 / 丢块次数，以及是否判为持续超预算：≥8 块且超预算占比 ≥50%，或断流 / 丢块 ≥3 次且超预算占比 ≥25%）。「action=KEEP reason=faster」= 比出来更快，保留；「action=REQUEST_RESTORE reason=insufficient-contiguous-speech / slower / no-clear-gain / capture-loss-increased」= 切回原档（随后有 CAPTURE_SWITCH、RESTORED）；「action=KEEP reason=insufficient-speech-standard-overloaded trialReason=insufficient-contiguous-speech」= 试用期间连续说话不够、比不出来，但原档试用前已持续超预算，所以保留大块长不切回（同时有一条「live 大块长试用期间连续说话不够…→ 保留大块长」）。用户说「一直卡、一直断」而日志反复出现 REQUEST_RESTORE reason=insufficient-contiguous-speech，多半是旧版本这个问题。
@@ -44,7 +45,7 @@
   - 「积压处理 关/1.5 块/3 块（仅静音优先）：静音压缩 X ms（累计 …）说话段丢弃 N 块/Y ms（累计 …，说话段丢弃样本 S，上限 L ms）」（2.1.1-alpha.31 起；alpha.30 叫「上限丢弃」）：录音积压超过上限时先压缩积压里的句间停顿（只删低于静音门限、≥200 ms 的停顿，两头各留 60 ms），这部分记「静音压缩」，不算丢块；压完仍超上限才丢最旧的说话段，记「说话段丢弃」并计入丢块。说话段丢弃经常出现 = 持续过载（算力不够）。「在途满丢块累计 N」只在 27 版调度出现：处理跟不上时按 alpha.27 规则丢块补静音。「含输入排队 p50/p95」= 就绪到推送 + 输入排队，比「就绪到推送」更接近用户实际听到的延迟。
   - 「大核MHz(当前/上限) cpuA-B 当前/上限 …」：大核频率。上限明显低于本机最高频率（如骁龙 8 Gen 3 只有 1600 MHz 左右）= 发热限频，这时卡顿是温度问题，建议降温或换省电档，不是软件问题。
   - 「ADPF 目标 X ms（块长×60% / 整块）」：系统性能提示的目标；对应高级里的「性能提示收紧目标（ADPF）」开关（开 = 块长×60%，默认）。
-- 「RVC_SCHED 调度方式=27 版调度/PR #3 调度 积压处理=… ADPF=… 绑核=… NPU退NEON=… 块长=… 线程=… 平台=天玑/非天玑 在途上限=…」（2.1.1-alpha.31 起，每次开始变声一行）：本次实际生效的调度。自动时天玑走 PR #3 调度、其他机型（骁龙等）走 27 版调度；「AI → 高级 → 实验功能 → 调度诊断」里可以强制。骁龙用户说延迟、咬字比 alpha.27 差，先看这一行是不是 27 版调度；天玑用户说延迟越来越大，看积压处理是不是被关掉了。「高级参数」行末尾也有「调度方式=自动→27 版调度 积压处理=… NPU退NEON=…」。
+- 「RVC_SCHED 调度方式=27 版调度/PR #3 调度 积压处理=… aggressiveSchedule=true/false ADPF=… 绑核=… NPU退NEON=… 块长=… 线程=… 平台=天玑/非天玑 在途上限=…」（2.1.1-alpha.31 起，每次开始变声一行）：本次实际生效的调度。aggressiveSchedule 表示独立的激进调度开关是否生效。自动时天玑走 PR #3 调度、其他机型（骁龙等）走 27 版调度；「AI → 高级 → 实验功能 → 调度诊断」里可以强制。骁龙用户说延迟、咬字比 alpha.27 差，先看这一行是不是 27 版调度；天玑用户说延迟越来越大，看积压处理是不是被关掉了。「高级参数」行末尾也有「调度方式=自动→27 版调度 积压处理=… NPU退NEON=…」。
 - 「RVC_BACKLOG_SILENCE block=N trimmedMs=X queuedMs=Q limitMs=L gateDb=G totalMs=T（积压超过上限，先压缩句间静音）」（alpha.31）：积压超过上限，从积压里删掉了 X ms 句间停顿（低于静音门限 G）。只删静音，不算丢块。静音门限 -60 dB 而环境有底噪时几乎删不到（底噪高于门限），这时只能丢说话段；门限调到 -45～-40 dB 能让静音压缩起作用。
 - 「RVC_START_FLUSH 丢弃加载期间录音 X ms」（2.1.2-alpha.5 起；alpha.5 末尾还带「保留 1020ms 上下文」，那 1 s 会变成多出来的延迟，alpha.6 起全部丢弃）：开始变声时模型加载期间录到的声音被丢掉，正常现象。X 越大说明加载越慢；加载期间说的话不会出声。
   - 2.1.4-alpha.1 起这一行每次引擎启动都写（含 0 ms），格式「RVC_START_FLUSH session=N first=1/0 setupMs= inputBeforeMs= droppedMs= blockMs= 丢弃加载期间录音 X ms」：session = 本次变声会话号；first=1 是本会话第一次启动引擎，0 是改参数 / 测速配置回退等重载；setupMs = 从开始加载到丢弃这一刻的耗时；inputBeforeMs = 丢弃前排着的录音；droppedMs = 实际丢掉的；blockMs = 块长。重载时 droppedMs 也大是正常的（行为和首次一样，全丢），重载期间说的话不会出声。
@@ -109,6 +110,9 @@
 - 「注入写出卡住」「注入写出恢复」「重建注入轨道」：注入通道不再取声音（常见于进游戏、游戏语音或系统接管音频），不是麦克风问题、也不是算力问题，属于软件/系统兼容问题，带上这几行反馈。「看门狗：注入写出卡住」同理。
 - 「输出积压过多（静音段）：近 1 s 谷底 X ms > 预缓冲 + 余量，丢掉 Y ms，剩 Z ms」：输出缓冲整秒都偏多（多出来的就是延迟），在没人声时裁掉一部分，正常现象。裁完紧接着出现「断流」才是问题，带上这两行反馈。
 - 「输出缓冲收回：近 1 s 谷底 X ms 高于目标 150ms（预缓冲 Y ms），静音段丢掉 Z ms」：开局多挂了一块时，在安静段把缓冲谷底收回到约 150 ms（每 1 s 最多 80 ms；alpha.5 为 200 ms、每 3 s 60 ms），让每次开启的延迟一致，正常现象。紧接着出现「断流」才是问题。
+- 注入状态的 rvcInputPreparing=1 表示当前天玑引擎还在准备收音，状态行提示就绪后再说话。出现启动失败时也要查看这一状态是否已清除。
+- 「RVC_STARTUP_SKIP stage=… model=…」记录天玑冷启动跳过的重复声码器试跑。neon-screen 表示较短模型已满足筛选条件，neon-reopen 表示 ORT 在筛选中胜出。
+- 「RVC_CAPTURE_SILENCE session=… trimmedSamples=… keepContextSamples=…」表示只跳过已确认的纯静音，并保留下一段输入需要的上下文。
 - 「RVC_OUT_TARGET fromMs= toMs= baseMs= extraMs= reason=」（2.1.4-alpha.1 起，PR #3 播放器 / 有测速配置时）：输出播放目标（重新攒缓冲时要攒到多少才出声）变了。baseMs = 预缓冲基线（块长 + 80 ms），extraMs = 断流后加深的部分（最多一块）。reason：rebuffer = 断流后按缺的量加深；deeper = 两次相邻断流再加深；stable = 稳定无断流后回落一级（300 ms 档稳定 5 s、500 ms 档 8 s 回落一次，每次减半，剩 ≤ 30 ms 归零；以前是 32 块才减半，500 ms 档从满一块回到基线要近 2 分钟）；config = 换档 / 换音色重置。toMs 长期高于 baseMs、stable 之后很快又 rebuffer，说明这台机器断流频繁；延迟谷底高时先看这一行。
 - 「live 换长块暂缓：未持续过载（…）standardBlockMs= standardBlocks= standardOverBudget= standardWorkP50Ms= standardTroubles60s= standardOverloaded=false」（2.1.4-alpha.1 起，只在天玑）：几次断流 / 丢块想从 300 ms 换更长块，但近 2 分钟原档的块大多没超预算（不到一半；或断流 ≥ 3 次但超预算不到 1/4），判为一阵卡顿，不去加载更长块（每 10 s 最多一条）。采集积压持续增长时照常换。
 - 「live 重采样：NEON 校验通过」/「live 重采样：NEON 校验失败，使用 Kotlin」/「live 重采样：NEON 调用失败，使用 Kotlin」（2.1.4-alpha.1 起，只在骁龙）：HuBERT 输入的 48k→16k 抽取改用原生 NEON，第一次用前和 Kotlin 逐位比对，一致才用；失败就一直用 Kotlin，结果完全一样，只是慢一点。
