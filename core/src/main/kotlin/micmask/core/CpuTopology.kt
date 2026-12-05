@@ -78,6 +78,7 @@ fun readCpuTopology(procAllowed: Set<Int>?, policyNames: List<String>, read: (St
 /** Only a candidate layout. Comparing it to SYSTEM needs the actual feature + synthesis pipeline. */
 class CpuTopology(online: Set<Int>?, allowedByKernel: Set<Int>?, cores: List<CpuCore>) {
     val allowed = allowedByKernel.orEmpty().filter { online == null || it in online }.sorted()
+    val onlineAllowedCount: Int? = allowed.size.takeIf { online != null && allowedByKernel != null }
     private val cpu = cores.filter { it.id in allowed }.sortedBy { it.id }
     private val complete = online != null && allowed.isNotEmpty() && cpu.map { it.id } == allowed
     private val byCluster = cores.filter { it.cluster != null && online != null && it.id in online }.groupBy { it.cluster }

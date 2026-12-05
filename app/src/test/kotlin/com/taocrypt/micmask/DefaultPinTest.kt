@@ -1,5 +1,6 @@
 package com.taocrypt.micmask
 
+import micmask.core.readCpuTopology
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -51,6 +52,28 @@ class DefaultPinTest {
         // 读不到 CPU part：按频率，低于 1.8 GHz 且低于最高频 70% 的算小核
         assertEquals(listOf(3, 4, 5, 6, 7), RvcDefaultPin.legacyBig(khz.mapValues { if (it.key < 3) 1_800_000L - 1 else it.value }, emptyMap(), little).sorted())
         assertTrue(RvcDefaultPin.legacyBig((0..7).associateWith { 2_000_000L }, emptyMap(), little).isEmpty())
+    }
+
+    @Test fun aggressiveUsesOnlineAllowedCoresWhenEveryCoreIsPerformance() {
+        val freqs = (0..7).associateWith { if (it < 6) 3_500_000L else 4_300_000L }
+        val legacy = RvcDefaultPin.legacyBig(freqs, freqs.keys.associateWith { 0x001 }, little)
+        assertTrue(legacy.isEmpty())
+        val full = readCpuTopology(freqs.keys, emptyList(), { if (it == "online") "0-7" else null }) { null }
+        assertEquals(4 to 4, RvcSched.aggressiveThreads(full, legacy))
+        val restricted = readCpuTopology(setOf(1, 2, 4, 6, 7), emptyList(), { if (it == "online") "0-5,7" else null }) { null }
+        assertEquals(2 to 2, RvcSched.aggressiveThreads(restricted, legacy))
+        val active = readCpuTopology(null, emptyList(), { null }) { setOf(3, 4, 5) }
+        assertEquals(2 to 1, RvcSched.aggressiveThreads(active, legacy))
+    }
+
+    @Test fun aggressiveKeepsTheMixedCoreBudgetAndConservativeUnknownFallback() {
+        val all = (0..7).toSet()
+        val mixed = readCpuTopology(all, emptyList(), { if (it == "online") "0-7" else null }) { null }
+        assertEquals(2 to 2, RvcSched.aggressiveThreads(mixed, big))
+        val unknownOnline = readCpuTopology(all, emptyList(), { null }) { null }
+        val unknownAllowed = readCpuTopology(null, emptyList(), { if (it == "online") "0-7" else null }) { null }
+        assertEquals(1 to 1, RvcSched.aggressiveThreads(unknownOnline, emptyList()))
+        assertEquals(1 to 1, RvcSched.aggressiveThreads(unknownAllowed, emptyList()))
     }
 
     @Test fun threadsFollowAlpha27() {

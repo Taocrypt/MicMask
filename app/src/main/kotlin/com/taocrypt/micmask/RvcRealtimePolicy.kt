@@ -1,5 +1,7 @@
 package com.taocrypt.micmask
 
+import micmask.core.CpuTopology
+
 internal fun rvcCanUseNeon(vocoder: Int) = vocoder == 0 || vocoder == 2
 
 /** Both layouts use the same decoder weights. The caller serializes access to the native handle. */
@@ -333,8 +335,10 @@ object RvcSched {
 
     fun aggressiveSupported(mediaTek: Boolean, qualcomm: Boolean) = mediaTek || qualcomm
 
-    internal fun aggressiveThreads(bigCores: Int): Pair<Int, Int> {
-        val budget = bigCores.coerceIn(2, 8)
+    internal fun aggressiveThreads(topology: CpuTopology, legacyBig: List<Int>): Pair<Int, Int> {
+        // An empty legacy pin mask also describes an all-performance topology.
+        val bigCores = legacyBig.count { it in topology.allowed }
+        val budget = (bigCores.takeIf { it >= 2 } ?: topology.onlineAllowedCount ?: 2).coerceIn(2, 8)
         val feat = (budget + 1) / 2
         return feat to (budget - feat)
     }

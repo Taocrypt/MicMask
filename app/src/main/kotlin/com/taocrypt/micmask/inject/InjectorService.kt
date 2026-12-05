@@ -1798,7 +1798,8 @@ class InjectorService : Binder {
         tuneTier = effective.tier; tuneFeat = effective.feat; tuneSyn = effective.syn; tuneVoc = effective.voc
         tuneBacklog = effective.backlog; tuneAdpf = effective.adpf
         if (schedAggressive == com.taocrypt.micmask.RvcAdpf.SNAPDRAGON_AGGRESSIVE) {
-            val (feat, syn) = sched.aggressiveThreads(CpuPin.legacyBigCores(CpuPin.topology()).size)
+            val topology = CpuPin.topology()
+            val (feat, syn) = sched.aggressiveThreads(topology, CpuPin.legacyBigCores(topology))
             tuneFeat = feat; tuneSyn = syn; tunePin = true
             tuneBacklog = com.taocrypt.micmask.RvcBacklog.CAP_1_5
             tuneAdpf = true; tuneNpuGrey = true
