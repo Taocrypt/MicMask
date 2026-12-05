@@ -713,6 +713,7 @@ html[data-platform="win"] .not-win { display: none !important; }
       <a class="opt" href="#features" data-i18n="nav.features">能力</a>
       <a class="opt" href="#privacy" data-i18n="nav.privacy">隐私</a>
       <a class="opt" href="/module/" data-i18n="nav.module">模块</a>
+      <a class="opt" href="/manual/" data-i18n="nav.manual">手册</a>
       <a class="opt" href="#desktop" data-i18n="nav.desktop">电脑版</a>
       <a class="opt" href="#faq" data-i18n="nav.faq">常见问题</a>
       <span class="lang" role="group" aria-label="语言 / Language"><a href="/en" lang="en" hreflang="en" data-lang="en">EN</a><a href="/" lang="zh-CN" hreflang="zh-CN" data-lang="zh">中文</a></span>
@@ -986,15 +987,8 @@ html[data-platform="win"] .not-win { display: none !important; }
   <div class="wrap">
     <p class="kicker" data-i18n="mn.k">使用手册</p>
     <h2 data-i18n="mn.h">详细说明都在这里</h2>
-    <p class="sub" data-i18n="mn.sub">内容同步自 GitHub 仓库的 docs/manual.md。</p>
-    <div class="manual-note en-only" id="manual-note">
-      <p><b>The manual is currently in Chinese.</b> Your browser's Translate feature works on this section, or open a machine-translated copy.</p>
-      <a class="btn" id="manual-translate" href="https://translate.google.com/translate?sl=zh-CN&amp;tl=en&amp;u=https%3A%2F%2Fgithub.com%2FTaocrypt%2FMicMask%2Fblob%2Fmain%2Fdocs%2Fmanual.md" target="_blank" rel="noopener">Read in Google Translate</a>
-      <a class="btn ghost" href="https://github.com/Taocrypt/MicMask/blob/main/docs/manual.md" target="_blank" rel="noopener">View on GitHub</a>
-    </div>
-    <div class="manual" id="manual-box" lang="zh-CN">
-      <p class="x-status" id="manual-status" role="status" data-i18n="mn.loading">正在加载手册…</p>
-    </div>
+    <p class="sub" data-i18n="mn.sub">三步上手、运行模式、AI 实时变声、导入音色、传音和常见问题排查，都在使用手册页面，与 App 内「使用教程」是同一份。</p>
+    <div class="cta"><a class="btn" href="/manual/" data-i18n="mn.btn">打开使用手册</a></div>
   </div>
 </section>
 
@@ -1112,6 +1106,7 @@ html[data-platform="win"] .not-win { display: none !important; }
     "nav.features": "Features",
     "nav.privacy": "Privacy",
     "nav.module": "Module",
+    "nav.manual": "Manual",
     "nav.faq": "FAQ",
     "nav.download": "Download",
     "nav.dlWin": "Download for Windows",
@@ -1244,8 +1239,8 @@ html[data-platform="win"] .not-win { display: none !important; }
     "pv.4p": "Logs are never uploaded automatically. When you need help, export them from the app and decide who gets them.",
     "mn.k": "User manual",
     "mn.h": "Everything in detail",
-    "mn.sub": "Synced from docs/manual.md in the GitHub repo.",
-    "mn.loading": "Loading the manual…",
+    "mn.sub": "Getting started, run modes, live AI voice changing, importing voices, Link and troubleshooting are all on the manual page — the same guide as the in-app tutorial (in Chinese).",
+    "mn.btn": "Open the manual",
     "rl.k": "Changelog",
     "rl.h": "What’s new",
     "rl.sub": "Synced from GitHub Releases.",
@@ -1640,7 +1635,6 @@ html[data-platform="win"] .not-win { display: none !important; }
           if (started) return;
           started = true;
           loadShots(ALL_SHOTS);
-          loadManual();
         }
         loadDirect();
 
@@ -2223,6 +2217,7 @@ html[data-platform="win"] .not-win { display: none !important; }
 <script>
 /* 模块下载已移到独立页面 /module/：旧链接 /#module、/en#module 跳过去 */
 if (location.hash === "#module") location.replace("/module/" + (/^\/en/.test(location.pathname) ? "?lang=en" : ""));
+else if (location.hash === "#manual") location.replace("/manual/");
 </script>
 <script>
 /* QQ 群 / 腾讯频道：手机上先唤起 QQ（与 App 内同一套链接），1.6 s 内页面没切走就打开原网页；电脑上直接打开网页 */
