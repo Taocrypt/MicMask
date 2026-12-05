@@ -757,9 +757,11 @@ class InjectorService : Binder {
         targetSeenRecording = false
         phase = "WAITING"
         lastError = ""
+        if (live && usesDimensityInputGate()) inputGate.arm(armGen)
         running = true
         if (live) phase = "LIVE"
-        worker = Thread({ if (live) liveLoop() else loop() }, "micmask-inject-pcm").apply { isDaemon = true; start() }
+        val captureSession = armGen
+        worker = Thread({ if (live) liveLoop(captureSession) else loop() }, "micmask-inject-pcm").apply { isDaemon = true; start() }
         slog('I', "ARMED uids=${uids.joinToString()} baseRec=$baseRecCount auto=$auto pcm=${pcm.size}")
         return null
     }
@@ -1959,7 +1961,7 @@ class InjectorService : Binder {
                 if (my != startSeq.get()) return@withEngineLock
                 val e = engine
                 if (!running) return@withEngineLock
-                val why = if (e == null || !e.isRunning || engineState != "运行") "推理没在运行"
+                val why = if (e == null || !e.isRunning || engineState != "运行" || rvcInputPreparing()) "推理没在运行"
                     else if (rebuildEngine) "音色或测速配置需要重新加载"
                     else hotSwapProfileBlocker() ?: try {
                         runCatching { android.os.Process.setThreadPriority(-16) }
@@ -2073,11 +2075,21 @@ class InjectorService : Binder {
 
     /** 冷启动推理（在 engineLock 里调）：加载模型 → 开始；换音色时先丢掉旧合成器 */
     private fun coldStart(my: Long) {
+        val session = armGen
+        val startNs = System.nanoTime()
+        val gated = usesDimensityInputGate()
+        fun current() = running && my == startSeq.get() && session == armGen
+        fun logFlush(first: Boolean, flush: RvcInputGate.Flush, status: String, blockMs: Int? = null) {
+            slog('I', "RVC_START_FLUSH session=$session first=${if (first) 1 else 0} setupMs=${(System.nanoTime() - startNs) / 1_000_000} " +
+                "inputBeforeMs=${flush.queued * 1000L / SR} droppedMs=${flush.dropped * 1000L / SR} " +
+                "gateDroppedMs=${flush.held * 1000L / SR} status=$status blockMs=$blockMs primeMs=$livePrimeMs")
+        }
         try {
             runCatching { android.os.Process.setThreadPriority(-16) }
-            val session = armGen
-            val startNs = System.nanoTime()
-            fun current() = running && my == startSeq.get() && session == armGen
+            if (gated) synchronized(micRing) {
+                if (!current()) return
+                inputGate.begin(session, my)
+            }
             val e = loadEngine(liveSemis, ::current)
             if (!running) { engineState = ""; return }
             if (!current()) return
@@ -2100,29 +2112,30 @@ class InjectorService : Binder {
                     }
                 override fun pull(max: Int): ShortArray {
                     var silence = 0
-                    var startQueue: Int? = null
-                    var startDropped = 0
+                    var flush: RvcInputGate.Flush? = null
                     val pcm = micRing.pullForSession(max) {
-                        val current = running && session == armGen
-                        if (current && firstRead) {
+                        if (!running || session != armGen) return@pullForSession false
+                        if (firstRead) {
+                            if (!current()) return@pullForSession false
+                            val outputWritten = outRing.writtenSamples
+                            if (gated) {
+                                flush = inputGate.finish(session, my, ready = true) ?: return@pullForSession false
+                                previewOrigin = PreviewOrigin(session, generation, micRing.stats(), outputWritten)
+                            } else {
+                                val queued = micRing.size()
+                                previewOrigin = micRing.beginRvcInput(session, generation, outputWritten)
+                                flush = RvcInputGate.Flush(queued, queued - micRing.size(), 0L)
+                            }
                             firstRead = false
-                            val queued = micRing.size()
-                            startQueue = queued
-                            previewOrigin = micRing.beginRvcInput(CpuPin.mediaTek, session, generation, previewOrigin, outRing.writtenSamples)
-                            startDropped = queued - micRing.size()
                         }
-                        if (current && adaptiveRvcInput && max == e.BLOCK_S && capturePreview == null &&
+                        if (adaptiveRvcInput && max == e.BLOCK_S && capturePreview == null &&
                             !focus.enabled && !focus.pending() && micRing.size() >= LiveRvc.WIN48 + max) {
                             // Keep an entire zero context before the next word, even for a one-LSB onset.
                             silence = micRing.trimSilentPrefix(LiveRvc.WIN48, max, max, retainZeros = LiveRvc.WIN48)
                         }
-                        current
+                        true
                     }
-                    startQueue?.let { queued ->
-                        slog('I', "RVC_START_FLUSH session=$session first=$firstStart setupMs=${(System.nanoTime() - startNs) / 1_000_000} " +
-                            "inputBeforeMs=${queued * 1000 / SR} droppedMs=${startDropped * 1000 / SR} " +
-                            "blockMs=${e.BLOCK_S * 1000 / SR} primeMs=$livePrimeMs")
-                    }
+                    flush?.let { logFlush(firstStart, it, "ready", e.BLOCK_S * 1000 / SR) }
                     if (silence > 0) slog('I', "RVC_CAPTURE_SILENCE session=$session trimmedSamples=$silence keepContextSamples=${LiveRvc.WIN48}")
                     return pcm
                 }
@@ -2133,7 +2146,7 @@ class InjectorService : Binder {
                 }
             }
             if (!current()) return
-            val initialInput = rvcInputPreparing()
+            val initialInput = firstStart && rvcInputPreparing()
             e.start()
             if (!current()) { e.stop(); return }
             if (initialInput && livePrimeMs != e.BLOCK * 10 + 80) e.onConfig?.invoke(e.BLOCK * 10)
@@ -2143,6 +2156,8 @@ class InjectorService : Binder {
         } catch (t: Throwable) {
             if (my != startSeq.get()) { slog('W', "旧的推理启动失败（已被新的切换取代）：${describe(t)}"); return }
             engineState = "失败：" + describe(t)
+            if (gated) inputGate.finish(session, my, ready = false)
+                ?.let { logFlush(previewOrigin?.session != session, it, "failed") }
             slog('E', "shell 推理启动失败", t)
         }
     }
@@ -2279,7 +2294,9 @@ class InjectorService : Binder {
     @Volatile private var capturePreview: PreviewCapture? = null
     @Volatile private var previewOrigin: PreviewOrigin? = null
 
-    private fun rvcInputPreparing() = rvcInputPreparing(CpuPin.mediaTek, liveExternal && liveRvcHere && !linkRx, armGen, previewOrigin)
+    private val inputGate = RvcInputGate(micRing)
+    private fun usesDimensityInputGate() = CpuPin.mediaTek && liveExternal && liveRvcHere && !linkRx
+    private fun rvcInputPreparing() = running && usesDimensityInputGate() && !engineStuck && inputGate.preparing(armGen)
 
     private fun pendingAtMixer(mic: ShortRing.Stats, out: ShortRing.Stats): Long {
         val origin = previewOrigin ?: return -1
@@ -2665,11 +2682,11 @@ class InjectorService : Binder {
      * round7 N2：实时变声主循环外壳。主循环 OOM（vivo V2425A：堆顶满后 liveLoop 连 16 字节都分配不到，变声静默停止）时
      * 先丢掉推理引擎的大块缓存（检索索引等）、GC，再重开一次录音 / 注入循环；第二次还 OOM 才停止，并给出明确提示。
      */
-    private fun liveLoop() {
+    private fun liveLoop(captureSession: Int) {
         var oomTries = 0
         while (true) {
             oomRestart = false
-            liveLoop0()
+            liveLoop0(captureSession)
             if (!oomRestart) return
             if (!running) return
             oomTries++
@@ -2686,7 +2703,7 @@ class InjectorService : Binder {
         }
     }
 
-    private fun liveLoop0() {
+    private fun liveLoop0(captureSession: Int) {
         val c = shellCtx
         var rec: android.media.AudioRecord? = null
         var watchdog: Thread? = null
@@ -3831,9 +3848,9 @@ class InjectorService : Binder {
                 }
                 if (vpEnState == 1 && rec != null) vpEnrollFeed(mic, hop)
                 if (liveExternal) {
-                    // The first live input belongs to the running engine's clock, not model preparation.
-                    if (rec != null) synchronized(micRing) {
-                        if (!rvcInputPreparing()) micRing.write(mic, 0, hop)
+                    if (rec != null) {
+                        if (usesDimensityInputGate()) inputGate.offer(captureSession, mic, hop)
+                        else micRing.write(mic, 0, hop)
                     }
                     var e2 = 0.0
                     for (i in 0 until hop) { val x = inBuf[i] / 32768f; e2 += x * x }
@@ -4630,6 +4647,7 @@ class InjectorService : Binder {
     private fun disarm(why: String) {
         if (!running && policy == null && !shmActive) return
         running = false
+        inputGate.reset()
         setMonitor(false)
         synchronized(capLock) { capturePreview?.finish("cancelled"); capturePreview = null; previewOrigin = null }
         sfx = null

@@ -1,33 +1,55 @@
 package com.taocrypt.micmask.inject
 
 class PreviewTailTest {
-    @org.junit.Test fun firstReadySessionOwnsTheCaptureClock() {
+    @org.junit.Test fun dimensityReloadClearsBacklogAndCountsHeldCaptureSeparately() {
         val mic = ShortRing(48_000 * 3)
-        val silence = ShortArray(480)
-        val speech = ShortArray(480) { (it + 1).toShort() }
-        var origin: PreviewOrigin? = null
-        fun capture(session: Int, pcm: ShortArray) {
-            if (!rvcInputPreparing(mediaTek = true, localRvc = true, session, origin)) mic.write(pcm, 0, pcm.size)
-        }
+        val gate = RvcInputGate(mic)
+        val hop = ShortArray(480) { 11 }
+        val fresh = ShortArray(480) { (it + 1).toShort() }
+        gate.arm(1)
+        repeat(4) { gate.offer(1, hop, hop.size) }
+        gate.begin(1, 101)
+        check(gate.preparing(1))
+        check(gate.finish(1, 101, ready = true) == RvcInputGate.Flush(0, 0, 1920))
+        gate.offer(1, hop, hop.size)
+        val first = PreviewOrigin(1, 1, mic.stats(), 0)
+        // A real hot swap does not change what the microphone has admitted.
+        val swapped = first.afterHotSwap(2)
+        check(swapped.target(mic.stats(), 0) == first.target(mic.stats(), 0))
+        gate.offer(1, hop, hop.size)
+        check(mic.size() == 960)
+        gate.begin(1, 102)
+        repeat(5) { gate.offer(1, hop, hop.size) }
+        check(gate.preparing(1) && mic.size() == 960)
+        check(gate.finish(1, 101, ready = true) == null)
+        check(gate.finish(1, 102, ready = true) == RvcInputGate.Flush(960, 960, 2400))
+        val reloaded = PreviewOrigin(1, 3, mic.stats(), 4800)
+        gate.offer(1, fresh, fresh.size)
+        check(reloaded.target(mic.stats(), 0) == 4800L + fresh.size)
+        check(mic.pullForSession(fresh.size) { true }.contentEquals(fresh))
+    }
 
-        repeat(400) { capture(1, silence) }
-        val first = mic.beginRvcInput(mediaTek = true, session = 1, generation = 1, previous = origin, outputWritten = 0)
-        check(mic.size() == 0 && mic.overwrittenSamples == 0L)
-        origin = first
-        capture(1, speech)
-        check(first.target(mic.stats(), 0) == speech.size.toLong())
-        val out = ShortArray(speech.size)
-        check(mic.read(out, 0, out.size) == out.size && out.contentEquals(speech))
-
-        // A rebuild within the current session stays open. An old worker cannot open a new session.
-        capture(1, speech)
-        check(mic.size() == speech.size)
-        val reloaded = mic.beginRvcInput(mediaTek = true, session = 1, generation = 2, previous = origin, outputWritten = 480)
-        check(reloaded.target(mic.stats(), 0) == first.target(mic.stats(), 0))
-        capture(2, speech)
-        check(mic.size() == speech.size)
-        check(!rvcInputPreparing(mediaTek = false, localRvc = true, 2, origin))
-        check(!rvcInputPreparing(mediaTek = true, localRvc = false, 2, origin))
+    @org.junit.Test fun dimensityLoadFailureLeavesPreparingAndCanRetry() {
+        val mic = ShortRing(4800)
+        val gate = RvcInputGate(mic)
+        val hop = ShortArray(480)
+        gate.arm(7)
+        gate.begin(7, 80)
+        gate.offer(7, hop, hop.size)
+        gate.begin(7, 81)
+        check(gate.finish(7, 80, ready = false) == null && gate.preparing(7))
+        check(gate.finish(7, 81, ready = false) == RvcInputGate.Flush(0, 0, 480))
+        check(!gate.preparing(7))
+        gate.offer(7, hop, hop.size)
+        check(mic.size() == 0)
+        gate.reset()
+        gate.arm(8)
+        gate.begin(8, 82)
+        gate.offer(7, hop, hop.size)
+        check(gate.finish(7, 81, ready = true) == null)
+        check(gate.finish(8, 82, ready = true) == RvcInputGate.Flush(0, 0, 0))
+        gate.offer(8, hop, hop.size)
+        check(mic.size() == hop.size)
     }
 
     @org.junit.Test fun firstReadDropsAudioCollectedThroughWorkerSetupAndKeepsThePreviewClock() {
@@ -39,7 +61,7 @@ class PreviewTailTest {
         mic.write(pcm, 0, block)
         var origin: PreviewOrigin? = null
         val initial = mic.pullForSession(block) {
-            origin = mic.beginRvcInput(mediaTek = false, session = 1, generation = 1, previous = origin, outputWritten = 0)
+            origin = mic.beginRvcInput(session = 1, generation = 1, outputWritten = 0)
             true
         }
         val clock = checkNotNull(origin)
@@ -59,7 +81,7 @@ class PreviewTailTest {
     @org.junit.Test fun sameSessionReloadDropsOnlyPreBoundarySamplesAndRebasesPreview() {
         val mic = ShortRing(144_000)
         val playout = ShortRing(28_800)
-        val previous = mic.beginRvcInput(mediaTek = false, session = 1, generation = 1, previous = null, outputWritten = 0)
+        val generation = 1, outputWritten = 0)
         val old = ShortArray(14_400) { 1 }
         mic.write(old, 0, old.size)
         check(mic.pullForSession(old.size) { true }.contentEquals(old))
@@ -70,7 +92,7 @@ class PreviewTailTest {
         repeat(11) { mic.write(old, 0, old.size) }
         var origin = previous
         val initial = mic.pullForSession(old.size) {
-            origin = mic.beginRvcInput(mediaTek = false, session = 1, generation = 2, previous = previous, outputWritten = playout.writtenSamples)
+            origin = mic.beginRvcInput(session = 1, generation = 2, outputWritten = playout.writtenSamples)
             true
         }
         org.junit.Assert.assertArrayEquals("Reload passed stale audio to the new engine", ShortArray(0), initial)

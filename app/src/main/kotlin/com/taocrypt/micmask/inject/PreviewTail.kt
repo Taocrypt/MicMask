@@ -4,15 +4,55 @@ import java.util.concurrent.CountDownLatch
 
 internal const val PREVIEW_INPUT_PREPARING = -2
 
-internal fun rvcInputPreparing(mediaTek: Boolean, localRvc: Boolean, session: Int, origin: PreviewOrigin?): Boolean =
-    mediaTek && localRvc && origin?.session != session
+/** All transitions and capture admission share the microphone ring lock. */
+internal class RvcInputGate(private val ring: ShortRing) {
+    private enum class Phase { IDLE, PREPARING, READY, FAILED }
+    private var phase = Phase.IDLE
+    private var session = 0
+    private var attempt: Long? = null
+    private var heldSamples = 0L
+
+    data class Flush(val queued: Int, val dropped: Int, val held: Long)
+
+    fun arm(session: Int) = synchronized(ring) {
+        this.session = session
+        attempt = null
+        heldSamples = 0L
+        phase = Phase.PREPARING
+    }
+
+    fun begin(session: Int, attempt: Long) = synchronized(ring) {
+        if (this.session != session || phase == Phase.IDLE) return@synchronized
+        if (phase != Phase.PREPARING) heldSamples = 0L
+        this.attempt = attempt
+        phase = Phase.PREPARING
+    }
+
+    fun preparing(session: Int) = synchronized(ring) { this.session == session && phase == Phase.PREPARING }
+
+    fun offer(session: Int, pcm: ShortArray, size: Int) = synchronized(ring) {
+        if (this.session != session) return@synchronized
+        when (phase) {
+            Phase.PREPARING -> heldSamples += size
+            Phase.READY -> ring.write(pcm, 0, size)
+            Phase.FAILED, Phase.IDLE -> Unit
+        }
+    }
+
+    fun finish(session: Int, attempt: Long, ready: Boolean): Flush? = synchronized(ring) {
+        if (this.session != session || this.attempt != attempt || phase != Phase.PREPARING) return@synchronized null
+        val before = ring.size()
+        val dropped = ring.trimTo(0)
+        phase = if (ready) Phase.READY else Phase.FAILED
+        Flush(before, dropped, heldSamples)
+    }
+
+    fun reset() = synchronized(ring) { phase = Phase.IDLE }
+}
 
 /** Called inside the first pull, with the microphone ring locked against capture. */
-internal fun ShortRing.beginRvcInput(
-    mediaTek: Boolean, session: Int, generation: Int, previous: PreviewOrigin?, outputWritten: Long,
-): PreviewOrigin {
-    if (mediaTek && previous?.session == session) return previous.afterHotSwap(generation)
-    if (!mediaTek) trimTo(0)
+internal fun ShortRing.beginRvcInput(session: Int, generation: Int, outputWritten: Long): PreviewOrigin {
+    trimTo(0)
     return PreviewOrigin(session, generation, stats(), outputWritten)
 }
 
