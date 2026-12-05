@@ -424,19 +424,7 @@ private fun MainTabs(vm: MainViewModel, st: UiState, ui: UiPrefs, page0: Int, on
                         alpha = 1f - off * 0.35f
                         val sc = 1f - off * 0.06f
                         scaleX = sc; scaleY = sc
-                    }, topBar = {
-                        TopAppBar(title = TabTitles[page], scrollBehavior = sb, actions = {
-                            if (page == 0) {
-                                val version = com.taocrypt.micmask.BuildConfig.VERSION_NAME
-                                val label = when {
-                                    com.taocrypt.micmask.CpuPin.qualcomm -> tr("骁龙优化 · {0}", version)
-                                    com.taocrypt.micmask.CpuPin.mediaTek -> tr("天玑优化 · {0}", version)
-                                    else -> null
-                                }
-                                if (label != null) Text(label, Modifier.padding(end = 16.dp), fontSize = 13.sp, color = Summary)
-                            }
-                        })
-                    },
+                    }, topBar = { TopAppBar(title = TabTitles[page], scrollBehavior = sb) },
                     contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0)) { pad ->
                     val bottom = if (floating) 100.dp else 16.dp
                     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -896,7 +884,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     val dimensity = com.taocrypt.micmask.CpuPin.mediaTek
     if (com.taocrypt.micmask.RvcSched.aggressiveSupported(dimensity, com.taocrypt.micmask.CpuPin.qualcomm)) {
         SwitchPreference(checked = aggressive, onCheckedChange = {
-            selectSchedule(if (it) com.taocrypt.micmask.RvcSched.AGGRESSIVE else com.taocrypt.micmask.RvcSched.AUTO)
+            vm.setAiAggressive(it)
+            schedMode = vm.aiSchedMode()
         }, title = tr("激进调度"),
             summary = tr("让手机更积极地分配算力，可能降低变声延迟，但会更耗电、更热，负载太高时也可能漏字。要是还卡，可以试试在手机设置里开启「性能模式」或「高性能模式」（名称因手机而异）。档位仍可手选。") +
                 if (dimensity) tr("天玑的自动档会优先尝试 0.25 秒。") else "")

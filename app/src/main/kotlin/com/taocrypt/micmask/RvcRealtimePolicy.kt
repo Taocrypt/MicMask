@@ -329,6 +329,7 @@ object RvcSched {
     const val AGGRESSIVE = 3
     const val AGGRESSIVE_TIER = 3
     private const val MAGIC = 0x5A31
+    private const val AGGRESSIVE_BIT = 1 shl 5
 
     fun usePr3(mode: Int, mediaTek: Boolean): Boolean = when (mode) { A27 -> false; PR3 -> true; else -> mediaTek }
     fun useAggressive(mode: Int, mediaTek: Boolean) = mediaTek && mode == AGGRESSIVE
@@ -366,15 +367,18 @@ object RvcSched {
     /** NPU 校验灰区退 NEON 默认：PR #3 路径开，27 版路径关（alpha.27 没有这一步） */
     fun defaultNpuGrey(pr3: Boolean): Boolean = pr3
 
-    /** tune Parcel 末尾的一个 int：魔数 + 调度方式 + 积压处理 + NPU 退 NEON。旧版 shell 不读，旧版 App 不传 → 全按默认 */
-    fun pack(mode: Int, backlog: Int, npuGrey: Boolean): Int =
-        (MAGIC shl 16) or ((if (npuGrey) 1 else 0) shl 4) or ((backlog and 3) shl 2) or (mode and 3)
+    /** 激进调度单独占一位。旧注入进程忽略这一位，仍按自动档识别平台。 */
+    fun pack(mode: Int, backlog: Int, npuGrey: Boolean): Int {
+        val schedule = if (mode == AGGRESSIVE) AGGRESSIVE_BIT or AUTO else mode and 3
+        return (MAGIC shl 16) or ((if (npuGrey) 1 else 0) shl 4) or ((backlog and 3) shl 2) or schedule
+    }
     /** 返回 (调度方式, 积压处理, NPU 退 NEON)；不是本格式返回 null */
     fun unpack(v: Int): Triple<Int, Int, Boolean>? {
         if (v ushr 16 != MAGIC) return null
         val mode = v and 3; val backlog = (v shr 2) and 3
         if (!RvcBacklog.valid(backlog)) return null
-        return Triple(mode, backlog, (v shr 4) and 1 != 0)
+        val effective = if ((v and AGGRESSIVE_BIT) != 0) AGGRESSIVE else mode
+        return Triple(effective, backlog, (v shr 4) and 1 != 0)
     }
 }
 

@@ -1954,10 +1954,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
     fun aiPin(): Boolean = prefs.getBoolean("ai_pin", true)
     // ---- alpha.31 调度诊断（AI → 高级 → 实验功能）：默认值跟着「实际生效的调度方式」走（自动 = 天玑 PR #3、其余 27 版） ----
-    /** 调度方式 0 自动 / 1 27 版 / 2 PR #3 / 3 激进调度 */
-    fun aiSchedMode(): Int = prefs.getInt("ai_sched", RvcSched.AUTO).takeIf {
-        it in RvcSched.AUTO..RvcSched.PR3 || it == RvcSched.AGGRESSIVE && RvcSched.aggressiveSupported(CpuPin.mediaTek, CpuPin.qualcomm)
-    } ?: RvcSched.AUTO
+    /** 旧测试包可能把激进调度写进 ai_sched。转换后旧版只会读到合法的调度值。 */
+    fun aiSchedMode(): Int {
+        val stored = prefs.getInt("ai_sched", RvcSched.AUTO)
+        if (stored == RvcSched.AGGRESSIVE) {
+            prefs.edit().remove("ai_sched").apply {
+                if (!prefs.contains("ai_aggressive")) putBoolean("ai_aggressive", true)
+            }.apply()
+        }
+        if (prefs.getBoolean("ai_aggressive", false) && RvcSched.aggressiveSupported(CpuPin.mediaTek, CpuPin.qualcomm)) {
+            return RvcSched.AGGRESSIVE
+        }
+        return stored.takeIf { it in RvcSched.AUTO..RvcSched.PR3 } ?: RvcSched.AUTO
+    }
+
+    fun setAiAggressive(on: Boolean) {
+        if (on == (aiSchedMode() == RvcSched.AGGRESSIVE)) return
+        prefs.edit().putBoolean("ai_aggressive", on).apply()
+        syncSched()
+        commitAiTune()
+    }
     /** 实际生效：true = PR #3 调度 */
     fun aiSchedPr3(): Boolean = com.taocrypt.micmask.RvcSched.usePr3(aiSchedMode(), CpuPin.mediaTek)
     /** 把调度诊断几项写进注入参数（调度方式变了，跟着它走默认的 ADPF 也要重算） */
@@ -1967,7 +1983,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneAdpf = aiAdpfTight()
     }
     fun setAiSchedMode(m: Int) {
-        if (m == aiSchedMode()) return
+        if (m !in RvcSched.AUTO..RvcSched.PR3 || m == aiSchedMode()) return
         prefs.edit().apply { if (m == com.taocrypt.micmask.RvcSched.AUTO) remove("ai_sched") else putInt("ai_sched", m) }.apply()
         syncSched(); L.i("调度方式 → ${com.taocrypt.micmask.RvcSched.label(m)}（实际 ${com.taocrypt.micmask.RvcSched.pathLabel(aiSchedPr3())}）")
         commitAiTune()
@@ -2017,7 +2033,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun resetAiTune() {
         setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiIndex(0.3f); setAiProtect(0.33f); setAiVocoder(0); setAiHubNpu(false); setAiF0(false); setAiFusedNeon(false)
         // alpha.31：调度诊断几项回到「自动 + 按平台默认」（清掉键，默认跟着调度路径走）
-        prefs.edit().remove("ai_sched").remove("ai_backlog").remove("ai_adpf_tight").remove("ai_npu_grey_neon").apply()
+        prefs.edit().remove("ai_sched").remove("ai_aggressive").remove("ai_backlog").remove("ai_adpf_tight").remove("ai_npu_grey_neon").apply()
         syncSched()
         setAiRms(0f); setAiFormant(0f); setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_phase_lock", false).putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).apply()

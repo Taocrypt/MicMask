@@ -52,6 +52,13 @@ class A31SchedTest {
         assertEquals(RvcTierStep.UNCROP, nextRvcTier(auto.tier, true, 250))
     }
 
+    @Test fun aggressivePacketLooksLikeAutoToAnOlderInjector() {
+        val packet = RvcSched.pack(RvcSched.AGGRESSIVE, RvcBacklog.CAP_3, true)
+        assertEquals(RvcSched.AUTO, packet and 3)
+        assertEquals(RvcSched.AGGRESSIVE, RvcSched.unpack(packet)?.first)
+        assertEquals(RvcSched.AGGRESSIVE, RvcSched.unpack((packet and (1 shl 5).inv()) or 3)?.first)
+    }
+
     @Test fun packRoundTrip() {
         for (m in RvcSched.AUTO..RvcSched.AGGRESSIVE) for (b in 0..2) for (g in listOf(true, false)) {
             assertEquals(Triple(m, b, g), RvcSched.unpack(RvcSched.pack(m, b, g)))
