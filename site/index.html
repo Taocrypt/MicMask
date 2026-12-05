@@ -451,6 +451,16 @@ h2 { font-size: clamp(30px, 4vw, 44px); line-height: 1.2; letter-spacing: -.015e
 .shot img { width: 100%; height: auto; border-radius: 20px; background: var(--fill); }
 @media (max-width: 520px) { .shot { width: 70vw; } }
 
+/* module */
+.mod-warn { background: var(--surface); border-radius: var(--radius); padding: 24px 28px; margin-top: 16px; border-left: 4px solid #e8a33d; }
+.mod-warn h3 { margin: 0 0 8px; font-size: 18px; }
+.mod-warn ul { margin: 0; padding-left: 20px; color: var(--text-2); font-size: 15.5px; }
+.mod-warn li { margin: 4px 0; }
+.mod-ack { display: flex; gap: 10px; align-items: flex-start; margin: 22px 0 16px; font-size: 15.5px; cursor: pointer; }
+.mod-ack input { width: 20px; height: 20px; margin-top: 2px; flex: none; }
+.mod-cta .btn[aria-disabled="true"] { opacity: .45; }
+.mod-st { margin-top: 10px; color: var(--text-2); font-size: 14.5px; }
+
 /* privacy */
 .privacy { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
 .privacy div { background: var(--surface); border-radius: var(--radius); padding: 26px 28px; }
@@ -712,6 +722,7 @@ html[data-platform="win"] .not-win { display: none !important; }
       <a class="opt" href="#how" data-i18n="nav.how">怎么用</a>
       <a class="opt" href="#features" data-i18n="nav.features">能力</a>
       <a class="opt" href="#privacy" data-i18n="nav.privacy">隐私</a>
+      <a class="opt" href="#module" data-i18n="nav.module">模块</a>
       <a class="opt" href="#desktop" data-i18n="nav.desktop">电脑版</a>
       <a class="opt" href="#faq" data-i18n="nav.faq">常见问题</a>
       <span class="lang" role="group" aria-label="语言 / Language"><a href="/en" lang="en" hreflang="en" data-lang="en">EN</a><a href="/" lang="zh-CN" hreflang="zh-CN" data-lang="zh">中文</a></span>
@@ -977,6 +988,43 @@ html[data-platform="win"] .not-win { display: none !important; }
       <div><h3 data-i18n="pv.3t">模型来源与授权自负</h3><p data-i18n="pv.3p">第三方音色模型的来源、授权和相关声音权利，请使用者自行确认，勿用于违法用途。</p></div>
       <div><h3 data-i18n="pv.4t">日志只在你导出时打包</h3><p data-i18n="pv.4p">日志不会自动上传。需要反馈时由你在 App 里导出，自己决定发给谁。</p></div>
     </div>
+  </div>
+</section>
+
+<!-- ============ module ============ -->
+<section id="module" class="pt0">
+  <div class="wrap">
+    <p class="kicker" data-i18n="md.k">ROOT 模块（可选）</p>
+    <h2 data-i18n="md.h">MicMask 模块下载</h2>
+    <p class="sub" data-i18n="md.sub">只给已 ROOT（Magisk / KernelSU / APatch）的手机用，大多数人不需要。它提供两项功能：①系统权限模式，给 Shizuku / adb 没有音频权限的机型用；②进程内供音，把变声直接送进所选应用的录音读取。模块要和 App 同一版本，刷入方法见使用手册「MicMask 模块」一节。</p>
+    <div class="privacy">
+      <div><h3 data-i18n="md.1t">源码完全公开</h3><p data-i18n="md.1p">模块和 App 一样以 GPL-3.0 开源，安装脚本、Zygisk 加载器和全部原生代码都在 <a class="link" href="https://github.com/Taocrypt/MicMask/tree/main/tools/magisk-module" target="_blank" rel="noopener">GitHub tools/magisk-module</a>，Release 里的 zip 由 GitHub Actions 公开构建。</p></div>
+      <div><h3 data-i18n="md.2t">不含任何恶意行为</h3><p data-i18n="md.2p">模块不联网、不收集数据、不上传任何内容，也不改动 MicMask 以外的应用。它只做三件事：把手机上已装的 MicMask 挂成系统特权应用并授予录音路由权限；在 /dev/micmask 建一个本机共享通道；只在你勾选的应用里加载供音代码。</p></div>
+    </div>
+    <div class="mod-warn">
+      <h3 data-i18n="md.wt">下载前请阅读：免责声明</h3>
+      <ul>
+        <li data-i18n="md.w1">刷入系统模块有风险，<b>只建议有刷机经验、会自己救砖的用户使用</b>。不清楚 ROOT、Zygisk、救砖是什么的，请继续用 Shizuku 或普通模式。</li>
+        <li data-i18n="md.w2">模块按「现状」提供，不作任何担保。因刷入导致的无法开机、数据丢失、应用异常、游戏反作弊封号等后果，由使用者自行承担，作者不承担责任。</li>
+        <li data-i18n="md.w3">刷入前请备份重要数据，并确认自己能进入管理器的安全模式或 Recovery。</li>
+        <li data-i18n="md.w4">游戏的反作弊可能检测到进程内加载的代码，勾选游戏前请自行斟酌。</li>
+      </ul>
+    </div>
+    <div class="mod-warn">
+      <h3 data-i18n="md.ct">模块冲突与卡开机怎么办</h3>
+      <ul>
+        <li data-i18n="md.c1">常见冲突：其他音频类模块（ViPER4Android、JamesDSP、杜比等）、其他改麦克风或 hook 录音的 Zygisk / LSPosed 模块、同样挂 priv-app 的模块。出问题时先在管理器里只留 MicMask，逐个打开其他模块排查。</li>
+        <li data-i18n="md.c2">卡开机或反复重启：Magisk 开机时长按音量减进入安全模式（会停用全部模块）；或用 adb 执行 <code>adb shell magisk --remove-modules</code>；KernelSU / APatch 可在管理器或 Recovery 里删除 <code>/data/adb/modules/micmask_privapp</code> 目录后重启。</li>
+        <li data-i18n="md.c3">升级 App 后提示「模块版本与 App 不一致」：把同一个版本 Release 里的模块 zip 重新刷入并重启。卸载 App 前请先在管理器里移除模块。</li>
+        <li data-i18n="md.c4">仍有问题：在 App 日志页导出日志，附上机型、安卓版本、管理器版本和是否开启 Zygisk，到 QQ 群、腾讯频道或 GitHub Issues 反馈。</li>
+      </ul>
+    </div>
+    <label class="mod-ack"><input type="checkbox" id="mod-ack"><span data-i18n="md.ack">我已阅读并理解以上免责声明，具备刷机和救砖能力，自愿承担刷入模块的风险。</span></label>
+    <div class="cta mod-cta">
+      <a class="btn" id="mod-dl" href="https://github.com/Taocrypt/MicMask/releases/latest" target="_blank" rel="noopener" data-dl="module" aria-disabled="true" data-i18n="md.btn">下载模块 zip</a>
+      <a class="btn ghost" href="https://github.com/Taocrypt/MicMask/tree/main/tools/magisk-module" target="_blank" rel="noopener" data-i18n="md.src">查看模块源码</a>
+    </div>
+    <p class="mod-st dl-status-mod" aria-live="polite" hidden></p>
   </div>
 </section>
 
@@ -1272,6 +1320,27 @@ html[data-platform="win"] .not-win { display: none !important; }
     "fq.6a": "Yes, in Normal Mode (speaker playback / record-and-play fallback), but it’s limited. For real-time calls, Shizuku is still recommended.",
     "fq.7q": "How do I report a problem?",
     "fq.7a": "Export your logs from the Logs page in the app, then join our <a class=\"qq\" href=\"https://qm.qq.com/q/WHDZb3bXws\" target=\"_blank\" rel=\"noopener\">QQ group 780988679</a> or <a class=\"qq\" href=\"https://pd.qq.com/s/0u1o5c1sow?b=9\" target=\"_blank\" rel=\"noopener\">Tencent QQ Channel MicMask001</a>, or open an issue on <a href=\"https://github.com/Taocrypt/MicMask/issues\" target=\"_blank\" rel=\"noopener\">GitHub Issues</a>. Attaching logs helps pin down the problem.",
+    "nav.module": "Module",
+    "md.k": "ROOT module (optional)",
+    "md.h": "Download the MicMask module",
+    "md.sub": "Only for rooted phones (Magisk / KernelSU / APatch); most people don’t need it. It adds two things: ① System permission mode, for phones where Shizuku / adb lack audio permission; ② In-process audio feed, which sends the converted voice straight into the recording of apps you pick. The module must match your app version; see the “MicMask module” section of the manual for how to flash it.",
+    "md.1t": "Fully open source",
+    "md.1p": "Like the app, the module is GPL-3.0. The install scripts, Zygisk loader and all native code are in <a class=\"link\" href=\"https://github.com/Taocrypt/MicMask/tree/main/tools/magisk-module\" target=\"_blank\" rel=\"noopener\">GitHub tools/magisk-module</a>, and the zip in each release is built publicly by GitHub Actions.",
+    "md.2t": "Nothing malicious",
+    "md.2p": "The module never goes online, collects nothing, uploads nothing, and doesn’t touch apps other than MicMask. It only does three things: mounts the MicMask you already installed as a privileged system app with audio routing permission; creates a local shared channel at /dev/micmask; and loads the audio feed code only in apps you select.",
+    "md.wt": "Read before downloading: disclaimer",
+    "md.w1": "Flashing system modules is risky. <b>Only recommended for users with flashing experience who can recover a bootloop themselves.</b> If ROOT, Zygisk or recovery are unfamiliar, keep using Shizuku or Normal Mode.",
+    "md.w2": "The module is provided “as is”, without warranty. You alone are responsible for any consequences of flashing it, including failure to boot, data loss, app problems, or game anti-cheat bans; the author accepts no liability.",
+    "md.w3": "Back up important data first, and make sure you can reach your manager’s safe mode or recovery.",
+    "md.w4": "Game anti-cheat may detect code loaded into the game process. Think twice before selecting games.",
+    "md.ct": "Module conflicts and bootloops",
+    "md.c1": "Common conflicts: other audio modules (ViPER4Android, JamesDSP, Dolby, etc.), other Zygisk / LSPosed modules that modify the microphone or hook recording, and modules that also mount priv-apps. If something breaks, keep only MicMask enabled in your manager and re-enable the others one by one.",
+    "md.c2": "Stuck at boot or rebooting: with Magisk, hold Volume Down during boot to enter safe mode (disables all modules), or run <code>adb shell magisk --remove-modules</code>. With KernelSU / APatch, delete <code>/data/adb/modules/micmask_privapp</code> from the manager or recovery and reboot.",
+    "md.c3": "“Module version doesn’t match the app” after an update: re-flash the module zip from the same release and reboot. Remove the module in your manager before uninstalling the app.",
+    "md.c4": "Still stuck? Export logs from the Logs page and report with your phone model, Android version, manager version and whether Zygisk is on, via the QQ group, QQ Channel or GitHub Issues.",
+    "md.ack": "I have read and understood the disclaimer above, can flash and recover my phone, and accept the risk of flashing this module.",
+    "md.btn": "Download module zip",
+    "md.src": "View module source",
     "cl.h": "Start talking in a new voice",
     "cl.sub": "Download the free <span class=\"mm-ver\">2.1.2</span> <span class=\"mm-chan\">stable</span> release and get going in minutes. Questions? Join our <a class=\"qq\" href=\"https://qm.qq.com/q/WHDZb3bXws\" target=\"_blank\" rel=\"noopener\">QQ group 780988679</a>, or our <a class=\"qq\" href=\"https://pd.qq.com/s/0u1o5c1sow?b=9\" target=\"_blank\" rel=\"noopener\">Tencent QQ Channel MicMask001</a> if the group is full.",
     "cl.src": "View source",
@@ -1286,14 +1355,14 @@ html[data-platform="win"] .not-win { display: none !important; }
           noSpon: "还没有赞助者。", first: "成为第一位赞助者", sponFail: "赞助名单暂时无法加载，请稍后再试。",
           anon: "匿名赞助者", expired: "已过期", langAria: "语言 / Language",
           relFail: "更新日志暂时无法加载，可以到 GitHub 查看。", pre: "测试版", chStable: "正式版", chPre: "测试版", spSum: "{0} 位赞助者 · 累计 {1}，谢谢你们！", spAll: "全部赞助者（当前 {0} 位 · 历史 {1} 位）", noCur: "暂时没有在期的赞助", commits: "提交 {0} 次", ctTag: "贡献者", ctSum: "{0} 位贡献者，谢谢你们！",
-          dlProbe: "正在测速，挑最快的下载线路…", dlGo: "开始下载 {0}", dlFail: "直链暂时连不上，已打开 GitHub 发布页。",
+          dlProbe: "正在测速，挑最快的下载线路…", dlGo: "开始下载 {0}", dlFail: "直链暂时连不上，已打开 GitHub 发布页。", modAck: "请先勾选上面的免责声明。",
           dkFail: "暂时读不到电脑版版本信息，点按钮会打开 GitHub 发布页（标签 win-v 开头）。", dkNone: "电脑版还没有发布。", dkNoSha: "这一版没有提供校验值。" },
     en: { manualFail: 'Couldn’t load the manual. You can <a class="link" href="{0}" target="_blank" rel="noopener">read it on GitHub</a> instead.',
           toc: "Contents", tocAria: "Manual contents", more: "Show full manual", less: "Show less", shotAlt: "MicMask screenshot {0}",
           noSpon: "No sponsors yet.", first: "Be the first sponsor", sponFail: "Couldn’t load the sponsor list. Please try again later.",
           anon: "Anonymous sponsor", expired: "Expired", langAria: "Language / 语言",
           relFail: "Couldn’t load the changelog. You can read it on GitHub.", pre: "Pre-release", chStable: "stable", chPre: "pre-release", spSum: "{0} sponsors · {1} in total. Thank you!", spAll: "All sponsors ({0} current · {1} past)", noCur: "No active sponsorships right now", commits: "{0} commits", ctTag: "Contributor", ctSum: "{0} contributors, thank you!",
-          dlProbe: "Testing mirrors to pick the fastest download…", dlGo: "Downloading via {0}", dlFail: "Direct download is unreachable right now, so we opened the GitHub release page.",
+          dlProbe: "Testing mirrors to pick the fastest download…", dlGo: "Downloading via {0}", dlFail: "Direct download is unreachable right now, so we opened the GitHub release page.", modAck: "Please tick the disclaimer above first.",
           dkFail: "Couldn’t load the Windows version info. The buttons open the GitHub releases page (tags starting with win-v).", dkNone: "MicMask for Windows hasn’t been released yet.", dkNoSha: "No checksums were published for this version." }
   };
   var ZH = {}, listeners = [], cur = "zh";
@@ -1912,7 +1981,9 @@ html[data-platform="win"] .not-win { display: none !important; }
   function timeout(ms) { return new Promise(function (_, rej) { setTimeout(function () { rej(new Error("timeout")); }, ms); }); }
   function json(u, ms) { return Promise.race([fetch(u, { cache: "no-store" }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); }), timeout(ms)]); }
   function any(ps) { return new Promise(function (ok, no) { var n = ps.length; if (!n) no(); ps.forEach(function (p) { p.then(ok, function () { if (--n === 0) no(new Error("all failed")); }); }); }); }
+  var kind = "apk";
   function apkOf(assets, urlKey) {
+    if (kind === "module") { var m = (assets || []).filter(function (x) { return /privapp-module\.zip$/.test(x.name); })[0]; return m ? { name: m.name, url: m[urlKey] } : null; }
     var a = (assets || []).filter(function (x) { return /\.apk$/.test(x.name); });
     var b = a.filter(function (x) { return /arm64/.test(x.name); })[0] || a[0];
     return b ? { name: b.name, url: b[urlKey] } : null;
@@ -1922,14 +1993,15 @@ html[data-platform="win"] .not-win { display: none !important; }
   var BETA_JSON = REL + "/download/update-feed/beta.json";
   var chan = "stable", caches = {};
   function latestApk(ch) {
-    ch = ch || chan;
+    ch = (ch || chan) + (kind === "module" ? ":module" : "");
     if (caches[ch]) return caches[ch];
-    var api = ch === "beta"
+    var base = ch.split(":")[0];
+    var api = base === "beta"
       ? json("https://api.github.com/repos/Taocrypt/MicMask/releases?per_page=10", 6000).then(function (arr) {
           var r = (arr || []).filter(function (x) { return !x.draft && x.tag_name !== "update-feed" && !/^(win-v|ts-plugin-v)/.test(x.tag_name); })[0];
           var x = r && apkOf(r.assets, "browser_download_url"); if (!x) throw 0; x.ver = r.tag_name; return x; })
       : json("https://api.github.com/repos/Taocrypt/MicMask/releases/latest", 6000).then(function (j) { var x = apkOf(j.assets, "browser_download_url"); if (!x) throw 0; x.ver = j.tag_name; return x; });
-    var feedUrl = ch === "beta" ? BETA_JSON : UPDATE_JSON;
+    var feedUrl = base === "beta" ? BETA_JSON : UPDATE_JSON;
     var feeds = MIRRORS.map(function (m) { return json(mu(m, feedUrl), 7000).then(function (j) { var x = apkOf(j.assets, "url"); if (!x) throw 0; x.ver = j.tag || j.version; return x; }); });
     caches[ch] = any([api].concat(feeds)).catch(function (e) { caches[ch] = null; throw e; });
     return caches[ch];
@@ -1951,14 +2023,19 @@ html[data-platform="win"] .not-win { display: none !important; }
       return rs.length ? rs[0].b : null;
     });
   }
-  var st = document.querySelector(".dl-status");
+  var st0 = document.querySelector(".dl-status"), stM = document.querySelector(".dl-status-mod"), st = st0;
   function say(m) { if (st) { st.hidden = !m; st.innerHTML = m || ""; } }
   var busy = false;
+  var ack = document.getElementById("mod-ack"), modBtn = document.getElementById("mod-dl");
+  if (ack && modBtn) ack.addEventListener("change", function () { modBtn.setAttribute("aria-disabled", ack.checked ? "false" : "true"); });
   document.addEventListener("click", function (e) {
     var a = e.target.closest && e.target.closest("[data-dl]");
     if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
     e.preventDefault();
+    var isMod = a.getAttribute("data-dl") === "module";
+    if (isMod && !(ack && ack.checked)) { st = stM; say(T("modAck")); return; }
     if (busy) return; busy = true;
+    kind = isMod ? "module" : "apk"; st = isMod ? stM : st0;
     say(T("dlProbe"));
     Promise.all([latestApk(), best()]).then(function (r) {
       var url = mu(r[1], r[0].url);
@@ -2216,6 +2293,37 @@ html[data-platform="win"] .not-win { display: none !important; }
       send("download_click", { target: t, pos: String(pos).slice(0, 32), chan: chan || "stable", page: page });
     }, true);
   } catch (e) {}
+})();
+</script>
+<script>
+/* QQ 群 / 腾讯频道：手机上先唤起 QQ（与 App 内同一套链接），1.6 s 内页面没切走就打开原网页；电脑上直接打开网页 */
+(function () {
+  if (!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) return;
+  var GROUP = "780988679";
+  function scheme(href) {
+    if (/^https:\/\/qm\.qq\.com\//.test(href)) return "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=" + GROUP + "&card_type=group&source=qrcode";
+    if (/^https:\/\/pd\.qq\.com\//.test(href)) {
+      var b64 = btoa(href);
+      return "mqqapi://forward/url?" + encodeURIComponent("src_type=web&version=1&url_prefix=" + b64 + "&t=" + Date.now()) + "&plg_auth=1";
+    }
+    return null;
+  }
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("a.qq");
+    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+    var href = a.href, s = scheme(href);
+    if (!s) return;
+    e.preventDefault();
+    var left = false, onHide = function () { if (document.hidden) left = true; };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onHide);
+    location.href = s;
+    setTimeout(function () {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onHide);
+      if (!left && !document.hidden) location.href = href;
+    }, 1600);
+  });
 })();
 </script>
 </body>
