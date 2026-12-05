@@ -81,7 +81,7 @@ class PreviewTailTest {
     @org.junit.Test fun sameSessionReloadDropsOnlyPreBoundarySamplesAndRebasesPreview() {
         val mic = ShortRing(144_000)
         val playout = ShortRing(28_800)
-        val generation = 1, outputWritten = 0)
+        val previous = mic.beginRvcInput(session = 1, generation = 1, outputWritten = 0)
         val old = ShortArray(14_400) { 1 }
         mic.write(old, 0, old.size)
         check(mic.pullForSession(old.size) { true }.contentEquals(old))
