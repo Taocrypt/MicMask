@@ -368,7 +368,7 @@ object ModelRepo {
      * 先写 .part、校验大小与 sha256 后改名为 [dst]。已存在且校验一致直接返回。全部失败抛异常（各地址的原因）。
      */
     fun downloadDirect(mirrors: List<String>, dst: File, sha256: String, size: Long, progress: (Float) -> Unit) =
-        downloadMirrors(mirrors.map { listOf(it) }, dst, sha256, size, progress)
+        downloadMirrors(mirrors.map { listOf(it) }, dst, sha256, size, progress = progress)
 
     /**
      * 可选音高模型（清单 pitch 段，目前只有 FCPE）：在 [man].pitch 里找名为 [name] 的条目，
@@ -380,7 +380,7 @@ object ModelRepo {
         val first = all.firstOrNull() ?: return false
         val src = all.filter { it.sha256.equals(first.sha256, true) && it.size == first.size }
             .map { it.parts.ifEmpty { listOf(it.url) } }.distinct()
-        downloadMirrors(src, dst, first.sha256, first.size, progress)
+        downloadMirrors(src, dst, first.sha256, first.size, progress = progress)
         return true
     }
 
@@ -389,16 +389,16 @@ object ModelRepo {
      * 走与模型相同的 receive（.part → 校验 size / sha256 → 改名）。全部失败抛异常。
      */
     fun downloadPreview(c: VoicePreview.Clip, dst: File) =
-        downloadMirrors(c.sources.map { listOf(it) }, dst, c.sha256, c.size) { }
+        downloadMirrors(c.sources.map { listOf(it) }, dst, c.sha256, c.size, hint = false) { }
 
     /** [sources] 每项是同一文件的一个来源（单个地址或按顺序拼接的分片），按顺序试，第一个成功的为准 */
-    private fun downloadMirrors(sources: List<List<String>>, dst: File, sha256: String, size: Long, progress: (Float) -> Unit) {
+    private fun downloadMirrors(sources: List<List<String>>, dst: File, sha256: String, size: Long, hint: Boolean = true, progress: (Float) -> Unit) {
         if (dst.isFile && dst.length() == size && sha256(dst) == sha256.lowercase()) { progress(1f); return }
         dst.parentFile?.mkdirs()
         val errs = ArrayList<String>()
         for (u in sources) {
             val r = runCatching {
-                receive(u, dst, size, sha256) { bytes ->
+                receive(u, dst, size, sha256, hint) { bytes ->
                     progress((bytes.toFloat() / size.coerceAtLeast(1L)).coerceAtMost(1f))
                 }
             }
@@ -411,7 +411,7 @@ object ModelRepo {
     }
 
     @JvmName("receive")
-    internal fun receive(urls: List<String>, dst: File, size: Long, expectedSha: String, progress: (Long) -> Unit) {
+    internal fun receive(urls: List<String>, dst: File, size: Long, expectedSha: String, hint: Boolean = true, progress: (Long) -> Unit) {
         require(urls.isNotEmpty())
         writeAtomic(dst.absoluteFile) { tmp ->
             java.io.RandomAccessFile(tmp, "rw").use { out ->
@@ -436,6 +436,7 @@ object ModelRepo {
                                         val n = input.read(buf)
                                         if (n < 0) break
                                         out.write(buf, 0, n)
+                                        if (hint) DownloadNetHint.bytes(n.toLong())
                                         val now = System.nanoTime()
                                         if (now - lastTick >= 200_000_000L) { progress(out.filePointer); lastTick = now }
                                     }
@@ -450,6 +451,7 @@ object ModelRepo {
                                 e is java.io.EOFException || (e is java.net.ProtocolException && e.message.orEmpty().contains("end of stream", true))
                             if (retried || !interruptedTransfer || Thread.currentThread().isInterrupted) throw e
                             retried = true
+                            if (hint) DownloadNetHint.retry(e)
                             out.setLength(start); out.seek(start)
                             progress(start)
                             L.w("模型下载分片重试：${dst.name} 已保留 ${start} 字节，${e.javaClass.simpleName}")

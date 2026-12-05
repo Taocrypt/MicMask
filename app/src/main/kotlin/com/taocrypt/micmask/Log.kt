@@ -356,7 +356,7 @@ object L {
      * 标题清洗后作 zip 文件名（留空用 micmask-logs-时间）；两者写进包里的 report.txt，并在当前日志末尾追加一行标记，
      * 然后照旧存一份到「下载/MicMask」。返回 cache/logshare/ 下的 zip（经 FileProvider 分享）和下载目录里的路径（失败为 null）。
      */
-    fun exportForShare(ctx: Context, title: String, problem: String, quick: Boolean = false, qq: String = ""): Pair<File, String?> {
+    fun exportForShare(ctx: Context, title: String, problem: String, quick: Boolean = false, qq: String = "", kind: String = ""): Pair<File, String?> {
         val d = dir ?: throw IllegalStateException("日志未初始化")
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val base = safeExportName(title) ?: "micmask-logs-$ts"
@@ -370,7 +370,7 @@ object L {
         // latency-help：附上最近一次延迟自检和前后台延迟统计
         val lat = runCatching { LatencyProbe.exportText() }.getOrDefault("")
         if (lat.isNotEmpty()) i(lat.replace('\n', ' '))
-        i("===== 用户导出日志：标题=${t.ifEmpty { none }} 遇到的具体问题=${pb.replace('\n', ' ').take(200).ifEmpty { none }}${if (q.isNotEmpty()) " QQ=$q" else ""} =====")
+        i("===== 用户导出日志：标题=${t.ifEmpty { none }} 遇到的具体问题=${pb.replace('\n', ' ').take(200).ifEmpty { none }}${if (q.isNotEmpty()) " QQ=$q" else ""}${if (kind.isNotEmpty()) " 问题类型=$kind" else ""} =====")
         flushQueue()
         val report = buildString {
             append("MicMask 日志导出\n")
@@ -380,6 +380,7 @@ object L {
             append("\n标题：").append(t.ifEmpty { none }).append('\n')
             append("\n遇到的具体问题：\n").append(pb.ifEmpty { none }).append('\n')
             if (q.isNotEmpty()) append("\nQQ：").append(q).append('\n')
+            if (kind.isNotEmpty()) append("\n问题类型：").append(kind).append('\n')
             if (lat.isNotEmpty()) append("\n").append(lat).append('\n')
         }
         val files = d.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: emptyList()

@@ -78,6 +78,7 @@ class DownloadService : Service() {
         /** 开始下载时调用（应用在前台时才能启动前台服务） */
         fun start(ctx: Context, what: String) {
             title = tr("正在下载 {0}", what); pct = -1; sub = ""; running = true
+            DownloadNetHint.begin()   // dl-net-hint：一次下载只弹一次网络说明
             runCatching {
                 val i = Intent(ctx, DownloadService::class.java)
                 if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)

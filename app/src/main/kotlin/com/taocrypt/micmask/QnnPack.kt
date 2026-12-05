@@ -161,6 +161,7 @@ object QnnPack {
      */
     fun download(primary: File, arch: String, fallback: File? = null, recreate: () -> Unit = {}, storageState: () -> String = { "?" }, onProgress: (Progress) -> Unit): File {
         cancel = false
+        com.taocrypt.micmask.repo.DownloadNetHint.begin()
         L.i("QNN 下载：开始，${dirState(primary, runCatching(storageState).getOrDefault("?"))}")
         val dir = pickDir(primary, fallback, recreate) { L.w("$it；${dirState(primary, runCatching(storageState).getOrDefault("?"))}") }
         val logDir: (String) -> Unit = { L.w("$it；${dirState(dir, runCatching(storageState).getOrDefault("?"))}") }
@@ -313,11 +314,12 @@ object QnnPack {
                                     val k = ins.read(buf, 0, minOf(buf.size.toLong(), end - got).toInt())
                                     if (k < 0) break
                                     raf.write(buf, 0, k); got += k; prog(got)
+                                    com.taocrypt.micmask.repo.DownloadNetHint.bytes(k.toLong())
                                 }
                             }
                         } finally { c.disconnect() }
                         if (got >= end) { ok = true; break }
-                    } catch (t: InterruptedException) { throw t } catch (t: Throwable) { err = t; Thread.sleep(500L * (attempt + 1)) }
+                    } catch (t: InterruptedException) { throw t } catch (t: Throwable) { err = t; com.taocrypt.micmask.repo.DownloadNetHint.retry(t); Thread.sleep(500L * (attempt + 1)) }
                 }
                 if (!ok) throw err ?: IllegalStateException("下载中断")
             }

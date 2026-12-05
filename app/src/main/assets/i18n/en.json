@@ -1923,5 +1923,22 @@
   "流畅": "Smooth",
   "偏慢": "Slow",
   "显示延迟数值": "Show latency numbers",
-  "关掉后状态行只显示「流畅 / 偏慢」，长按看数字": "When off, the status line only shows \"Smooth / Slow\"; long-press to see numbers"
+  "关掉后状态行只显示「流畅 / 偏慢」，长按看数字": "When off, the status line only shows \"Smooth / Slow\"; long-press to see numbers",
+  "（通常是网络问题，与 App 无关）": " (usually a network issue, not the app)",
+  "下载慢或中断？": "Slow or interrupted download?",
+  "这通常是网络问题，与 App 无关。可以试试：": "This is usually a network issue, not the app. Try:",
+  "1. 换用备用仓库：在模型仓库设置里添加或切换，地址可在 QQ 群或腾讯频道获取": "1. Use a backup repository: add or switch it in model repository settings; get the address from the QQ group or QQ Channel",
+  "2. 换个网络，比如改用移动数据（很多用户反馈会变快）": "2. Switch networks, e.g. to mobile data (many users report it's faster)",
+  "3. 去腾讯频道「素材分享」板块，搜 #基础模型 下载两个基础模型，再下载需要的音色模型，回 App 导入": "3. In the QQ Channel \"素材分享\" (Resource sharing) board, search #基础模型 to download the two base models, then the voice models you need, and import them in the app",
+  "打开模型仓库设置": "Open model repository settings",
+  "去腾讯频道": "Go to QQ Channel",
+  "问题类型（选填）": "Issue type (optional)",
+  "延迟高": "High latency",
+  "下载慢或中断": "Slow / interrupted download",
+  "断音卡顿": "Dropouts / stutter",
+  "对方听不到": "Others can't hear me",
+  "先做一次延迟自检，结果会自动附进日志": "Run a latency check first; the result is attached to the log",
+  "延迟自检": "Latency check",
+  "通常是网络问题，与 App 无关；仍可继续导出": "Usually a network issue, not the app; you can still export",
+  "查看办法": "See fixes"
 }

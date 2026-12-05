@@ -322,6 +322,11 @@ fun V2App(vm: MainViewModel) {
         }
         // latency-help：「延迟太高？」自检弹窗（状态行按钮 / 反馈分流打开）
         LatencyHelpDialog(vm, st) { sub = null; PageJump.go(1) }
+        // dl-net-hint：下载慢 / 中断网络说明；「打开模型仓库设置」= 设置栏并展开「模型仓库」
+        DownloadNetHintDialog {
+            ctx.getSharedPreferences("ui", 0).edit().putBoolean("fold_repo", false).apply()
+            sub = null; PageJump.go(3)
+        }
         if (st.monSpeakerAsk) {
             WindowDialog(show = true, title = tr("外放时打开耳返？"), onDismissRequest = { vm.monSpeakerDone(false) }) {
                 Text(tr("现在没有戴耳机。耳返会从扬声器放出变声后的声音，再被麦克风收进去，容易啸叫或产生回音，对方也会听到。建议先戴耳机。"), fontSize = 14.sp)

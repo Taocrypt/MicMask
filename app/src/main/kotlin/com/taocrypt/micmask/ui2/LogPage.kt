@@ -84,7 +84,7 @@ fun LogPage(vm: MainViewModel) {
     var selfCheck by remember { mutableStateOf(false) }
     var exportAsk by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    fun doExport(title: String, problem: String, quick: Boolean, qq: String = "") = doExportImpl(ctx, scope, title, problem, quick, qq)
+    fun doExport(title: String, problem: String, quick: Boolean, qq: String = "", kind: String = "") = doExportImpl(ctx, scope, title, problem, quick, qq, kind)
     fun quickExport() { exportAsk = false; doExport("", "", true) }
     var all by remember { mutableStateOf(L.entries()) }
     var levels by remember { mutableStateOf(setOf('E', 'W', 'I', 'D')) }   // 指标默认不看，太多
@@ -202,16 +202,16 @@ fun LogPage(vm: MainViewModel) {
         }
     }
     if (selfCheck) AdbSelfCheckDialog { selfCheck = false }
-    if (exportAsk) ExportLogDialog(onDismiss = { exportAsk = false }) { title, problem, qq ->
+    if (exportAsk) ExportLogDialog(onDismiss = { exportAsk = false }) { title, problem, qq, kind ->
         exportAsk = false
-        doExport(title, problem, false, qq)
+        doExport(title, problem, false, qq, kind)
     }
 }
 
 /** 打包并唤起系统分享；[quick] = 长按直接导出（未填写） */
-private fun doExportImpl(ctx: Context, scope: kotlinx.coroutines.CoroutineScope, title: String, problem: String, quick: Boolean, qq: String = "") {
+private fun doExportImpl(ctx: Context, scope: kotlinx.coroutines.CoroutineScope, title: String, problem: String, quick: Boolean, qq: String = "", kind: String = "") {
     scope.launch {
-        val r = withContext(Dispatchers.IO) { runCatching { L.exportForShare(ctx, title, problem, quick, qq) } }
+        val r = withContext(Dispatchers.IO) { runCatching { L.exportForShare(ctx, title, problem, quick, qq, kind) } }
         r.onSuccess { (f, saved) ->
             Toast.makeText(ctx, if (saved != null) tr("已导出到 ") + saved else tr("已打包 {0}", f.name), Toast.LENGTH_LONG).show()
             runCatching {
@@ -230,8 +230,10 @@ private fun doExportImpl(ctx: Context, scope: kotlinx.coroutines.CoroutineScope,
 
 /** 导出日志前填写标题（作文件名）、遇到的具体问题和选填 QQ 号（写进 report.txt），确定后打包并唤起系统分享 */
 @Composable
-private fun ExportLogDialog(onDismiss: () -> Unit, onConfirm: (String, String, String) -> Unit) {
+private fun ExportLogDialog(onDismiss: () -> Unit, onConfirm: (String, String, String, String) -> Unit) {
     var title by remember { mutableStateOf("") }
+    // 反馈分流：问题类型（选填），日志里记中文原名
+    var kind by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf("") }
     var qq by remember { mutableStateOf("") }
     var tried by remember { mutableStateOf(false) }
@@ -241,6 +243,28 @@ private fun ExportLogDialog(onDismiss: () -> Unit, onConfirm: (String, String, S
         summary = tr("标题用作导出文件名；遇到的具体问题会写进压缩包里的 report.txt（至少 20 字）。日志不含录音。"),
         onDismissRequest = onDismiss) {
         Column {
+            Text(tr("问题类型（选填）"), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("延迟高" to tr("延迟高"), "下载慢或中断" to tr("下载慢或中断"), "断音卡顿" to tr("断音卡顿"), "对方听不到" to tr("对方听不到"), "其他" to tr("其他")).forEach { (k, t) ->
+                    val on = kind == k
+                    Text(t, fontSize = 12.sp, maxLines = 1, color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
+                            .clickable {
+                                kind = if (on) "" else k
+                                if (!on) L.i("导出日志：问题类型 → $k")
+                                if (!on && k == "下载慢或中断") com.taocrypt.micmask.repo.DownloadNetHint.open()
+                            }.padding(horizontal = 10.dp, vertical = 6.dp))
+                }
+            }
+            if (kind == "延迟高") Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("先做一次延迟自检，结果会自动附进日志"), Modifier.weight(1f).padding(start = 4.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                TextButton(tr("延迟自检"), onClick = { LatencyHelpUi.open() })
+            }
+            if (kind == "下载慢或中断") Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("通常是网络问题，与 App 无关；仍可继续导出"), Modifier.weight(1f).padding(start = 4.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                TextButton(tr("查看办法"), onClick = { com.taocrypt.micmask.repo.DownloadNetHint.open() })
+            }
+            Spacer(Modifier.height(8.dp))
             TextField(value = title, onValueChange = { title = it.replace('\n', ' ').take(60) }, label = tr("标题（必填）"),
                 singleLine = true, modifier = Modifier.fillMaxWidth())
             Text(tr("请尽量详细描述情况或复现步骤（做了什么、出现了什么、什么时候开始），并建议留下 QQ 号方便联系，否则反馈可能被忽略。"),
@@ -266,7 +290,7 @@ private fun ExportLogDialog(onDismiss: () -> Unit, onConfirm: (String, String, S
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(tr("取消"), onClick = onDismiss, modifier = Modifier.weight(1f))
-                TextButton(tr("导出并分享"), onClick = { tried = true; if (chk.ok && qqOk) onConfirm(title, problem, qq.trim()) },
+                TextButton(tr("导出并分享"), onClick = { tried = true; if (chk.ok && qqOk) onConfirm(title, problem, qq.trim(), kind) },
                     modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }

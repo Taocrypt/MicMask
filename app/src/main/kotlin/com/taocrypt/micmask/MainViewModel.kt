@@ -1494,7 +1494,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             true
         } catch (t: Throwable) {
             L.e("声纹模型下载失败", t)
-            withContext(Dispatchers.Main) { toast(tr("声纹模型下载失败，声纹门限不可用：{0}", t.message ?: t.javaClass.simpleName)) }
+            withContext(Dispatchers.Main) { toast(tr("声纹模型下载失败，声纹门限不可用：{0}", t.message ?: t.javaClass.simpleName) + dlNetNote(t)) }
             false
         } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx); vpProgress.value = null }
     }
@@ -1511,7 +1511,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             true
         } catch (t: Throwable) {
             L.e("声纹聚焦模型下载失败", t)
-            withContext(Dispatchers.Main) { toast(tr("声纹聚焦模型下载失败：{0}", t.message ?: t.javaClass.simpleName)) }
+            withContext(Dispatchers.Main) { toast(tr("声纹聚焦模型下载失败：{0}", t.message ?: t.javaClass.simpleName) + dlNetNote(t)) }
             false
         } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx); vpProgress.value = null }
     }
@@ -1776,7 +1776,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 fcpeProgress.value = null; fcpeMiss.value = t.noRepo; false
             } catch (t: Throwable) {
                 L.e("FCPE 音高模型下载失败", t)
-                fcpeProgress.value = tr("下载失败：{0}", t.message ?: t.javaClass.simpleName); false
+                fcpeProgress.value = tr("下载失败：{0}", t.message ?: t.javaClass.simpleName) + dlNetNote(t); false
             } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
             withContext(Dispatchers.Main) { onDone(ok) }
         }
@@ -1826,7 +1826,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (!QnnPack.installed(dir, arch)) throw QnnPack.DirUnavailable(dir, gone = true)
             }.onFailure {
                 L.e("NPU 组件下载失败", it)
-                npuProgress.value = if (it is QnnPack.DirUnavailable) npuDirMsg(it) else tr("下载失败：{0}", it.message ?: it.javaClass.simpleName)
+                npuProgress.value = if (it is QnnPack.DirUnavailable) npuDirMsg(it) else tr("下载失败：{0}", it.message ?: it.javaClass.simpleName) + dlNetNote(it)
             }.isSuccess
             if (ok) { npuProgress.value = null; L.i("NPU 组件已下载（$arch）") }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onDone(ok) }
@@ -2716,7 +2716,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { com.taocrypt.micmask.repo.ModelRepo.download(ctx, man, m, onlyMissing) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
             } } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
             _state.value = _state.value.copy(dlId = null, dlName = "",
-                toast = r.fold({ if (onlyMissing) tr("已补全：{0}", m.name) else tr("已下载：{0}", m.name) }, { L.e("模型下载失败", it); tr("下载失败：{0}", it.message) }))
+                toast = r.fold({ if (onlyMissing) tr("已补全：{0}", m.name) else tr("已下载：{0}", m.name) }, { L.e("模型下载失败", it); tr("下载失败：{0}", it.message) + dlNetNote(it) }))
             if (r.isSuccess && m.name.isNotBlank()) ModelStore.voices(ctx).firstOrNull { it == m.id }?.let { ModelStore.setVoiceAlias(ctx, it, m.name) }
             refreshModels()
         }
@@ -2734,7 +2734,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { com.taocrypt.micmask.repo.ModelRepo.downloadFileModel(ctx, man) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
             } } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
             _state.value = _state.value.copy(dlId = null, dlName = "",
-                toast = r.fold({ tr("句级模型已就绪") }, { L.e("句级模型下载失败", it); tr("下载失败：{0}", it.message) }))
+                toast = r.fold({ tr("句级模型已就绪") }, { L.e("句级模型下载失败", it); tr("下载失败：{0}", it.message) + dlNetNote(it) }))
             refreshModels()
         }
     }
@@ -2751,7 +2751,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { com.taocrypt.micmask.repo.ModelRepo.downloadTts(man, TtsAssetStore.dir(ctx)) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
             } } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
             _state.value = _state.value.copy(dlId = null, dlName = "",
-                toast = r.fold({ tr("TTS 模型已就绪") }, { L.e("TTS 下载失败", it); tr("TTS 下载失败：{0}", it.message) }))
+                toast = r.fold({ tr("TTS 模型已就绪") }, { L.e("TTS 下载失败", it); tr("TTS 下载失败：{0}", it.message) + dlNetNote(it) }))
             refreshTtsModels()
         }
     }
@@ -3146,6 +3146,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val backend = Regex("NPU|NEON|ORT|兼容模式").findAll(bench).map { it.value }.distinct().joinToString("+")
         return LatencyProbe.run(ctx, _state.value.aiTier, backend)
     }
+
+    /** dl-net-hint：下载失败像网络问题时，在错误文案后加一句（并弹一次网络说明，同一次下载只弹一次） */
+    private fun dlNetNote(t: Throwable?): String =
+        if (com.taocrypt.micmask.repo.DownloadNetHint.failed(t)) tr("（通常是网络问题，与 App 无关）") else ""
 
     /** 是否已在系统电池优化白名单 */
     fun batteryWhitelisted(): Boolean = runCatching {
