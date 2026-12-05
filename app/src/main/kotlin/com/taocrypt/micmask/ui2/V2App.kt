@@ -301,7 +301,7 @@ fun V2App(vm: MainViewModel) {
                     manualJump = Md.slug(com.taocrypt.micmask.inject.ShellRouteGate.MANUAL_HEADING)
                     sub = "manual"
                 }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                top.yukonga.miuix.kmp.basic.TextButton(tr("去官网下载模块"), onClick = {
+                top.yukonga.miuix.kmp.basic.TextButton(tr("下载模块"), onClick = {
                     vm.dismissShellNoRoute()
                     openUrl(ctx, AboutLinks.SITE_MODULE)
                 }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
