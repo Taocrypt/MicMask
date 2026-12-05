@@ -514,8 +514,6 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
     /** 取 QNN 库目录（只在注入进程里设置；返回 null = 不用 NPU） */
     @Volatile var qnnDirProvider: (() -> File?)? = null
-    @Volatile var qnnPluginPath: File? = null
-    @Volatile private var rawHtpHubert: OrtSession? = null
     /** 应用调参；返回 true 表示要重新加载模型才生效（档位/线程变了） */
     /** 只改静音门限（有测速配置时用：档位 / 线程归配置管，门限即时生效） */
     fun setGate(gate: Float) { gateDb = gate.coerceIn(-80f, GATE_MAX) }
@@ -691,7 +689,6 @@ class LiveRvc(private val open0: (String) -> Any?) {
         // after-211：按会话降档记录沿用了大块长、而记录已清掉（停止变声后重新开始）→ 重新加载回测速选的档位
         if (netG != null && loadComplete && !force && !temporaryTier && !(resumedTier && sessionTier == null)) return
         check(!running) { "推理运行中不能重载" }
-        closeStage4Hubert()
         if (netG != null || temporaryTier || force) {
             runCatching { voc?.close() }; voc = null
             runCatching { netG?.closeOwned() }; netG = null
@@ -1014,11 +1011,6 @@ class LiveRvc(private val open0: (String) -> Any?) {
             check(featMs > 0 && synMs >= 0)
             quick = RvcQuick(featMs, synMs.coerceAtLeast(1))
         }
-        if (S5Hubert.dualEnabled()) {
-            L.i("RVC_DUAL_HTP hubert=${if (rawHtpHubert != null) "HTP" else "CPU"} vocoder=${voc?.kind ?: "ORT"} blockMs=${BLOCK * 10}" +
-                " soc=${QnnPack.deviceSoc()} hubertRequested=${if (hubWant) "HTP" else "CPU"}" +
-                " vocoderRequested=${listOf("AUTO", "ORT", "NEON", "NPU")[vocoder]} serial=$serial")
-        }
         L.i("RVC_CONFIG model=$curName backend=${voc?.kind ?: "ORT"} blockMs=${BLOCK * 10} featThreads=$effF synThreads=$effS serial=$serial fusedNeon=${voc?.decoderPool?.fusedLayout ?: false} affinity=${affinity.report()}")
         onConfig?.invoke(BLOCK * 10)
         loadedTierContext = context
@@ -1273,7 +1265,6 @@ class LiveRvc(private val open0: (String) -> Any?) {
         if (running) return
         if (pump != null) awaitStoppedWork()
         if (temporaryTier) load({})
-        if (hubertNpuPeer != null || hybridHubert != null) featExec.measure { prepareHybrid() }
         originalStandard = null; tierTrial.reset(); trialEvidence = null; tierOverload.clear()
         // A prepared graph may have waited idle before this start. Verify its workers on the control thread.
         netG?.let { hintPools = snapshotHintPools(it, voc) }
@@ -1567,7 +1558,6 @@ class LiveRvc(private val open0: (String) -> Any?) {
             val ortHints = snapshotHintPools(ns, earlyVoc, newHub ?: hubert)
             featExec.execute {
                 if (newHub != null) {
-                    closeStage4Hubert()
                     oldHub = hubert; hubert = newHub; hubertNpu = false; benchFeatMs = 0
                 }
                 emb = ne; index = ix
@@ -1747,10 +1737,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
         stop()
         awaitStoppedWork()
-        featExec.measure { closeHybrid() }
         synExec.measure { hint.close(); phLocal.get()?.second?.close(); phLocal.remove() }
         spk.close()
-        closeStage4Hubert()
         runCatching { hubert?.closeOwned() }; runCatching { f0?.s?.closeOwned() }; runCatching { voc?.close() }; runCatching { netG?.closeOwned() }
         hubert = null; f0 = null; voc = null; netG = null; hubertNpu = false
         index = null
@@ -1977,15 +1965,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val tH = System.nanoTime()
                 val pr = protect
                 val keepRaw = index != null && indexRate > 0.01f && pr < 0.5f
-                val rawHtp = rawHtpHubert
-                val hub = if (rawHtp == null) runHubert(a16, index, indexRate, keepRaw = keepRaw,
-                    useHybrid = !offlineMode && replay == null) else try {
-                    runHubert(a16, index, indexRate, s = rawHtp, keepRaw = keepRaw)
-                } catch (e: Exception) {
-                    L.e("S5 HuBERT 推理异常，本次会话转回 CPU", e)
-                    closeStage4Hubert()
-                    runHubert(a16, index, indexRate, keepRaw = keepRaw)
-                }
+                val hub = runHubert(a16, index, indexRate, keepRaw = keepRaw)
                 val phone = hub.phone; val idxMs = hub.indexMs
                 val tR = System.nanoTime()
                 val f0All = runF0(a16, if (adv % 3 == 0) adv / 3 else 0)
@@ -2151,92 +2131,6 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     @Volatile private var hubertNpu = false
-    internal var hubertNpuPeer: android.os.IBinder? = null
-    private var hybridHubert: HubertHybrid? = null
-    private var hybridCpu: OrtSession? = null
-    private var hybridDimension = 0
-    private var hybridDeadlineNs = Long.MAX_VALUE
-    private var hybridSlowBlocks = 0
-
-    private fun closeHybrid() {
-        runCatching { hybridHubert?.close() }
-        hybridHubert = null
-        hybridCpu = null
-    }
-
-    private fun prepareHybrid() {
-        closeHybrid()
-        val peer = hubertNpuPeer ?: return
-        val cpu = hubert ?: return
-        val dimension = emb
-        if (hubertNpu || offlineMode || replay != null || HubertHybridPolicy.nameFor(dimension) !in cpu.outputNames) return
-        var candidate: HubertHybrid? = null
-        try {
-            val source = open(ModelStore.HUBERT) as? File ?: error("Missing base HuBERT model")
-            val tail = open(HubertNpu.TAIL) as? File ?: error("Missing hybrid encoder")
-            val meta = open(HubertNpu.META) as? File ?: error("Missing hybrid manifest")
-            val engine = HubertHybrid.open(peer, env, source, tail, meta, dimension) { sessionOptions(effF, true) }
-            candidate = engine
-            val speech = BenchmarkSpeech.read48k()
-            val decimator = LiveDecimator()
-            val ordinary = LongArray(5)
-            val hybrid = LongArray(5)
-            var minimum = 1.0
-            for (i in 0..ordinary.size) {
-                val wave = decimator.process(FloatArray(WIN48) { j -> speech[i * (speech.size - WIN48) / ordinary.size + j] / 32768f })
-                val a = System.nanoTime()
-                val reference = runHubertGraph(cpu, wave, dimension).values
-                val b = System.nanoTime()
-                val alternative = engine.run(wave, dimension)
-                val c = System.nanoTime()
-                val cosine = HubertHybridPolicy.similarity(reference, alternative, dimension)
-                check(cosine >= QnnHubert.CHECK_COS) { "HuBERT output cosine=$cosine below ${QnnHubert.CHECK_COS}" }
-                minimum = minOf(minimum, cosine)
-                if (i > 0) { ordinary[i - 1] = b - a; hybrid[i - 1] = c - b }
-            }
-            val baseline = ordinary.max()
-            val improved = hybrid.max()
-            L.i("RVC_MTK_LIVE windows=5 maxCpuUs=${baseline / 1000} maxHybridUs=${improved / 1000} minCos=$minimum includesIpc=true")
-            check(HubertHybridPolicy.faster(baseline, improved)) { "Hybrid HuBERT did not reduce measured time" }
-            hybridCpu = cpu
-            hybridDimension = dimension
-            hybridHubert = engine
-            hybridDeadlineNs = baseline
-            hybridSlowBlocks = 0
-            candidate = null
-            L.i("RVC_MTK_LIVE selected=hybrid channels=$dimension request=NPU partitions=unknown")
-        } catch (e: Exception) {
-            L.w("RVC_MTK_LIVE selected=CPU reason=${e.message}")
-        } catch (e: LinkageError) {
-            L.w("RVC_MTK_LIVE selected=CPU reason=${e.message}")
-        } finally {
-            runCatching { candidate?.close() }
-        }
-    }
-
-    private fun hybridFeatures(s: OrtSession, x: FloatArray, dimension: Int): FloatArray? {
-        val engine = hybridHubert ?: return null
-        if (s !== hybridCpu || dimension != hybridDimension || !engine.supports(dimension) || x.size != HubertNpu.WAVE) return null
-        return try {
-            val start = System.nanoTime()
-            engine.run(x, dimension).also {
-                hybridSlowBlocks = if (System.nanoTime() - start > hybridDeadlineNs) hybridSlowBlocks + 1 else 0
-                if (hybridSlowBlocks == 3) {
-                    L.w("RVC_MTK_LIVE selected=CPU reason=three-slow-windows")
-                    closeHybrid()
-                }
-            }
-        } catch (e: Exception) {
-            L.w("RVC_MTK_LIVE selected=CPU reason=${e.message}")
-            closeHybrid()
-            null
-        } catch (e: LinkageError) {
-            L.w("RVC_MTK_LIVE selected=CPU reason=${e.message}")
-            closeHybrid()
-            null
-        }
-    }
-
     private var hubMs = 0L
     /** 最近一次特征模型推理（含测速 / 预热）的时间 */
     @Volatile private var lastFeatT = 0L
@@ -2260,41 +2154,12 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return parts.joinToString("，")
     }
 
-    private fun closeStage4Hubert() {
-        val s = rawHtpHubert ?: return
-        rawHtpHubert = null
-        hubertNpu = false
-        runCatching { s.close() }
-    }
-
     /** 骁龙 NPU 跑 HuBERT：成功就替换 CPU 会话，返回新的特征耗时 */
     private fun tryNpuHubert(featMs: Long): Long {
-        val raw = S5Hubert.enabled()
-        fun cpuFallback(reason: String): Long {
-            if (raw) {
-                hubNpuNote = "S5 HuBERT：$reason，使用 CPU"
-                L.w(hubNpuNote)
-            }
-            return featMs
-        }
-        if (raw && !QnnPack.rawHubertCanCompile(QnnPack.deviceSoc())) {
-            return cpuFallback("当前芯片的 HTP 无法编译原始模型")
-        }
-        val dir = qnnDirProvider?.invoke() ?: return cpuFallback("注入进程未找到 QNN 2.52.0 组件")
-        val f = open(ModelStore.HUBERT) as? File ?: return cpuFallback("未找到 HuBERT 模型文件")
-        if (!QnnVocoder.init(dir)) return cpuFallback("QNN 库加载失败")
+        val dir = runCatching { qnnDirProvider?.invoke() }.getOrNull() ?: return featMs
+        val f = open(ModelStore.HUBERT) as? File ?: return featMs
+        if (!QnnVocoder.init(dir)) return featMs
         val cpu = hubert ?: return featMs
-        if (raw) {
-            val plugin = qnnPluginPath ?: return cpuFallback("注入进程未找到 QNN EP 插件")
-            val (candidate, ms) = S5Hubert.open(env, dir, plugin, f, cpu, featOut())
-                ?: return cpuFallback("音质或耗时校验未通过")
-            rawHtpHubert = candidate
-            hubertNpu = true
-            hubNpuNote = "S5 HuBERT HTP"
-            val updated = if (hubMs > 0) featMs - hubMs + ms else featMs
-            benchFeatMs = updated; hubMs = ms
-            return updated
-        }
         val t = System.nanoTime()
         val s = QnnHubert.open(env, dir, f, 16320, cpu, featOut()) ?: run { if (QnnHubert.knownBad(f) != null) hubNpuNote = "HuBERT NPU：本机不支持"; return featMs }
         val z = FloatArray(16320) { (Math.random().toFloat() - 0.5f) * 0.1f }
@@ -2317,35 +2182,27 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** HuBERT 结果：[phone] 已按流式窗口对齐（可能混了检索）；[raw] 仅在 keepRaw 且用了检索时给出同布局的未检索特征（无声段保护用） */
     private class HubertOut(val phone: FloatArray, val indexMs: Long, val raw: FloatArray?) { val first get() = phone }
 
-    private data class HubertFeatures(val values: FloatArray, val channels: Int)
-
-    private fun runHubertGraph(s: OrtSession, x: FloatArray, dimension: Int): HubertFeatures {
+    private fun runHubert(x: FloatArray, ix: micmask.core.FaissIvfIndex? = null, rate: Float = 0f,
+                          s: OrtSession = hubert!!, dimension: Int = emb, keepRaw: Boolean = false): HubertOut {
+        val name = s.inputNames.first()
         OnnxTensor.createTensor(env, RvcFeatureInput.fill(x), longArrayOf(1, x.size.toLong())).use { tin ->
             val want = (if (dimension == 256) "feat9" else "feat").takeIf { it in s.outputNames } ?: s.outputNames.first()
-            s.run(mapOf(s.inputNames.first() to tin), setOf(want)).use { res ->
+            s.run(mapOf(name to tin), setOf(want)).use { res ->
                 val o = res.get(0) as OnnxTensor
                 val sh = (o.info as TensorInfo).shape
-                val d = sh[2].toInt()
+                val t = sh[1].toInt(); val d = sh[2].toInt()
                 val flat = o.floatBuffer.takeCopiedFloats()
-                require(flat.size.toLong() == sh[1] * d) { "HuBERT 输出形状异常" }
-                return HubertFeatures(flat, d)
+                require(flat.size.toLong() == t.toLong() * d) { "HuBERT 输出形状异常" }
+                var indexMs = 0L
+                val mixed = if (ix != null && rate > 0.01f) {
+                    val rows = Array(t) { i -> flat.copyOfRange(i * d, (i + 1) * d) }
+                    val started = System.nanoTime()
+                    ix.mix(rows, rate).also { indexMs = (System.nanoTime() - started) / 1_000_000 }
+                } else null
+                val raw = if (keepRaw && mixed != null) packHubertPhone(flat, d, T, dimension) else null
+                return HubertOut(packHubertPhone(flat, d, T, dimension, mixed), indexMs, raw)
             }
         }
-    }
-
-    private fun runHubert(x: FloatArray, ix: micmask.core.FaissIvfIndex? = null, rate: Float = 0f,
-                          s: OrtSession = hubert!!, dimension: Int = emb, keepRaw: Boolean = false,
-                          useHybrid: Boolean = false): HubertOut {
-        val (flat, d) = (if (useHybrid) hybridFeatures(s, x, dimension)?.let { HubertFeatures(it, dimension) } else null)
-            ?: runHubertGraph(s, x, dimension)
-        var indexMs = 0L
-        val mixed = if (ix != null && rate > 0.01f) {
-            val rows = Array(flat.size / d) { i -> flat.copyOfRange(i * d, (i + 1) * d) }
-            val started = System.nanoTime()
-            ix.mix(rows, rate).also { indexMs = (System.nanoTime() - started) / 1_000_000 }
-        } else null
-        val raw = if (keepRaw && mixed != null) packHubertPhone(flat, d, T, dimension) else null
-        return HubertOut(packHubertPhone(flat, d, T, dimension, mixed), indexMs, raw)
     }
 
     /** 音高：按当前音高会话走 RMVPE 或 FCPE，输出同为 100 帧/秒的 f0（Hz，0 = 清音），1.02 s 窗口 103 帧 */
@@ -2557,7 +2414,6 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** 骁龙 NPU 声码器通路：QNN 库在注入进程里才有（qnnDir） */
     private fun buildNpu(f: Any?, owner: OrtSession, ph: FloatArray, pi: LongArray, pf: FloatArray): VocPath? {
         npuGrey.set(null)
-        val plugin = qnnPluginPath?.takeIf { rawHtpHubert != null && S5Hubert.dualEnabled() }
         val dir = runCatching { qnnDirProvider?.invoke() }.onFailure { L.e("live NPU：取 QNN 组件失败", it) }.getOrNull() ?: run { if (vocoder == 3) L.w("live NPU 声码器：没有 QNN 组件（在 AI 页「高级」里下载）或本机不支持"); return null }
         if (f !is File) return null
         if (!QnnVocoder.init(dir)) return null
@@ -2574,7 +2430,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             }
             var ref: NeonVocoder.Dec? = null
             val dec = try {
-                QnnVocoder.open(env, dir, sp, zl, samples, plugin) { a, b, c, d ->
+                QnnVocoder.open(env, dir, sp, zl, samples) { a, b, c, d ->
                     (ref ?: NeonVocoder.open(sp.blob, effS, false).also { ref = it }).run(a, b, c, d)
                 }
             } finally { runCatching { ref?.close() } }

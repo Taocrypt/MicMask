@@ -3,7 +3,6 @@ package com.taocrypt.micmask.ui2
 import com.taocrypt.micmask.QnnPack
 import com.taocrypt.micmask.tr
 
-import com.taocrypt.micmask.HubertNpu
 import com.taocrypt.micmask.Prefs
 
 import androidx.compose.animation.AnimatedContent
@@ -1015,47 +1014,6 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         else -> tr("加载时各方式都测一次，选最快的")
     }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
     F0Algo(vm)
-    if (HubertNpu.supported()) {
-        val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-        val prefs = Prefs.main(context)
-        val scope = rememberCoroutineScope()
-        var mediaTekNpu by remember { mutableStateOf(prefs.getBoolean(HubertNpu.PREF, false)) }
-        var have by remember { mutableStateOf(HubertNpu.available(context)) }
-        var importing by remember { mutableStateOf(false) }
-        var importError by remember { mutableStateOf<String?>(null) }
-        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null && !importing) {
-                importing = true
-                importError = null
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { HubertNpu.importModels(context, uri) }
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        com.taocrypt.micmask.L.w("天玑 NPU 模型导入失败：${e.message}")
-                        importError = when (e) {
-                            is SecurityException, is java.io.FileNotFoundException -> tr("无法读取所选文件，请保存到下载目录后再选择")
-                            is java.util.zip.ZipException -> tr("ZIP 文件损坏或格式不受支持，请重新复制模型包")
-                            else -> e.localizedMessage ?: e.javaClass.simpleName
-                        }
-                    } finally {
-                        have = HubertNpu.available(context)
-                        importing = false
-                    }
-                }
-            }
-        }
-        SwitchPreference(checked = have && mediaTekNpu, enabled = have && !st.liveOn && !importing, onCheckedChange = {
-            mediaTekNpu = it
-            prefs.edit().putBoolean(HubertNpu.PREF, it).apply()
-        }, title = tr("天玑 NPU 加速 HuBERT（实验）"),
-            summary = if (have) tr("下次开始变声时，用通过离线验证的音色尝试天玑 NPU。校验未通过或 HuBERT 整段没有变快时，继续用 CPU。")
-                else tr("从本机导入天玑 NPU 模型 ZIP。未导入时使用 CPU。"))
-        TextButton(text = if (importing) tr("正在导入 NPU 模型…") else tr("导入天玑 NPU 模型"),
-            enabled = !st.liveOn && !importing, onClick = { picker.launch(arrayOf("*/*")) })
-        importError?.let { Text(tr("NPU 模型导入失败：{0}", it), fontSize = 12.sp, color = Summary) }
-    }
     if (npuArch != null) {
         SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT 用 NPU"),
             summary = if (!npuHave) tr("还没下载 NPU 组件，先用 CPU")
@@ -1262,13 +1220,11 @@ private fun NpuPack(vm: MainViewModel, arch: String, have: Boolean, setHave: (Bo
             Text(tr("NPU 组件"), fontSize = 14.sp)
             Text(when {
                 busy -> prog ?: tr("准备下载…")
-                have -> tr("已安装（高通 QNN {0}，{1}）", QnnPack.runtimeVersion(arch), arch)
+                have -> tr("已安装（高通 QNN {0}，{1}）", QnnPack.VERSION, arch)
                 prog != null -> prog!!
-                else -> "QNN ${QnnPack.runtimeVersion(arch)} · " + tr("约 {0} MB，从官方 Maven 仓库下载{1}", mb, if (QnnPack.verified(arch)) "" else tr("；本机芯片未经实测"))
+                else -> tr("约 {0} MB，从官方 Maven 仓库下载{1}", mb, if (QnnPack.verified(arch)) "" else tr("；本机芯片未经实测"))
             }, fontSize = 12.sp, color = Summary)
-            if (com.taocrypt.micmask.S5Hubert.dualEnabled()) Text(
-                tr("双 HTP 测试：打开「HuBERT 用 NPU」，并把声码器设为「NPU」。各自通过校验后才会启用。"),
-                fontSize = 12.sp, color = Summary)
+
         }
         val label = when { busy -> tr("取消"); have -> tr("删除"); else -> tr("下载") }
         Text(label, Modifier.clip(RoundedCornerShape(8.dp)).clickable {

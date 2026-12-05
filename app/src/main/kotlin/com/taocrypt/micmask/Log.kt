@@ -224,28 +224,13 @@ object L {
     fun clearView() = synchronized(ring) { ring.clear(); version++ }
 
     /** 把日志文件 + 本进程 logcat 写进一个 zip 流（导出与反馈共用） */
-    private fun writeZip(os: java.io.OutputStream, files: List<File>, logcatLines: Int, tailBytes: Long = 0L,
-                         report: String? = null, probeReport: File? = null) {
+    private fun writeZip(os: java.io.OutputStream, files: List<File>, logcatLines: Int, tailBytes: Long = 0L, report: String? = null) {
         ZipOutputStream(os).use { z ->
             // 用户填写的标题 / 问题描述（导出前弹框），放在包里第一个
             if (report != null) {
                 z.putNextEntry(ZipEntry("report.txt"))
                 z.write(report.toByteArray(Charsets.UTF_8))
                 z.closeEntry()
-            }
-            probeReport?.let { file ->
-                val text = runCatching {
-                    val bytes = file.length()
-                    if (!file.isFile || bytes !in 1L..32_768L) return@runCatching null
-                    ByteArray(bytes.toInt()).also { data ->
-                        java.io.DataInputStream(file.inputStream()).use { it.readFully(data) }
-                    }
-                }.getOrNull()
-                if (text != null) {
-                    z.putNextEntry(ZipEntry("litert-probe.txt"))
-                    z.write(text)
-                    z.closeEntry()
-                }
             }
             for (f in files) {
                 z.putNextEntry(ZipEntry(f.name))
@@ -398,7 +383,7 @@ object L {
         val files = d.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: emptyList()
         val outDir = File(ctx.cacheDir, "logshare").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
         val out = File(outDir, name)
-        out.outputStream().use { writeZip(it, files, 20000, report = report, probeReport = File(ctx.filesDir, "last-probe.txt")) }
+        out.outputStream().use { writeZip(it, files, 20000, report = report) }
         val saved = runCatching {
             val cv = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -428,9 +413,7 @@ object L {
         }
         val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
             ?: throw IllegalStateException("无法在下载目录创建文件")
-        ctx.contentResolver.openOutputStream(uri)!!.use { os ->
-            writeZip(os, files, 20000, probeReport = File(ctx.filesDir, "last-probe.txt"))
-        }
+        ctx.contentResolver.openOutputStream(uri)!!.use { os -> writeZip(os, files, 20000) }
         i("日志已导出：$name（${files.size} 个文件）")
         return "下载/MicMask/$name"
     }

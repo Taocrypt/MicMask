@@ -14,14 +14,14 @@
 
 ~~~sh
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
-./gradlew :app:testDebugUnitTest :app:assembleDebug -PdimensityHubertNpu=true -PsnapdragonHubertPlugin=/path/to/onnxruntime-android-qnn-2.8.0.aar
 ~~~
 
-默认包使用主线的 QNN 2.42.0。只验证 QNN 2.52.0 时可使用 -PsnapdragonQairt252=true。双 HTP 构建使用单独的 QNN EP 插件 AAR。高通运行库在应用内经许可从 Maven 下载。天玑实验使用本地导入的 HuBERT ZIP，目前只启用已通过离线校验的 feat9 输出。天玑的模型转换程序在 tools/mediatek-probe/conversion/build_live_kit.py。
+主应用通过现有授权流程从 Maven 按需下载 QNN 2.42.0。验证时记录设备实际启用的后端及组件版本。
 
 ## 真机
 
-每次使用相同手机、音色、输入录音、音高算法和档位。连续说话后留停顿，期间切换一次音色。记录 RVC_SCHED 的绑核与 ADPF、实际声码器及 HuBERT 后端。比较首段出声、持续运行后的丢块与断流、切换前后的待播样本，以及实际收音到输出的延迟。
+用主线 2.1.3 和 PR 最新提交的默认构建在同一台冷机上各测一次。两边使用相同音色、输入、音高算法、起始档位和检索设置。每边连续说话至少 5 分钟，中途切一次档位。导出日志时附延迟自检，并记录温度、前台应用和实际后端。
 
-- 骁龙先测默认调度，再开激进调度。支持双 HTP 的设备对比单声码器 NPU 与同时开启 HuBERT NPU。两个后端都通过校验才算双 HTP 生效。
-- 天玑先测 CPU，再导入 ZIP 并开启 HuBERT 实验。分别使用 RVC v1 和 v2 验证加速及自动回退。
+- 骁龙先测默认调度，记录 RVC_SCHED 的绑核与 ADPF，再验证启用和关闭激进调度的行为。
+- 天玑检查首次启动和重载的录音清理，以及失败后能否正常重试。分别记录门控挡掉的录音、从输入队列清除的录音和重载后的首段出声。
+- 两边记下持续运行后的丢块、断流、待播样本和实际收音到输出延迟。

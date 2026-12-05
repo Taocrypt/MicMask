@@ -2488,12 +2488,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val trialFailed = parts.getOrNull(2) == "fail" && kind == "ORT"
             val v = when (kind) { "NEON" -> 2; "NPU" -> 3; else -> if (trialFailed) 0 else 1 }
             if (trialFailed) L.w("UI 性能测试：拆分声码器试跑出错，声码器保持「自动」而不是钉成 ORT 整图")
-            val keepHubertNpu = S5Hubert.dualEnabled() && hub != "1" && aiHubNpu()
-            prefs.edit().putString("ai_vocoder", when (v) { 2 -> "neon16"; 3 -> "npu"; 0 -> "auto"; else -> "ort" }).putBoolean("ai_hubert_npu", hub == "1" || keepHubertNpu).apply()
+            prefs.edit().putString("ai_vocoder", when (v) { 2 -> "neon16"; 3 -> "npu"; 0 -> "auto"; else -> "ort" }).putBoolean("ai_hubert_npu", hub == "1").apply()
             setAiTune(tier = 0)
             inj.tuneVoc = aiTuneVoc(); commitAiTune()
             val vocLabel = if (trialFailed) tr("自动（NPU 试跑出错，未固定为 ORT）") else kind
-            val hubLabel = if (hub == "1") "NPU" else if (keepHubertNpu) tr("CPU（保留 NPU 开关）") else "CPU"
+            val hubLabel = if (hub == "1") "NPU" else "CPU"
             if (autoThreads || (CpuPin.qualcomm && aiSchedMode() == RvcSched.AGGRESSIVE)) {
                 val applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程自动", vocLabel, hubLabel)
                 L.i("UI 性能测试：$applied")
@@ -2537,7 +2536,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 best = Triple(curF, curS, if (curOk) (ms(r, "特征") ?: 9999) to (ms(r, "合成") ?: 9999) else 99999 to 99999)
                 var bestCost = if (curOk) RvcDefaultPin.benchCost(best.third.first, best.third.second, curSerial) else 99999
                 L.i("UI 性能测试：基线 $curF/$curS${if (curSerial) " 串行" else " 并行"}${if (nBig >= 2) " 绑大核" else ""} 每块 ${bestCost}ms")
-                val tier = _state.value.aiTier; val voc = if (keepHubertNpu) inj.tuneVoc and 4.inv() else inj.tuneVoc
+                val tier = _state.value.aiTier; val voc = inj.tuneVoc
                 var stopped = false
                 for ((f, s) in cands) {
                     if (threadTune.shouldStop() || (CpuPin.qualcomm && aiSchedMode() == RvcSched.AGGRESSIVE)) { stopped = true; break }

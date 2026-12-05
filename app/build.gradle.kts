@@ -6,23 +6,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val dimensityHubertNpu = providers.gradleProperty("dimensityHubertNpu").orNull == "true"
-val qnnProvider = providers.gradleProperty("snapdragonHubertPlugin").orNull?.let(rootProject::file)
-val qairt252 = qnnProvider != null || providers.gradleProperty("snapdragonQairt252").orNull == "true"
-
 android {
     namespace = "com.taocrypt.micmask"
     compileSdk = 37
 
     defaultConfig {
         applicationId = "com.taocrypt.micmask"
-        minSdk = if (qnnProvider != null) 27 else 26
+        minSdk = 26
         targetSdk = 34
         versionCode = 192
         versionName = "2.1.3"
-        buildConfigField("boolean", "DIMENSITY_HUBERT_NPU", dimensityHubertNpu.toString())
-        buildConfigField("boolean", "SNAPDRAGON_QAIRT_252", qairt252.toString())
-        buildConfigField("boolean", "SNAPDRAGON_DUAL_HTP", (qnnProvider != null).toString())
         // Beacon 后台（公告 / 推荐位 / 匿名统计 / 反馈）：CI 从 Secrets 注入，源码与本地构建为空 → SDK 关闭
         fun env(k: String) = (System.getenv(k) ?: "").replace("\\", "").replace("\"", "")
         buildConfigField("String", "BEACON_URL", "\"${env("BEACON_URL")}\"")
@@ -112,19 +105,10 @@ android {
     // 插件库本身（.so）在线下载、不打包进 APK
     // AGP 内置 Kotlin 不编译 java 源目录里的 .kt：必须加到 kotlin 源目录（第 5 轮只在 bt 副本里把文件复制进 app/src 编译过，CI 才暴露）
     sourceSets["main"].kotlin.srcDir("${rootProject.projectDir}/plugins/tailscale/kotlin")
-    if (dimensityHubertNpu) {
-        sourceSets["debug"].manifest.srcFile("src/dimensityStage2/AndroidManifest.xml")
-        sourceSets["release"].manifest.srcFile("src/dimensityStage2/AndroidManifest.xml")
-        sourceSets["main"].kotlin.srcDir("src/dimensityStage2/kotlin")
-        sourceSets["main"].assets.srcDir("src/dimensityStage2/assets")
-    }
 }
-
-if (dimensityHubertNpu) apply(from = rootProject.file("tools/mediatek-probe/litert.gradle"))
 
 dependencies {
     implementation(project(":core"))
-    if (qnnProvider != null) implementation(files(qnnProvider))
     implementation(project(":beacon"))
 
     implementation(platform("androidx.compose:compose-bom:2026.03.01"))

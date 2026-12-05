@@ -403,8 +403,6 @@ class InjectorService : Binder {
                     val rvcHere = data.dataAvail() >= 4 && data.readInt() == 1
                     liveRvcHere = rvcHere
                     if (data.dataAvail() >= 16) readTune(data)
-                    hubertNpuPeer = if (rvcHere && !linkRx && com.taocrypt.micmask.HubertNpu.supported() && data.dataAvail() > 0)
-                        data.readStrongBinder() else null
                     // 系统权限模式：真麦录音也是 App uid，目标=自身（本机试听）会把注入声录回来，换成不存在的占位 uid
                     if (inApp && uids.contains(Process.myUid())) {
                         for (i in uids.indices) if (uids[i] == Process.myUid()) uids[i] = Process.LAST_APPLICATION_UID
@@ -1924,17 +1922,9 @@ class InjectorService : Binder {
                 }
             }
             it.hintCtx = { shellCtx }
-            it.qnnPluginPath = ctx?.applicationInfo?.nativeLibraryDir?.let { lib ->
-                File(lib, com.taocrypt.micmask.S5Hubert.libraryName)
-            }?.takeIf(File::isFile) ?: run {
-                val loader = InjectorService::class.java.classLoader as? dalvik.system.BaseDexClassLoader
-                loader?.findLibrary("onnxruntime_providers_qnn")?.let(::File)?.takeIf(File::isFile)
-            }
             it.qnnDirProvider = { if (inApp) com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName, MODEL_DIR, ctx?.filesDir) else com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName) }
         }
     }
-
-    @Volatile private var hubertNpuPeer: android.os.IBinder? = null
 
     @Synchronized private fun ensureEngine(): LiveRvc =
         engine ?: newEngine { n -> models[n]?.also { synchronized(loadedNames) { loadedNames += n } } }.also {
@@ -2143,7 +2133,6 @@ class InjectorService : Binder {
             }
             if (!current()) return
             val initialInput = rvcInputPreparing()
-            e.hubertNpuPeer = hubertNpuPeer
             e.start()
             if (!current()) { e.stop(); return }
             if (initialInput && livePrimeMs != e.BLOCK * 10 + 80) e.onConfig?.invoke(e.BLOCK * 10)

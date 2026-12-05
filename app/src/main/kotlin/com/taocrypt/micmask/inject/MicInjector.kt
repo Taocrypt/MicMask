@@ -877,7 +877,7 @@ object MicInjector {
         private set
 
     /** 开始实时变声：真麦 → 变调 → 持续注入 [targetPkg]（逗号分隔多个）。[status] 回调运行状态文字。 */
-    fun startLive(ctx: Context, targetPkg: String, semis: Float, source: Int, external: Boolean = false, primeMs: Int = 100, rvcInShell: Boolean = false, linkRx: Boolean = false, hubertNpuPeer: android.os.IBinder? = null, status: (String) -> Unit) {
+    fun startLive(ctx: Context, targetPkg: String, semis: Float, source: Int, external: Boolean = false, primeMs: Int = 100, rvcInShell: Boolean = false, linkRx: Boolean = false, status: (String) -> Unit) {
         val app = ctx.applicationContext
         val uids0 = targetPkg.split(',', ' ', ';').map { it.trim() }.filter { it.isNotEmpty() }
             .map { uidOf(app, it) }.filter { it >= 0 }.distinct().toIntArray().let { if (scopeAuto) IntArray(0) else it }
@@ -916,7 +916,6 @@ object MicInjector {
                         it.writeInt(uids.size); uids.forEach { u -> it.writeInt(u) }
                         it.writeFloat(semis); it.writeInt(source or (if (recCompat) InjectorService.REC_COMPAT_FLAG else 0)); it.writeInt(if (external) 1 else 0); it.writeInt(primeMs); it.writeInt(if (rvcInShell) 1 else 0)
                         writeTune(it)
-                        if (hubertNpuPeer != null) it.writeStrongBinder(hubertNpuPeer)
                     }) { r -> r.readString() }
                 }.getOrElse { it.message ?: tr("调用失败") }
                 if (err != null) {
@@ -1183,8 +1182,8 @@ object MicInjector {
     }
 
     /** 把模型文件描述符交给 shell 进程（它读不了 App 私有目录），shell 侧 mmap */
-    fun sendLiveModels(ctx: Context, names: List<String>, extra: List<Pair<String, java.io.File>> = emptyList()): String? {
-        val files = names.mapNotNull { n -> com.taocrypt.micmask.ModelStore.locate(ctx, n)?.let { n to it } } + extra
+    fun sendLiveModels(ctx: Context, names: List<String>): String? {
+        val files = names.mapNotNull { n -> com.taocrypt.micmask.ModelStore.locate(ctx, n)?.let { n to it } }
         if (files.isEmpty()) return tr("没有模型")
         // 没连上注入服务又没有 Shizuku / Root 权限：ensureBound 不会回调，别干等 90 s 再报「传模型超时」
         if (binder?.pingBinder() != true && !shizukuPermitted()) return notReadyMsg() + tr("（性能测试要在 Shizuku 或 ROOT 模式下进行）")

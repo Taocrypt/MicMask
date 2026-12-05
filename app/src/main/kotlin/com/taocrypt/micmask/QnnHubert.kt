@@ -134,22 +134,20 @@ object QnnHubert {
     // 以前只有「余弦不达标」才落盘，试跑抛异常的不记，每次开变声 / 性能测试都白加载 1–3 s。按 SoC + QNN 版本 + 模型指纹记住，之后直接跳过
     private fun soc(): String = (if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MODEL else android.os.Build.HARDWARE).orEmpty().ifEmpty { android.os.Build.HARDWARE }
     /** 模型指纹：大小 + 头尾各 64 KB 的 CRC32（不整读） */
-    internal fun fingerprint(f: File): String = runCatching {
+    private fun fingerprint(f: File): String = runCatching {
         val crc = java.util.zip.CRC32(); val buf = ByteArray(64 * 1024)
         java.io.RandomAccessFile(f, "r").use { r ->
             for (pos in longArrayOf(0L, maxOf(0L, r.length() - buf.size))) { r.seek(pos); val k = r.read(buf); if (k > 0) crc.update(buf, 0, k) }
         }
         "${f.length()}-${java.lang.Long.toHexString(crc.value)}"
     }.getOrDefault("${f.length()}")
-    private fun runtimeVersion() = QnnPack.deviceArch()?.let(QnnPack::runtimeVersion) ?: QnnPack.VERSION
-
-    private fun badFile(src: File) = File(src.parentFile, ".qnn_hubert_bad_" + "${soc()}_${runtimeVersion()}_${fingerprint(src)}".replace(Regex("[^0-9A-Za-z._-]"), "_") + ".json")
+    private fun badFile(src: File) = File(src.parentFile, ".qnn_hubert_bad_" + "${soc()}_${QnnPack.VERSION}_${fingerprint(src)}".replace(Regex("[^0-9A-Za-z._-]"), "_") + ".json")
     /** 本机（这块 SoC + 这版 QNN + 这个模型）已判定 NPU HuBERT 不可用时返回原因，否则 null */
     fun knownBad(src: File): String? = badFile(src).takeIf { it.isFile }?.let { f -> runCatching { org.json.JSONObject(f.readText()).optString("why") }.getOrDefault("?") }
     /** 记住不可用（试跑 / 校验抛异常） */
     fun markBad(src: File, why: String) {
-        runCatching { badFile(src).writeText(org.json.JSONObject().put("ok", false).put("why", why.take(200)).put("soc", soc()).put("qnn", runtimeVersion()).toString()) }
-        L.w("NPU HuBERT：记住本机不可用（SoC ${soc()}，QNN ${runtimeVersion()}）：$why；之后不再尝试，删模型目录下 .qnn_hubert_bad_* 可重试")
+        runCatching { badFile(src).writeText(org.json.JSONObject().put("ok", false).put("why", why.take(200)).put("soc", soc()).put("qnn", QnnPack.VERSION).toString()) }
+        L.w("NPU HuBERT：记住本机不可用（SoC ${soc()}，QNN ${QnnPack.VERSION}）：$why；之后不再尝试，删模型目录下 .qnn_hubert_bad_* 可重试")
     }
 
     /**
@@ -189,7 +187,7 @@ object QnnHubert {
     fun open(env: OrtEnvironment, dir: File, src: File, n: Int, ref: OrtSession, outName: String): OrtSession? {
         val arch = QnnPack.deviceArch() ?: return null
         knownBad(src)?.let { L.w("NPU HuBERT：本机不支持（之前判定：$it），跳过，用 CPU"); return null }
-        val base = File(src.parentFile, src.name.removeSuffix(".onnx") + ".qnn${n}_${arch}_${runtimeVersion()}")
+        val base = File(src.parentFile, src.name.removeSuffix(".onnx") + ".qnn${n}_${arch}_${QnnPack.VERSION}")
         val ctx = File(base.path + ".ctx.onnx"); val meta = File(base.path + ".json")
         if (meta.isFile && runCatching { !org.json.JSONObject(meta.readText()).optBoolean("ok", true) }.getOrDefault(false)) {
             L.w("NPU HuBERT：之前判定不可用（${runCatching { org.json.JSONObject(meta.readText()).optString("why") }.getOrNull()}）"); return null

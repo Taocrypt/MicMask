@@ -54,7 +54,7 @@ object QnnVocoder {
     /** 预加载 QNN 库并设置 DSP 搜索路径；同进程只做一次 */
     @Synchronized fun init(dir: File): Boolean {
         if (loadedDir == dir.absolutePath) return true
-        if (loadedDir != null) { L.w("QNN 已从 $loadedDir 加载，忽略 ${dir.path}"); return false }
+        if (loadedDir != null) { L.w("QNN 已从 $loadedDir 加载，忽略 ${dir.path}"); return true }
         runCatching { android.system.Os.setenv("ADSP_LIBRARY_PATH", "${dir.absolutePath};/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp", true) }
         // Stub 依赖厂商库 libcdsprpc.so：App 进程靠清单 uses-native-library 放行；shell(app_process) 进程的命名空间里找不到它时，
         // 依次试 loadLibrary、绝对路径、复制到组件目录再加载（一加 SM8750 / Android 17 实测 shell 里 not found）
@@ -298,16 +298,15 @@ object QnnVocoder {
         override fun close() { runCatching { s.close() } }
     }
 
-    private fun qnnOpts(env: OrtEnvironment, dir: File, gen: File?, plugin: File?): OrtSession.SessionOptions = OrtSession.SessionOptions().apply {
+    private fun qnnOpts(dir: File, gen: File?): OrtSession.SessionOptions = OrtSession.SessionOptions().apply {
         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         setIntraOpNumThreads(1); setInterOpNumThreads(1)
-        val config = mapOf(
+        addQnn(mapOf(
             "backend_path" to File(dir, "libQnnHtp.so").absolutePath,
             "htp_performance_mode" to "burst",
             "enable_htp_fp16_precision" to "1",
             "htp_graph_finalization_optimization_mode" to "3",
-        )
-        if (plugin == null) addQnn(config) else S5Hubert.attachProvider(env, this, plugin, config)
+        ))
         addConfigEntry("session.disable_cpu_ep_fallback", "1")
         if (gen != null) {
             addConfigEntry("ep.context_enable", "1")
@@ -322,12 +321,11 @@ object QnnVocoder {
      * ref = fp32 参考实现（原生声码器），用于首次校验；为 null 时跳过校验。
      */
     fun open(env: OrtEnvironment, dir: File, split: NeonVocoder.Split, t: Int, samples: List<Triple<FloatArray, FloatArray, FloatArray?>>?,
-             plugin: File? = null, ref: ((FloatArray, Int, FloatArray, FloatArray?) -> FloatArray)?): Dec? {
+             ref: ((FloatArray, Int, FloatArray, FloatArray?) -> FloatArray)?): Dec? {
         rejectSnr.set(null)
         val arch = QnnPack.deviceArch() ?: return null
         val stem = split.blob.name.removeSuffix(".mmvoc")
-        val providerCacheSuffix = if (plugin != null) ".ep28" else ""
-        val base = File(split.blob.parentFile, "$stem.qnn${t}_${arch}_${QnnPack.runtimeVersion(arch)}$providerCacheSuffix")
+        val base = File(split.blob.parentFile, "$stem.qnn${t}_${arch}_${QnnPack.VERSION}")
         val ctx = File(base.path + ".ctx.onnx"); val meta = File(base.path + ".json")
         val mj = if (meta.isFile) runCatching { org.json.JSONObject(meta.readText()) }.getOrNull() else null
         val prevOk: Boolean? = mj?.optBoolean("ok", true)
@@ -349,7 +347,7 @@ object QnnVocoder {
             val g = File(base.path + ".dec.onnx")
             try {
                 writeGraph(sp, t, hasCond, g)
-                qnnOpts(env, dir, ctx, plugin).use { env.createSession(g.absolutePath, it).close() }
+                env.createSession(g.absolutePath, qnnOpts(dir, ctx)).close()
             } catch (e: Throwable) {
                 ctx.delete()
                 L.e("NPU 声码器：生成 QNN 上下文失败", e)
@@ -360,7 +358,7 @@ object QnnVocoder {
             L.i("NPU 声码器：已生成 QNN 上下文 ${ctx.name}（${ctx.length() shr 10} KB，${genMs}ms）")
         }
         val t1 = System.nanoTime()
-        val s = try { qnnOpts(env, dir, null, plugin).use { env.createSession(ctx.absolutePath, it) } } catch (e: Throwable) {
+        val s = try { env.createSession(ctx.absolutePath, qnnOpts(dir, null)) } catch (e: Throwable) {
             L.e("NPU 声码器：从缓存加载失败，删缓存下次重建", e); ctx.delete(); return null
         }
         val loadMs = (System.nanoTime() - t1) / 1_000_000
@@ -384,7 +382,7 @@ object QnnVocoder {
             val why = "与 fp32 原生声码器 SNR ${"%.1f".format(snr)} dB（${samples.size} 组固定样本 ${each.joinToString("/")}；启用 ≥$CHECK_SNR_DB，禁用 <$FAIL_SNR_DB）"
             L.i("NPU 声码器校验：$why → ${if (ok) "通过" else "不通过"}")
             meta.writeText(org.json.JSONObject().put("ok", ok).put("why", why).put("snr", snr).put("rule", RULE)
-                .put("arch", arch).put("qnn", QnnPack.runtimeVersion(arch)).toString())
+                .put("arch", arch).put("qnn", QnnPack.VERSION).toString())
             verdicts[base.path] = ok
             if (!ok) { dec.close(); ctx.delete(); rejectSnr.set(snr); return null }
         }
