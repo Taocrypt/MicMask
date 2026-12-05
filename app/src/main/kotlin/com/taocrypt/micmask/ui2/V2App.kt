@@ -320,6 +320,8 @@ fun V2App(vm: MainViewModel) {
                 }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             }
         }
+        // latency-help：「延迟太高？」自检弹窗（状态行按钮 / 反馈分流打开）
+        LatencyHelpDialog(vm, st) { sub = null; PageJump.go(1) }
         if (st.monSpeakerAsk) {
             WindowDialog(show = true, title = tr("外放时打开耳返？"), onDismissRequest = { vm.monSpeakerDone(false) }) {
                 Text(tr("现在没有戴耳机。耳返会从扬声器放出变声后的声音，再被麦克风收进去，容易啸叫或产生回音，对方也会听到。建议先戴耳机。"), fontSize = 14.sp)
@@ -532,8 +534,18 @@ private fun HeroCard(vm: MainViewModel, st: UiState, mode: Int) {
             if (mine && st.livePerf.isNotEmpty()) {
                 // 性能状态行：点一下展开各阶段耗时（借鉴 mobile-rvc）
                 var open by rememberSaveable { mutableStateOf(false) }
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { open = !open }.padding(vertical = 2.dp)) {
-                    Text(st.livePerf + if (open) "  ▴" else "  ▾", fontSize = 13.sp, color = fg, fontWeight = FontWeight.Medium)
+                // latency-help：关了「显示延迟数值」时显示「流畅 / 偏慢」，长按临时显示数字 5 秒
+                var peek by remember { mutableStateOf(false) }
+                LaunchedEffect(peek) { if (peek) { kotlinx.coroutines.delay(5000); peek = false } }
+                val fluent = st.livePerfFluent
+                val perfText = if (!st.showLatNum && !peek && fluent != null) (if (fluent) tr("流畅") else tr("偏慢")) else st.livePerf
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    .pointerInput(Unit) { detectTapGestures(onTap = { open = !open }, onLongPress = { peek = true }) }.padding(vertical = 2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(perfText + if (open) "  ▴" else "  ▾", Modifier.weight(1f), fontSize = 13.sp, color = fg, fontWeight = FontWeight.Medium)
+                        Text(tr("延迟太高？"), fontSize = 12.sp, color = fg2, maxLines = 1,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { LatencyHelpUi.open() }.padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
                     val warn = st.liveMsg.lines().filter { it.startsWith("⚠") }
                     warn.forEach { Text(it, fontSize = 12.sp, color = fg2) }
                     if (open) {
@@ -870,6 +882,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     }
     Text(when (st.aiTier) { 3 -> tr("比标准再快约 0.1 秒：用标准档模型每 0.25 秒推一次，算力多约 20%。只建议高端旗舰；跟不上会自动退回标准 0.3s"); 1 -> tr("手机跟不上会断音，且不会自动降档"); 2 -> tr("延迟多约 0.2 秒，算力省约 40%，发热少"); else -> tr("按测速选能跑稳的最低延迟档，频繁断音时自动降到省电") },
         fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+    SwitchPreference(checked = st.showLatNum, onCheckedChange = { vm.setShowLatNum(it) }, title = tr("显示延迟数值"),
+        summary = tr("关掉后状态行只显示「流畅 / 偏慢」，长按看数字"))
 
     val cores = Runtime.getRuntime().availableProcessors()
     Row(Modifier.padding(top = 14.dp)) { Text(tr("特征线程"), Modifier.weight(1f), fontSize = 14.sp); Text("${st.aiFeatTh}", color = Summary) }

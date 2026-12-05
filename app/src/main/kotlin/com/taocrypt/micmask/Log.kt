@@ -96,10 +96,10 @@ object L {
         (ctx.applicationContext as? android.app.Application)?.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
             var started = 0
             override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) { sys('I', "界面创建 ${a.javaClass.simpleName}") }
-            override fun onActivityStarted(a: android.app.Activity) { if (started++ == 0) sys('I', "App 回到前台") }
+            override fun onActivityStarted(a: android.app.Activity) { AppFg.fg = true; if (started++ == 0) sys('I', "App 回到前台") }
             override fun onActivityResumed(a: android.app.Activity) {}
             override fun onActivityPaused(a: android.app.Activity) {}
-            override fun onActivityStopped(a: android.app.Activity) { if (--started == 0) sys('I', "App 进入后台") }
+            override fun onActivityStopped(a: android.app.Activity) { if (--started <= 0) { started = 0; AppFg.fg = false; sys('I', "App 进入后台") } }
             override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) {}
             override fun onActivityDestroyed(a: android.app.Activity) { sys('I', "界面销毁 ${a.javaClass.simpleName}") }
         })
@@ -367,6 +367,9 @@ object L {
         // 标记行进当前日志（末尾），方便在长日志里找到用户描述问题的时刻
         // quick = 快速导出（跳过填写），标记行与 report.txt 都写明，开发者据此知道没有用户描述
         val none = if (quick) "（快速导出，未填写）" else "（未填）"
+        // latency-help：附上最近一次延迟自检和前后台延迟统计
+        val lat = runCatching { LatencyProbe.exportText() }.getOrDefault("")
+        if (lat.isNotEmpty()) i(lat.replace('\n', ' '))
         i("===== 用户导出日志：标题=${t.ifEmpty { none }} 遇到的具体问题=${pb.replace('\n', ' ').take(200).ifEmpty { none }}${if (q.isNotEmpty()) " QQ=$q" else ""} =====")
         flushQueue()
         val report = buildString {
@@ -377,6 +380,7 @@ object L {
             append("\n标题：").append(t.ifEmpty { none }).append('\n')
             append("\n遇到的具体问题：\n").append(pb.ifEmpty { none }).append('\n')
             if (q.isNotEmpty()) append("\nQQ：").append(q).append('\n')
+            if (lat.isNotEmpty()) append("\n").append(lat).append('\n')
         }
         val files = d.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: emptyList()
         val outDir = File(ctx.cacheDir, "logshare").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
@@ -399,6 +403,7 @@ object L {
     /** 打包全部日志到「下载/MicMask/micmask-logs-时间.zip」，返回给用户看的路径 */
     fun exportToDownloads(ctx: Context): String {
         val d = dir ?: throw IllegalStateException("日志未初始化")
+        runCatching { LatencyProbe.exportText() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { i(it.replace('\n', ' ')) }
         // 等写线程把队列写完
         flushQueue()
         val name = "micmask-logs-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".zip"

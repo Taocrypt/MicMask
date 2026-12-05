@@ -921,6 +921,7 @@ object MicInjector {
                     main.post { status(tr("启动失败：{0}", err)) }; setPhase(Phase.ERROR, tr("实时变声启动失败：{0}", err)); return@Thread
                 }
                 recPathNow = ""; underNow = -1L; stuckFired = false; echoFired = false
+                latReset()
                 liveOn = true
                 var lastBench = ""
                 setPhase(Phase.LIVE, tr("实时变声中"))
@@ -1091,12 +1092,33 @@ object MicInjector {
     /** 状态行性能摘要（延迟约/实时率，口径见 perfOf）与展开后的各阶段明细；非 AI 模式为空 */
     @Volatile var perfLine = ""
     @Volatile var perfDetail = ""
+    /** latency-help：最近一次状态的块长 / 实时率（-1 = 没有推理块）/ 延迟约，以及「流畅 / 偏慢」（null = 没有数据） */
+    @Volatile var perfBlk = 0L
+    @Volatile var perfRtf = -1f
+    @Volatile var perfEst = 0L
+    @Volatile var perfFluent: Boolean? = null
+    /** latency-help：本次（停止后保留到下次开始）变声按 App 前台 / 后台分别累计的延迟统计 */
+    val latStats = com.taocrypt.micmask.LatencyStats()
+    @Volatile private var latFg: Boolean? = null
+    private fun latFeed(blk: Long, est: Long, rtf: Float, p: Map<String, Long>, kv: Map<String, String>) {
+        val fg = com.taocrypt.micmask.AppFg.fg
+        val now = System.currentTimeMillis()
+        val prev = latFg
+        if (prev != null && prev != fg) L.i("延迟统计 ${if (prev) "前台→后台" else "后台→前台"}：前台=${com.taocrypt.micmask.LatencyAdvisor.phase(latStats.phase(true))} 后台=${com.taocrypt.micmask.LatencyAdvisor.phase(latStats.phase(false))}")
+        latFg = fg
+        latStats.add(now, fg, est, rtf, p["drop"] ?: -1L, kv["under"]?.toLongOrNull() ?: -1L)
+        perfBlk = blk; perfRtf = rtf; perfEst = est
+        perfFluent = if (rtf < 0f) null else com.taocrypt.micmask.LatencyAdvisor.fluent(rtf, latStats.recentDrops(now))
+    }
+    /** 开始一次新的实时变声时清空前后台统计 */
+    private fun latReset() { latStats.reset(); latFg = null; perfBlk = 0L; perfRtf = -1f; perfEst = 0L; perfFluent = null }
     private fun perfOf(kv: Map<String, String>) {
         val p = kv["perf"].orEmpty().split(";").mapNotNull { it.split(":", limit = 2).takeIf { a -> a.size == 2 } }.associate { it[0] to (it[1].toLongOrNull() ?: 0L) }
         val ob = (kv["outBuf"]?.toIntOrNull() ?: 0) / 48
         val blk = p["blk"] ?: 0L
-        if (blk <= 0L) { perfLine = ""; perfDetail = ""; return }
+        if (blk <= 0L) { perfLine = ""; perfDetail = ""; perfRtf = -1f; perfFluent = null; return }
         if ((p["n"] ?: 0L) == 0L) {
+            latFeed(blk, 0L, -1f, p, kv)
             perfLine = tr("等待说话… · 块长 {0} ms", blk)
             perfDetail = tr("输出缓冲 {0} ms · 断流 {1} · 麦电平 {2} · 目标在录 {3}", ob, kv["under"], kv["live"], kv["recs"])
             return
@@ -1110,6 +1132,7 @@ object MicInjector {
         // after-212a6：「至混音器待播」是开麦时起点算出的「已录 − 已播」，本身已含块长与处理时间，再加 blk+lag 重复计算（vivo 实测显示 1100，
         // 热切换后 generation 对不上退回输出缓冲口径显示 700 多，看起来像「热切换降延迟」）。统一按 块长 + 就绪至推送 + 输出缓冲，冷启动与热切换同口径
         val est = blk + lag + ob.toLong()
+        latFeed(blk, est, rtf, p, kv)
         perfLine = tr("延迟约 {0} ms · 实时率 {1}", est, "%.2f".format(rtf)) + if (rtf > 0.9f) " ⚠" else ""
         perfDetail = listOf(
             if (pending != null) tr("至混音器待播 {0} ms · 阶段负载 {1} ms（{2}×块长）", pending / 48, work, "%.2f".format(rtf))

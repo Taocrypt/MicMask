@@ -177,6 +177,9 @@ data class UiState(
     /** 状态行性能摘要与展开明细（实时 AI 变声中） */
     val livePerf: String = "",
     val livePerfDetail: String = "",
+    /** latency-help：状态行「流畅 / 偏慢」（null = 没有推理数据）与是否显示延迟数字（高级设置「显示延迟数值」） */
+    val livePerfFluent: Boolean? = null,
+    val showLatNum: Boolean = true,
     val qqSelfTest: String = "",
     /** 注入目标包名 */
     val qqInjectTarget: String = com.taocrypt.micmask.inject.MicInjector.DEFAULT_TARGET,
@@ -301,6 +304,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val VOICE_MANIFEST = "micmask-voice.json"
         /** 测速配置口径代号（与 RvcCalSettings 的 s3 / RvcTuner.CAL_LOGIC_PINNED 同步变）；变了启动时清一次旧测速摘要 */
         const val CAL_EPOCH = "s3-cal2"
+        /** latency-help：高级设置「显示延迟数值」 */
+        const val KEY_SHOW_LAT_NUM = "show_latency_num"
         /** 文件变声最长时长（秒）：整段推理内存随时长涨，超了解码前就拦 */
         const val MAX_FILE_SEC = 600
         /** round10 分享分流：模型文件（与原模型导入识别的一致）/ 普通音频 / 其它已知非音频后缀 */
@@ -1240,7 +1245,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val ended = msg.startsWith("已停止") || msg.contains("失败") || msg.startsWith("缺") || msg.startsWith("没找到") || msg.contains("Shizuku") ||
                 msg.startsWith("Stopped") || msg.contains("fail", true) || msg.startsWith("Missing") || msg.startsWith("Not found") || msg.startsWith("Couldn't find")
             _state.value = _state.value.copy(liveOn = inj.liveOn || !ended, liveMsg = msg,
-                livePerf = if (ended) "" else inj.perfLine, livePerfDetail = if (ended) "" else inj.perfDetail)
+                livePerf = if (ended) "" else inj.perfLine, livePerfDetail = if (ended) "" else inj.perfDetail, livePerfFluent = if (ended) null else inj.perfFluent)
             if (ended && !inj.liveOn) statLiveEnd()
             if (ended && !inj.liveOn && !_state.value.liveAi) LiveService.stop(ctx)
         }
@@ -1421,7 +1426,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             pitchSemis = prefs.getFloat("pitch_semis", 0f), aiSemis = prefs.getFloat("ai_semis", 0f),
             aiGain = prefs.getFloat("ai_gain", 0f), pitchGain = prefs.getFloat("pitch_gain", 0f), liveMonitor = prefs.getBoolean("monitor", false), liveMode = prefs.getInt("live_mode", 0),
             aiTier = prefs.getInt("ai_tier", 0), aiGate = migrateGate(),
-            aiFeatTh = prefs.getInt("ai_feat_th", 3), aiSynTh = prefs.getInt("ai_syn_th", 4))
+            aiFeatTh = prefs.getInt("ai_feat_th", 3), aiSynTh = prefs.getInt("ai_syn_th", 4), showLatNum = prefs.getBoolean(KEY_SHOW_LAT_NUM, true))
         syncTune()
     }
     /** alpha.6：默认门限 -50 → -60，上限 -40。旧默认 -50 跟着改；高于 -40 的压到 -40（只迁移一次） */
@@ -3126,6 +3131,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = _state.value.copy(qqSelfTesting = false, qqSelfTest = r)
             refreshInjectState()
         }
+    }
+
+    /** latency-help：状态行是否显示延迟数字（关 = 显示「流畅 / 偏慢」，长按临时显示数字；日志照常记数字） */
+    fun setShowLatNum(on: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_LAT_NUM, on).apply()
+        _state.value = _state.value.copy(showLatNum = on)
+        L.i("UI 显示延迟数值 → $on")
+    }
+
+    /** latency-help：「延迟太高？」自检（阻塞约 0.6 s，在 IO 线程调） */
+    fun latencyCheck(): Pair<LatencySnapshot, LatencyReport> {
+        val bench = _state.value.liveBench
+        val backend = Regex("NPU|NEON|ORT|兼容模式").findAll(bench).map { it.value }.distinct().joinToString("+")
+        return LatencyProbe.run(ctx, _state.value.aiTier, backend)
     }
 
     /** 是否已在系统电池优化白名单 */
