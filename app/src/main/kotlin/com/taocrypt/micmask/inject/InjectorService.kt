@@ -19,9 +19,11 @@ import java.util.concurrent.ExecutionException
 import java.io.File
 import com.taocrypt.micmask.RvcTuner
 import com.taocrypt.micmask.RvcProfile
+import com.taocrypt.micmask.RvcBacklog
 import com.taocrypt.micmask.LiveRvc
 import com.taocrypt.micmask.CpuPin
 import com.taocrypt.micmask.BuildConfig
+import com.taocrypt.micmask.QnnPack
 
 /**
  * 运行在 **Shizuku 拉起的 shell(uid 2000) 进程**里的麦克风注入服务。
@@ -154,6 +156,7 @@ class InjectorService : Binder {
         const val TX_GUARD = 29
         /** 离线人声测速，只在没有实时音频会话时运行。 */
         const val TX_RVC_CALIBRATE = 30
+        const val TX_QNN_FILES = 31
         /** round10：状态行提示「这些目标没接入进程内供音」的前缀（App 侧 MicInjector 按前缀翻译） */
         const val ZYG_HINT_PREFIX = "供音未接入："
         const val GUARD_MAGIC = 0x47524431
@@ -240,10 +243,10 @@ class InjectorService : Binder {
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         // ⚠️ 必须清掉调用方身份：否则 AudioPolicy 内部 checkCallingOrSelfPermission 查的是
         // App 的 uid（没有 MODIFY_AUDIO_ROUTING），createAudioTrackSource 会直接返回 null。
-        if (code == TX_RVC_CALIBRATE) {
+        if (code == TX_RVC_CALIBRATE || code == TX_QNN_FILES) {
             val appUid = ctx?.applicationInfo?.uid?.takeIf { ctx?.packageName == BuildConfig.APPLICATION_ID }
                 ?: runCatching { ctx?.packageManager?.getApplicationInfo(BuildConfig.APPLICATION_ID, 0)?.uid }.getOrNull()
-            if (appUid == null || Binder.getCallingUid() != appUid) throw SecurityException("RVC calibration requires the app UID")
+            if (appUid == null || Binder.getCallingUid() != appUid) throw SecurityException("This operation requires the app UID")
         }
         callingUidNow = Binder.getCallingUid()
         // 看门狗心跳：App 的任何事务都算（App 连着时 shell-log 线程每秒拉一次日志）；Shizuku 自己（uid 2000/0）的事务不算
@@ -400,7 +403,8 @@ class InjectorService : Binder {
                     val rvcHere = data.dataAvail() >= 4 && data.readInt() == 1
                     liveRvcHere = rvcHere
                     if (data.dataAvail() >= 16) readTune(data)
-                    micRing.clear(); outRing.clear()
+                    hubertNpuPeer = if (rvcHere && !linkRx && com.taocrypt.micmask.HubertNpu.supported() && data.dataAvail() > 0)
+                        data.readStrongBinder() else null
                     // 系统权限模式：真麦录音也是 App uid，目标=自身（本机试听）会把注入声录回来，换成不存在的占位 uid
                     if (inApp && uids.contains(Process.myUid())) {
                         for (i in uids.indices) if (uids[i] == Process.myUid()) uids[i] = Process.LAST_APPLICATION_UID
@@ -428,6 +432,34 @@ class InjectorService : Binder {
                     val tmp = ShortArray(k) { i -> ((bytes[2 * i].toInt() and 0xff) or (bytes[2 * i + 1].toInt() shl 8)).toShort() }
                     outRing.write(tmp, 0, k)
                     reply?.writeNoException()
+                    return true
+                }
+                TX_QNN_FILES -> {
+                    val result = runCatching {
+                        val arch = checkNotNull(QnnPack.deviceArch())
+                        var copied = false
+                        val dir = QnnPack.installFromApp(File(MODEL_DIR), arch) { dst ->
+                            val fd = checkNotNull(data.readFileDescriptor()) { "缺少 QNN 文件描述符" }
+                            ParcelFileDescriptor.AutoCloseInputStream(fd).use { input ->
+                                val size = fd.statSize
+                                check(size in 1..536_870_912L) { "QNN 文件大小无效" }
+                                dst.outputStream().use { out ->
+                                    val buffer = ByteArray(128 * 1024)
+                                    var remaining = size
+                                    while (remaining > 0) {
+                                        val n = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                                        check(n > 0) { "QNN 文件提前结束" }
+                                        out.write(buffer, 0, n)
+                                        remaining -= n
+                                    }
+                                }
+                            }
+                            copied = true
+                        }
+                        if (copied) slog('I', "QNN 组件已通过 Binder 送达并校验：${dir.name}")
+                    }.onFailure { slog('W', "QNN 组件接收失败：${it.message}") }
+                    reply?.writeNoException()
+                    reply?.writeString(result.exceptionOrNull()?.message)
                     return true
                 }
                 TX_LIVE_MODELS -> {
@@ -689,6 +721,7 @@ class InjectorService : Binder {
     @Synchronized
     private fun arm(uids: IntArray, auto: Boolean, tmo: Long, live: Boolean = false): String? {
         disarm("re-arm")
+        if (live) { micRing.clear(); outRing.clear() }
         // round7 N12：系统应用（系统电话 com.android.phone uid 1001 等）不能被注入接管，给人话提示（App 侧已先过滤）
         if (uids.any { it < 10000 }) return "目标里有系统应用（uid ${uids.filter { it < 10000 }.joinToString()}，如系统电话），不能变声：只支持微信、QQ、游戏等网络语音"
         if (Build.VERSION.SDK_INT < 29) return "需要 Android 10 及以上"
@@ -1627,6 +1660,7 @@ class InjectorService : Binder {
     @Volatile private var tuneNpuGrey = com.taocrypt.micmask.RvcSched.defaultNpuGrey(CpuPin.mediaTek)
     /** 实际生效的调度：true = PR #3 调度，false = 27 版调度 */
     private val schedPr3 get() = com.taocrypt.micmask.RvcSched.usePr3(tuneSchedMode, CpuPin.mediaTek)
+    private val schedAggressive get() = com.taocrypt.micmask.RvcSched.aggressiveTarget(tuneSchedMode, CpuPin.mediaTek, CpuPin.qualcomm)
     @Volatile private var tuneIdx = 0.3f
     /** 无声段保护（RVC protect，0..0.5，0.5 = 关）；追加在通话接管之后（旧版 App 不传 → 0.33）；即时生效 */
     @Volatile private var tuneProtect = 0.33f
@@ -1714,6 +1748,7 @@ class InjectorService : Binder {
         val previousSettings = calibrationSettings()
         val previousPin = tunePin
         val previousPr3 = schedPr3
+        val previousAggressive = schedAggressive
         tuneTier = d.readInt(); tuneGate = d.readFloat(); tuneFeat = d.readInt(); tuneSyn = d.readInt()
         if (d.dataAvail() >= 4) tunePin = d.readInt() != 0
         if (d.dataAvail() >= 4) tuneIdx = d.readFloat()
@@ -1759,6 +1794,17 @@ class InjectorService : Binder {
             }
             slog('I', "声纹门限参数：${if (tuneVpOn) "开" else "关"} 放行阈值=$tuneVpThr 拦截阈值=${"%.2f".format(com.taocrypt.micmask.VpDecision.thresholds(tuneVpThr).second)} 声纹=${tuneVpEmb?.size ?: 0} 维 模型=${if (models.containsKey(com.taocrypt.micmask.SpeakerEmbedder.MODEL)) "已送达" else "未送达"}")
         }
+        val sched = com.taocrypt.micmask.RvcSched
+        val effective = sched.effectiveTune(tuneSchedMode, CpuPin.mediaTek,
+            com.taocrypt.micmask.RvcSched.Tune(tuneTier, tuneFeat, tuneSyn, tuneVoc, tuneBacklog, tuneAdpf))
+        tuneTier = effective.tier; tuneFeat = effective.feat; tuneSyn = effective.syn; tuneVoc = effective.voc
+        tuneBacklog = effective.backlog; tuneAdpf = effective.adpf
+        if (schedAggressive == com.taocrypt.micmask.RvcAdpf.SNAPDRAGON_AGGRESSIVE) {
+            val (feat, syn) = sched.aggressiveThreads(CpuPin.legacyBigCores(CpuPin.topology()).size)
+            tuneFeat = feat; tuneSyn = syn; tunePin = true
+            tuneBacklog = com.taocrypt.micmask.RvcBacklog.CAP_1_5
+            tuneAdpf = true; tuneNpuGrey = true
+        }
         engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false
         engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut }
@@ -1766,7 +1812,7 @@ class InjectorService : Binder {
         engine?.indexRate = tuneIdx; engine?.protect = tuneProtect; engine?.adpfTight = tuneAdpf
         engine?.backlogMode = tuneBacklog; engine?.npuGreyNeon = tuneNpuGrey
         // 声码器只看低 2 位（4 = HuBERT NPU、8 = 音高 FCPE、16 = NEON 合并计算）
-        slog('I', "高级参数：档位=${listOf("自动", "标准", "省电", "高级0.25s").getOrElse(tuneTier) { "?" }} 静音门限=${tuneGate}dB 线程=$tuneFeat/$tuneSyn 绑大核=$tunePin 检索=$tuneIdx 无声段保护=${if (tuneProtect >= 0.5f) "关" else "%.2f".format(tuneProtect)} 声码器=${listOf("自动", "ORT", "NEON fp16", "NPU").getOrElse(tuneVoc and 3) { "?" }}${if (tuneVoc and 4 != 0) " HuBERT=NPU" else ""} 音高=${if (tuneVoc and LiveRvc.FCPE_FLAG != 0) "FCPE" else "RMVPE"} 请求合并计算=${(tuneVoc and LiveRvc.FUSED_NEON_FLAG) != 0} ADPF目标=${com.taocrypt.micmask.RvcAdpf.label(tuneAdpf)} 调度方式=${com.taocrypt.micmask.RvcSched.label(tuneSchedMode)}→${com.taocrypt.micmask.RvcSched.pathLabel(schedPr3)} 积压处理=${com.taocrypt.micmask.RvcBacklog.label(tuneBacklog)} NPU退NEON=$tuneNpuGrey")
+        slog('I', "高级参数：档位=${listOf("自动", "标准", "省电", "高级0.25s").getOrElse(tuneTier) { "?" }} 静音门限=${tuneGate}dB 线程=$tuneFeat/$tuneSyn 绑大核=$tunePin 检索=$tuneIdx 无声段保护=${if (tuneProtect >= 0.5f) "关" else "%.2f".format(tuneProtect)} 声码器=${listOf("自动", "ORT", "NEON fp16", "NPU").getOrElse(tuneVoc and 3) { "?" }}${if (tuneVoc and 4 != 0) " HuBERT=NPU" else ""} 音高=${if (tuneVoc and LiveRvc.FCPE_FLAG != 0) "FCPE" else "RMVPE"} 请求合并计算=${(tuneVoc and LiveRvc.FUSED_NEON_FLAG) != 0} ADPF目标=${com.taocrypt.micmask.RvcAdpf.label(tuneAdpf, schedAggressive)} 调度方式=${com.taocrypt.micmask.RvcSched.label(tuneSchedMode)}→${com.taocrypt.micmask.RvcSched.pathLabel(schedPr3)} 积压处理=${com.taocrypt.micmask.RvcBacklog.label(tuneBacklog)} NPU退NEON=$tuneNpuGrey")
         val measured = profileKey != null || safeKey != null
         val e = engine
         // 音高算法（alpha.27）不属于测速配置：任何时候都直接交给引擎热切换，不触发重建
@@ -1777,8 +1823,10 @@ class InjectorService : Binder {
         if (measured) e?.setGate(tuneGate)
         if (plChanged) synthDirty = true
         // 调度方式改了：引擎的调度路径（绑核、在途规则、是否读测速配置）建引擎时定，必须重建
-        if (previousPr3 != schedPr3) slog('I', "调度方式 → ${com.taocrypt.micmask.RvcSched.pathLabel(schedPr3)}（重建引擎）")
-        if (previousPin != tunePin || previousPr3 != schedPr3 || vocChanged || threadsChanged ||
+        val scheduleChanged = previousPr3 != schedPr3 || previousAggressive != schedAggressive
+        if (previousAggressive != schedAggressive) clearSessionTier("切换激进调度")
+        if (scheduleChanged) slog('I', "调度方式 → ${com.taocrypt.micmask.RvcSched.label(tuneSchedMode)}（重建引擎）")
+        if (previousPin != tunePin || scheduleChanged || vocChanged || threadsChanged ||
             (measured && previousSettings != calibrationSettings())) rebuildEngine = true
         return rebuildEngine
     }
@@ -1862,7 +1910,7 @@ class InjectorService : Binder {
         return LiveRvc { n -> resolve(n)?.takeIf(File::isFile) }.also {
             it.tune(tuneTier, tuneGate, tuneFeat, tuneSyn)
             it.pinBig = tunePin; it.indexRate = tuneIdx; it.protect = tuneProtect; it.adpfTight = tuneAdpf; it.setVocoder(tuneVoc)
-            it.schedPr3 = schedPr3; it.backlogMode = tuneBacklog; it.npuGreyNeon = tuneNpuGrey
+            it.schedPr3 = schedPr3; it.aggressivePermille = schedAggressive; it.backlogMode = tuneBacklog; it.npuGreyNeon = tuneNpuGrey
             it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut
             it.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
             it.focus = focus
@@ -1876,9 +1924,17 @@ class InjectorService : Binder {
                 }
             }
             it.hintCtx = { shellCtx }
+            it.qnnPluginPath = ctx?.applicationInfo?.nativeLibraryDir?.let { lib ->
+                File(lib, com.taocrypt.micmask.S5Hubert.libraryName)
+            }?.takeIf(File::isFile) ?: run {
+                val loader = InjectorService::class.java.classLoader as? dalvik.system.BaseDexClassLoader
+                loader?.findLibrary("onnxruntime_providers_qnn")?.let(::File)?.takeIf(File::isFile)
+            }
             it.qnnDirProvider = { if (inApp) com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName, MODEL_DIR, ctx?.filesDir) else com.taocrypt.micmask.QnnPack.shellDir(ctx?.packageName) }
         }
     }
+
+    @Volatile private var hubertNpuPeer: android.os.IBinder? = null
 
     @Synchronized private fun ensureEngine(): LiveRvc =
         engine ?: newEngine { n -> models[n]?.also { synchronized(loadedNames) { loadedNames += n } } }.also {
@@ -1918,7 +1974,18 @@ class InjectorService : Binder {
                         runCatching { android.os.Process.setThreadPriority(-16) }
                         if (profileKey != null) slog('I', "热切换音色：沿用当前测速配置（新音色没有自己的配置或与当前相同）")
                         e.hotSwap({ msg -> engineState = msg; engineProgress() },
-                            onLive = { engineState = "运行"; engGen++; slog('I', "热切换音色：新音色已出声（引擎代数 $engGen）") },
+                            onLive = {
+                                synchronized(capLock) {
+                                    if (running && my == startSeq.get()) {
+                                        // Hot swap changes the voice but leaves the input and output sample clocks running.
+                                        previewOrigin = previewOrigin?.takeIf { it.session == armGen && it.generation == engGen }
+                                            ?.afterHotSwap(engGen + 1)
+                                        engGen++
+                                        engineState = "运行"
+                                        slog('I', "热切换音色：新音色已出声（引擎代数 $engGen）")
+                                    }
+                                }
+                            },
                             stale = { my != startSeq.get() || !running })
                     } catch (t: Throwable) { slog('E', "热切换音色异常", t); describe(t) }
                 if (why == null) { synthDirty = false; return@withEngineLock }
@@ -2017,9 +2084,16 @@ class InjectorService : Binder {
     private fun coldStart(my: Long) {
         try {
             runCatching { android.os.Process.setThreadPriority(-16) }
-            val e = loadEngine(liveSemis) { my == startSeq.get() && running }
+            val session = armGen
+            val startNs = System.nanoTime()
+            fun current() = running && my == startSeq.get() && session == armGen
+            val e = loadEngine(liveSemis, ::current)
+            if (!running) { engineState = ""; return }
+            if (!current()) return
+            val generation = engGen + 1
+            val firstStart = previewOrigin?.session != session
             e.io = object : LiveRvc.BufferedIo {
-                private val session = armGen
+                private var firstRead = true
                 private val adaptiveRvcInput = schedPr3 || profileKey != null
                 override fun queuedInputSamples() = micRing.size()
                 override fun overwrittenInputSamples() = micRing.overwrittenSamples
@@ -2035,14 +2109,28 @@ class InjectorService : Binder {
                     }
                 override fun pull(max: Int): ShortArray {
                     var silence = 0
+                    var startQueue: Int? = null
                     val pcm = micRing.pullForSession(max) {
                         val current = running && session == armGen
+                        if (current && firstRead) {
+                            firstRead = false
+                            startQueue = micRing.size()
+                            // Do this inside the first read, after model loading and worker setup have both finished.
+                            if (firstStart && !CpuPin.mediaTek) micRing.trimTo(0)
+                            previewOrigin = if (firstStart) PreviewOrigin(session, generation, micRing.stats(), outRing.writtenSamples)
+                                else previewOrigin?.afterHotSwap(generation)
+                        }
                         if (current && adaptiveRvcInput && max == e.BLOCK_S && capturePreview == null &&
                             !focus.enabled && !focus.pending() && micRing.size() >= LiveRvc.WIN48 + max) {
                             // Keep an entire zero context before the next word, even for a one-LSB onset.
                             silence = micRing.trimSilentPrefix(LiveRvc.WIN48, max, max, retainZeros = LiveRvc.WIN48)
                         }
                         current
+                    }
+                    startQueue?.let { queued ->
+                        slog('I', "RVC_START_FLUSH session=$session first=$firstStart setupMs=${(System.nanoTime() - startNs) / 1_000_000} " +
+                            "inputBeforeMs=${queued * 1000 / SR} droppedMs=${if (firstStart) queued * 1000 / SR else 0} " +
+                            "blockMs=${e.BLOCK_S * 1000 / SR} primeMs=$livePrimeMs")
                     }
                     if (silence > 0) slog('I', "RVC_CAPTURE_SILENCE session=$session trimmedSamples=$silence keepContextSamples=${LiveRvc.WIN48}")
                     return pcm
@@ -2053,24 +2141,14 @@ class InjectorService : Binder {
                     }
                 }
             }
-            if (!running) { engineState = ""; return }
-            if (my != startSeq.get()) { slog('I', "推理启动被新的切换取代"); return }
-            // 2.1.2-alpha.5：加载模型期间录到的声音（慢机可达 3 s 上限）丢掉，免得开局积压把整场延迟往后拖
-            // （Issue #4：天玑 7050 输入排队一开局就顶在 3 s）。只在冷启动做，热切换音色不经这里。
-            // alpha.6：全部丢掉，不再留 1 s。引擎把 micRing 里的每个采样都当新输入出声（上下文由 LiveRvc 自己维护），
-            // alpha.5 留的 1.02 s 直接变成 outBuf 多 1 s（Xiaomi 25102RKBEC 11:34:08 outBuf 1090–1420ms，一直说话没有静音段，10 s 后才裁掉），
-            // 而不重载模型的重开 micRing 本来就是空的，所以「停了再开 / 换几次模型」反而更低
-            synchronized(micRing) {
-                val stale = micRing.size()
-                if (running && stale > 0) {
-                    val d = micRing.spliceOut(0, stale, 0)
-                    if (d > 0) slog('I', "RVC_START_FLUSH 丢弃加载期间录音 ${d * 1000 / SR}ms")
-                }
-            }
-            previewOrigin = PreviewOrigin(armGen, engGen + 1, micRing.stats(), outRing.writtenSamples)
+            if (!current()) return
+            val initialInput = rvcInputPreparing()
+            e.hubertNpuPeer = hubertNpuPeer
             e.start()
+            if (!current()) { e.stop(); return }
+            if (initialInput && livePrimeMs != e.BLOCK * 10 + 80) e.onConfig?.invoke(e.BLOCK * 10)
+            engGen = generation
             engineState = "运行"
-            engGen++
             slog('I', "shell 推理已启动（进程内，不经 App）")
         } catch (t: Throwable) {
             if (my != startSeq.get()) { slog('W', "旧的推理启动失败（已被新的切换取代）：${describe(t)}"); return }
@@ -2107,8 +2185,6 @@ class InjectorService : Binder {
     @Volatile private var tierPrimeMs = 0
     /** after-211：AI 实时（非 PR #3 播放器）预缓冲自适应——连续 20 s 无断流收 60 ms，断流放回 120 ms；下限 max(220, 块长×0.6) */
     private var primeAdaptNs = 0L
-    /** after-alpha.4：静音段慢收回的目标谷底（输出缓冲锯齿的最低点） */
-    private val SLOW_VALLEY_MS = 150
     private val micRing = ShortRing(SR * 3)
     private val outRing = ShortRing(SR * 3)
     /** 传音接收模式：outRing 里是远端音频（App 经 TX_LIVE_PUSH 逐包推入），积压裁剪改用更紧的阈值做漂移校正 */
@@ -2211,10 +2287,12 @@ class InjectorService : Binder {
     @Volatile private var capturePreview: PreviewCapture? = null
     @Volatile private var previewOrigin: PreviewOrigin? = null
 
+    private fun rvcInputPreparing() = rvcInputPreparing(CpuPin.mediaTek, liveExternal && liveRvcHere && !linkRx, armGen, previewOrigin)
+
     private fun pendingAtMixer(mic: ShortRing.Stats, out: ShortRing.Stats): Long {
         val origin = previewOrigin ?: return -1
         if (!liveRvcHere || linkRx || origin.session != armGen || origin.generation != engGen ||
-            engineState != "运行" || focus.enabled || focus.pending()) return -1
+            engine?.isRunning != true || focus.enabled || focus.pending()) return -1
         return origin.pendingAtMixer(mic, out)
     }
 
@@ -2222,6 +2300,7 @@ class InjectorService : Binder {
     private fun previewCommand(sec: Int): IntArray {
         val empty = intArrayOf(0, 0, 0)
         if (sec != 0) {
+            if (sec > 0 && rvcInputPreparing()) return intArrayOf(0, 0, PREVIEW_INPUT_PREPARING)
             val next = if (sec > 0) {
                 val tail = if (liveRvcHere) micRing.capacity + outRing.capacity + LiveRvc.WIN48 else 2 * SR
                 PreviewCapture(sec.coerceAtMost(30) * SR, tail, micRing.overwrittenSamples, outRing.overwrittenSamples)
@@ -3087,7 +3166,7 @@ class InjectorService : Binder {
             // 输出积压裁剪（alpha.9）：当前 1 s 窗口内 / 上一个完整窗口的输出缓冲最小值（-1 = 还没有完整窗口）
             var trimWinMin = Int.MAX_VALUE; var trimLastMin = -1; var trimWinT = System.nanoTime()
             var trimZeroLogNs = 0L; var lastQuietTrim = false
-            var slowTrimNs = 0L   // after-alpha.4：静音段慢收回预缓冲，每 3 s 最多一次
+            var slowTrimNs = 0L
             /** after-211：先裁纯 0；裁不动再按 10 ms 帧裁峰值 ≤ -40 dBFS 的底噪段（AI 静音块常是底噪，不是纯 0） */
             fun trimQuietHead(keep: Int, maxDrop: Int): Int {
                 lastQuietTrim = false
@@ -3136,7 +3215,11 @@ class InjectorService : Binder {
                     slog('M', "RVC_QUEUE mark=window session=$armGen gen=$engGen engineBuild=${BuildConfig.VERSION_CODE} " +
                         "micQueuedSamples=${mic.queued} outQueuedSamples=${out.queued} micOverwriteSamples=${mic.overwritten} " +
                         "micTrimSamples=${mic.trimmed} outOverwriteSamples=${out.overwritten} outTrimSamples=${out.trimmed} " +
-                        "pendingAudioSamples=${pendingAtMixer(mic, out)} underruns=$underruns")
+                        "pendingAudioSamples=${pendingAtMixer(mic, out)} underruns=$underruns " +
+                        "outRebufferRecoveredSamples=${rvcPlayout.recoveredPadSamples} " +
+                        "outExcessRecoveredSamples=${rvcPlayout.recoveredExcessSamples} " +
+                        "startupPadSamples=${rvcPlayout.startupPadSamples} rebufferPadSamples=${rvcPlayout.rebufferPadSamples} " +
+                        "outTargetSamples=${rvcPlayout.targetSamples}")
                 }
                 statT = now; rdMax = 0; wrMax = 0; obMin = Int.MAX_VALUE; obMax = 0; lastUnder = underruns
             }
@@ -3757,7 +3840,10 @@ class InjectorService : Binder {
                 }
                 if (vpEnState == 1 && rec != null) vpEnrollFeed(mic, hop)
                 if (liveExternal) {
-                    if (rec != null) micRing.write(mic, 0, hop)
+                    // The first live input belongs to the running engine's clock, not model preparation.
+                    if (rec != null) synchronized(micRing) {
+                        if (!rvcInputPreparing()) micRing.write(mic, 0, hop)
+                    }
                     var e2 = 0.0
                     for (i in 0 until hop) { val x = inBuf[i] / 32768f; e2 += x * x }
                     liveLevelDb = (10 * Math.log10(e2 / hop + 1e-12)).toFloat()
@@ -3821,7 +3907,15 @@ class InjectorService : Binder {
                         // round7 N6：按近 1 s 谷底连续调读取速率，把谷底拉向预缓冲（代替每秒裁一刀）
                         if (linkRx && primed && trimLastMin >= 0) rxRate.update(trimLastMin, prime)
                     }
-                    val valley = if (bufferedAi) rvcValley.observe(nowRd, obNow, primed) else if (trimLastMin < 0) -1 else minOf(trimLastMin, trimWinMin)
+                    var valley = if (bufferedAi) rvcValley.observe(nowRd, obNow, primed) else if (trimLastMin < 0) -1 else minOf(trimLastMin, trimWinMin)
+                    val pause = 2 * RvcBacklog.KEEP_MS * SR / 1000
+                    val recovered = if (bufferedAi && CpuPin.mediaTek && capturePreview == null)
+                        rvcPlayout.recoverSilence(outRing, valley, hop, pause) else 0
+                    if (recovered > 0) {
+                        rvcValley.trimmed(recovered)
+                        valley -= recovered
+                        obNow -= recovered
+                    }
                     // 目标开麦（按住说话 / 接通）：这一刻 outRing 里全是按下之前的旧音频（缓冲里的音频比现在晚 端到端 + 缓冲 ≈ 0.6 s 以上），
                     // 一次性裁掉多出来的部分，让按下后的第一句早点进对方录音。下限与静音段裁剪完全相同：把近 1 s 谷底拉回预缓冲，且至少留 预缓冲 + 余量，
                     // 不按人声与否、不要求谷底超过余量；谷底没高于预缓冲就不裁。检测晚于 0.5 s（看门狗被卡）或还没有完整 1 s 统计就不裁，避免裁到按下后的声音或在不明状态下裁
@@ -3871,16 +3965,20 @@ class InjectorService : Binder {
                     // 谷底高出它 30 ms 以上才动，每 1 s 最多一次、每次最多 80 ms，裁的量不超过 谷底 − 目标（裁后谷底不低于目标），只裁安静段。
                     // 目标谷底 150 ms：谷底 80–100 ms 跑 50 s 后目标开麦时断流过一次，不往更低收。
                     // alpha.5 实测（V2329A 11:33）：200 ms 目标、每 3 s 60 ms 且裁后缓冲须≥预缓冲，一场 6–8 s 只收回 60–120 ms，谷底仍在 250–300 ms，太慢
-                    else if (!joinArm && !linkRx && primed && valley >= 0 && valley > SR * (SLOW_VALLEY_MS + 30) / 1000 &&
-                        System.nanoTime() - lastVoicedNs > 500_000_000L && nowRd - slowTrimNs >= 1_000_000_000L) {
-                        slowTrimNs = nowRd
-                        val keep = obNow - minOf(valley - SR * SLOW_VALLEY_MS / 1000, SR * 80 / 1000)
-                        if (keep < obNow) {
-                            val removed = if (bufferedAi) trimQuietHead(keep, obNow - keep) else outRing.trimTo(keep, obNow - keep)
+                    else if (!joinArm && !linkRx && primed && recovered == 0 &&
+                        (!CpuPin.mediaTek || capturePreview == null) && nowRd - lastVoicedNs > 500_000_000L &&
+                        nowRd - slowTrimNs >= 1_000_000_000L) {
+                        val budget = slowRvcTrimBudget(valley, SR)
+                        if (budget > 0) {
+                            slowTrimNs = nowRd
+                            val keep = obNow - budget
+                            // On Dimensity, keep a natural pause and leave every nonzero speech sample in the FIFO.
+                            val removed = if (CpuPin.mediaTek) outRing.trimSilentPrefix(maxOf(keep, pause), budget, hop, pause)
+                                else if (bufferedAi) trimQuietHead(keep, budget) else outRing.trimTo(keep, budget)
                             if (bufferedAi) rvcValley.trimmed(removed)
-                            if (bufferedAi && removed > 0 && lastQuietTrim) joinArm = true
+                            if (!CpuPin.mediaTek && bufferedAi && removed > 0 && lastQuietTrim) joinArm = true
                             if (removed > 0) {
-                                slog('I', "输出缓冲收回：近 1 s 谷底 ${valley * 1000 / SR}ms 高于目标 ${SLOW_VALLEY_MS}ms（预缓冲 ${livePrimeMs}ms），静音段丢掉 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms")
+                                slog('I', "输出缓冲收回：近 1 s 谷底 ${valley * 1000 / SR}ms，静音段丢掉 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms")
                                 trimLastMin = -1; trimWinMin = Int.MAX_VALUE; trimWinT = nowRd
                             }
                         }
@@ -4703,6 +4801,7 @@ class InjectorService : Binder {
             "eng=${engine?.takeIf { engineState == "运行" }?.stats() ?: engineState}",
             "bench=${engine?.benchSummary ?: ""}",
             "perf=${engine?.takeIf { engineState == "运行" }?.perf() ?: ""}",
+            "rvcInputPreparing=${if (rvcInputPreparing()) 1 else 0}",
             "gen=$engGen",
             "micQueued=${mic.queued}", "micLost=${mic.overwritten}", "pendingAudioSamples=${pendingAtMixer(mic, output)}",
             "engineBuild=${BuildConfig.VERSION_CODE}",

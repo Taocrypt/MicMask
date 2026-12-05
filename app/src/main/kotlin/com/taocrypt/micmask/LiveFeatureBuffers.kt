@@ -70,6 +70,10 @@ internal class LiveDecimator {
     }
     private var previousInput = FloatArray(0)
     private var previousOutput = FloatArray(0)
+    private var nativeVerified: Boolean? = null
+
+    private external fun runNative(input: FloatArray, weights: FloatArray, output: FloatArray,
+                                   leftEnd: Int, rightStart: Int): Boolean
 
     /** A zero advance performs an independent full window (e.g. isolated calibration on another thread). */
     fun process(x: FloatArray, advance: Int = 0): FloatArray {
@@ -80,6 +84,44 @@ internal class LiveDecimator {
             val shift = advance / 3
             previousOutput.copyInto(y, shared.first, shared.first + shift, shared.last + shift + 1)
         }
+        if (!processNative(x, y, shared)) filterKotlin(x, y, shared)
+        if (advance > 0) {
+            if (previousInput.size != x.size) previousInput = FloatArray(x.size)
+            x.copyInto(previousInput)
+            previousOutput = y
+        }
+        return y
+    }
+
+    private fun processNative(x: FloatArray, y: FloatArray, shared: IntRange): Boolean {
+        if (!CpuPin.qualcomm || nativeVerified == false || y.isEmpty()) return false
+        if (nativeVerified == null) {
+            val probe = FloatArray(384) { ((it * 37 % 59) - 29) / 32f }
+            val reference = FloatArray(probe.size / 3)
+            filterKotlin(probe, reference, IntRange.EMPTY)
+            val output = FloatArray(reference.size)
+            nativeVerified = NeonVocoder.available() && invokeNative(probe, output, IntRange.EMPTY) &&
+                reference.indices.all { i -> reference[i].toRawBits() == output[i].toRawBits() }
+            if (nativeVerified == true) L.i("live 重采样：NEON 校验通过")
+            else L.w("live 重采样：NEON 校验失败，使用 Kotlin")
+        }
+        if (nativeVerified != true) return false
+        if (invokeNative(x, y, shared)) return true
+        nativeVerified = false
+        L.w("live 重采样：NEON 调用失败，使用 Kotlin")
+        return false
+    }
+
+    private fun invokeNative(x: FloatArray, y: FloatArray, shared: IntRange): Boolean = try {
+        val leftEnd = if (shared.isEmpty()) 0 else shared.first
+        val rightStart = if (shared.isEmpty()) 0 else shared.last + 1
+        runNative(x, kernel, y, leftEnd, rightStart)
+    } catch (_: LinkageError) {
+        false
+    }
+
+    private fun filterKotlin(x: FloatArray, y: FloatArray, shared: IntRange) {
+        val half = kernel.size / 2
         for (i in y.indices) {
             if (i in shared) continue
             val center = i * 3
@@ -89,11 +131,5 @@ internal class LiveDecimator {
             for (j in first..last) acc += x[j] * kernel[j - center + half]
             y[i] = acc
         }
-        if (advance > 0) {
-            if (previousInput.size != x.size) previousInput = FloatArray(x.size)
-            x.copyInto(previousInput)
-            previousOutput = y
-        }
-        return y
     }
 }

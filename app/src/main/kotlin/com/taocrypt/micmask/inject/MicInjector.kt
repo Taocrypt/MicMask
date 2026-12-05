@@ -11,9 +11,11 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import com.taocrypt.micmask.QnnPack
 import micmask.core.Resampler
 import micmask.core.Wav
 import com.taocrypt.micmask.BuildConfig
+import com.taocrypt.micmask.CpuPin
 import com.taocrypt.micmask.L
 import rikka.shizuku.Shizuku
 import java.io.File
@@ -875,7 +877,7 @@ object MicInjector {
         private set
 
     /** 开始实时变声：真麦 → 变调 → 持续注入 [targetPkg]（逗号分隔多个）。[status] 回调运行状态文字。 */
-    fun startLive(ctx: Context, targetPkg: String, semis: Float, source: Int, external: Boolean = false, primeMs: Int = 100, rvcInShell: Boolean = false, linkRx: Boolean = false, status: (String) -> Unit) {
+    fun startLive(ctx: Context, targetPkg: String, semis: Float, source: Int, external: Boolean = false, primeMs: Int = 100, rvcInShell: Boolean = false, linkRx: Boolean = false, hubertNpuPeer: android.os.IBinder? = null, status: (String) -> Unit) {
         val app = ctx.applicationContext
         val uids0 = targetPkg.split(',', ' ', ';').map { it.trim() }.filter { it.isNotEmpty() }
             .map { uidOf(app, it) }.filter { it >= 0 }.distinct().toIntArray().let { if (scopeAuto) IntArray(0) else it }
@@ -914,6 +916,7 @@ object MicInjector {
                         it.writeInt(uids.size); uids.forEach { u -> it.writeInt(u) }
                         it.writeFloat(semis); it.writeInt(source or (if (recCompat) InjectorService.REC_COMPAT_FLAG else 0)); it.writeInt(if (external) 1 else 0); it.writeInt(primeMs); it.writeInt(if (rvcInShell) 1 else 0)
                         writeTune(it)
+                        if (hubertNpuPeer != null) it.writeStrongBinder(hubertNpuPeer)
                     }) { r -> r.readString() }
                 }.getOrElse { it.message ?: tr("调用失败") }
                 if (err != null) {
@@ -922,6 +925,7 @@ object MicInjector {
                 }
                 recPathNow = ""; underNow = -1L; stuckFired = false; echoFired = false
                 latReset()
+                rvcInputPreparing = CpuPin.mediaTek && external && rvcInShell && !linkRx
                 liveOn = true
                 var lastBench = ""
                 setPhase(Phase.LIVE, tr("实时变声中"))
@@ -937,6 +941,7 @@ object MicInjector {
                         break
                     }
                     engGen = kv["gen"]?.toIntOrNull() ?: -1
+                    rvcInputPreparing = kv["rvcInputPreparing"] == "1"
                     engState = kv["eng"].orEmpty()
                     noteCorrupt(engState)
                     // round7 R1：注入进程报推理加载卡住（engineLock 30 s 无进展）→ 交给界面自动重启注入进程（每次变声只触发一次）
@@ -1091,6 +1096,8 @@ object MicInjector {
 
     /** 状态行性能摘要（延迟约/实时率，口径见 perfOf）与展开后的各阶段明细；非 AI 模式为空 */
     @Volatile var perfLine = ""
+    @Volatile var rvcInputPreparing = false
+        private set
     @Volatile var perfDetail = ""
     /** latency-help：最近一次状态的块长 / 实时率（-1 = 没有推理块）/ 延迟约，以及「流畅 / 偏慢」（null = 没有数据） */
     @Volatile var perfBlk = 0L
@@ -1161,9 +1168,23 @@ object MicInjector {
     /** 状态栏显示的模式名（AI 变声 / 普通变声 / 虚拟声卡），由界面在启动时设置 */
     @Volatile var modeLabel: String? = null
 
+    private fun sendQnnFiles(ctx: Context) {
+        val arch = QnnPack.deviceArch() ?: return
+        val dir = QnnPack.installedDir(QnnPack.appDirs(ctx, arch, allowInternal = true), arch) ?: return
+        val fds = ArrayList<ParcelFileDescriptor>()
+        try {
+            for (name in QnnPack.files(arch)) fds += ParcelFileDescriptor.open(File(dir, name), ParcelFileDescriptor.MODE_READ_ONLY)
+            call(InjectorService.TX_QNN_FILES, { p -> fds.forEach { p.writeFileDescriptor(it.fileDescriptor) } }) { r ->
+                r.readString()?.let { throw java.io.IOException(it) }
+            }
+        } finally {
+            fds.forEach { runCatching { it.close() } }
+        }
+    }
+
     /** 把模型文件描述符交给 shell 进程（它读不了 App 私有目录），shell 侧 mmap */
-    fun sendLiveModels(ctx: Context, names: List<String>): String? {
-        val files = names.mapNotNull { n -> com.taocrypt.micmask.ModelStore.locate(ctx, n)?.let { n to it } }
+    fun sendLiveModels(ctx: Context, names: List<String>, extra: List<Pair<String, java.io.File>> = emptyList()): String? {
+        val files = names.mapNotNull { n -> com.taocrypt.micmask.ModelStore.locate(ctx, n)?.let { n to it } } + extra
         if (files.isEmpty()) return tr("没有模型")
         // 没连上注入服务又没有 Shizuku / Root 权限：ensureBound 不会回调，别干等 90 s 再报「传模型超时」
         if (binder?.pingBinder() != true && !shizukuPermitted()) return notReadyMsg() + tr("（性能测试要在 Shizuku 或 ROOT 模式下进行）")
@@ -1171,6 +1192,7 @@ object MicInjector {
         val done = java.util.concurrent.CountDownLatch(1)
         val ph0 = errSeq
         ensureBound(ctx.applicationContext) { Thread {
+            runCatching { sendQnnFiles(ctx) }.onFailure { L.w("QNN 组件未送达注入进程：${it.message}") }
             err = runCatching {
                 val pfds = files.map { (n, f) -> n to android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY) }
                 try {
@@ -1568,6 +1590,8 @@ object MicInjector {
             val ok = try { b.transact(code, d, r, 0) } catch (e: android.os.DeadObjectException) { noteDead(code, e); throw e }
             if (!ok && code == InjectorService.TX_RVC_CALIBRATE)
                 throw IllegalStateException(tr("注入服务还是旧版本，不支持人声测速：请在 设置 → 其他 点「停止注入」后再测"))
+            if (!ok && code == InjectorService.TX_QNN_FILES)
+                throw IllegalStateException("注入服务不支持 QNN 组件传递")
             r.readException()
             return reader(r)
         } finally { d.recycle(); r.recycle() }

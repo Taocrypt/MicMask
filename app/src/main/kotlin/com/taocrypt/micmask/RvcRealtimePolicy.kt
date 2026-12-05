@@ -173,7 +173,7 @@ internal class RvcTierTrial(private val sampleRate: Int) {
 
     fun begin(before: Rate) { reset(); baseline = before }
 
-    fun observe(id: Long, nowNs: Long, hopMs: Int, lost: Long): Decision? {
+    fun observe(id: Long, nowNs: Long, hopMs: Int, lost: Long, rejectSlowLossEarly: Boolean = false): Decision? {
         val before = baseline
         if ((before == null) != (hopMs == 300)) return null
         val previous = window.lastOrNull()
@@ -184,7 +184,8 @@ internal class RvcTierTrial(private val sampleRate: Int) {
         if (window.size == 4) window.removeFirst()
         window.addLast(Completion(id, nowNs, lost))
         if (before != null && candidateStart == 0L) candidateStart = nowNs
-        if (window.size < 4) {
+        val early = rejectSlowLossEarly && before != null && window.size == 3 && lost > window.first().lost
+        if (window.size < 4 && !early) {
             if (before != null && nowNs - candidateStart > 14_000_000L * hopMs) {
                 reset()
                 return Decision(false, before, null, "insufficient-contiguous-speech")
@@ -193,7 +194,7 @@ internal class RvcTierTrial(private val sampleRate: Int) {
         }
         val first = window.first()
         val elapsed = nowNs - first.ns
-        val measured = Rate(3L * hopMs * 1_000_000_000L / elapsed,
+        val measured = Rate((window.size - 1L) * hopMs * 1_000_000_000L / elapsed,
             ((lost - first.lost).toDouble() * 1e12 / sampleRate / elapsed).toLong(), nowNs)
         if (before == null) { standard = measured; return null }
         val slowerIntervals = window.zipWithNext().count { (a, b) ->
@@ -202,6 +203,7 @@ internal class RvcTierTrial(private val sampleRate: Int) {
         val slower = slowerIntervals >= 2 && measured.audioMsPerSecond < before.audioMsPerSecond * 95 / 100
         val faster = measured.audioMsPerSecond > before.audioMsPerSecond * 105 / 100
         val lossIncreased = measured.lostMsPerSecond > before.lostMsPerSecond
+        if (early && !(slower && lossIncreased)) return null
         windows++
         if (!slower && !(faster && !lossIncreased) && windows < 2) {
             window.clear(); window.addLast(Completion(id, nowNs, lost))
@@ -291,10 +293,19 @@ internal object RvcNpuGrey {
  */
 internal object RvcAdpf {
     const val TIGHT_PERMILLE = 600
-    fun targetNs(blockMs: Int, tight: Boolean): Long =
-        if (blockMs <= 0) 0L else blockMs * 1_000_000L * (if (tight) TIGHT_PERMILLE else 1000) / 1000
-    fun label(tight: Boolean) = if (tight) "块长×${TIGHT_PERMILLE / 10}%" else "整块"
+    const val DIMENSITY_AGGRESSIVE = 400
+    const val SNAPDRAGON_AGGRESSIVE = 350
+    const val STARTUP_NS = 5_000_000_000L
+    fun targetNs(blockMs: Int, tight: Boolean, aggressivePermille: Int? = null): Long =
+        if (blockMs <= 0) 0L else blockMs * 1_000_000L * (if (!tight) 1000 else aggressivePermille ?: TIGHT_PERMILLE) / 1000
+    fun label(tight: Boolean, aggressivePermille: Int? = null) = if (tight) "块长×${(aggressivePermille ?: TIGHT_PERMILLE) / 10}%" else "整块"
 }
+
+/** Look for sustained slow work and actual queueing before changing the short startup hop. */
+internal fun shortStartupPressure(blockMs: Int, sinceStartNs: Long, workMs: Long, lagMs: Long,
+                                  inputQueueMs: Long, featureWaitMs: Long): Boolean =
+    blockMs == 250 && sinceStartNs in 0 until RvcAdpf.STARTUP_NS && workMs > blockMs &&
+        lagMs >= blockMs * 2L && (inputQueueMs >= blockMs / 4L || featureWaitMs >= blockMs / 2L)
 
 /** 每 20 块汇总里的「声码器实际后端」（rt-overload）：NPU / NEON fp16 / ORT int8 整图（qdq）/ ORT 整图（fp32、d8、兼容） */
 internal fun rvcBackendLabel(vocKind: String?, residentOrt: Boolean, graph: String?): String = when {
@@ -313,10 +324,36 @@ object RvcSched {
     const val AUTO = 0
     const val A27 = 1
     const val PR3 = 2
+    const val AGGRESSIVE = 3
+    const val AGGRESSIVE_TIER = 3
     private const val MAGIC = 0x5A31
 
     fun usePr3(mode: Int, mediaTek: Boolean): Boolean = when (mode) { A27 -> false; PR3 -> true; else -> mediaTek }
-    fun label(mode: Int): String = when (mode) { A27 -> "27 版调度"; PR3 -> "PR #3 调度"; else -> "自动" }
+    fun useAggressive(mode: Int, mediaTek: Boolean) = mediaTek && mode == AGGRESSIVE
+
+    fun aggressiveSupported(mediaTek: Boolean, qualcomm: Boolean) = mediaTek || qualcomm
+
+    internal fun aggressiveThreads(bigCores: Int): Pair<Int, Int> {
+        val budget = bigCores.coerceIn(2, 8)
+        val feat = (budget + 1) / 2
+        return feat to (budget - feat)
+    }
+
+    internal fun aggressiveTarget(mode: Int, mediaTek: Boolean, qualcomm: Boolean): Int? = when {
+        mode != AGGRESSIVE -> null
+        mediaTek -> RvcAdpf.DIMENSITY_AGGRESSIVE
+        qualcomm -> RvcAdpf.SNAPDRAGON_AGGRESSIVE
+        else -> null
+    }
+
+    internal data class Tune(val tier: Int, val feat: Int, val syn: Int, val voc: Int, val backlog: Int, val adpf: Boolean)
+
+    internal fun effectiveTune(mode: Int, mediaTek: Boolean, saved: Tune): Tune =
+        if (!useAggressive(mode, mediaTek)) saved else Tune(
+            if (saved.tier == 0) AGGRESSIVE_TIER else saved.tier,
+            LiveRvc.FEAT_THREADS, LiveRvc.SYN_THREADS, saved.voc, RvcBacklog.CAP_3, true
+        )
+    fun label(mode: Int): String = when (mode) { A27 -> "27 版调度"; PR3 -> "PR #3 调度"; AGGRESSIVE -> "激进调度"; else -> "自动" }
     fun pathLabel(pr3: Boolean): String = if (pr3) "PR #3 调度" else "27 版调度"
     /** 输入积压处理默认：PR #3 路径 3 块（静音优先），27 版路径关（alpha.27 不丢积压） */
     fun defaultBacklog(pr3: Boolean): Int = if (pr3) RvcBacklog.CAP_3 else RvcBacklog.OFF
@@ -332,7 +369,7 @@ object RvcSched {
     fun unpack(v: Int): Triple<Int, Int, Boolean>? {
         if (v ushr 16 != MAGIC) return null
         val mode = v and 3; val backlog = (v shr 2) and 3
-        if (mode > PR3 || !RvcBacklog.valid(backlog)) return null
+        if (!RvcBacklog.valid(backlog)) return null
         return Triple(mode, backlog, (v shr 4) and 1 != 0)
     }
 }
@@ -510,6 +547,9 @@ internal class RvcTierOverload {
         while (troubles.size > 64) troubles.removeFirst()
     }
 
+    fun canTryLarger(nowMs: Long, blockMs: Int, captureGrowing: Boolean): Boolean =
+        captureGrowing || snapshot(nowMs, blockMs).overloaded
+
     @Synchronized fun snapshot(nowMs: Long, blockMs: Int): Snapshot {
         val recent = blocks.filter { it.blockMs == blockMs && nowMs - it.ms in 0..MAX_AGE_MS }.takeLast(MAX_BLOCKS)
         val works = recent.map { it.workMs }.sorted()
@@ -523,8 +563,18 @@ internal class RvcTierOverload {
  * 同一次变声会话里已降档成功（试用 KEEP，或 [RvcTierOverload] 判为保留）的记录（after-211）：[from] = 原档合成器，[to] = 降档后的合成器。
  * 注入服务保存到用户停止变声（或换音色）为止；这期间改参数重载模型时，自动档本来会选 [from] 就直接换成 [to]，不再从 300 ms 起再试一次。
  */
-internal data class RvcSessionTier(val from: String, val to: String, val toBlockMs: Int) {
+internal data class RvcSessionTier(val from: String, val to: String, val toBlockMs: Int, val settings: String? = null) {
+    /** Published with the loaded graph. A finishing trial can only credit its own configuration. */
+    class Loaded(val models: String, val settings: String) {
+        fun remember(from: String, to: String, blockMs: Int, current: (String) -> String): RvcSessionTier? =
+            if (current(models) == settings) RvcSessionTier(from, to, blockMs, settings) else null
+    }
+
+    companion object {
+        fun settingsFor(loadedModels: String, compute: String, indexRate: Float) = "$loadedModels$compute|${RvcCalSettings.indexMode(indexRate)}"
+    }
+
     /** 本次加载原本选中 [chosen]（自动档、无测速配置、不是性能测试）时是否改用 [to] */
-    fun applies(chosen: String?, tier: Int, fixedProfile: Boolean, force: Boolean, toAvailable: Boolean): Boolean =
-        chosen == from && to != from && tier == 0 && !fixedProfile && !force && toAvailable
+    fun applies(chosen: String?, tier: Int, fixedProfile: Boolean, force: Boolean, toAvailable: Boolean, currentSettings: String? = null): Boolean =
+        chosen == from && to != from && tier == 0 && !fixedProfile && !force && toAvailable && settings == currentSettings
 }

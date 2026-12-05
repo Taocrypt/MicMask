@@ -18,7 +18,45 @@ import java.util.zip.Inflater
 object QnnPack {
     const val VERSION = "2.42.0"
     const val LICENSE_URL = "https://softwarecenter.qualcomm.com/api/download/software/licenses/ai_model_hub/v1/LICENSE.pdf"
-    private const val PATH = "com/qualcomm/qti/qnn-runtime/$VERSION/qnn-runtime-$VERSION.aar"
+    private const val QAIRT_252 = "2.52.0"
+    private fun artifact(version: String) = "com/qualcomm/qti/qnn-runtime/$version/qnn-runtime-$version.aar"
+    fun runtimeVersion(arch: String) = runtimeVersion(deviceSoc(), arch, BuildConfig.SNAPDRAGON_QAIRT_252)
+    internal fun runtimeVersion(soc: String?, arch: String, snapdragonEdition: Boolean): String {
+        val eligible = when (socKey(soc)) {
+            "SM8350", "SM8450", "SM8475" -> true
+            else -> rawHubertSupported(soc)
+        }
+        return if (snapdragonEdition && eligible && archOf(soc) == arch) QAIRT_252 else VERSION
+    }
+    private val qa252Hashes = mapOf(
+        "libQnnHtp.so" to "10cefeda0429dd2ebe022d1b7e026ca6b04c2e7245c14d292b1ac93bc2a49a4b",
+        "libQnnHtpPrepare.so" to "6197d31a0ae498d88e9ee70e922662c408f5b0c517cf0e475ed70e503e36c239",
+        "libQnnSystem.so" to "dfad964db348edb8c2f1b5c663029e8a4b3220fe547742de7429a9c172f8c3fd",
+        "libQnnHtpV68Skel.so" to "29f3ce85d4ae7d1a3c5e810b64b7170d588e237544eb33a8bf2b6512e0a9418d",
+        "libQnnHtpV68Stub.so" to "9599b5a8229df026ff3becfcd74875ba42e1a879fefb874a5548c73ce9c8850c",
+        "libQnnHtpV69Skel.so" to "69833dae685415d432a4b72c7538660e69e573bf21399e97b3202e22b956c38b",
+        "libQnnHtpV69Stub.so" to "92423d6771148752c33826639742b054b35a1796d78c100be5595dcf777acd77",
+        "libQnnHtpV73Skel.so" to "3c35288c0179311ae943ef9b65c1f166d973937450077925dc789afb43e8a41f",
+        "libQnnHtpV73Stub.so" to "0a670eb1aa05a60b2a0449c5af873723b7879337712f9d253691f8ecfa021134",
+        "libQnnHtpV75Skel.so" to "f6f6d9c0130ad13a47ea6693143baa62569bbaa35e0f7b5c5365782046d76d70",
+        "libQnnHtpV75Stub.so" to "ed5584de3c74901a74aca989aeab4081a67e22f9fb6cfcc34a56e8efb4441a5e",
+        "libQnnHtpV79Skel.so" to "3c65767ae10b2638be5e6893f284fd410ae76b0fa53ec617817c2ee3b91261ab",
+        "libQnnHtpV79Stub.so" to "f0190e56f2069ad27f88b7b4d22482942da1258da9f7a54a568cdb4d4e387ae3",
+        "libQnnHtpV81Skel.so" to "6779807367876702654a0101933f8a39c05610c37e7ddead2c4928d27de989d6",
+        "libQnnHtpV81Stub.so" to "510c62597b69f10118dff4311cc9f7e36d5069a616ef7bee6d60866544043f3b",
+        "libQnnHtpV85Skel.so" to "3535b31dfbcd2d79c748207a204d5826b8761f4499421ea90ea4b06ff6366e14",
+        "libQnnHtpV85Stub.so" to "6824062449dd104ffb6758c1bd4894f19fa0fe4f4d5815eb448eb88c7bd66502",
+    )
+    private val qa252Sizes = mapOf(
+        "V68" to 44841972L,
+        "V69" to 44852201L,
+        "V73" to 45132521L,
+        "V75" to 45148513L,
+        "V79" to 45190677L,
+        "V81" to 45591500L,
+        "V85" to 45573039L,
+    )
+    private fun hashes(version: String) = if (version == QAIRT_252) qa252Hashes else SHA256
     /** 同一个官方 AAR 的几个公开镜像（sha1 一致：ab1009dfc48ead8c096543a72d41a0e8ecd77d32） */
     val MIRRORS = listOf(
         "https://maven.aliyun.com/repository/central",
@@ -50,25 +88,46 @@ object QnnPack {
         "V75" to 3697261L + 230409L, "V79" to 3781239L + 230395L, "V81" to 4078025L + 259335L,
     )
 
-    /** SoC → HTP 架构。只有 V75（骁龙 8 Gen 3）真机验证过，其余为推测 */
-    fun archOf(soc: String?): String? = when (soc?.uppercase()?.removeSuffix("P")) {
+    private fun socKey(soc: String?) = soc?.trim()?.uppercase()?.substringBefore('-')?.removeSuffix("P")
+
+    // V73/V79/V81 也有非旗舰设备，共用架构不能作为 2.52.0 的准入条件。
+    internal fun rawHubertSupported(soc: String?) = when (socKey(soc)) {
+        "SM8550", "SM8635", "SM8650", "SM8735", "SM8750", "SM8845", "SM8850", "SM8950", "SM8975" -> true
+        else -> false
+    }
+
+    // QNN 2.52.0 严格编译时这两款的原始浮点图缺少算子，避免每次开始变声都重试。
+    internal fun rawHubertCanCompile(soc: String?) = when (socKey(soc)) {
+        "SM8635", "SM8735" -> false
+        else -> rawHubertSupported(soc)
+    }
+
+    /** SoC → HTP 架构。V75（骁龙 8 Gen 3）已通过旧组件真机验证。 */
+    fun archOf(soc: String?): String? = when (socKey(soc)) {
         "SM8350" -> "V68"
         "SM8450", "SM8475" -> "V69"
-        "SM8550", "SM7675", "SM7635" -> "V73"
+        "SM8550", "SM7675", "SM7635", "SM8635", "SM8735" -> "V73"
         // round10 P2：骁龙 7 Gen 3。依据 Google LiteRT supported_soc.csv「Qualcomm,SM7550,v73」；未真机验证，靠试跑失败退回 ORT / NEON
         "SM7550" -> "V73"
-        "SM8650", "SM8635" -> "V75"
-        "SM8750", "SM8735" -> "V79"
+        "SM8650" -> "V75"
+        "SM8750" -> "V79"
         "SM8850", "SM8845" -> "V81"
+        "SM8950", "SM8975" -> "V85"
         else -> null
     }
     fun deviceSoc(): String? = if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MODEL else null
-    fun deviceArch(): String? = archOf(deviceSoc())
-    fun verified(arch: String) = arch == "V75"
+    fun deviceArch(): String? = deviceArch(deviceSoc(), BuildConfig.SNAPDRAGON_QAIRT_252)
+    internal fun deviceArch(soc: String?, qairt252: Boolean): String? = if (qairt252) archOf(soc) else when (socKey(soc)) {
+        "SM8635" -> "V75"
+        "SM8735" -> "V79"
+        "SM8950", "SM8975" -> null
+        else -> archOf(soc)
+    }
+    fun verified(arch: String) = arch == "V75" && runtimeVersion(arch) == VERSION
 
     fun files(arch: String) = listOf("libQnnSystem.so", "libQnnHtp${arch}Stub.so", "libQnnHtpV${arch.removePrefix("V")}Skel.so", "libQnnHtp.so", "libQnnHtpPrepare.so")
-    fun downloadBytes(arch: String) = (ZSIZE["libQnnHtp.so"]!! + ZSIZE["libQnnHtpPrepare.so"]!! + ZSIZE["libQnnSystem.so"]!! + (ZSIZE[arch] ?: 0L))
-    fun dirName(arch: String) = "qnn-$VERSION-$arch"
+    fun downloadBytes(arch: String) = if (runtimeVersion(arch) == QAIRT_252) qa252Sizes.getValue(arch) else (ZSIZE["libQnnHtp.so"]!! + ZSIZE["libQnnHtpPrepare.so"]!! + ZSIZE["libQnnSystem.so"]!! + (ZSIZE[arch] ?: 0L))
+    fun dirName(arch: String) = "qnn-${runtimeVersion(arch)}-$arch"
     private const val MARK = "ok.txt"
 
     /** App 侧目录（外部私有目录，shell 可读） */
@@ -76,12 +135,11 @@ object QnnPack {
 
     /**
      * 外部目录建不出时的备用目录：App 内部 files/qnn-<版本>-<架构>。
-     * 只有系统权限模式（注入服务就在 App 进程里，同 uid）能读到；Shizuku / ROOT 模式的注入进程是 shell（uid 2000），
-     * 读不了 App 内部目录（0700 + SELinux app_data_file），所以那两种模式不启用备用目录，只给清楚提示。
+     * App 通过 Binder 传递只读文件描述符，注入进程不需要直接访问这个目录。
      */
     fun fallbackDir(filesDir: File, arch: String) = File(filesDir, dirName(arch))
 
-    /** App 侧候选目录（外部优先）；[allowInternal]=当前是系统权限模式 */
+    /** App 侧候选目录（外部优先）；[allowInternal] 表示允许使用内部备用目录。 */
     fun appDirs(ctx: android.content.Context, arch: String, allowInternal: Boolean): List<File> =
         listOf(appDir(ctx, arch)) + if (allowInternal) listOf(fallbackDir(ctx.filesDir, arch)) else emptyList()
 
@@ -148,7 +206,7 @@ object QnnPack {
         try { ensureDir(primary, recreate, log); return primary }
         catch (e: DirUnavailable) {
             if (fallback == null) throw e
-            log("QNN 下载：外部目录不可用（${e.why}），改用 App 内部备用目录 ${fallback.path}（仅系统权限模式可用）")
+            log("QNN 下载：外部目录不可用（${e.why}），改用 App 内部备用目录 ${fallback.path}")
             val why = mkdirsWhy(fallback)
             if (why != null) { log("QNN 下载：备用目录也建不出（$why）"); throw e }
             return fallback
@@ -167,13 +225,16 @@ object QnnPack {
         val logDir: (String) -> Unit = { L.w("$it；${dirState(dir, runCatching(storageState).getOrDefault("?"))}") }
         val reDir: () -> Unit = if (dir == primary) recreate else ({})
         File(dir, MARK).delete()
-        val mirrors = rankMirrors()
+        val version = runtimeVersion(arch)
+        val path = artifact(version)
+        val hashes = hashes(version)
+        val mirrors = rankMirrors(path)
         L.i("QNN 下载：镜像顺序 ${mirrors.joinToString { host(it.first) + " " + it.second + "ms" }}")
         if (mirrors.isEmpty()) throw IllegalStateException("所有镜像都连不上")
         var lastErr: Throwable? = null
         for ((base, _) in mirrors) {
             try {
-                val url = "$base/$PATH"
+                val url = "$base/$path"
                 val entries = centralDir(url)
                 val want = files(arch)
                 val total = want.sumOf { n -> entries[n]?.csize ?: throw IllegalStateException("官方包里没有 $n") }
@@ -181,26 +242,26 @@ object QnnPack {
                 for (n in want) {
                     val e = entries.getValue(n)
                     val out = File(dir, n)
-                    if (out.isFile && out.length() == e.usize && sha256(out) == SHA256[n]) { doneBefore += e.csize; onProgress(Progress(doneBefore, total, host(base), n)); continue }
+                    if (out.isFile && out.length() == e.usize && sha256(out) == hashes[n]) { doneBefore += e.csize; onProgress(Progress(doneBefore, total, host(base), n)); continue }
                     ensureDir(dir, reDir, logDir)   // 每个文件写 .part 前再确认一次（下载途中可能被清理软件删掉）
                     val part = File(dir, "$n.part")
                     val start = dataStart(url, e)
                     fetchTo(url, start, e.csize, part) { got -> onProgress(Progress(doneBefore + got, total, host(base), n)) }
                     inflateTo(part, e, out)
                     val h = sha256(out)
-                    if (h != SHA256[n]) { out.delete(); part.delete(); throw SecurityException("$n 校验不符（$h）") }
+                    if (h != hashes[n]) { out.delete(); part.delete(); throw SecurityException("$n 校验不符（$h）") }
                     part.delete()
                     out.setReadable(true, false)
                     doneBefore += e.csize
                     L.i("QNN 下载：$n 完成（${e.usize shr 10} KB，来源 ${host(base)}）")
                 }
                 // 写 ok.txt 前再整体校验一次（下载途中可能被清理软件删掉部分文件）
-                verifyFiles(dir, want)?.let { bad ->
+                verifyFiles(dir, want, hashes)?.let { bad ->
                     if (!dir.isDirectory) throw DirUnavailable(dir, gone = true, why = bad)
                     throw IllegalStateException("下载完成后校验失败：$bad")
                 }
-                File(dir, MARK).writeText("qnn-runtime $VERSION $arch\n" + want.joinToString("\n") { "$it ${SHA256[it]}" })
-                if (dir != primary) L.w("QNN 下载：已装到内部备用目录 ${dir.path}（外部目录不可用；仅系统权限模式能用）")
+                File(dir, MARK).writeText("qnn-runtime $version $arch\n" + want.joinToString("\n") { "$it ${hashes[it]}" })
+                if (dir != primary) L.w("QNN 下载：已装到内部备用目录 ${dir.path}（外部目录不可用）")
                 return dir
             } catch (t: Throwable) {
                 if (cancel) throw InterruptedException("已取消")
@@ -221,13 +282,13 @@ object QnnPack {
     private fun host(u: String) = runCatching { URL(u).host }.getOrDefault(u)
 
     /** 并发试连每个镜像（取 1 KB），按耗时排序，连不上的剔除 */
-    private fun rankMirrors(): List<Pair<String, Long>> {
+    private fun rankMirrors(path: String): List<Pair<String, Long>> {
         val res = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        val ts = MIRRORS.map { m ->
+        val ts = (MIRRORS + "https://repo.maven.apache.org/maven2").map { m ->
             Thread {
                 runCatching {
                     val t = System.nanoTime()
-                    val b = range("$m/$PATH", 0, 1024)
+                    val b = range("$m/$path", 0, 1024)
                     if (b.size == 1024) res[m] = (System.nanoTime() - t) / 1_000_000
                 }.onFailure { L.w("QNN 镜像 ${host(m)} 不可用：$it") }
             }.also { it.start() }
@@ -361,15 +422,33 @@ object QnnPack {
      * 这时也认 App 内部备用目录（与 [fallbackDir] 同一规则）。
      */
     fun shellSources(pkg: String?, arch: String, appFilesDir: File? = null): List<File> =
-        listOfNotNull(pkg, "com.taocrypt.micmask").distinct().map { File("/storage/emulated/0/Android/data/$it/files", dirName(arch)) } +
+        listOfNotNull(pkg, BuildConfig.APPLICATION_ID, "com.taocrypt.micmask").distinct().map { File("/storage/emulated/0/Android/data/$it/files", dirName(arch)) } +
             listOfNotNull(appFilesDir?.let { fallbackDir(it, arch) })
 
     /**
      * 注入进程用：返回可加载的 QNN 目录（/data/local/tmp/micmask-models/qnn-<版本>-<架构>）。
      * 没有就从 App 外部目录复制并逐个校验；App 没下载过或本机不是已知骁龙返回 null。
      */
+    @Synchronized
+    fun installFromApp(root: File, arch: String, copy: (File) -> Unit): File {
+        val dst = File(root.canonicalFile, dirName(arch))
+        check(dst == dst.canonicalFile) { "QNN 组件目录重定向" }
+        if (installed(dst, arch)) return dst
+        val marker = File(dst, MARK)
+        check(!marker.exists() || marker.delete()) { "无法移除旧 QNN 安装标记" }
+        val expected = hashes(runtimeVersion(arch))
+        for (name in files(arch)) writeAtomic(File(dst, name)) { tmp ->
+            copy(tmp)
+            check(sha256(tmp) == expected.getValue(name)) { "$name 校验不符" }
+        }
+        writeAtomic(marker) { it.writeText("qnn-runtime ${runtimeVersion(arch)} $arch\n") }
+        return dst
+    }
+
+    @Synchronized
     fun shellDir(pkg: String?, root: String = SHELL_ROOT, appFilesDir: File? = null): File? {
         val arch = deviceArch() ?: return null
+        val hashes = hashes(runtimeVersion(arch))
         val dst = File(root, dirName(arch))
         if (installed(dst, arch)) return dst
         val src = installedDir(shellSources(pkg, arch, appFilesDir), arch) ?: return null
@@ -378,7 +457,7 @@ object QnnPack {
             for (n in files(arch)) {
                 val o = File(dst, n)
                 File(src, n).copyTo(o, overwrite = true)
-                if (sha256(o) != SHA256[n]) throw SecurityException("$n 复制后校验不符")
+                if (sha256(o) != hashes[n]) throw SecurityException("$n 复制后校验不符")
                 o.setReadable(true, false)
             }
             File(src, MARK).copyTo(File(dst, MARK), overwrite = true)

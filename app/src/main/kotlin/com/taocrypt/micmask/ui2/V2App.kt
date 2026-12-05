@@ -3,6 +3,7 @@ package com.taocrypt.micmask.ui2
 import com.taocrypt.micmask.QnnPack
 import com.taocrypt.micmask.tr
 
+import com.taocrypt.micmask.HubertNpu
 import com.taocrypt.micmask.Prefs
 
 import androidx.compose.animation.AnimatedContent
@@ -424,7 +425,19 @@ private fun MainTabs(vm: MainViewModel, st: UiState, ui: UiPrefs, page0: Int, on
                         alpha = 1f - off * 0.35f
                         val sc = 1f - off * 0.06f
                         scaleX = sc; scaleY = sc
-                    }, topBar = { TopAppBar(title = TabTitles[page], scrollBehavior = sb) },
+                    }, topBar = {
+                        TopAppBar(title = TabTitles[page], scrollBehavior = sb, actions = {
+                            if (page == 0) {
+                                val version = com.taocrypt.micmask.BuildConfig.VERSION_NAME
+                                val label = when {
+                                    com.taocrypt.micmask.CpuPin.qualcomm -> tr("骁龙优化 · {0}", version)
+                                    com.taocrypt.micmask.CpuPin.mediaTek -> tr("天玑优化 · {0}", version)
+                                    else -> null
+                                }
+                                if (label != null) Text(label, Modifier.padding(end = 16.dp), fontSize = 13.sp, color = Summary)
+                            }
+                        })
+                    },
                     contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0)) { pad ->
                     val bottom = if (floating) 100.dp else 16.dp
                     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -571,7 +584,7 @@ private fun HeroCard(vm: MainViewModel, st: UiState, mode: Int) {
     }
     if (st.speakerMode && !st.liveOn && mode < 2) { ClipRecorder(vm, st, mode); return }
     // 按住录制预览（松手回放，上滑取消）
-    HoldToRecord(vm, st, enabled = mine)
+    HoldToRecord(vm, st, live = mine)
 }
 
 /** 录播（外放模式）：按住录音，松手转换；上滑取消 */
@@ -620,7 +633,9 @@ private fun ClipRecorder(vm: MainViewModel, st: UiState, mode: Int) {
 }
 
 @Composable
-private fun HoldToRecord(vm: MainViewModel, st: UiState, enabled: Boolean) {
+private fun HoldToRecord(vm: MainViewModel, st: UiState, live: Boolean) {
+    val preparing = live && st.liveInputPreparing
+    val enabled = live && !preparing
     val primary = MiuixTheme.colorScheme.primary
     var pressed by remember { mutableStateOf(false) }
     var cancel by remember { mutableStateOf(false) }
@@ -647,7 +662,8 @@ private fun HoldToRecord(vm: MainViewModel, st: UiState, enabled: Boolean) {
                 vm.holdPreview(false, cancel); pressed = false; cancel = false
             }
         }, contentAlignment = Alignment.Center) {
-        Text(when { !enabled -> tr("开始变声后可按住录制预览"); cancel -> tr("松开取消"); pressed -> tr("录制中 {0}s · 松手回放，上滑取消", st.previewLeft)
+        Text(when { preparing -> tr("模型准备中，就绪后再说话")
+            !enabled -> tr("开始变声后可按住录制预览"); cancel -> tr("松开取消"); pressed -> tr("录制中 {0}s · 松手回放，上滑取消", st.previewLeft)
             st.previewPhase == 2 -> tr("转换中…"); st.previewPhase == 3 -> tr("播放中 {0}s · 按住重录", st.previewLeft); else -> tr("按住 录制预览") },
             color = fgc, fontWeight = FontWeight.SemiBold)
     }
@@ -872,11 +888,26 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     if (!open) return
     // ① 性能与延迟：档位最常用，线程次之，核心分配 / ADPF 少动
     AdvGroupTitle(tr("性能与延迟"), tr("断音、卡顿或想再快一点时先调这里"))
+    var schedMode by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiSchedMode()) }
+    val aggressive = schedMode == com.taocrypt.micmask.RvcSched.AGGRESSIVE
+    fun selectSchedule(mode: Int) {
+        vm.setAiSchedMode(mode)
+        schedMode = vm.aiSchedMode()
+    }
+    val dimensity = com.taocrypt.micmask.CpuPin.mediaTek
+    if (com.taocrypt.micmask.RvcSched.aggressiveSupported(dimensity, com.taocrypt.micmask.CpuPin.qualcomm)) {
+        SwitchPreference(checked = aggressive, onCheckedChange = {
+            selectSchedule(if (it) com.taocrypt.micmask.RvcSched.AGGRESSIVE else com.taocrypt.micmask.RvcSched.AUTO)
+        }, title = tr("激进调度"),
+            summary = tr("让手机更积极地分配算力，可能降低变声延迟，但会更耗电、更热，负载太高时也可能漏字。要是还卡，可以试试在手机设置里开启「性能模式」或「高性能模式」（名称因手机而异）。档位仍可手选。") +
+                if (dimensity) tr("天玑的自动档会优先尝试 0.25 秒。") else "")
+    }
+    val selectedTier = st.aiTier
     Text(tr("档位"), Modifier.padding(top = 8.dp), fontSize = 14.sp)
     Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // 显示顺序：自动 / 高级 0.25s / 标准 0.3s / 省电 0.5s；档位值 0 / 3 / 1 / 2（3 是后加的，不改旧值）
         listOf(0 to tr("自动"), 3 to tr("高级 0.25s"), 1 to tr("标准 0.3s"), 2 to tr("省电 0.5s")).forEach { (i, t) ->
-            val on = st.aiTier == i
+            val on = selectedTier == i
             Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
                 .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
                 .clickable { vm.setAiTune(tier = i); vm.commitAiTune() }, contentAlignment = Alignment.Center) {
@@ -885,19 +916,19 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             }
         }
     }
-    Text(when (st.aiTier) { 3 -> tr("比标准再快约 0.1 秒：用标准档模型每 0.25 秒推一次，算力多约 20%。只建议高端旗舰；跟不上会自动退回标准 0.3s"); 1 -> tr("手机跟不上会断音，且不会自动降档"); 2 -> tr("延迟多约 0.2 秒，算力省约 40%，发热少"); else -> tr("按测速选能跑稳的最低延迟档，频繁断音时自动降到省电") },
+    Text(when (selectedTier) { 3 -> tr("比标准再快约 0.1 秒：用标准档模型每 0.25 秒推一次，算力多约 20%。只建议高端旗舰；跟不上会自动退回标准 0.3s"); 1 -> tr("手机跟不上会断音，且不会自动降档"); 2 -> tr("延迟多约 0.2 秒，算力省约 40%，发热少"); else -> tr("按测速选能跑稳的最低延迟档，频繁断音时自动降到省电") },
         fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
     SwitchPreference(checked = st.showLatNum, onCheckedChange = { vm.setShowLatNum(it) }, title = tr("显示延迟数值"),
         summary = tr("关掉后状态行只显示「流畅 / 偏慢」，长按看数字"))
 
     val cores = Runtime.getRuntime().availableProcessors()
-    Row(Modifier.padding(top = 14.dp)) { Text(tr("特征线程"), Modifier.weight(1f), fontSize = 14.sp); Text("${st.aiFeatTh}", color = Summary) }
-    Slider(value = st.aiFeatTh.toFloat(), onValueChange = { vm.setAiTune(feat = it.roundToInt()) }, valueRange = 1f..8f, steps = 6,
+    Row(Modifier.padding(top = 14.dp)) { Text(tr("特征线程"), Modifier.weight(1f), fontSize = 14.sp); Text(if (aggressive) tr("自动") else "${st.aiFeatTh}", color = Summary) }
+    if (!aggressive) Slider(value = st.aiFeatTh.toFloat(), onValueChange = { vm.setAiTune(feat = it.roundToInt()) }, valueRange = 1f..8f, steps = 6,
         onValueChangeFinished = { vm.commitAiTune() })
-    Row(Modifier.padding(top = 8.dp)) { Text(tr("合成线程"), Modifier.weight(1f), fontSize = 14.sp); Text("${st.aiSynTh}", color = Summary) }
-    Slider(value = st.aiSynTh.toFloat(), onValueChange = { vm.setAiTune(syn = it.roundToInt()) }, valueRange = 1f..8f, steps = 6,
+    Row(Modifier.padding(top = 8.dp)) { Text(tr("合成线程"), Modifier.weight(1f), fontSize = 14.sp); Text(if (aggressive) tr("自动") else "${st.aiSynTh}", color = Summary) }
+    if (!aggressive) Slider(value = st.aiSynTh.toFloat(), onValueChange = { vm.setAiTune(syn = it.roundToInt()) }, valueRange = 1f..8f, steps = 6,
         onValueChangeFinished = { vm.commitAiTune() })
-    Text(tr("本机系统报告 {0} 个可用核心。保持默认 3 / 4 时会按本机核心自动调小，一般不用改。要手动改的话：特征和合成两段同时在跑，加起来别超过大核数；拿不准就点「性能测试」让它比较。改档位或线程会重新加载模型，变声中会停顿几秒", cores),
+    Text(if (aggressive) tr("激进调度会按设备自动分配线程。关闭后可手动调节。") else tr("本机系统报告 {0} 个可用核心。保持默认 3 / 4 时会按本机核心自动调小，一般不用改。要手动改的话：特征和合成两段同时在跑，加起来别超过大核数；拿不准就点「性能测试」让它比较。改档位或线程会重新加载模型，变声中会停顿几秒", cores),
         fontSize = 12.sp, color = Summary)
     // 绑大核 / ADPF 两个开关 alpha.31 起移到「实验功能 → 调度诊断」（与调度方式、积压处理放在一起，骁龙/天玑默认不同）
 
@@ -984,6 +1015,47 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         else -> tr("加载时各方式都测一次，选最快的")
     }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
     F0Algo(vm)
+    if (HubertNpu.supported()) {
+        val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        val prefs = Prefs.main(context)
+        val scope = rememberCoroutineScope()
+        var mediaTekNpu by remember { mutableStateOf(prefs.getBoolean(HubertNpu.PREF, false)) }
+        var have by remember { mutableStateOf(HubertNpu.available(context)) }
+        var importing by remember { mutableStateOf(false) }
+        var importError by remember { mutableStateOf<String?>(null) }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null && !importing) {
+                importing = true
+                importError = null
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { HubertNpu.importModels(context, uri) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        com.taocrypt.micmask.L.w("天玑 NPU 模型导入失败：${e.message}")
+                        importError = when (e) {
+                            is SecurityException, is java.io.FileNotFoundException -> tr("无法读取所选文件，请保存到下载目录后再选择")
+                            is java.util.zip.ZipException -> tr("ZIP 文件损坏或格式不受支持，请重新复制模型包")
+                            else -> e.localizedMessage ?: e.javaClass.simpleName
+                        }
+                    } finally {
+                        have = HubertNpu.available(context)
+                        importing = false
+                    }
+                }
+            }
+        }
+        SwitchPreference(checked = have && mediaTekNpu, enabled = have && !st.liveOn && !importing, onCheckedChange = {
+            mediaTekNpu = it
+            prefs.edit().putBoolean(HubertNpu.PREF, it).apply()
+        }, title = tr("天玑 NPU 加速 HuBERT（实验）"),
+            summary = if (have) tr("下次开始变声时，用通过离线验证的音色尝试天玑 NPU。校验未通过或 HuBERT 整段没有变快时，继续用 CPU。")
+                else tr("从本机导入天玑 NPU 模型 ZIP。未导入时使用 CPU。"))
+        TextButton(text = if (importing) tr("正在导入 NPU 模型…") else tr("导入天玑 NPU 模型"),
+            enabled = !st.liveOn && !importing, onClick = { picker.launch(arrayOf("*/*")) })
+        importError?.let { Text(tr("NPU 模型导入失败：{0}", it), fontSize = 12.sp, color = Summary) }
+    }
     if (npuArch != null) {
         SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT 用 NPU"),
             summary = if (!npuHave) tr("还没下载 NPU 组件，先用 CPU")
@@ -993,12 +1065,12 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
 
     // ④ 实验功能：默认收起（展开状态按 rememberSaveable 保留，不新增设置键）
     var expOpen by rememberSaveable { mutableStateOf(false) }
-    val expCustom = remember(vm.aiResetGen.intValue, expOpen) {
+    val expCustom = remember(vm.aiResetGen.intValue, expOpen, schedMode) {
         vm.aiRms() > 0.01f || kotlin.math.abs(vm.aiFormant()) >= 0.05f || vm.aiPhaseLock() || vm.aiFusedNeon() || vm.aiSchedCustom()
     }
     AdvFoldTitle(tr("实验功能"), tr("效果和稳定性还在验证，一般不需要动；调度诊断几项骁龙和天玑的默认不同"), expOpen, expCustom) { expOpen = !expOpen }
     if (expOpen) {
-        SchedDiag(vm)
+        if (!aggressive) SchedDiag(vm, schedMode, ::selectSchedule)
         var rms by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiRms()) }
         Row(Modifier.padding(top = 14.dp)) { Text(tr("响度跟随"), Modifier.weight(1f), fontSize = 14.sp)
             Text(if (rms <= 0.01f) tr("关") else "%.2f".format(rms), color = Summary) }
@@ -1054,18 +1126,17 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
  * 默认值跟着「实际生效的调度方式」走：自动 = 天玑走 PR #3 调度，其余机型（骁龙等）走 27 版调度
  */
 @Composable
-private fun SchedDiag(vm: MainViewModel) {
+private fun SchedDiag(vm: MainViewModel, mode: Int, onMode: (Int) -> Unit) {
     var gen by remember { mutableIntStateOf(0) }
     val g = gen + vm.aiResetGen.intValue
-    val mode = remember(g) { vm.aiSchedMode() }
-    val pr3 = remember(g) { vm.aiSchedPr3() }
-    val backlog = remember(g) { vm.aiBacklog() }
+    val pr3 = remember(g, mode) { vm.aiSchedPr3() }
+    val backlog = remember(g, mode) { vm.aiBacklog() }
     val mtk = com.taocrypt.micmask.CpuPin.mediaTek
     Text(tr("调度诊断"), Modifier.padding(top = 12.dp), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     Text(tr("排查卡顿、延迟、咬字变差用。本机默认：{0}。改调度方式会重新加载模型", if (mtk) tr("天玑，走 PR #3 调度（积压 3 块、静音优先）") else tr("非天玑，走 27 版调度（积压不处理）")),
         fontSize = 12.sp, color = Summary)
     Text(tr("调度方式"), Modifier.padding(top = 10.dp), fontSize = 14.sp)
-    SchedChips(listOf(0 to tr("自动"), 1 to tr("27 版调度"), 2 to tr("PR #3 调度")), mode) { vm.setAiSchedMode(it); gen++ }
+    SchedChips(listOf(0 to tr("自动"), 1 to tr("27 版调度"), 2 to tr("PR #3 调度")), mode) { onMode(it) }
     Text(tr("当前生效：{0}。27 版调度 = 和 2.1.1-alpha.27 一样：绑大核、处理跟不上时丢块补静音、不用测速配置；PR #3 调度 = 天玑优化：交给系统调度、用联合测速配置、积压与起播缓冲处理",
         if (pr3) tr("PR #3 调度") else tr("27 版调度")), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
     Text(tr("输入积压处理"), Modifier.padding(top = 10.dp), fontSize = 14.sp)
@@ -1073,13 +1144,13 @@ private fun SchedDiag(vm: MainViewModel) {
     Text(tr("处理跟不上、录音越积越多时怎么办。积压超过 1.5 块就先压缩句间停顿（只删静音），超过上限才丢最旧的说话段。关 = 不处理（27 版行为），延迟可能越来越大。本路径默认：{0}",
         if (com.taocrypt.micmask.RvcSched.defaultBacklog(pr3) == com.taocrypt.micmask.RvcBacklog.OFF) tr("关") else tr("3 块")),
         fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
-    var pin by remember(g) { mutableStateOf(vm.aiPin()) }
+    var pin by remember(g, mode) { mutableStateOf(vm.aiPin()) }
     SwitchPreference(checked = pin, onCheckedChange = { pin = it; vm.setAiPin(it); gen++ }, title = tr("推理绑大核（允许测速比较核心分配）"),
         summary = tr("27 版调度：开着就把推理固定在大核上（和 2.1.1-alpha.27 一样），关掉交给系统安排。PR #3 调度平时交给系统安排；测速时开着才允许比较几种核心分配。默认开；改后原有测速结果不再适用"))
-    var adpf by remember(g) { mutableStateOf(vm.aiAdpfTight()) }
+    var adpf by remember(g, mode) { mutableStateOf(vm.aiAdpfTight()) }
     SwitchPreference(checked = adpf, onCheckedChange = { adpf = it; vm.setAiAdpfTight(it); gen++ }, title = tr("性能提示收紧目标（ADPF）"),
         summary = tr("开：告诉系统每块推理要在块长的 60% 内做完，系统更少主动降频，但更热；关：目标为整块（27 版行为）。本路径默认：{0}。即时生效", if (com.taocrypt.micmask.RvcSched.defaultAdpfTight(pr3)) tr("开") else tr("关")))
-    var grey by remember(g) { mutableStateOf(vm.aiNpuGrey()) }
+    var grey by remember(g, mode) { mutableStateOf(vm.aiNpuGrey()) }
     SwitchPreference(checked = grey, onCheckedChange = { grey = it; vm.setAiNpuGrey(it); gen++ }, title = tr("NPU 校验不够时退 NEON"),
         summary = tr("NPU 声码器校验差一点（15–20 dB）没通过时，先试 NEON fp16（跟得上才用），否则用 ORT。关 = 27 版行为（直接按测速选）。只对骁龙 NPU 有用。本路径默认：{0}。下次加载模型生效", if (com.taocrypt.micmask.RvcSched.defaultNpuGrey(pr3)) tr("开") else tr("关")))
 }
@@ -1191,10 +1262,13 @@ private fun NpuPack(vm: MainViewModel, arch: String, have: Boolean, setHave: (Bo
             Text(tr("NPU 组件"), fontSize = 14.sp)
             Text(when {
                 busy -> prog ?: tr("准备下载…")
-                have -> tr("已安装（高通 QNN {0}，{1}）", QnnPack.VERSION, arch)
+                have -> tr("已安装（高通 QNN {0}，{1}）", QnnPack.runtimeVersion(arch), arch)
                 prog != null -> prog!!
-                else -> tr("约 {0} MB，从官方 Maven 仓库下载{1}", mb, if (QnnPack.verified(arch)) "" else tr("；本机芯片未经实测"))
+                else -> "QNN ${QnnPack.runtimeVersion(arch)} · " + tr("约 {0} MB，从官方 Maven 仓库下载{1}", mb, if (QnnPack.verified(arch)) "" else tr("；本机芯片未经实测"))
             }, fontSize = 12.sp, color = Summary)
+            if (com.taocrypt.micmask.S5Hubert.dualEnabled()) Text(
+                tr("双 HTP 测试：打开「HuBERT 用 NPU」，并把声码器设为「NPU」。各自通过校验后才会启用。"),
+                fontSize = 12.sp, color = Summary)
         }
         val label = when { busy -> tr("取消"); have -> tr("删除"); else -> tr("下载") }
         Text(label, Modifier.clip(RoundedCornerShape(8.dp)).clickable {

@@ -97,9 +97,11 @@ class RtOverloadTest {
     }
 
     @Test fun adpfTargetAndLabels() {
+        assertEquals(150_000_000L, RvcAdpf.targetNs(250, true))
         assertEquals(180_000_000L, RvcAdpf.targetNs(300, true))
         assertEquals(300_000_000L, RvcAdpf.targetNs(300, false))
         assertEquals(300_000_000L, RvcAdpf.targetNs(500, true))
+        assertEquals("块长×60%", RvcAdpf.label(true))
         assertEquals(0L, RvcAdpf.targetNs(0, true))
         assertEquals("NPU", rvcBackendLabel("NPU", false, "atri48_stream_qdq.onnx"))
         assertEquals("NEON fp16", rvcBackendLabel("NEON", false, "atri48_stream_qdq.onnx"))

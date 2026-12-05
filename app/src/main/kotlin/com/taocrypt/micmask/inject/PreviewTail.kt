@@ -2,9 +2,19 @@ package com.taocrypt.micmask.inject
 
 import java.util.concurrent.CountDownLatch
 
+internal const val PREVIEW_INPUT_PREPARING = -2
+
+internal fun rvcInputPreparing(mediaTek: Boolean, localRvc: Boolean, session: Int, origin: PreviewOrigin?): Boolean =
+    mediaTek && localRvc && origin?.session != session
+
 /** At engine start, older queued output and already-consumed microphone samples need separate origins. */
-internal class PreviewOrigin(val session: Int, val generation: Int, mic: ShortRing.Stats, private val outputBase: Long) {
-    private val previousInput = mic.written - mic.queued - mic.overwritten - mic.trimmed
+internal class PreviewOrigin private constructor(
+    val session: Int, val generation: Int, private val previousInput: Long, private val outputBase: Long,
+) {
+    constructor(session: Int, generation: Int, mic: ShortRing.Stats, outputBase: Long) :
+        this(session, generation, mic.written - mic.queued - mic.overwritten - mic.trimmed, outputBase)
+
+    fun afterHotSwap(generation: Int) = PreviewOrigin(session, generation, previousInput, outputBase)
     fun target(mic: ShortRing.Stats, crossfadeSamples: Int): Long =
         outputBase + mic.written - mic.overwritten - mic.trimmed - previousInput + crossfadeSamples
 

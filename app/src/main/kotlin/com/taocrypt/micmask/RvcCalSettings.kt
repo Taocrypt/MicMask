@@ -13,6 +13,8 @@ package com.taocrypt.micmask
  * 需要作废时改 [RvcTuner] 的测速口径。
  */
 object RvcCalSettings {
+    internal fun indexMode(indexRate: Float) = if (indexRate > 0.01f) "idx" else "noidx"
+
     fun of(tier: Int, feat: Int, syn: Int, pin: Boolean, indexRate: Float, vocoder: Int): String =
-        listOf("s3", tier, feat, syn, pin, if (indexRate > 0.01f) "idx" else "noidx", vocoder and LiveRvc.FCPE_FLAG.inv()).joinToString("|")
+        listOf("s3", tier, feat, syn, pin, indexMode(indexRate), vocoder and LiveRvc.FCPE_FLAG.inv()).joinToString("|")
 }

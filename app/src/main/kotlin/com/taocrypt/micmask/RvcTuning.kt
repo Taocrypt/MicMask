@@ -45,7 +45,23 @@ internal data class RvcGraphScreen(val name: String, val ortMs: Long, val blockM
                                    val preparedBackend: String? = null) {
     fun synthMs(forceNeon: Boolean): Long = neonMs?.takeIf { forceNeon || it * 100 < ortMs * 95 } ?: ortMs
 
+    private fun load(featMs: Long, serial: Boolean, forceNeon: Boolean): Double {
+        val synth = synthMs(forceNeon)
+        return (if (serial) featMs + synth else maxOf(featMs, synth)).toDouble() / blockMs
+    }
+
     companion object {
+        fun cacheVersion(mediaTek: Boolean, pr3: Boolean, pinnedCores: List<Int>) =
+            if (mediaTek) "v5-mtk/${if (pr3) "pr3" else "a27"}/pin=${pinnedCores.sorted().joinToString(",")}" else "v4"
+
+        fun modelIdentity(graphs: List<String>, mediaTek: Boolean, fcpeRequested: Boolean, file: (String) -> File?): String {
+            val names = graphs + listOf(ModelStore.HUBERT, ModelStore.RMVPE, ModelStore.LIVE_INDEX)
+            val used = if (mediaTek && fcpeRequested) names + ModelStore.FCPE else names
+            return used.joinToString(",") { n ->
+                "$n:" + (file(n)?.let { "${it.absolutePath}/${it.length()}@${it.lastModified()}" } ?: "-")
+            }
+        }
+
         fun fromCache(name: String, timing: String, hopMs: Int): RvcGraphScreen? {
             val ortMs = timing.substringBefore('|').toLongOrNull()?.takeIf { it in 1..60_000 } ?: return null
             val backend = timing.substringAfter('|', "").takeIf { it in setOf("ORT", "NEON", "NPU") }
@@ -59,11 +75,11 @@ internal data class RvcGraphScreen(val name: String, val ortMs: Long, val blockM
             else -> "ORT"
         }
 
+        fun shorterGraphQualifies(pool: List<RvcGraphScreen>, blockMs: Int, featMs: Long, serial: Boolean): Boolean =
+            featMs > 0 && pool.any { it.blockMs in 1 until blockMs && it.load(featMs, serial, false) <= 0.8 }
+
         fun choose(pool: List<RvcGraphScreen>, featMs: Long, serial: Boolean, autoTier: Boolean, forceNeon: Boolean): RvcGraphScreen? {
-            fun load(c: RvcGraphScreen): Double {
-                val synth = c.synthMs(forceNeon)
-                return (if (serial) featMs + synth else maxOf(featMs, synth)).toDouble() / c.blockMs
-            }
+            fun load(c: RvcGraphScreen) = c.load(featMs, serial, forceNeon)
             if (autoTier) pool.filter { load(it) <= 0.8 }.minWithOrNull(
                 compareBy<RvcGraphScreen> { it.blockMs }.thenBy { it.synthMs(forceNeon) }
             )?.let { return it }
@@ -103,6 +119,14 @@ data class RvcReplay(
 /** Bounded screen and paced replay selection. The first pass can only nominate profiles. */
 object RvcTuning {
     const val MIXER_TARGET_MS = 1500L
+
+    /** The live engine's default, unpinned thread pair, also used for its paced ORT control. */
+    internal fun systemThreads(cores: Int, performanceCores: Int): Pair<Int, Int> {
+        val budget = if (performanceCores in 2 until cores) performanceCores + 1 else cores
+        if (budget >= LiveRvc.FEAT_THREADS + LiveRvc.SYN_THREADS) return LiveRvc.FEAT_THREADS to LiveRvc.SYN_THREADS
+        val total = budget.coerceAtLeast(2)
+        return total / 2 to total - total / 2
+    }
 
     private fun balanced(n: Int): Pair<Int, Int> {
         val f = (n / 2).coerceIn(1, 8)
@@ -277,6 +301,7 @@ object RvcTuning {
         quickTrial: (RvcProfile) -> RvcQuick, replayTrial: (RvcProfile) -> RvcReplay,
         cancelled: () -> Boolean, log: (String) -> Unit, progress: RvcTrialProgress? = null,
         capacityBudget: Int? = null, defaultPin: RvcDefaultPin.Threads? = null,
+        standardOrtThreads: Pair<Int, Int>? = null,
     ): Measurements {
         fun checkActive() { if (cancelled()) throw CancellationException("测速被新的操作终止") }
         fun <T> attempt(phase: String, p: RvcProfile, action: (RvcProfile) -> T): T? {
@@ -297,9 +322,11 @@ object RvcTuning {
             }
         }
         val quick = linkedMapOf<RvcProfile, RvcQuick>()
+        val attempted = mutableSetOf<RvcProfile>()
         val discovered = linkedSetOf<RvcProfile>()
         fun screen(candidates: List<RvcProfile>) {
             for (p in candidates) attempt("quick", p) {
+                attempted += p
                 try {
                     progress?.quick(p) ?: quickTrial(p).also { checkActive(); progress?.save(p, it) }
                 } catch (e: RvcBlockMismatch) {
@@ -314,6 +341,15 @@ object RvcTuning {
         }
         screen(anchors)
         screen(discovered.filterNot { it in anchors }.take(4))
+        // A short native ORT graph on the ordinary thread split can beat faster isolated trials during speech.
+        val standardOrt = standardOrtThreads?.let { (feat, syn) ->
+            val measured = quickOrder(quick)
+            val wideOnly = discovered.filter { it.blockMs == 500 }.map { it.model }.toSet()
+            // A failed wide-thread load does not rule out the same graph on the ordinary thread budget.
+            (measured.filter { it.backend == "ORT" } + measured + discovered + anchors).firstOrNull {
+                it.blockMs == 300 && !it.model.endsWith("_compat.onnx") && it.model !in wideOnly
+            }?.copy(backend = "ORT", featThreads = feat, synThreads = syn, placement = CpuPolicy.SYSTEM, serial = false)
+        }
         // 「默认绑大核」基线（非天玑、开关开、无测速配置时平时就这么跑）：先于其他备选初筛，保证不被 take(10) 挤掉
         val base = baseline(quick, defaultPin)
         if (base != null) {
@@ -321,12 +357,31 @@ object RvcTuning {
             if (base !in quick) screen(listOf(base))
         }
         screen(alternatives(quick, cores, fast, staged, capacityBudget))
+        val nominated = finalists(quick, cores, base)
+        if (standardOrt != null) {
+            log("RVC-CAL standard-ort-control ${standardOrt.label()}")
+            if (standardOrt !in attempted) screen(listOf(standardOrt))
+        }
+        val standardNeon = standardOrt?.takeIf { it in quick && anchors.any { p -> p.backend == "NEON" } }
+            ?.copy(backend = "NEON")
+        if (standardNeon != null && standardNeon !in attempted) screen(listOf(standardNeon))
+        val controls = listOfNotNull(standardOrt, standardNeon).filter { it in quick }
+        val paired = controls.size == 2
+        // Each complete pair gets adjacent, fresh trials. Vary which backend runs first and record the order.
+        val trials = if (paired) {
+            val order = controls.shuffled()
+            log("RVC-CAL standard-pair begin ${order.first().label()} order=${order.joinToString(",") { it.backend }}")
+            nominated.filterNot { it in controls } + order
+        } else (nominated + controls).distinct()
         val replay = linkedMapOf<RvcProfile, RvcReplay>()
         val restored = mutableSetOf<RvcProfile>()
         fun replayFresh(p: RvcProfile) = replayTrial(p).also { checkActive(); progress?.save(p, it) }
-        for (p in finalists(quick, cores, base)) attempt("replay", p) {
-            progress?.replay(p)?.also { restored += p } ?: replayFresh(p)
+        for (p in trials) attempt("replay", p) {
+            if (paired && p in controls) replayFresh(p)
+            else progress?.replay(p)?.also { restored += p } ?: replayFresh(p)
         }?.let { replay[p] = it }
+        if (paired) log("RVC-CAL standard-pair end measured=${controls.all { it in replay }} " +
+            controls.joinToString(" ") { p -> "${p.backend}Continuous=${replay[p]?.continuous(p.blockMs) ?: "unmeasured"}" })
         // A restored replay can nominate a winner. Confirm it at the current device load before use.
         while (restored.isNotEmpty()) {
             val p = winner(replay)?.takeIf { restored.remove(it) } ?: break

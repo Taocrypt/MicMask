@@ -1,0 +1,23 @@
+{
+  "sourceSha256": "a2e68d92b6f172c5bbffcae0c957c21e2edfd638f91bd1833ecdd6c176f65cd0",
+  "frontendSha256": "ba6ba6278632f9265ee73a315cc088643eede51071481a8ff975c8f5a6765625",
+  "encoderSha256": "5256dde3cf04d50d60fd15c296af71a03f5fde78571058872d2e9ea4b65be059",
+  "boundary": "/Transpose_output_0",
+  "validatedOutputs": [
+    "feat9"
+  ],
+  "input": [
+    1,
+    16320
+  ],
+  "frontendOutput": [
+    1,
+    512,
+    50
+  ],
+  "encoderInput": [
+    1,
+    50,
+    512
+  ]
+}

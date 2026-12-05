@@ -63,6 +63,14 @@ class CpuPin(private val taskDir: File = processTasks) {
             isMediaTekPlatform(vendor, soc, android.os.Build.HARDWARE, android.os.Build.BOARD)
         }
 
+        val qualcomm: Boolean by lazy {
+            val vendor = if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MANUFACTURER else null
+            val soc = if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MODEL else null
+            !mediaTek && (vendor.equals("Qualcomm", ignoreCase = true) ||
+                soc.orEmpty().matches(Regex("(?i)(SM|SDM|MSM)\\d{4}([A-Z]|-.*)?")) ||
+                android.os.Build.HARDWARE.equals("qcom", ignoreCase = true))
+        }
+
         fun bigCores(layout: CpuTopology = topology()): List<Int> {
             if (layout.allowed.isEmpty()) return emptyList()
             val parts = runCatching {

@@ -176,6 +176,7 @@ data class UiState(
     val liveMsg: String = "",
     /** 状态行性能摘要与展开明细（实时 AI 变声中） */
     val livePerf: String = "",
+    val liveInputPreparing: Boolean = false,
     val livePerfDetail: String = "",
     /** latency-help：状态行「流畅 / 偏慢」（null = 没有推理数据）与是否显示延迟数字（高级设置「显示延迟数值」） */
     val livePerfFluent: Boolean? = null,
@@ -1242,12 +1243,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.inject.MicInjector.modeLabel = listOf(tr("AI 变声"), tr("普通变声"), tr("虚拟声卡")).getOrNull(_state.value.liveMode)
         if (_state.value.liveMode == 0 && (aiVocoder() == 3 || aiHubNpu()) && npuArch() != null && !npuInstalled()) L.w("UI 开始实时变声：已选 NPU，但 NPU 组件不在（可能被清理软件删除），本次用 CPU；请在 AI 页「高级」重新下载")
         L.i("UI 开始实时变声：模式=${com.taocrypt.micmask.inject.MicInjector.modeLabel} 录音=${if (_state.value.liveAec) "通话(回声消除)" else "原始麦克风"} 半音=${_state.value.liveSemis} 目标=${if (scopeAuto()) "自动识别" else _state.value.qqInjectTarget}")
-        _state.value = _state.value.copy(liveOn = true, liveMsg = tr("启动中…"))
+        _state.value = _state.value.copy(liveOn = true, liveMsg = tr("启动中…"), liveInputPreparing = _state.value.liveAi && CpuPin.mediaTek)
         val cb: (String) -> Unit = { msg ->
             val ended = msg.startsWith("已停止") || msg.contains("失败") || msg.startsWith("缺") || msg.startsWith("没找到") || msg.contains("Shizuku") ||
                 msg.startsWith("Stopped") || msg.contains("fail", true) || msg.startsWith("Missing") || msg.startsWith("Not found") || msg.startsWith("Couldn't find")
             _state.value = _state.value.copy(liveOn = inj.liveOn || !ended, liveMsg = msg,
-                livePerf = if (ended) "" else inj.perfLine, livePerfDetail = if (ended) "" else inj.perfDetail, livePerfFluent = if (ended) null else inj.perfFluent)
+                livePerf = if (ended) "" else inj.perfLine, livePerfDetail = if (ended) "" else inj.perfDetail, livePerfFluent = if (ended) null else inj.perfFluent,
+                liveInputPreparing = !ended && inj.liveOn && inj.rvcInputPreparing)
             if (ended && !inj.liveOn) statLiveEnd()
             if (ended && !inj.liveOn && !_state.value.liveAi) LiveService.stop(ctx)
         }
@@ -1825,8 +1827,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---- 骁龙 NPU 组件（QNN，按需从官方 Maven 仓库下载）
     /** null = 本机不是已知骁龙；否则 HTP 架构 */
     fun npuArch(): String? = QnnPack.deviceArch()
-    /** 系统权限模式下注入服务就在 App 进程里，才认 App 内部备用目录（Shizuku / ROOT 的 shell 进程读不了） */
-    private fun npuDirs(arch: String) = QnnPack.appDirs(ctx, arch, allowInternal = com.taocrypt.micmask.inject.MicInjector.privMode)
+    /** 外部目录不可用时，App 可以从内部目录传递 QNN 文件描述符 */
+    private fun npuDirs(arch: String) = QnnPack.appDirs(ctx, arch, allowInternal = true)
     /** 每次现查（外部 / 备用目录被清理软件删掉后界面回到「未下载」） */
     fun npuInstalled(): Boolean = npuArch()?.let { QnnPack.installedDir(npuDirs(it), it) != null } ?: false
     val npuProgress = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
@@ -1836,7 +1838,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (npuJob?.isActive == true) return
         npuJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val primary = QnnPack.appDir(ctx, arch)
-            val fallback = if (com.taocrypt.micmask.inject.MicInjector.privMode) QnnPack.fallbackDir(ctx.filesDir, arch) else null
+            val fallback = QnnPack.fallbackDir(ctx.filesDir, arch)
             val ok = runCatching {
                 val dir = QnnPack.download(primary, arch, fallback = fallback, recreate = { ctx.getExternalFilesDir(null) }, storageState = { android.os.Environment.getExternalStorageState() }) { p ->
                     npuProgress.value = tr("下载中 {0}%（{1} / {2} MB，{3}）", (p.done * 100 / maxOf(1, p.total)).toInt(), p.done shr 20, p.total shr 20, p.mirror)
@@ -1952,8 +1954,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
     fun aiPin(): Boolean = prefs.getBoolean("ai_pin", true)
     // ---- alpha.31 调度诊断（AI → 高级 → 实验功能）：默认值跟着「实际生效的调度方式」走（自动 = 天玑 PR #3、其余 27 版） ----
-    /** 调度方式 0 自动 / 1 27 版调度 / 2 PR #3 调度（[com.taocrypt.micmask.RvcSched]） */
-    fun aiSchedMode(): Int = prefs.getInt("ai_sched", com.taocrypt.micmask.RvcSched.AUTO).coerceIn(0, 2)
+    /** 调度方式 0 自动 / 1 27 版 / 2 PR #3 / 3 激进调度 */
+    fun aiSchedMode(): Int = prefs.getInt("ai_sched", RvcSched.AUTO).takeIf {
+        it in RvcSched.AUTO..RvcSched.PR3 || it == RvcSched.AGGRESSIVE && RvcSched.aggressiveSupported(CpuPin.mediaTek, CpuPin.qualcomm)
+    } ?: RvcSched.AUTO
     /** 实际生效：true = PR #3 调度 */
     fun aiSchedPr3(): Boolean = com.taocrypt.micmask.RvcSched.usePr3(aiSchedMode(), CpuPin.mediaTek)
     /** 把调度诊断几项写进注入参数（调度方式变了，跟着它走默认的 ADPF 也要重算） */
@@ -2327,8 +2331,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val inj = com.taocrypt.micmask.inject.MicInjector
         if (down) {
             if (!inj.liveOn) { _state.value = _state.value.copy(toast = tr("先开始变声，再按住录制预览")); return }
+            if (inj.capturePreview(30).getOrNull(2) == com.taocrypt.micmask.inject.PREVIEW_INPUT_PREPARING) {
+                _state.value = _state.value.copy(toast = tr("模型准备中，就绪后再说话"))
+                return
+            }
             recJob?.cancel()
-            inj.capturePreview(30)
             recJob = viewModelScope.launch {
                 var t = 0
                 while (t < 30) { _state.value = _state.value.copy(previewPhase = 1, previewLeft = t.coerceAtLeast(1)); kotlinx.coroutines.delay(1000); t++ }
@@ -2459,6 +2466,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (CpuPin.mediaTek && aiSchedPr3()) { calibrateVoice(false); return }
         if (com.taocrypt.micmask.inject.MicInjector.liveOn || _state.value.liveBenching || threadTune.isActive) return
         if (!LiveRvc.modelPresent(ctx)) { _state.value = _state.value.copy(liveBench = tr("缺实时变声模型，先在模型页导入")); return }
+        val autoThreads = CpuPin.qualcomm && aiSchedMode() == RvcSched.AGGRESSIVE
         _state.value = _state.value.copy(liveBenching = true, liveMsg = tr("性能测试中，约 1–2 分钟…"))
         Thread {
             // 用「全自动」测：档位自动、声码器各方式都测，装了 NPU 组件就连 HuBERT 也试 NPU；测完把最快的配置存下来
@@ -2480,11 +2488,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val trialFailed = parts.getOrNull(2) == "fail" && kind == "ORT"
             val v = when (kind) { "NEON" -> 2; "NPU" -> 3; else -> if (trialFailed) 0 else 1 }
             if (trialFailed) L.w("UI 性能测试：拆分声码器试跑出错，声码器保持「自动」而不是钉成 ORT 整图")
-            prefs.edit().putString("ai_vocoder", when (v) { 2 -> "neon16"; 3 -> "npu"; 0 -> "auto"; else -> "ort" }).putBoolean("ai_hubert_npu", hub == "1").apply()
+            val keepHubertNpu = S5Hubert.dualEnabled() && hub != "1" && aiHubNpu()
+            prefs.edit().putString("ai_vocoder", when (v) { 2 -> "neon16"; 3 -> "npu"; 0 -> "auto"; else -> "ort" }).putBoolean("ai_hubert_npu", hub == "1" || keepHubertNpu).apply()
             setAiTune(tier = 0)
             inj.tuneVoc = aiTuneVoc(); commitAiTune()
             val vocLabel = if (trialFailed) tr("自动（NPU 试跑出错，未固定为 ORT）") else kind
-            val hubLabel = if (hub == "1") "NPU" else "CPU"
+            val hubLabel = if (hub == "1") "NPU" else if (keepHubertNpu) tr("CPU（保留 NPU 开关）") else "CPU"
+            if (autoThreads || (CpuPin.qualcomm && aiSchedMode() == RvcSched.AGGRESSIVE)) {
+                val applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程自动", vocLabel, hubLabel)
+                L.i("UI 性能测试：$applied")
+                _state.value = _state.value.copy(liveBenching = false, liveBench = r, liveMsg = applied,
+                    benchDialog = listOf(applied, r).joinToString("\n\n"))
+                return@Thread
+            }
             // 线程寻优：在已选声码器下试几组「特征/合成」线程，取两段较慢者最小、其次总和最小的一组
             val cores = Runtime.getRuntime().availableProcessors()
             fun ms(x: String, k: String) = Regex("$k (\\d+)ms").find(x)?.groupValues?.get(1)?.toIntOrNull()
@@ -2521,10 +2537,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 best = Triple(curF, curS, if (curOk) (ms(r, "特征") ?: 9999) to (ms(r, "合成") ?: 9999) else 99999 to 99999)
                 var bestCost = if (curOk) RvcDefaultPin.benchCost(best.third.first, best.third.second, curSerial) else 99999
                 L.i("UI 性能测试：基线 $curF/$curS${if (curSerial) " 串行" else " 并行"}${if (nBig >= 2) " 绑大核" else ""} 每块 ${bestCost}ms")
-                val tier = _state.value.aiTier; val voc = inj.tuneVoc
+                val tier = _state.value.aiTier; val voc = if (keepHubertNpu) inj.tuneVoc and 4.inv() else inj.tuneVoc
                 var stopped = false
                 for ((f, s) in cands) {
-                    if (threadTune.shouldStop()) { stopped = true; break }
+                    if (threadTune.shouldStop() || (CpuPin.qualcomm && aiSchedMode() == RvcSched.AGGRESSIVE)) { stopped = true; break }
                     _state.value = _state.value.copy(liveMsg = tr("性能测试：试线程 {0}/{1}…", f, s))
                     // 线程只对这次测速生效：寻优中途开始变声 / 改设置都不会带着试验线程跑
                     val x = runCatching { inj.liveBench(ctx, ModelStore.liveNames(ctx), tier = tier, voc = voc, feat = f, syn = s) }.getOrDefault("失败").substringBefore('§')

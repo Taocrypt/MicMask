@@ -14,6 +14,14 @@ import java.nio.file.Files
 class QnnPackFallbackTest {
     private fun blocked(root: File): File = File(root, "files").apply { writeText("挡路的文件") }
 
+    @Test fun defaultRuntimeKeepsTheMainlineArchitecture() {
+        assertEquals("V75", QnnPack.deviceArch("SM8635", qairt252 = false))
+        assertEquals("V79", QnnPack.deviceArch("SM8735", qairt252 = false))
+        assertEquals("V73", QnnPack.deviceArch("SM8635", qairt252 = true))
+        assertEquals("V73", QnnPack.deviceArch("SM8735", qairt252 = true))
+        assertNull(QnnPack.deviceArch("SM8950", qairt252 = false))
+    }
+
     @Test fun mkdirsWhyGivesRealCause() {
         val root = Files.createTempDirectory("qnn").toFile()
         val why = Dirs.mkdirsWhy(File(blocked(root), "qnn-2.42.0-V81"))
@@ -72,9 +80,24 @@ class QnnPackFallbackTest {
         root.deleteRecursively()
     }
 
+    @Test fun corruptComponentDoesNotPublishShellCache() {
+        val root = Files.createTempDirectory("qnn-transfer").toFile()
+        val arch = "V68"
+        try {
+            val failure = runCatching { QnnPack.installFromApp(root, arch) { it.writeText("corrupt") } }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty().contains("校验不符"))
+            assertFalse(QnnPack.installed(File(root, QnnPack.dirName(arch)), arch))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun shellSourcesInternalOnlyInPrivMode() {
         val shell = QnnPack.shellSources("com.taocrypt.micmask", "V81")
-        assertEquals(listOf(File("/storage/emulated/0/Android/data/com.taocrypt.micmask/files/qnn-2.42.0-V81")), shell)
+        assertEquals(listOf("com.taocrypt.micmask", BuildConfig.APPLICATION_ID).distinct().map {
+            File("/storage/emulated/0/Android/data/$it/files/qnn-2.42.0-V81")
+        }, shell)
+        assertTrue(QnnPack.shellSources(null, "V81").first().path.contains(BuildConfig.APPLICATION_ID))
         val priv = QnnPack.shellSources("com.taocrypt.micmask", "V81", File("/data/user/0/com.taocrypt.micmask/files"))
         assertEquals(File("/data/user/0/com.taocrypt.micmask/files/qnn-2.42.0-V81"), priv.last())
         assertEquals(QnnPack.fallbackDir(File("/data/user/0/com.taocrypt.micmask/files"), "V81"), priv.last())
@@ -89,5 +112,49 @@ class QnnPackFallbackTest {
         val ext = File(root, "ext/tts")
         assertEquals(ext, Dirs.extOrInternal(ext, inn, "TTS") { logs += it })
         root.deleteRecursively()
+    }
+
+    @Test fun snapdragonEditionSelects252From888WithoutTheRawHubertPlugin() {
+        val supported = listOf("SM8350", "SM8350P", "SM8450", "SM8475", "SM8550", "SM8550-AC", "SM8650", "SM8750", "SM8850", "SM8950")
+        supported.forEach { soc ->
+            val arch = requireNotNull(QnnPack.archOf(soc))
+            assertEquals(soc, "2.52.0", QnnPack.runtimeVersion(soc, arch, true))
+            assertEquals(soc, "2.42.0", QnnPack.runtimeVersion(soc, arch, false))
+        }
+        assertEquals("2.42.0", QnnPack.runtimeVersion("SM7550", "V73", true))
+        assertEquals("2.42.0", QnnPack.runtimeVersion("SM8350", "V75", true))
+        assertFalse(QnnPack.rawHubertSupported("SM8350"))
+    }
+
+    @Test fun dualHtpIsLimitedToEligibleHighEndTargets() {
+        listOf("SM8750", "SM8850", "SM8950").forEach { assertTrue(S5Hubert.dualSocSupported(it)) }
+        listOf("SM8350", "SM8650", "SM8735", "SM7550").forEach { assertFalse(S5Hubert.dualSocSupported(it)) }
+    }
+
+    @Test fun rawHubertRequiresFlagshipSocEvenWhenTheHtpArchMatches() {
+        val supported = mapOf(
+            "SM8550" to "V73", "SM8635" to "V73", "SM8650" to "V75",
+            "SM8735" to "V73", "SM8750" to "V79", "SM8845" to "V81",
+            "SM8850" to "V81", "SM8950" to "V85", "SM8975" to "V85",
+        )
+        supported.forEach { (soc, arch) ->
+            assertTrue(soc, QnnPack.rawHubertSupported(soc))
+            assertEquals(arch, QnnPack.archOf(soc))
+            assertEquals(soc != "SM8635" && soc != "SM8735", QnnPack.rawHubertCanCompile(soc))
+        }
+        assertTrue(QnnPack.rawHubertSupported(" sm8650p "))
+        listOf(null, "SM8475", "SM7550", "SM7675", "SM7635", "SM9999").forEach {
+            assertFalse(QnnPack.rawHubertSupported(it))
+        }
+    }
+
+    @Test fun sm8635UsesV73LibrariesAndRemainsUnverified() {
+        val arch = requireNotNull(QnnPack.archOf("SM8635"))
+        assertEquals("V73", arch)
+        assertEquals(arch, QnnPack.archOf("SM8635P"))
+        assertEquals("V75", QnnPack.archOf("SM8650"))
+        assertTrue("libQnnHtpV73Stub.so" in QnnPack.files(arch))
+        assertTrue("libQnnHtpV73Skel.so" in QnnPack.files(arch))
+        assertFalse(QnnPack.verified(arch))
     }
 }
