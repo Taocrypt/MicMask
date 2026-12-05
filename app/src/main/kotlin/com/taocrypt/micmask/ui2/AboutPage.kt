@@ -76,6 +76,8 @@ object AboutLinks {
     const val ISSUES = "https://github.com/Taocrypt/MicMask/issues"
     /** 官网（暂定主仓库 GitHub Pages，尚未建站） */
     const val SITE = "https://micmask.taocrypt.com/"
+    /** 官网「模块」区（免责声明 + 模块 zip 下载）；锚点与 site/index.html 的 section#module 对应 */
+    const val SITE_MODULE = "${SITE}#module"
     val RELEASE_TAG get() = "$RELEASES/tag/v${BuildConfig.VERSION_NAME}"
     const val QQ_GROUP = "https://qm.qq.com/q/WHDZb3bXws"
     const val QQ_GROUP_NAME = "MicMask用户交流群"

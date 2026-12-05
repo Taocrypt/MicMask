@@ -301,6 +301,10 @@ fun V2App(vm: MainViewModel) {
                     manualJump = Md.slug(com.taocrypt.micmask.inject.ShellRouteGate.MANUAL_HEADING)
                     sub = "manual"
                 }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                top.yukonga.miuix.kmp.basic.TextButton(tr("去官网下载模块"), onClick = {
+                    vm.dismissShellNoRoute()
+                    openUrl(ctx, AboutLinks.SITE_MODULE)
+                }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             }
         }
         // alpha.32：装的是第三方 Shizuku 兼容版，它启动注入进程后会立即退出（自启也不行）
