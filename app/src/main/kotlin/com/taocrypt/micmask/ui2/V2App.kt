@@ -2252,6 +2252,8 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
 private fun RepoSetting(vm: MainViewModel, st: UiState) {
     // editing：null 不显示；"" 新增；其它为正在编辑的仓库地址
     var editing by remember { mutableStateOf<String?>(null) }
+    // 添加 / 改成官方仓库（地址含 Taocrypt/MicMask）后弹一次说明
+    var officialNote by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth().padding(PagePad)) {
         Column(Modifier.padding(vertical = 8.dp)) {
             if (st.repos.isEmpty()) Text(tr("还没有模型仓库。仓库为社区维护，请只添加你信任、有权使用的仓库。"),
@@ -2291,6 +2293,11 @@ private fun RepoSetting(vm: MainViewModel, st: UiState) {
         var chkFor by remember(old) { mutableStateOf("") }
         var fixedFrom by remember(old) { mutableStateOf("") }
         val scope = rememberCoroutineScope()
+        fun saveAndNote(u: String) {
+            vm.saveRepo(cur?.url, u, name)
+            if (com.taocrypt.micmask.repo.OfficialRepo.isOfficial(u) && (cur == null || !com.taocrypt.micmask.repo.OfficialRepo.isOfficial(cur.url))) officialNote = true
+            editing = null
+        }
         WindowDialog(show = true, title = if (cur == null) tr("添加模型仓库") else tr("编辑模型仓库"),
             summary = tr("仓库为社区维护，请只添加你信任、有权使用的仓库"), onDismissRequest = { editing = null }) {
             Column {
@@ -2314,7 +2321,7 @@ private fun RepoSetting(vm: MainViewModel, st: UiState) {
                     // 已检查过当前地址且有问题 → 按钮变「仍然添加」/「仍然保存」，再点直接存
                     val flagged = chk != null && chkFor == url.trim() && (chk!!.error.isNotEmpty() || chk!!.warnings.isNotEmpty())
                     TextButton(if (flagged) (if (cur == null) tr("仍然添加") else tr("仍然保存")) else tr("保存"), onClick = {
-                        if (flagged) { vm.saveRepo(cur?.url, url, name); editing = null }
+                        if (flagged) { saveAndNote(url) }
                         // 只改备注名不重新检查
                         else if (cur != null && url.trim() == cur.url) { vm.saveRepo(cur.url, url, name); editing = null }
                         else { checking = true; chk = null
@@ -2322,11 +2329,21 @@ private fun RepoSetting(vm: MainViewModel, st: UiState) {
                             val u = com.taocrypt.micmask.repo.ModelRepo.normalizeInput(url)
                             if (u != url.trim()) { fixedFrom = url.trim(); url = u }
                             scope.launch { val c = vm.checkRepo(cur?.url, u); checking = false; chk = c; chkFor = u
-                                if (c.error.isEmpty() && c.warnings.isEmpty()) { vm.saveRepo(cur?.url, u, name); editing = null } } }
+                                if (c.error.isEmpty() && c.warnings.isEmpty()) { saveAndNote(u) } } }
                     }, enabled = url.isNotBlank() && !checking,
                         modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
                 }
             }
+        }
+    }
+    if (officialNote) WindowDialog(show = true, title = tr("关于官方模型仓库"), onDismissRequest = { officialNote = false }) {
+        Column {
+            listOf(
+                tr("官方仓库的音色模型来自社区维护，仅供试用，不保证变声效果；想要更好的效果，可以自己导入音色模型。"),
+                tr("本项目不提供任何额外的音色模型，尤其是未经授权或有版权的模型。如果你有已获授权的音色，欢迎到仓库提交 PR 投稿；也可以按仓库规范自建仓库使用。"),
+                tr("MicMask 完全开源免费，相关免责声明见仓库 README。"),
+            ).forEach { Text(it, fontSize = 13.sp, color = Summary, modifier = Modifier.padding(bottom = 8.dp)) }
+            TextButton(tr("知道了"), onClick = { officialNote = false }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
         }
     }
 }

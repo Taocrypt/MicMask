@@ -1940,5 +1940,9 @@
   "先做一次延迟自检，结果会自动附进日志": "Run a latency check first; the result is attached to the log",
   "延迟自检": "Latency check",
   "通常是网络问题，与 App 无关；仍可继续导出": "Usually a network issue, not the app; you can still export",
-  "查看办法": "See fixes"
+  "查看办法": "See fixes",
+  "关于官方模型仓库": "About the official model repository",
+  "官方仓库的音色模型来自社区维护，仅供试用，不保证变声效果；想要更好的效果，可以自己导入音色模型。": "Voice models in the official repository are community-maintained and provided for trial only, with no guarantee of voice quality. For better results, import your own voice models.",
+  "本项目不提供任何额外的音色模型，尤其是未经授权或有版权的模型。如果你有已获授权的音色，欢迎到仓库提交 PR 投稿；也可以按仓库规范自建仓库使用。": "This project does not provide any additional voice models, especially unauthorized or copyrighted ones. If you have a properly licensed voice, you are welcome to contribute it via a PR to the repository, or build your own repository following its conventions.",
+  "MicMask 完全开源免费，相关免责声明见仓库 README。": "MicMask is completely free and open source. See the repository README for the full disclaimer."
 }
