@@ -2,7 +2,6 @@ package com.taocrypt.micmask
 
 import com.taocrypt.micmask.inject.ShortRing
 import com.taocrypt.micmask.inject.RvcPlayout
-import com.taocrypt.micmask.inject.RvcQueueValley
 import java.util.ArrayDeque
 import kotlin.random.Random
 
@@ -29,7 +28,7 @@ private fun checkPlayout() {
         if (ring.size() < frame.size) push(frame.size)
         check(read() == frame.size)
     }
-    check(playout.targetSamples == 16)
+    check(playout.targetSamples == 12)   // 2.1.4-alpha.1：剩 ≤ 3 帧直接归零（以前先减半到 16）
     repeat(64) { push(frame.size); check(read() == frame.size) }
     check(playout.targetSamples == 12 && playout.underruns == 1L)
     check(read() == 0)
@@ -145,85 +144,6 @@ private fun checkMeasuredStartup() {
 
 // Run with the production ShortRing.kt and RvcPlayout.kt on Kotlin/JVM. Timing covers PCM copying only.
 class ShortRingTest {
-    @org.junit.Test fun rebufferRecoveryOnlySpendsRealPaddingOnLongDigitalPauses() {
-        val ring = ShortRing(128)
-        val player = RvcPlayout()
-        val frame = ShortArray(2)
-        fun read(generation: Int = 1) = player.read(ring, frame, 8, 6, generation)
-        fun recover(valley: Int = minOf(ring.size(), 28)) = player.recoverSilence(ring, valley, frame.size, 24)
-
-        repeat(7) { check(read() == 0) }
-        ring.write(ShortArray(60), 0, 60)
-        check(read() == 2 && recover(25) == 0) // No recovery without enough observed queue depth.
-        repeat(29) { check(read() == 2) }
-        repeat(7) { check(read() == 0) }
-        check(player.rebufferPadSamples == 14L)
-        val source = ShortArray(66) { i -> if (i == 2) (-1).toShort() else if (i >= 52) (1000 + i).toShort() else 0 }
-        ring.write(source, 0, source.size)
-        check(read() == 2)
-        check(recover() == 0 && ring.trimmedSamples == 0L) // Even a single PCM step must stay.
-        check(read() == 2 && frame[0] == (-1).toShort())
-        check(recover(-1) == 0 && recover(25) == 0)
-        repeat(7) { check(recover() == 2) }
-        check(recover(25) == 0 && player.recoveredPadSamples == 14L)
-        val remaining = ShortArray(ring.size())
-        check(ring.read(remaining, 0, remaining.size) == remaining.size)
-        check(remaining.contentEquals(source.copyOfRange(18, source.size)))
-        check(ring.trimmedSamples == 14L && ring.overwrittenSamples == 0L)
-
-        repeat(6) { check(read() == 0) }
-        ring.write(ShortArray(52) { if (it < 26) 0 else 11 }, 0, 52)
-        check(read() == 2 && recover() == 0) // No removal from a short quiet prefix.
-        check(read(generation = 2) == 2 && recover() == 0) // New voice cannot inherit old recovery credit.
-    }
-
-    @org.junit.Test fun sustainedOutputExcessRecoversWithoutDroppingSpeech() {
-        val speech = ShortArray(36 * 480) { (it % 31 + 1).toShort() }
-
-        fun play(recover: Boolean): Int {
-            val ring = ShortRing(144_000)
-            val player = RvcPlayout()
-            val valley = RvcQueueValley()
-            val frame = ShortArray(480)
-            val silence = ShortArray(frame.size)
-            val block = 30 * frame.size
-            val prime = 38 * frame.size
-            val played = ArrayList<Short>()
-            var firstSpeech = -1
-            ring.write(ShortArray(125 * frame.size), 0, 125 * frame.size)
-            repeat(280) { tick ->
-                if (tick in 110 until 146) ring.write(speech, (tick - 110) * frame.size, frame.size)
-                else ring.write(silence, 0, silence.size)
-                check(player.read(ring, frame, prime, block, 1) == frame.size)
-                if (frame[0] != 0.toShort()) {
-                    if (firstSpeech < 0) firstSpeech = tick
-                    frame.forEach { played.add(it) }
-                }
-                val low = valley.observe(tick * 10_000_000L, ring.size(), player.primed)
-                if (recover) valley.trimmed(player.recoverSilence(ring, low, frame.size, 12 * frame.size))
-            }
-            check(player.underruns == 0L && player.recoveredPadSamples == 0L)
-            check(ring.overwrittenSamples == 0L && played.toShortArray().contentEquals(speech))
-            if (recover) check(ring.size() == prime + block && player.recoveredExcessSamples == (57 * frame.size).toLong())
-            return firstSpeech
-        }
-
-        check((play(false) - play(true)) * 10 == 570)
-    }
-
-    @org.junit.Test fun gradualRecoveryStaysAboveUpstreamFloor() {
-        fun budget(ms: Int) = com.taocrypt.micmask.inject.slowRvcTrimBudget(ms * 48, 48_000)
-        check(budget(180) == 0 && budget(190) == 40 * 48 && budget(380) == 80 * 48)
-        val ring = ShortRing(48_000)
-        val speech = shortArrayOf(1, -1, 2000)
-        ring.write(ShortArray(190 * 48) + speech, 0, 190 * 48 + speech.size)
-        val keptPause = 120 * 48
-        check(ring.trimSilentPrefix(150 * 48, budget(190), 480, keptPause) == 40 * 48)
-        val out = ShortArray(ring.size())
-        check(ring.read(out, 0, out.size) == out.size && out.takeLast(3) == speech.toList())
-        check(budget(150) == 0)
-    }
-
     @org.junit.Test fun verifiesShortRing() {
         val protected = ShortRing(32)
         protected.write(ShortArray(24) { if (it == 19) 1 else 0 }, 0, 24)

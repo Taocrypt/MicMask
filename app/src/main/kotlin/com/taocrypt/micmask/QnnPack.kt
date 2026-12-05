@@ -50,8 +50,8 @@ object QnnPack {
         "V75" to 3697261L + 230409L, "V79" to 3781239L + 230395L, "V81" to 4078025L + 259335L,
     )
 
-    private fun socKey(soc: String?) = soc?.trim()?.uppercase()?.substringBefore('-')?.removeSuffix("P")
-
+    /** 2.1.4-alpha.1（参考 PR #5）：SoC 型号归一化——trim、大写、去掉「-AB」这类后缀，再去掉结尾 P（SM8650-AB → SM8650） */
+    internal fun socKey(soc: String?): String? = soc?.trim()?.uppercase()?.substringBefore('-')?.trim()?.removeSuffix("P")?.takeIf { it.isNotEmpty() }
     /** SoC → HTP 架构。只有 V75（骁龙 8 Gen 3）真机验证过，其余为推测 */
     fun archOf(soc: String?): String? = when (socKey(soc)) {
         "SM8350" -> "V68"
