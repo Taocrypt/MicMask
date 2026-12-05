@@ -87,6 +87,8 @@ private fun conclusion(f: LatFinding, s: LatencySnapshot): String {
         LatItem.THERMAL -> {
             val parts = listOfNotNull(
                 s.thermalStatus.takeIf { it >= 0 }?.let { tr("温控 {0}", thermalName(it)) },
+                s.thermalHeadroom?.let { tr("温控余量 {0}", "%.2f".format(it)) },
+                s.cpuTempC?.let { tr("CPU {0}°C", "%.0f".format(it)) },
                 s.batteryTempC?.let { tr("电池 {0}°C", "%.0f".format(it)) },
                 s.freqCapRatio?.let { tr("大核频率上限 {0}%", (it * 100).toInt()) })
             if (parts.isEmpty()) tr("读不到温度") else parts.joinToString(" · ") + if (f.reasons.first() == LatReason.THERMAL_HOT) tr("，可能在降频") else ""
@@ -133,6 +135,7 @@ private fun verdictText(r: LatencyReport, s: LatencySnapshot): String {
 }
 
 private fun tipText(t: LatTip) = when (t) {
+    LatTip.THROTTLED -> tr("手机发热降频：建议先降温、关掉后台不用的应用，再看延迟")
     LatTip.FASTER_TIER -> tr("换更快档位：算力有余，块长越短延迟越低")
     LatTip.CHIP_UPGRADE -> tr("延迟偏高主要受芯片性能限制，最有效的办法是换性能更强的手机（实测骁龙 8 Gen 3 及以上可在 1000 ms 以内）")
     LatTip.USE_LINK -> tr("用传音：把变声交给电脑或另一台手机")

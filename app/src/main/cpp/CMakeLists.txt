@@ -8,6 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(micmask_vocoder SHARED
   cpu_affinity.cpp
+  live_decimator.cpp
   vocoder/conv_f32.cpp
   vocoder/conv_f16.cpp
   vocoder/native_decoder.cpp
@@ -23,5 +24,6 @@ if(ANDROID_ABI STREQUAL "arm64-v8a")
   # fp16 内核只在运行时检测到 asimdhp+fphp 后才调用，库本身仍能在 ARMv8.0 上加载
   set_source_files_properties(vocoder/conv_f16.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+fp16")
 endif()
+set_source_files_properties(live_decimator.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_link_libraries(micmask_vocoder PRIVATE log)
 target_link_options(micmask_vocoder PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)

@@ -1045,6 +1045,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         considerRecovery(src, sustained = false)
     }
 
+    @Volatile private var largerHeldLogNs = 0L
     private fun considerRecovery(src: String, sustained: Boolean, inputOverload: Boolean = false) {
         if (!running || shifting || replay != null || offlineMode) return
         val protectStandard = inputOverload && adaptiveCpu
@@ -1055,7 +1056,18 @@ class LiveRvc(private val open0: (String) -> Any?) {
         // Compare against actual 300 ms completions at this voice before paying to load another graph.
         val compareWide = profile == null && adaptiveCpu && io is BufferedIo &&
             next == RvcTierStep.LARGER_MODEL && BLOCK * 10 == 300
-        val before = if (compareWide) tierTrial.reference(now) ?: return else null
+        val before = if (compareWide) {
+            val rate = tierTrial.reference(now) ?: return
+            // 2.1.4-alpha.1：天玑只在持续过载时才试更长块（一阵卡顿造成的几次断流不算），每 10 s 最多记一条
+            if (CpuPin.mediaTek && !tierOverload.canTryLarger(now / 1_000_000L, BLOCK * 10, inputOverload)) {
+                if (now - largerHeldLogNs >= 10_000_000_000L) {
+                    largerHeldLogNs = now
+                    L.i("live 换长块暂缓：未持续过载（$src）${tierOverload.snapshot(now / 1_000_000L, BLOCK * 10).line()}")
+                }
+                return
+            }
+            rate
+        } else null
         synchronized(trouble) {
             // A multi-block measurement of growing capture debt already excludes a one-off cold-start stall.
             if (!running || shifting || (!protectStandard && now - startT < 5_000_000_000L)) return

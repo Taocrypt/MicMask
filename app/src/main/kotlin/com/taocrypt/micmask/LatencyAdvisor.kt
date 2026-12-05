@@ -22,6 +22,13 @@ object LatencyRules {
 
     const val THERMAL_WARN = 1          // PowerManager.THERMAL_STATUS_LIGHT
     const val THERMAL_BAD = 3           // THERMAL_STATUS_SEVERE
+    /** 2.1.4-alpha.1：系统温控达到它（MODERATE）就明确提示「发热降频」 */
+    const val THERMAL_THROTTLE = 2
+    /** PowerManager.getThermalHeadroom：1.0 = 到 SEVERE；0.9 以上算快要降频 */
+    const val HEADROOM_WARN = 0.9f
+    const val HEADROOM_BAD = 1.0f
+    /** 注入进程读到的 CPU / SoC 传感器温度（推断阈值：骁龙 8 Gen 3 正常跑 87–89 °C 不降频，天玑 9300+ 100 °C 以上块耗时明显冲高） */
+    const val CPU_TEMP_WARN = 95f
     const val BATT_TEMP_WARN = 38f
     const val BATT_TEMP_BAD = 42f
     /** 大核 scaling_max_freq ÷ cpuinfo_max_freq：低于它说明被温控 / 省电压了频率上限 */
@@ -100,6 +107,10 @@ data class LatencySnapshot(
     val hardware: String? = null,
     val board: String? = null,
     val thermalStatus: Int = -1,
+    /** PowerManager.getThermalHeadroom(10)（Android 11+），读不到为 null */
+    val thermalHeadroom: Float? = null,
+    /** 注入进程读到的 CPU / SoC 温度（°C，实时变声时才有），读不到为 null */
+    val cpuTempC: Float? = null,
     val batteryTempC: Float? = null,
     /** 大核 scaling_max_freq ÷ cpuinfo_max_freq 的最小值 */
     val freqCapRatio: Float? = null,
@@ -147,7 +158,7 @@ enum class LatReason {
 enum class LatVerdict { NO_DATA, BUFFER_BOUND, MARGINAL, COMPUTE_BOUND }
 
 enum class LatTip {
-    FASTER_TIER, CHIP_UPGRADE, USE_LINK, POWER_SAVE_OFF, COOL_DOWN, CHARGE, CLEAR_BG,
+    THROTTLED, FASTER_TIER, CHIP_UPGRADE, USE_LINK, POWER_SAVE_OFF, COOL_DOWN, CHARGE, CLEAR_BG,
     BG_LOCK_RECENTS, BATTERY_OPT, BG_FLOAT, BG_GAME_QUALITY, LIGHT_VOICE, WIRED,
 }
 
@@ -238,7 +249,11 @@ object LatencyAdvisor {
         }
         val bt = s.batteryTempC?.let { when { it >= LatencyRules.BATT_TEMP_BAD -> LatLevel.BAD; it >= LatencyRules.BATT_TEMP_WARN -> LatLevel.WARN; else -> LatLevel.OK } } ?: LatLevel.NA
         val cap = s.freqCapRatio?.let { when { it < LatencyRules.FREQ_CAP_BAD -> LatLevel.BAD; it < LatencyRules.FREQ_CAP_WARN -> LatLevel.WARN; else -> LatLevel.OK } } ?: LatLevel.NA
-        val tl = worst(th, bt, cap)
+        val hr = s.thermalHeadroom?.takeIf { !it.isNaN() && it >= 0f }?.let { when { it >= LatencyRules.HEADROOM_BAD -> LatLevel.BAD; it >= LatencyRules.HEADROOM_WARN -> LatLevel.WARN; else -> LatLevel.OK } } ?: LatLevel.NA
+        val ct = s.cpuTempC?.let { if (it >= LatencyRules.CPU_TEMP_WARN) LatLevel.WARN else LatLevel.OK } ?: LatLevel.NA
+        val tl = worst(th, bt, cap, hr, ct)
+        // 2.1.4-alpha.1：系统温控 ≥ 中等、温控余量 ≥ 0.9，或 CPU 传感器 ≥ 95 °C → 单独一条「发热降频」建议，排在最前
+        val throttled = s.thermalStatus >= LatencyRules.THERMAL_THROTTLE || hr == LatLevel.WARN || hr == LatLevel.BAD || ct == LatLevel.WARN
         f += LatFinding(LatItem.THERMAL, tl, listOf(when (tl) { LatLevel.NA -> LatReason.THERMAL_NA; LatLevel.OK -> LatReason.THERMAL_OK; else -> LatReason.THERMAL_HOT }))
 
         // 电量 / 省电 / 电池优化
@@ -277,6 +292,7 @@ object LatencyAdvisor {
 
         // ---- 建议（去重、按优先级）
         val fasterOk = ft >= 0 && v == LatVerdict.BUFFER_BOUND
+        if (throttled) tips += LatTip.THROTTLED
         if (high && chipLimited) tips += LatTip.CHIP_UPGRADE           // 实时率接近 / 超过 1：换手机置顶
         if (fasterOk) tips += LatTip.FASTER_TIER
         if (chipLimited) tips += LatTip.CHIP_UPGRADE
@@ -310,7 +326,8 @@ object LatencyAdvisor {
         append(" 实时率=").append(s.rtf?.let { "%.2f".format(it) } ?: "-").append(" 延迟约=").append(s.latencyMs ?: "-").append("ms")
         append(" 档位=").append(s.tierSetting).append(" 块长=").append(s.blockMs).append("ms 后端=").append(s.backend.ifEmpty { "?" })
         append(" 最近丢块=").append(s.recentDrops)
-        append(" 温控=").append(s.thermalStatus).append(" 电池温度=").append(s.batteryTempC?.let { "%.1f".format(it) } ?: "-")
+        append(" 温控=").append(s.thermalStatus).append(" 温控余量=").append(s.thermalHeadroom?.takeIf { !it.isNaN() }?.let { "%.2f".format(it) } ?: "-")
+            .append(" CPU温度=").append(s.cpuTempC?.let { "%.0f".format(it) } ?: "-").append(" 电池温度=").append(s.batteryTempC?.let { "%.1f".format(it) } ?: "-")
         append(" 大核上限比=").append(s.freqCapRatio?.let { "%.2f".format(it) } ?: "-").append(" 当前比=").append(s.freqCurRatio?.let { "%.2f".format(it) } ?: "-")
         append(" 电量=").append(s.batteryPct ?: "-").append(" 充电=").append(s.charging ?: "-").append(" 省电=").append(s.powerSave ?: "-").append(" 忽略电池优化=").append(s.ignoringBatteryOpt ?: "-")
         append(" 内存可用=").append(s.availMemMb ?: "-").append("/").append(s.totalMemMb ?: "-").append("MB low=").append(s.lowMemory ?: "-").append(" 本进程PSS=").append(s.procPssMb ?: "-").append("MB")

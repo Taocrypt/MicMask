@@ -2014,7 +2014,11 @@ class InjectorService : Binder {
     }
 
     /** 冷启动推理（在 engineLock 里调）：加载模型 → 开始；换音色时先丢掉旧合成器 */
+    /** 2.1.4-alpha.1：上一次 RVC_START_FLUSH 所在的会话（armGen），区分本会话第一次启动引擎和改参数 / 回退后的重载 */
+    private var flushSession = -1L
+
     private fun coldStart(my: Long) {
+        val setupT0 = System.nanoTime()
         try {
             runCatching { android.os.Process.setThreadPriority(-16) }
             val e = loadEngine(liveSemis) { my == startSeq.get() && running }
@@ -2060,12 +2064,14 @@ class InjectorService : Binder {
             // alpha.6：全部丢掉，不再留 1 s。引擎把 micRing 里的每个采样都当新输入出声（上下文由 LiveRvc 自己维护），
             // alpha.5 留的 1.02 s 直接变成 outBuf 多 1 s（Xiaomi 25102RKBEC 11:34:08 outBuf 1090–1420ms，一直说话没有静音段，10 s 后才裁掉），
             // 而不重载模型的重开 micRing 本来就是空的，所以「停了再开 / 换几次模型」反而更低
+            // 2.1.4-alpha.1：每次都记一行（含 0 ms），带会话 / 首次或重载 / 加载耗时 / 块长，行为不变（首次和重载都全丢）
             synchronized(micRing) {
                 val stale = micRing.size()
-                if (running && stale > 0) {
-                    val d = micRing.spliceOut(0, stale, 0)
-                    if (d > 0) slog('I', "RVC_START_FLUSH 丢弃加载期间录音 ${d * 1000 / SR}ms")
-                }
+                val d = if (running && stale > 0) micRing.spliceOut(0, stale, 0) else 0
+                val first = flushSession != armGen.toLong()
+                flushSession = armGen.toLong()
+                slog('I', "RVC_START_FLUSH session=$armGen first=${if (first) 1 else 0} setupMs=${(System.nanoTime() - setupT0) / 1_000_000} " +
+                    "inputBeforeMs=${stale * 1000 / SR} droppedMs=${d * 1000 / SR} blockMs=${e.BLOCK_S * 1000 / SR} 丢弃加载期间录音 ${d * 1000 / SR}ms")
             }
             previewOrigin = PreviewOrigin(armGen, engGen + 1, micRing.stats(), outRing.writtenSamples)
             e.start()
@@ -3099,6 +3105,7 @@ class InjectorService : Binder {
             }
             val rvcPlayout = RvcPlayout()
             val rvcValley = RvcQueueValley()
+            var outTargetLogged = -1   // 2.1.4-alpha.1：RVC_OUT_TARGET 上次记录的播放目标（采样）
             var primed = false
             // 外部模式先攒够再开始放：App 每 300 ms 推一整块，缓冲必须 > 一块，否则每块之间都会断
             var prime = SR * livePrimeMs / 1000
@@ -3775,6 +3782,12 @@ class InjectorService : Binder {
                         val hold = owner?.measuredStartupHoldMs(blockMs) ?: 0
                         k = rvcPlayout.read(outRing, ext, prime, blockMs * SR / 1000, engGen, hold, nowRd)
                         prime = rvcPlayout.targetSamples
+                        if (prime != outTargetLogged) {
+                            // 2.1.4-alpha.1：播放目标变化（断流补垫加深 / 稳定后回落 / 换档换音色）各记一条，变化次数受断流次数限制，不会刷屏
+                            if (outTargetLogged >= 0) slog('I', "RVC_OUT_TARGET fromMs=${outTargetLogged * 1000 / SR} toMs=${prime * 1000 / SR} " +
+                                "baseMs=${(prime - rvcPlayout.extraSamples) * 1000 / SR} extraMs=${rvcPlayout.extraSamples * 1000 / SR} reason=${rvcPlayout.targetReason}")
+                            outTargetLogged = prime
+                        }
                         primed = rvcPlayout.primed
                         under = rvcPlayout.underruns != underBefore
                         if (!before && k > 0) fadeInNext = true

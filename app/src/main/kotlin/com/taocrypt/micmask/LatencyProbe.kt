@@ -30,6 +30,7 @@ object LatencyProbe {
         val socModel = if (Build.VERSION.SDK_INT >= 31) runCatching { Build.SOC_MODEL }.getOrNull()?.takeIf { it.isNotBlank() && it != Build.UNKNOWN } else null
         val socMfr = if (Build.VERSION.SDK_INT >= 31) runCatching { Build.SOC_MANUFACTURER }.getOrNull()?.takeIf { it.isNotBlank() && it != Build.UNKNOWN } else null
         val thermal = if (Build.VERSION.SDK_INT >= 29) runCatching { pm.currentThermalStatus }.getOrDefault(-1) else -1
+        val headroom = if (Build.VERSION.SDK_INT >= 30) runCatching { pm.getThermalHeadroom(10) }.getOrNull()?.takeIf { !it.isNaN() && it >= 0f } else null
         val batt = runCatching { app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
         val temp = batt?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)?.takeIf { it != Int.MIN_VALUE && it > 0 }?.let { it / 10f }
         val lvl = batt?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
@@ -45,6 +46,8 @@ object LatencyProbe {
 
         val inj = com.taocrypt.micmask.inject.MicInjector
         val live = inj.liveOn && inj.perfRtf >= 0f
+        // 2.1.4-alpha.1：注入进程（shell）读得到 CPU / SoC 传感器，App 读不到；只在实时变声时取
+        val cpuTemp = if (inj.liveOn) runCatching { inj.sysStat()?.temp }.getOrNull()?.takeIf { it > 0f && it < 150f } else null
 
         Thread.sleep(500)
         val cpu1 = sysCpu(); val proc1 = android.os.Process.getElapsedCpuTime(); val t1 = android.os.SystemClock.elapsedRealtime()
@@ -54,7 +57,7 @@ object LatencyProbe {
 
         return LatencySnapshot(
             socManufacturer = socMfr, socModel = socModel, hardware = Build.HARDWARE, board = Build.BOARD,
-            thermalStatus = thermal, batteryTempC = temp, freqCapRatio = capR, freqCurRatio = curR,
+            thermalStatus = thermal, thermalHeadroom = headroom, cpuTempC = cpuTemp, batteryTempC = temp, freqCapRatio = capR, freqCurRatio = curR,
             batteryPct = pct, charging = charging, powerSave = runCatching { pm.isPowerSaveMode }.getOrNull(),
             ignoringBatteryOpt = runCatching { pm.isIgnoringBatteryOptimizations(app.packageName) }.getOrNull(),
             availMemMb = if (memOk) mi.availMem shr 20 else null, totalMemMb = if (memOk) mi.totalMem shr 20 else null,

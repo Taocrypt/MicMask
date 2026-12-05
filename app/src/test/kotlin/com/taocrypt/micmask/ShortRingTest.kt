@@ -28,7 +28,7 @@ private fun checkPlayout() {
         if (ring.size() < frame.size) push(frame.size)
         check(read() == frame.size)
     }
-    check(playout.targetSamples == 16)
+    check(playout.targetSamples == 12)   // 2.1.4-alpha.1：剩 ≤ 3 帧直接归零（以前先减半到 16）
     repeat(64) { push(frame.size); check(read() == frame.size) }
     check(playout.targetSamples == 12 && playout.underruns == 1L)
     check(read() == 0)

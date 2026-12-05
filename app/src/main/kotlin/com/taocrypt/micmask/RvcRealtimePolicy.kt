@@ -510,6 +510,13 @@ internal class RvcTierOverload {
         while (troubles.size > 64) troubles.removeFirst()
     }
 
+    /**
+     * 2.1.4-alpha.1（参考 PR #5）：天玑从 300 ms 换更长块之前要求「持续过载」——采集积压在增长，或 [snapshot] 判为 overloaded。
+     * 一阵前台抢占 / 冷启动卡顿引起的几次断流不再直接去加载更长块的模型（加载本身也会卡一下，换完延迟高约 200 ms）。
+     */
+    fun canTryLarger(nowMs: Long, blockMs: Int, captureGrowing: Boolean): Boolean =
+        captureGrowing || snapshot(nowMs, blockMs).overloaded
+
     @Synchronized fun snapshot(nowMs: Long, blockMs: Int): Snapshot {
         val recent = blocks.filter { it.blockMs == blockMs && nowMs - it.ms in 0..MAX_AGE_MS }.takeLast(MAX_BLOCKS)
         val works = recent.map { it.workMs }.sorted()

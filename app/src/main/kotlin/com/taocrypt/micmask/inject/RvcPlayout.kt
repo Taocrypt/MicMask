@@ -58,6 +58,9 @@ internal class RvcPlayout {
     private var stable = 0L
     private var lastUnderrunRead = -1L
     private var lastPrimeDepth = 0
+    /** 2.1.4-alpha.1：目标里断流加深的部分（[targetSamples] − 基线），以及最近一次变化的原因（日志 RVC_OUT_TARGET） */
+    val extraSamples get() = extra
+    var targetReason = "start"; private set
 
     private fun measuredStartReady(available: Int, frameSamples: Int, mixerNs: Long): Boolean {
         val blockTicks = limit / frameSamples
@@ -84,6 +87,13 @@ internal class RvcPlayout {
         return observedHoldNs >= startupHold * 1_000_000L
     }
 
+    /**
+     * 稳定多久回落一级：min(32 块, max(16 块, 500 帧))。生产里一帧 10 ms：300 ms 档 5 s、500 ms 档 8 s（以前 9.6 s / 16 s）；
+     * 回落一级 = 减半，剩 ≤ 3 帧（30 ms）直接归零。断流一次就重新计数，所以不稳的机器不会越收越低。
+     */
+    private fun relaxWindow(frameSamples: Int): Long =
+        minOf(32L * limit, maxOf(16L * limit, 500L * frameSamples))
+
     /** Timed startup uses 10 ms frames and each read's monotonic timestamp. A zero adaptive block uses normal preroll. */
     fun read(ring: ShortRing, frame: ShortArray, baseSamples: Int, adaptiveBlockSamples: Int, voiceGeneration: Int,
              measuredHoldMs: Int = 0, mixerNs: Long = Long.MIN_VALUE): Int {
@@ -107,12 +117,14 @@ internal class RvcPlayout {
             stable = 0
             lastUnderrunRead = -1L
             lastPrimeDepth = 0
+            targetReason = "config"
         }
         if (!primed) {
             val available = ring.size()
             // Only measure missing PCM until the first new samples arrive. Deliberate refilling is separate.
             if (available > 0 && late > 0) {
-                extra += minOf(late, limit - extra)
+                val add = minOf(late, limit - extra)
+                if (add > 0) { extra += add; targetReason = "rebuffer" }
                 late = 0
             }
             targetSamples = base + extra
@@ -137,7 +149,7 @@ internal class RvcPlayout {
             // After two nearby underruns, ask for a genuinely deeper refill, within the same one-block cap.
             if (limit > 0 && lastUnderrunRead >= 0 && readSamples - lastUnderrunRead < 32L * limit) {
                 val deeper = (lastPrimeDepth.toLong() + frame.size - base).coerceIn(0L, limit.toLong())
-                extra = maxOf(extra, deeper.toInt())
+                if (deeper > extra) { extra = deeper.toInt(); targetReason = "deeper" }
             }
             lastUnderrunRead = readSamples
             val missing = frame.size - count
@@ -146,9 +158,12 @@ internal class RvcPlayout {
             stable = 0
         } else if (extra > 0) {
             stable += count
-            if (stable >= 32L * limit) {
-                extra = if (extra <= frame.size) 0 else extra / 2
+            if (stable >= relaxWindow(frame.size)) {
+                // 2.1.4-alpha.1：断流后加深的目标回落更快——以前 32 块才减半、≤10 ms 才归零，500 ms 档从满一块回到基线要近 2 分钟，
+                // 期间偶发一次断流又重新计数，目标长期挂在 基线 + 一块 附近（PR #5 天玑日志 1080 → 830 → 705 → … → 589 ms）。
+                extra = if (extra <= 3 * frame.size) 0 else extra / 2
                 stable = 0
+                targetReason = "stable"
             }
         }
         targetSamples = base + extra
