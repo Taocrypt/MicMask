@@ -388,7 +388,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val again = System.currentTimeMillis() - lastStuckMs < 120_000L
                 lastStuckMs = System.currentTimeMillis()
                 L.w("UI 推理加载卡住：重启注入进程${if (again) "（2 分钟内第二次，不再自动重开变声）" else "并重新开始变声"}")
-                _state.value = _state.value.copy(liveOn = false, liveMsg = tr("推理卡住，正在重启注入服务…"))
+                _state.value = _state.value.copy(liveOn = false, liveInputPreparing = false, liveMsg = tr("推理卡住，正在重启注入服务…"))
                 Thread {
                     com.taocrypt.micmask.inject.MicInjector.recycleStuck(ctx, "推理加载卡住，App 自动重启注入进程")
                     android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -911,7 +911,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.inject.MicInjector.stopLive(ctx)
         LiveService.stop(ctx)
         SpeakerSfx.stopSfx()
-        _state.value = _state.value.copy(liveOn = false, liveMsg = tr("已停止"), sfxPlaying = null)
+        _state.value = _state.value.copy(liveOn = false, liveInputPreparing = false, liveMsg = tr("已停止"), sfxPlaying = null)
         L.i("UI 停止（悬浮窗）")
     }
 
@@ -1208,7 +1208,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             inj.stopLive(ctx)
             // 推理在 shell 进程，随 DISARM 停止
             LiveService.stop(ctx)
-            _state.value = _state.value.copy(liveOn = false, liveMsg = tr("已停止"))
+            _state.value = _state.value.copy(liveOn = false, liveInputPreparing = false, liveMsg = tr("已停止"))
             return
         }
         // Beacon 阻断公告（停服维护等）生效期间不允许开始新的变声；已在变声中的不打断，停止后再弹阻断弹窗
@@ -1256,12 +1256,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.liveAi) {
             if (!LiveRvc.modelPresent(ctx)) {
                 L.w("开始 AI 变声：缺流式合成器模型（没有可用音色），不启动")   // round7 N14：拒绝启动也落日志
-                _state.value = _state.value.copy(liveOn = false, liveMsg = tr("缺流式合成器模型，请先在模型页下载或导入实时模型包"))
+                _state.value = _state.value.copy(liveOn = false, liveInputPreparing = false, liveMsg = tr("缺流式合成器模型，请先在模型页下载或导入实时模型包"))
                 return
             }
             if (baseMissing()) {
                 L.w("开始 AI 变声：缺基础模型（HuBERT/RMVPE）")
-                _state.value = _state.value.copy(liveOn = false, liveMsg = tr("缺基础模型：请先添加官方模型仓库并下载任意一个音色"), baseMissDialog = true)
+                _state.value = _state.value.copy(liveOn = false, liveInputPreparing = false, liveMsg = tr("缺基础模型：请先添加官方模型仓库并下载任意一个音色"), baseMissDialog = true)
                 return
             }
             LiveService.onStop = { stopAll() }
