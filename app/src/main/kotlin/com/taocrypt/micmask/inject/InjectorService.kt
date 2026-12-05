@@ -2100,15 +2100,15 @@ class InjectorService : Binder {
                 override fun pull(max: Int): ShortArray {
                     var silence = 0
                     var startQueue: Int? = null
+                    var startDropped = 0
                     val pcm = micRing.pullForSession(max) {
                         val current = running && session == armGen
                         if (current && firstRead) {
                             firstRead = false
-                            startQueue = micRing.size()
-                            // Do this inside the first read, after model loading and worker setup have both finished.
-                            if (firstStart && !CpuPin.mediaTek) micRing.trimTo(0)
-                            previewOrigin = if (firstStart) PreviewOrigin(session, generation, micRing.stats(), outRing.writtenSamples)
-                                else previewOrigin?.afterHotSwap(generation)
+                            val queued = micRing.size()
+                            startQueue = queued
+                            previewOrigin = micRing.beginRvcInput(CpuPin.mediaTek, session, generation, previewOrigin, outRing.writtenSamples)
+                            startDropped = queued - micRing.size()
                         }
                         if (current && adaptiveRvcInput && max == e.BLOCK_S && capturePreview == null &&
                             !focus.enabled && !focus.pending() && micRing.size() >= LiveRvc.WIN48 + max) {
@@ -2119,7 +2119,7 @@ class InjectorService : Binder {
                     }
                     startQueue?.let { queued ->
                         slog('I', "RVC_START_FLUSH session=$session first=$firstStart setupMs=${(System.nanoTime() - startNs) / 1_000_000} " +
-                            "inputBeforeMs=${queued * 1000 / SR} droppedMs=${if (firstStart) queued * 1000 / SR else 0} " +
+                            "inputBeforeMs=${queued * 1000 / SR} droppedMs=${startDropped * 1000 / SR} " +
                             "blockMs=${e.BLOCK_S * 1000 / SR} primeMs=$livePrimeMs")
                     }
                     if (silence > 0) slog('I', "RVC_CAPTURE_SILENCE session=$session trimmedSamples=$silence keepContextSamples=${LiveRvc.WIN48}")

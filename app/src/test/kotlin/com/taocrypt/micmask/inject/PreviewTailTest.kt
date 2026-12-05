@@ -11,7 +11,7 @@ class PreviewTailTest {
         }
 
         repeat(400) { capture(1, silence) }
-        val first = PreviewOrigin(1, 1, mic.stats(), 0)
+        val first = mic.beginRvcInput(mediaTek = true, session = 1, generation = 1, previous = origin, outputWritten = 0)
         check(mic.size() == 0 && mic.overwrittenSamples == 0L)
         origin = first
         capture(1, speech)
@@ -22,6 +22,8 @@ class PreviewTailTest {
         // A rebuild within the current session stays open. An old worker cannot open a new session.
         capture(1, speech)
         check(mic.size() == speech.size)
+        val reloaded = mic.beginRvcInput(mediaTek = true, session = 1, generation = 2, previous = origin, outputWritten = 480)
+        check(reloaded.target(mic.stats(), 0) == first.target(mic.stats(), 0))
         capture(2, speech)
         check(mic.size() == speech.size)
         check(!rvcInputPreparing(mediaTek = false, localRvc = true, 2, origin))
@@ -37,8 +39,7 @@ class PreviewTailTest {
         mic.write(pcm, 0, block)
         var origin: PreviewOrigin? = null
         val initial = mic.pullForSession(block) {
-            check(mic.trimTo(0) == 144_000)
-            origin = PreviewOrigin(1, 1, mic.stats(), 0)
+            origin = mic.beginRvcInput(mediaTek = false, session = 1, generation = 1, previous = origin, outputWritten = 0)
             true
         }
         val clock = checkNotNull(origin)
@@ -53,6 +54,34 @@ class PreviewTailTest {
         check(clock.pendingAtMixer(mic.stats(), playout.stats()) == block.toLong())
         playout.read(firstInput, 0, firstInput.size)
         check(clock.pendingAtMixer(mic.stats(), playout.stats()) == 0L)
+    }
+
+    @org.junit.Test fun sameSessionReloadDropsOnlyPreBoundarySamplesAndRebasesPreview() {
+        val mic = ShortRing(144_000)
+        val playout = ShortRing(28_800)
+        val previous = mic.beginRvcInput(mediaTek = false, session = 1, generation = 1, previous = null, outputWritten = 0)
+        val old = ShortArray(14_400) { 1 }
+        mic.write(old, 0, old.size)
+        check(mic.pullForSession(old.size) { true }.contentEquals(old))
+        mic.write(old, 0, old.size)
+        check(mic.pullForSession(old.size) { true }.contentEquals(old))
+        playout.write(old, 0, old.size)
+
+        repeat(11) { mic.write(old, 0, old.size) }
+        var origin = previous
+        val initial = mic.pullForSession(old.size) {
+            origin = mic.beginRvcInput(mediaTek = false, session = 1, generation = 2, previous = previous, outputWritten = playout.writtenSamples)
+            true
+        }
+        org.junit.Assert.assertArrayEquals("Reload passed stale audio to the new engine", ShortArray(0), initial)
+        check(mic.stats() == ShortRing.Stats(0, 187_200, 14_400, 144_000))
+        check(origin.session == previous.session && origin.generation == 2)
+        check(origin.pendingAtMixer(mic.stats(), playout.stats()) == old.size.toLong())
+
+        val fresh = ShortArray(480) { 9 }
+        mic.write(fresh, 0, fresh.size)
+        check(mic.pullForSession(old.size) { true }.contentEquals(fresh))
+        check(origin.target(mic.stats(), 0) == playout.writtenSamples + fresh.size)
     }
 
     @org.junit.Test fun verifiesPreviewTail() {

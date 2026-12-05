@@ -7,6 +7,15 @@ internal const val PREVIEW_INPUT_PREPARING = -2
 internal fun rvcInputPreparing(mediaTek: Boolean, localRvc: Boolean, session: Int, origin: PreviewOrigin?): Boolean =
     mediaTek && localRvc && origin?.session != session
 
+/** Called inside the first pull, with the microphone ring locked against capture. */
+internal fun ShortRing.beginRvcInput(
+    mediaTek: Boolean, session: Int, generation: Int, previous: PreviewOrigin?, outputWritten: Long,
+): PreviewOrigin {
+    if (mediaTek && previous?.session == session) return previous.afterHotSwap(generation)
+    if (!mediaTek) trimTo(0)
+    return PreviewOrigin(session, generation, stats(), outputWritten)
+}
+
 /** At engine start, older queued output and already-consumed microphone samples need separate origins. */
 internal class PreviewOrigin private constructor(
     val session: Int, val generation: Int, private val previousInput: Long, private val outputBase: Long,
