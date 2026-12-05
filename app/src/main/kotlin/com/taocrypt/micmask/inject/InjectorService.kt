@@ -2104,6 +2104,8 @@ class InjectorService : Binder {
     @Volatile private var tierPrimeMs = 0
     /** after-211：AI 实时（非 PR #3 播放器）预缓冲自适应——连续 20 s 无断流收 60 ms，断流放回 120 ms；下限 max(220, 块长×0.6) */
     private var primeAdaptNs = 0L
+    /** after-alpha.4：静音段慢收回的目标谷底（输出缓冲锯齿的最低点） */
+    private val SLOW_VALLEY_MS = 200
     private val micRing = ShortRing(SR * 3)
     private val outRing = ShortRing(SR * 3)
     /** 传音接收模式：outRing 里是远端音频（App 经 TX_LIVE_PUSH 逐包推入），积压裁剪改用更紧的阈值做漂移校正 */
@@ -3082,6 +3084,7 @@ class InjectorService : Binder {
             // 输出积压裁剪（alpha.9）：当前 1 s 窗口内 / 上一个完整窗口的输出缓冲最小值（-1 = 还没有完整窗口）
             var trimWinMin = Int.MAX_VALUE; var trimLastMin = -1; var trimWinT = System.nanoTime()
             var trimZeroLogNs = 0L; var lastQuietTrim = false
+            var slowTrimNs = 0L   // after-alpha.4：静音段慢收回预缓冲，每 3 s 最多一次
             /** after-211：先裁纯 0；裁不动再按 10 ms 帧裁峰值 ≤ -40 dBFS 的底噪段（AI 静音块常是底噪，不是纯 0） */
             fun trimQuietHead(keep: Int, maxDrop: Int): Int {
                 lastQuietTrim = false
@@ -3857,6 +3860,25 @@ class InjectorService : Binder {
                                     (if (removed == 0) "（开头是人声，等安静段再裁，5 s 内不再重复记录）" else ""))
                             }
                             if (removed > 0) { trimLastMin = -1; trimWinMin = Int.MAX_VALUE; trimWinT = nowRd }
+                        }
+                    }
+                    // after-alpha.4：块是整块推进来的，缓冲在「谷底 ~ 谷底 + 一块」间锯齿。开局预缓冲凑满那一刻若恰好又到了一块，
+                    // 谷底就多挂一整块且一直保持，所以每次开启延迟差约一块（vivo V2329A 300 ms 档、预缓冲 380 ms：同一版本有的场次谷底 80–120 ms，
+                    // 有的 280–410 ms）。上面的裁剪要谷底超出预缓冲才动手，管不到这种情况。这里在静音段把谷底慢慢收回到 SLOW_VALLEY_MS：
+                    // 谷底高出它 40 ms 以上才动，每 3 s 最多一次、每次最多 60 ms，裁后缓冲不低于预缓冲（即谷底不低于 预缓冲 − 一块），只裁安静段。
+                    // 目标谷底取 200 ms 而不是 100 ms：同一份日志谷底 80–100 ms 跑了 50 s 后，目标开麦时 200 ms 没来块就断流了一次
+                    else if (!joinArm && !linkRx && primed && valley >= 0 && valley > SR * (SLOW_VALLEY_MS + 40) / 1000 && obNow > prime &&
+                        System.nanoTime() - lastVoicedNs > 500_000_000L && nowRd - slowTrimNs >= 3_000_000_000L) {
+                        slowTrimNs = nowRd
+                        val keep = maxOf(prime, obNow - minOf(valley - SR * SLOW_VALLEY_MS / 1000, SR * 60 / 1000))
+                        if (keep < obNow) {
+                            val removed = if (bufferedAi) trimQuietHead(keep, obNow - keep) else outRing.trimTo(keep, obNow - keep)
+                            if (bufferedAi) rvcValley.trimmed(removed)
+                            if (bufferedAi && removed > 0 && lastQuietTrim) joinArm = true
+                            if (removed > 0) {
+                                slog('I', "输出缓冲收回：近 1 s 谷底 ${valley * 1000 / SR}ms 高于目标 ${SLOW_VALLEY_MS}ms（预缓冲 ${livePrimeMs}ms），静音段丢掉 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms")
+                                trimLastMin = -1; trimWinMin = Int.MAX_VALUE; trimWinT = nowRd
+                            }
                         }
                     }
                     var pk = 0
