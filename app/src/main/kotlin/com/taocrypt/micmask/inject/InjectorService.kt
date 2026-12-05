@@ -2055,6 +2055,15 @@ class InjectorService : Binder {
             }
             if (!running) { engineState = ""; return }
             if (my != startSeq.get()) { slog('I', "推理启动被新的切换取代"); return }
+            // 2.1.2-alpha.5：加载模型期间录到的声音（慢机可达 3 s 上限）丢掉，只留最近约 1 s 作首块上下文，
+            // 免得开局积压把整场延迟往后拖（Issue #4：天玑 7050 输入排队一开局就顶在 3 s）。只在冷启动做，热切换音色不经这里
+            synchronized(micRing) {
+                val stale = micRing.size() - LiveRvc.WIN48
+                if (running && stale > 0) {
+                    val d = micRing.spliceOut(0, stale, 0)
+                    if (d > 0) slog('I', "RVC_START_FLUSH 丢弃加载期间录音 ${d * 1000 / SR}ms，保留 ${LiveRvc.WIN48 * 1000 / SR}ms 上下文")
+                }
+            }
             previewOrigin = PreviewOrigin(armGen, engGen + 1, micRing.stats(), outRing.writtenSamples)
             e.start()
             engineState = "运行"
