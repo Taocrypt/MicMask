@@ -1107,7 +1107,9 @@ object MicInjector {
         val pending = kv["pendingAudioSamples"]?.toLongOrNull()?.takeIf { it >= 0 }
         // ui/merge-29：第一行回到 alpha.27 的通俗口径「延迟约 · 实时率」，但用 PR #3 的新数据算：
         // 延迟约 = 块长 + 块就绪至推送 + 至混音器待播（旧服务不报待播时用输出缓冲代替）；实时率 = 阶段负载 ÷ 块长。新版细项放进展开明细第一行
-        val est = blk + lag + (pending?.let { it / 48 } ?: ob.toLong())
+        // after-212a6：「至混音器待播」是开麦时起点算出的「已录 − 已播」，本身已含块长与处理时间，再加 blk+lag 重复计算（vivo 实测显示 1100，
+        // 热切换后 generation 对不上退回输出缓冲口径显示 700 多，看起来像「热切换降延迟」）。统一按 块长 + 就绪至推送 + 输出缓冲，冷启动与热切换同口径
+        val est = blk + lag + ob.toLong()
         perfLine = tr("延迟约 {0} ms · 实时率 {1}", est, "%.2f".format(rtf)) + if (rtf > 0.9f) " ⚠" else ""
         perfDetail = listOf(
             if (pending != null) tr("至混音器待播 {0} ms · 阶段负载 {1} ms（{2}×块长）", pending / 48, work, "%.2f".format(rtf))
@@ -1118,8 +1120,7 @@ object MicInjector {
             tr("超预算 {0}/{1} 块 · 丢块 {2} · 静音块 {3}", p["over"], p["n"], p["drop"], p["gated"]),
             tr("输出缓冲 {0} ms · 断流 {1} · 麦电平 {2} · 目标在录 {3}", ob, kv["under"], kv["live"], kv["recs"]),
             kv["micQueued"]?.toLongOrNull()?.let { tr("输入排队 {0} ms · 本次采集覆盖 {1} ms", it / 48, (kv["micLost"]?.toLongOrNull() ?: 0) / 48) }.orEmpty(),
-            if (pending != null) tr("延迟约 = 块长 + 块就绪至推送 + 至混音器待播；实时率 = 阶段负载 ÷ 块长，接近 1 会断音。只算到系统混音器，对方应用实际收到的时间要另测")
-            else tr("延迟约 = 块长 + 块就绪至推送 + 输出缓冲；实时率 = 阶段负载 ÷ 块长，接近 1 会断音"),
+            tr("延迟约 = 块长 + 块就绪至推送 + 输出缓冲；实时率 = 阶段负载 ÷ 块长，接近 1 会断音"),
         ).filter { it.isNotEmpty() }.joinToString("\n")
     }
 

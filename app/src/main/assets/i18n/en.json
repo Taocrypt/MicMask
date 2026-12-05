@@ -1691,7 +1691,6 @@
   "阶段负载 {0} ms · 块长 {1} ms": "Stage load {0} ms · Block {1} ms",
   "块就绪至推送 {0} / {1} ms（中位/p95）· 块长 {2} ms": "Block ready to output queue {0} / {1} ms (median/p95) · Block {2} ms",
   "输入排队 {0} ms · 本次采集覆盖 {1} ms": "Capture queue {0} ms · Input overwritten this session {1} ms",
-  "延迟约 = 块长 + 块就绪至推送 + 至混音器待播；实时率 = 阶段负载 ÷ 块长，接近 1 会断音。只算到系统混音器，对方应用实际收到的时间要另测": "Latency ≈ block + block ready to output queue + pending before mixer; RTF = stage load ÷ block, near 1 means dropouts. Measured only up to the system mixer; when the receiving app actually gets the audio must be measured separately",
   "注入服务还是旧版本，不支持人声测速：请在 设置 → 其他 点「停止注入」后再测": "The injection service is an older version without speech calibration. Go to Settings → Other, tap Stop injection, then try again",
   "{0} 下载不完整（文件长度不符），请重新下载": "{0}: incomplete download (file length mismatch). Please download again",
   "实验：CPU／NEON 联合测速（默认不需要）": "Experimental: CPU/NEON calibration (not needed by default)",
