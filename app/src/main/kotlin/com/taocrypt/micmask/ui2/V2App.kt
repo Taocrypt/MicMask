@@ -1299,7 +1299,7 @@ private fun LazyListScope.aiPage(vm: MainViewModel, st: UiState, open: (String) 
     item {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SmallTitle(tr("模型仓库"), Modifier.weight(1f))
-            IconButton(onClick = { vm.refreshRepo() }, enabled = !st.repoLoading, modifier = Modifier.padding(end = 12.dp)) {
+            IconButton(onClick = { vm.refreshRepo(com.taocrypt.micmask.repo.RepoRefreshGate.Kind.MANUAL) }, enabled = !st.repoLoading, modifier = Modifier.padding(end = 12.dp)) {
                 Icon(MiuixIcons.Refresh, tr("刷新"))
             }
         }
@@ -1805,7 +1805,7 @@ private fun LazyListScope.soundBoardPage(vm: MainViewModel, st: UiState, open: (
     item(key = "sfx_repo_title") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SmallTitle(tr("仓库素材"), Modifier.weight(1f))
-            IconButton(onClick = { vm.refreshRepo() }, enabled = !st.repoLoading, modifier = Modifier.padding(end = 12.dp)) { Icon(MiuixIcons.Refresh, tr("刷新")) }
+            IconButton(onClick = { vm.refreshRepo(com.taocrypt.micmask.repo.RepoRefreshGate.Kind.MANUAL) }, enabled = !st.repoLoading, modifier = Modifier.padding(end = 12.dp)) { Icon(MiuixIcons.Refresh, tr("刷新")) }
         }
     }
     if (st.repoSounds.isEmpty()) item(key = "sfx_repo_empty") {
@@ -2277,10 +2277,18 @@ private fun RepoSetting(vm: MainViewModel, st: UiState) {
             Text(tr("长按 ⋮⋮ 震动后拖动排序，靠上的仓库优先；点一项可改备注名或删除。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 fontSize = 12.sp, color = Summary)
             Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(tr("刷新全部"), onClick = { vm.refreshRepo() }, enabled = st.repos.any { it.on } && !st.repoLoading, modifier = Modifier.weight(1f))
+                TextButton(tr("刷新全部"), onClick = { vm.refreshRepo(com.taocrypt.micmask.repo.RepoRefreshGate.Kind.MANUAL) }, enabled = st.repos.any { it.on } && !st.repoLoading, modifier = Modifier.weight(1f))
                 TextButton(tr("添加仓库"), onClick = { editing = "" }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
             }
             if (st.repoMsg.isNotBlank()) Text(st.repoMsg, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            // 获取成功：醒目提示去 AI 变声页的「模型仓库」看音色，可一键跳过去
+            if (!st.repoLoading && st.repoDoneCount > 0) Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("已获取 {0} 个音色，到「变声 → AI 变声」的「模型仓库」查看", st.repoDoneCount), Modifier.weight(1f),
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.primary)
+                Text(tr("去查看"), Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.setVoiceTab(0); PageJump.go(0) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.primary)
+            }
         }
     }
     editing?.let { old ->

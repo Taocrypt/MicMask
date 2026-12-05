@@ -197,6 +197,8 @@ data class UiState(
     val repoPreviewSource: com.taocrypt.micmask.repo.VoicePreview.Source? = null,
     val repoLoading: Boolean = false,
     val repoMsg: String = "",
+    /** 本次运行里最近一次获取模型列表成功拿到的音色数（>0 时设置页「模型仓库」显示醒目完成提示；开始新的获取时清零） */
+    val repoDoneCount: Int = 0,
     /** 最近一次获取模型仓库成功（含部分仓库失败、仓库为空）；加载中/全部失败/未配置为 false（alpha92 repo_list 推荐位用） */
     val repoOk: Boolean = false,
     /** AI 页模型仓库分类 tab：female / male / other */
@@ -2595,7 +2597,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val first = l.firstOrNull { it.on }?.url.orEmpty()
         prefs.edit().putString("repos", arr.toString()).putString("repoUrl", first).apply()
         _state.value = _state.value.copy(repos = l, repoUrl = first)
-        if (refresh) refreshRepo()
+        if (refresh) refreshRepo(com.taocrypt.micmask.repo.RepoRefreshGate.Kind.FORCE)
     }
     /** 新增或修改（old 为原地址，null 表示新增） */
     fun saveRepo(old: String?, url: String, name: String) {
@@ -2621,15 +2623,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         l.add(to, l.removeAt(from)); setRepos(l, refresh = true)
     }
 
-    fun refreshRepo() {
-        if (_state.value.repoLoading) return
+    private val repoGate = com.taocrypt.micmask.repo.RepoRefreshGate()
+
+    /**
+     * 获取模型列表。[kind]：MANUAL = 用户点刷新（冷却内只提示）；AUTO = 页面自动补拉（只防并发）；
+     * FORCE = 添加 / 编辑 / 开关 / 排序仓库后（进行中则结束后再刷一次）。规则见 RepoRefreshGate
+     */
+    fun refreshRepo(kind: com.taocrypt.micmask.repo.RepoRefreshGate.Kind = com.taocrypt.micmask.repo.RepoRefreshGate.Kind.AUTO) {
+        if (_state.value.repos.none { it.on } && !repoGate.running) { refreshRepoNow(); return }
+        when (val d = repoGate.request(android.os.SystemClock.elapsedRealtime(), kind)) {
+            is com.taocrypt.micmask.repo.RepoRefreshGate.Decision.Cooldown -> _state.value = _state.value.copy(toast = tr("刚刚已刷新，请 {0} 秒后再试", d.secondsLeft))
+            com.taocrypt.micmask.repo.RepoRefreshGate.Decision.Start -> refreshRepoNow()
+            else -> {}  // 进行中：不重复发起（FORCE 已排队，结束后再刷）
+        }
+    }
+
+    private fun refreshRepoDone() {
+        if (repoGate.finish(android.os.SystemClock.elapsedRealtime())) refreshRepo(com.taocrypt.micmask.repo.RepoRefreshGate.Kind.FORCE)
+    }
+
+    private fun refreshRepoNow() {
         val urls = _state.value.repos.filter { it.on }.map { it.url }
         if (urls.isEmpty()) {
             repoManifest = null
             stopVoicePreview()
-            _state.value = _state.value.copy(repoModels = emptyList(), repoPreviewSource = null, repoSounds = emptyList(), repoTtsSize = 0L, repoOk = false, repoMsg = if (_state.value.repos.isEmpty()) tr("还没填模型仓库地址（设置页）") else tr("模型仓库都已关闭（设置页）")); return
+            _state.value = _state.value.copy(repoModels = emptyList(), repoPreviewSource = null, repoSounds = emptyList(), repoTtsSize = 0L, repoOk = false, repoDoneCount = 0, repoMsg = if (_state.value.repos.isEmpty()) tr("还没填模型仓库地址（设置页）") else tr("模型仓库都已关闭（设置页）"))
+            if (repoGate.running) refreshRepoDone()
+            return
         }
-        _state.value = _state.value.copy(repoLoading = true, repoOk = false, repoMsg = tr("正在获取模型列表…"))
+        _state.value = _state.value.copy(repoLoading = true, repoOk = false, repoDoneCount = 0, repoMsg = tr("正在获取模型列表…"))
         viewModelScope.launch {
             val r = kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { com.taocrypt.micmask.repo.ModelRepo.fetchAll(urls) } }
             r.onSuccess { repoManifest = it; _state.value = _state.value.copy(repoSounds = it.sounds, repoTtsSize = it.ttsSize, repoPreviewSource = it.previewSource) }
@@ -2639,7 +2661,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // 多仓库时部分失败也照常显示能拿到的
                 repoMsg = r.fold({ m -> when { m.errors.isNotEmpty() && m.models.isEmpty() -> tr("获取失败：") + m.errors.joinToString("；")
                     m.errors.isNotEmpty() -> tr("部分仓库获取失败：") + m.errors.joinToString("；"); m.models.isEmpty() -> tr("仓库里还没有模型"); else -> "" } },
-                    { L.e("模型仓库获取失败", it); tr("获取失败：{0}", it.message) }))
+                    { L.e("模型仓库获取失败", it); tr("获取失败：{0}", it.message) }),
+                repoDoneCount = r.getOrNull()?.models?.size ?: 0)
+            refreshRepoDone()
         }
     }
 
