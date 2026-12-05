@@ -20,7 +20,7 @@ class A31SchedTest {
             RvcAdpf.targetNs(250, true, RvcSched.aggressiveTarget(mode, dimensity, qualcomm))
         assertEquals(150_000_000L, target(RvcSched.AUTO, false, true))
         assertEquals(87_500_000L, target(RvcSched.AGGRESSIVE, false, true))
-        assertEquals(100_000_000L, target(RvcSched.AGGRESSIVE, true, false))
+        assertEquals(150_000_000L, target(RvcSched.AGGRESSIVE, true, false))
         assertEquals(150_000_000L, target(RvcSched.AGGRESSIVE, false, false))
     }
 
@@ -45,7 +45,7 @@ class A31SchedTest {
     @Test fun aggressiveAppliesOnlyToDimensityAndKeepsSavedTuning() {
         val saved = RvcSched.Tune(2, 7, 6, LiveRvc.FCPE_FLAG or 2, RvcBacklog.OFF, false)
         val aggressive = RvcSched.effectiveTune(RvcSched.AGGRESSIVE, true, saved)
-        assertEquals(RvcSched.Tune(2, LiveRvc.FEAT_THREADS, LiveRvc.SYN_THREADS, saved.voc, RvcBacklog.CAP_3, true), aggressive)
+        assertEquals(RvcSched.Tune(2, LiveRvc.FEAT_THREADS, LiveRvc.SYN_THREADS, saved.voc, RvcBacklog.CAP_3, saved.adpf), aggressive)
         assertEquals(saved, RvcSched.effectiveTune(RvcSched.AUTO, true, saved))
         assertEquals(saved, RvcSched.effectiveTune(RvcSched.AGGRESSIVE, false, saved))
         val auto = RvcSched.effectiveTune(RvcSched.AGGRESSIVE, true, saved.copy(tier = 0))
@@ -81,11 +81,21 @@ class A31SchedTest {
         assertFalse(shortStartupPressure(250, 3_000_000_000L, 247L, 477L, 20, 30))
         assertFalse(shortStartupPressure(250, 3_000_000_000L, 410L, 620L, 10, 20))
         assertFalse(shortStartupPressure(300, 3_000_000_000L, 410L, 620L, 300, 400))
-        assertEquals(100_000_000L, RvcAdpf.targetNs(250, tight = true, aggressivePermille = RvcAdpf.DIMENSITY_AGGRESSIVE))
-        assertEquals(120_000_000L, RvcAdpf.targetNs(300, tight = true, aggressivePermille = RvcAdpf.DIMENSITY_AGGRESSIVE))
-        assertEquals(200_000_000L, RvcAdpf.targetNs(500, tight = true, aggressivePermille = RvcAdpf.DIMENSITY_AGGRESSIVE))
-        assertEquals(150_000_000L, RvcAdpf.targetNs(250, tight = true))
-        assertEquals(250_000_000L, RvcAdpf.targetNs(250, tight = false, aggressivePermille = RvcAdpf.DIMENSITY_AGGRESSIVE))
+    }
+
+    @Test fun dimensityAggressiveRespectsAdpfAndKeepsTheManualTier() {
+        val mode = RvcSched.AGGRESSIVE
+        val target = RvcSched.aggressiveTarget(mode, mediaTek = true, qualcomm = false)
+        for ((tier, blockMs) in listOf(3 to 250, 1 to 300, 2 to 500)) {
+            for (tight in listOf(false, true)) {
+                val saved = RvcSched.Tune(tier, 3, 4, 0, RvcBacklog.CAP_3, tight)
+                val effective = RvcSched.effectiveTune(mode, true, saved)
+                assertEquals(tier, effective.tier)
+                assertEquals(tight, effective.adpf)
+                val expectedMs = if (tight) blockMs * 3L / 5 else blockMs.toLong()
+                assertEquals(expectedMs * 1_000_000L, RvcAdpf.targetNs(blockMs, effective.adpf, target))
+            }
+        }
     }
 
     private fun speech(n: Int, amp: Int = 8000) = ShortArray(n) { i -> (amp * kotlin.math.sin(i * 0.07)).toInt().toShort() }

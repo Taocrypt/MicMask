@@ -295,7 +295,6 @@ internal object RvcNpuGrey {
  */
 internal object RvcAdpf {
     const val TIGHT_PERMILLE = 600
-    const val DIMENSITY_AGGRESSIVE = 400
     const val SNAPDRAGON_AGGRESSIVE = 350
     const val STARTUP_NS = 5_000_000_000L
     fun targetNs(blockMs: Int, tight: Boolean, aggressivePermille: Int? = null): Long =
@@ -346,7 +345,7 @@ object RvcSched {
 
     internal fun aggressiveTarget(mode: Int, mediaTek: Boolean, qualcomm: Boolean): Int? = when {
         mode != AGGRESSIVE -> null
-        mediaTek -> RvcAdpf.DIMENSITY_AGGRESSIVE
+        mediaTek -> RvcAdpf.TIGHT_PERMILLE
         qualcomm -> RvcAdpf.SNAPDRAGON_AGGRESSIVE
         else -> null
     }
@@ -356,7 +355,7 @@ object RvcSched {
     internal fun effectiveTune(mode: Int, mediaTek: Boolean, saved: Tune): Tune =
         if (!useAggressive(mode, mediaTek)) saved else Tune(
             if (saved.tier == 0) AGGRESSIVE_TIER else saved.tier,
-            LiveRvc.FEAT_THREADS, LiveRvc.SYN_THREADS, saved.voc, RvcBacklog.CAP_3, true
+            LiveRvc.FEAT_THREADS, LiveRvc.SYN_THREADS, saved.voc, RvcBacklog.CAP_3, saved.adpf
         )
     fun label(mode: Int): String = when (mode) { A27 -> "27 版调度"; PR3 -> "PR #3 调度"; AGGRESSIVE -> "激进调度"; else -> "自动" }
     fun pathLabel(pr3: Boolean): String = if (pr3) "PR #3 调度" else "27 版调度"
