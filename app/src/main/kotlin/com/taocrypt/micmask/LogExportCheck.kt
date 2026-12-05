@@ -94,4 +94,17 @@ object LogExportCheck {
         if (n < MIN_REASON || raw.toSet().size < MIN_DISTINCT) return Result(Issue.REASON_REPEAT, n)
         return Result(Issue.NONE, n)
     }
+
+    /** 导出文件名清洗：去掉文件系统非法字符和控制字符，压空白，限长；清洗后为空返回 null */
+    fun safeExportName(title: String): String? {
+        val t = title.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").replace(Regex("\\s+"), " ").trim().trim('.', ' ', '_')
+        return t.take(60).trim().ifEmpty { null }
+    }
+
+    /** 导出 zip 主名：选了问题类型时前加「【类型】」，收到日志时一眼能分类；标题为空用 micmask-logs-时间 */
+    fun exportBaseName(title: String, kind: String, ts: String): String {
+        val base = safeExportName(title) ?: "micmask-logs-$ts"
+        val k = safeExportName(kind) ?: return base
+        return "【$k】$base"
+    }
 }

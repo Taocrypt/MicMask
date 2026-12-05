@@ -346,10 +346,7 @@ object L {
     }
 
     /** 导出文件名清洗：去掉文件系统非法字符和控制字符，压空白，限长；清洗后为空返回 null（调用方用默认时间戳名） */
-    fun safeExportName(title: String): String? {
-        val t = title.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").replace(Regex("\\s+"), " ").trim().trim('.', ' ', '_')
-        return t.take(60).trim().ifEmpty { null }
-    }
+    fun safeExportName(title: String): String? = LogExportCheck.safeExportName(title)
 
     /**
      * 导出并分享（设置 › 日志 › 导出）：用户先填「标题」和「遇到的具体问题」，可选填「QQ」号。
@@ -359,7 +356,7 @@ object L {
     fun exportForShare(ctx: Context, title: String, problem: String, quick: Boolean = false, qq: String = "", kind: String = ""): Pair<File, String?> {
         val d = dir ?: throw IllegalStateException("日志未初始化")
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val base = safeExportName(title) ?: "micmask-logs-$ts"
+        val base = LogExportCheck.exportBaseName(title, kind, ts)
         val name = "$base.zip"
         val t = title.trim(); val pb = problem.trim(); val q = qq.trim()
         // callfail：先把注入进程留在 shell 目录的崩溃 / 异常结束记录导入日志（Shizuku / Root 不可用时直接跳过）
