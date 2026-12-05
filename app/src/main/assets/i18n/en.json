@@ -1945,7 +1945,13 @@
   "官方仓库的音色模型来自社区维护，仅供试用，不保证变声效果；想要更好的效果，可以自己导入音色模型。": "Voice models in the official repository are community-maintained and provided for trial only, with no guarantee of voice quality. For better results, import your own voice models.",
   "本项目不提供任何额外的音色模型，尤其是未经授权或有版权的模型。如果你有已获授权的音色，欢迎到仓库提交 PR 投稿；也可以按仓库规范自建仓库使用。": "This project does not provide any additional voice models, especially unauthorized or copyrighted ones. If you have a properly licensed voice, you are welcome to contribute it via a PR to the repository, or build your own repository following its conventions.",
   "MicMask 完全开源免费，相关免责声明见仓库 README。": "MicMask is completely free and open source. See the repository README for the full disclaimer.",
+  "分享模型仓库": "Share model repository",
+  "已复制": "Copied",
   "刚刚已刷新，请 {0} 秒后再试": "Just refreshed. Try again in {0} s",
   "已获取 {0} 个音色，到「变声 → AI 变声」的「模型仓库」查看": "Got {0} voices. See them under \"Model repository\" in Voice → AI Voice",
-  "去查看": "View"
+  "去查看": "View",
+  "剪贴板里的仓库已添加": "The repository in your clipboard is already added",
+  "添加非官方仓库": "Add unofficial repository",
+  "该仓库由第三方维护，MicMask 无法审核其内容，可能含未经授权或有版权的音色、错误或有害的文件。请只添加你信任、有权使用的仓库，使用后果自行承担。": "This repo is maintained by a third party and MicMask cannot review its content. It may contain unlicensed or copyrighted voices, or broken or harmful files. Only add repos you trust and have the right to use; you use it at your own risk.",
+  "我已了解风险，继续添加": "I understand the risk, add it"
 }

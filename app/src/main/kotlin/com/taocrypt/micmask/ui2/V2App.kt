@@ -2300,18 +2300,43 @@ private fun RepoSetting(vm: MainViewModel, st: UiState) {
         var chk by remember(old) { mutableStateOf<com.taocrypt.micmask.repo.ModelRepo.Check?>(null) }
         var chkFor by remember(old) { mutableStateOf("") }
         var fixedFrom by remember(old) { mutableStateOf("") }
+        // 剪贴板自动填入的提示（只在新增时读一次剪贴板）
+        var clipNote by remember(old) { mutableStateOf("") }
+        // 非官方仓库保存前的风险确认：非 null = 正在确认这个地址
+        var riskFor by remember(old) { mutableStateOf<String?>(null) }
         val scope = rememberCoroutineScope()
+        LaunchedEffect(old) {
+            if (cur != null) return@LaunchedEffect
+            when (val f = vm.repoClipFill()) {
+                is com.taocrypt.micmask.repo.RepoShare.Fill.Filled -> { url = f.url; if (f.name.isNotEmpty()) name = f.name; clipNote = tr("已从剪贴板填入") }
+                is com.taocrypt.micmask.repo.RepoShare.Fill.Exists -> clipNote = tr("剪贴板里的仓库已添加")
+                else -> {}
+            }
+        }
         fun saveAndNote(u: String) {
             vm.saveRepo(cur?.url, u, name)
             if (com.taocrypt.micmask.repo.OfficialRepo.isOfficial(u) && (cur == null || !com.taocrypt.micmask.repo.OfficialRepo.isOfficial(cur.url))) officialNote = true
             editing = null
         }
-        WindowDialog(show = true, title = if (cur == null) tr("添加模型仓库") else tr("编辑模型仓库"),
-            summary = tr("仓库为社区维护，请只添加你信任、有权使用的仓库"), onDismissRequest = { editing = null }) {
-            Column {
+        // 新增或改了地址、且不是官方仓库：先确认风险再保存
+        fun confirmSave(u: String) {
+            if (!com.taocrypt.micmask.repo.OfficialRepo.isOfficial(u) && (cur == null || u.trim() != cur.url)) riskFor = u else saveAndNote(u)
+        }
+        val risk = riskFor
+        WindowDialog(show = true, title = if (risk != null) tr("添加非官方仓库") else if (cur == null) tr("添加模型仓库") else tr("编辑模型仓库"),
+            summary = if (risk != null) null else tr("仓库为社区维护，请只添加你信任、有权使用的仓库"),
+            onDismissRequest = { if (riskFor != null) riskFor = null else editing = null }) {
+            if (risk != null) Column {
+                Text(tr("该仓库由第三方维护，MicMask 无法审核其内容，可能含未经授权或有版权的音色、错误或有害的文件。请只添加你信任、有权使用的仓库，使用后果自行承担。"),
+                    fontSize = 14.sp)
+                TextButton(tr("我已了解风险，继续添加"), onClick = { riskFor = null; saveAndNote(risk) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
+                TextButton(tr("取消"), onClick = { riskFor = null }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    colors = ButtonDefaults.textButtonColorsPrimary())
+            } else Column {
                 TextField(value = name, onValueChange = { name = it.take(20) }, label = tr("备注名（可空）"), singleLine = true)
                 Spacer(Modifier.height(8.dp))
-                TextField(value = url, onValueChange = { url = it; chk = null; fixedFrom = "" }, label = tr("仓库地址或 models.json 链接"), singleLine = true)
+                TextField(value = url, onValueChange = { url = it; chk = null; fixedFrom = ""; clipNote = "" }, label = tr("仓库地址或 models.json 链接"), singleLine = true)
+                if (clipNote.isNotEmpty()) Text(clipNote, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
                 if (fixedFrom.isNotEmpty()) Text(tr("已自动修正地址（原来是 {0}）", fixedFrom), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
                 if (checking) Text(tr("正在检查仓库…"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
                 chk?.let { c ->
@@ -2329,7 +2354,7 @@ private fun RepoSetting(vm: MainViewModel, st: UiState) {
                     // 已检查过当前地址且有问题 → 按钮变「仍然添加」/「仍然保存」，再点直接存
                     val flagged = chk != null && chkFor == url.trim() && (chk!!.error.isNotEmpty() || chk!!.warnings.isNotEmpty())
                     TextButton(if (flagged) (if (cur == null) tr("仍然添加") else tr("仍然保存")) else tr("保存"), onClick = {
-                        if (flagged) { saveAndNote(url) }
+                        if (flagged) { confirmSave(url) }
                         // 只改备注名不重新检查
                         else if (cur != null && url.trim() == cur.url) { vm.saveRepo(cur.url, url, name); editing = null }
                         else { checking = true; chk = null
@@ -2337,9 +2362,14 @@ private fun RepoSetting(vm: MainViewModel, st: UiState) {
                             val u = com.taocrypt.micmask.repo.ModelRepo.normalizeInput(url)
                             if (u != url.trim()) { fixedFrom = url.trim(); url = u }
                             scope.launch { val c = vm.checkRepo(cur?.url, u); checking = false; chk = c; chkFor = u
-                                if (c.error.isEmpty() && c.warnings.isEmpty()) { saveAndNote(u) } } }
+                                if (c.error.isEmpty() && c.warnings.isEmpty()) { confirmSave(u) } } }
                     }, enabled = url.isNotBlank() && !checking,
                         modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+                }
+                // 分享 / 复制已保存的仓库（用已保存的备注名和地址）
+                if (cur != null) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(tr("分享"), onClick = { vm.shareRepo(cur) }, modifier = Modifier.weight(1f))
+                    TextButton(tr("复制"), onClick = { vm.copyRepo(cur) }, modifier = Modifier.weight(1f))
                 }
             }
         }

@@ -1336,6 +1336,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .putExtra(android.content.Intent.EXTRA_TEXT, tr("【{0}预设·{1}】复制整段后在 App 里点「导入」\n{2}", if (p.mode == 2) tr("声卡场景") else tr("声线"), p.name, code))
         ctx.startActivity(android.content.Intent.createChooser(i, tr("分享预设")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+    /** 分享模型仓库：系统分享面板，文字格式见 RepoShare */
+    fun shareRepo(r: RepoEntry) {
+        val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(android.content.Intent.EXTRA_TEXT, com.taocrypt.micmask.repo.RepoShare.format(r.name, r.url, I18n.english))
+        ctx.startActivity(android.content.Intent.createChooser(i, tr("分享模型仓库")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    fun copyRepo(r: RepoEntry) {
+        ctx.getSystemService(android.content.ClipboardManager::class.java)
+            ?.setPrimaryClip(android.content.ClipData.newPlainText("MicMask", com.taocrypt.micmask.repo.RepoShare.format(r.name, r.url, I18n.english)))
+        _state.value = _state.value.copy(toast = tr("已复制"))
+    }
+    /** 添加仓库弹窗打开时读剪贴板，判断要不要自动填（规则见 RepoShare.clipFill） */
+    fun repoClipFill(): com.taocrypt.micmask.repo.RepoShare.Fill {
+        val text = runCatching { ctx.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+            ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString() }.getOrNull()
+        return com.taocrypt.micmask.repo.RepoShare.clipFill(text, _state.value.repos.map { it.url })
+    }
     /** 从剪贴板导入；返回导入到的模式（失败 -1） */
     fun importPresetFromClipboard(): Int {
         val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
