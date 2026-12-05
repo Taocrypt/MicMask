@@ -2055,13 +2055,16 @@ class InjectorService : Binder {
             }
             if (!running) { engineState = ""; return }
             if (my != startSeq.get()) { slog('I', "推理启动被新的切换取代"); return }
-            // 2.1.2-alpha.5：加载模型期间录到的声音（慢机可达 3 s 上限）丢掉，只留最近约 1 s 作首块上下文，
-            // 免得开局积压把整场延迟往后拖（Issue #4：天玑 7050 输入排队一开局就顶在 3 s）。只在冷启动做，热切换音色不经这里
+            // 2.1.2-alpha.5：加载模型期间录到的声音（慢机可达 3 s 上限）丢掉，免得开局积压把整场延迟往后拖
+            // （Issue #4：天玑 7050 输入排队一开局就顶在 3 s）。只在冷启动做，热切换音色不经这里。
+            // alpha.6：全部丢掉，不再留 1 s。引擎把 micRing 里的每个采样都当新输入出声（上下文由 LiveRvc 自己维护），
+            // alpha.5 留的 1.02 s 直接变成 outBuf 多 1 s（Xiaomi 25102RKBEC 11:34:08 outBuf 1090–1420ms，一直说话没有静音段，10 s 后才裁掉），
+            // 而不重载模型的重开 micRing 本来就是空的，所以「停了再开 / 换几次模型」反而更低
             synchronized(micRing) {
-                val stale = micRing.size() - LiveRvc.WIN48
+                val stale = micRing.size()
                 if (running && stale > 0) {
                     val d = micRing.spliceOut(0, stale, 0)
-                    if (d > 0) slog('I', "RVC_START_FLUSH 丢弃加载期间录音 ${d * 1000 / SR}ms，保留 ${LiveRvc.WIN48 * 1000 / SR}ms 上下文")
+                    if (d > 0) slog('I', "RVC_START_FLUSH 丢弃加载期间录音 ${d * 1000 / SR}ms")
                 }
             }
             previewOrigin = PreviewOrigin(armGen, engGen + 1, micRing.stats(), outRing.writtenSamples)
@@ -2105,7 +2108,7 @@ class InjectorService : Binder {
     /** after-211：AI 实时（非 PR #3 播放器）预缓冲自适应——连续 20 s 无断流收 60 ms，断流放回 120 ms；下限 max(220, 块长×0.6) */
     private var primeAdaptNs = 0L
     /** after-alpha.4：静音段慢收回的目标谷底（输出缓冲锯齿的最低点） */
-    private val SLOW_VALLEY_MS = 200
+    private val SLOW_VALLEY_MS = 150
     private val micRing = ShortRing(SR * 3)
     private val outRing = ShortRing(SR * 3)
     /** 传音接收模式：outRing 里是远端音频（App 经 TX_LIVE_PUSH 逐包推入），积压裁剪改用更紧的阈值做漂移校正 */
@@ -3865,12 +3868,13 @@ class InjectorService : Binder {
                     // after-alpha.4：块是整块推进来的，缓冲在「谷底 ~ 谷底 + 一块」间锯齿。开局预缓冲凑满那一刻若恰好又到了一块，
                     // 谷底就多挂一整块且一直保持，所以每次开启延迟差约一块（vivo V2329A 300 ms 档、预缓冲 380 ms：同一版本有的场次谷底 80–120 ms，
                     // 有的 280–410 ms）。上面的裁剪要谷底超出预缓冲才动手，管不到这种情况。这里在静音段把谷底慢慢收回到 SLOW_VALLEY_MS：
-                    // 谷底高出它 40 ms 以上才动，每 3 s 最多一次、每次最多 60 ms，裁后缓冲不低于预缓冲（即谷底不低于 预缓冲 − 一块），只裁安静段。
-                    // 目标谷底取 200 ms 而不是 100 ms：同一份日志谷底 80–100 ms 跑了 50 s 后，目标开麦时 200 ms 没来块就断流了一次
-                    else if (!joinArm && !linkRx && primed && valley >= 0 && valley > SR * (SLOW_VALLEY_MS + 40) / 1000 && obNow > prime &&
-                        System.nanoTime() - lastVoicedNs > 500_000_000L && nowRd - slowTrimNs >= 3_000_000_000L) {
+                    // 谷底高出它 30 ms 以上才动，每 1 s 最多一次、每次最多 80 ms，裁的量不超过 谷底 − 目标（裁后谷底不低于目标），只裁安静段。
+                    // 目标谷底 150 ms：谷底 80–100 ms 跑 50 s 后目标开麦时断流过一次，不往更低收。
+                    // alpha.5 实测（V2329A 11:33）：200 ms 目标、每 3 s 60 ms 且裁后缓冲须≥预缓冲，一场 6–8 s 只收回 60–120 ms，谷底仍在 250–300 ms，太慢
+                    else if (!joinArm && !linkRx && primed && valley >= 0 && valley > SR * (SLOW_VALLEY_MS + 30) / 1000 &&
+                        System.nanoTime() - lastVoicedNs > 500_000_000L && nowRd - slowTrimNs >= 1_000_000_000L) {
                         slowTrimNs = nowRd
-                        val keep = maxOf(prime, obNow - minOf(valley - SR * SLOW_VALLEY_MS / 1000, SR * 60 / 1000))
+                        val keep = obNow - minOf(valley - SR * SLOW_VALLEY_MS / 1000, SR * 80 / 1000)
                         if (keep < obNow) {
                             val removed = if (bufferedAi) trimQuietHead(keep, obNow - keep) else outRing.trimTo(keep, obNow - keep)
                             if (bufferedAi) rvcValley.trimmed(removed)
