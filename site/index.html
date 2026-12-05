@@ -2295,5 +2295,36 @@ html[data-platform="win"] .not-win { display: none !important; }
   } catch (e) {}
 })();
 </script>
+<script>
+/* QQ 群 / 腾讯频道：手机上先唤起 QQ（与 App 内同一套链接），1.6 s 内页面没切走就打开原网页；电脑上直接打开网页 */
+(function () {
+  if (!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) return;
+  var GROUP = "780988679";
+  function scheme(href) {
+    if (/^https:\/\/qm\.qq\.com\//.test(href)) return "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=" + GROUP + "&card_type=group&source=qrcode";
+    if (/^https:\/\/pd\.qq\.com\//.test(href)) {
+      var b64 = btoa(href);
+      return "mqqapi://forward/url?" + encodeURIComponent("src_type=web&version=1&url_prefix=" + b64 + "&t=" + Date.now()) + "&plg_auth=1";
+    }
+    return null;
+  }
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("a.qq");
+    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+    var href = a.href, s = scheme(href);
+    if (!s) return;
+    e.preventDefault();
+    var left = false, onHide = function () { if (document.hidden) left = true; };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onHide);
+    location.href = s;
+    setTimeout(function () {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onHide);
+      if (!left && !document.hidden) location.href = href;
+    }, 1600);
+  });
+})();
+</script>
 </body>
 </html>
