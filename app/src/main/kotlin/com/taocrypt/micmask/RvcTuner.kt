@@ -80,7 +80,8 @@ object RvcTuner {
             replayTrial = { p -> measure(p) { it.replayTrial(cancelled) }.also { r ->
                 log("RVC-CAL replay ${p.label()} ${stats(p, r)} ${r.detail}")
             } }, cancelled = cancelled, log = log, progress = progress, capacityBudget = topology.capacityBudget,
-            defaultPin = defaultPin.takeIf { fast > 0 })
+            defaultPin = defaultPin.takeIf { fast > 0 },
+            standardOrtThreads = if (CpuPin.mediaTek) RvcTuning.systemThreads(cores, CpuPin.bigCores(topology).size) else null)
         val winner = RvcTuning.winner(replay)
         if (winner == null) {
             log("RVC-CAL winner none quick=$quickCount replay=${replay.size}")

@@ -36,6 +36,12 @@ internal class RvcQueueValley {
     }
 }
 
+/** Alpha.6's steady output floor and maximum recovery per observation interval. */
+internal fun slowRvcTrimBudget(valleySamples: Int, sampleRate: Int): Int {
+    if (valleySamples <= sampleRate * 180 / 1000) return 0
+    return minOf(valleySamples - sampleRate * 150 / 1000, sampleRate * 80 / 1000)
+}
+
 /** One consumer, one live session. All lengths are mono PCM samples at the consumer's sample rate. */
 internal class RvcPlayout {
     var primed = false; private set
@@ -43,6 +49,8 @@ internal class RvcPlayout {
     @Volatile var targetSamples = 0; private set
     var startupPadSamples = 0L; private set
     var rebufferPadSamples = 0L; private set
+    var recoveredPadSamples = 0L; private set
+    var recoveredExcessSamples = 0L; private set
     @Volatile var readSamples = 0L; private set
     var usedMeasuredStartup = false; private set
     private var startupHold = 0
@@ -58,6 +66,20 @@ internal class RvcPlayout {
     private var stable = 0L
     private var lastUnderrunRead = -1L
     private var lastPrimeDepth = 0
+    private var rebufferAtGenerationStart = 0L
+
+    /** Reclaim time from verified silence, including backlog that never caused an underrun. */
+    fun recoverSilence(ring: ShortRing, valleySamples: Int, frameSamples: Int, minimumPauseSamples: Int): Int {
+        if (!primed) return 0
+        val debt = rebufferPadSamples - rebufferAtGenerationStart - recoveredPadSamples
+        // Without confirmed rebuffer debt, leave one block above the current playout target.
+        val spendPad = debt >= frameSamples
+        val keep = maxOf(targetSamples + if (spendPad) frameSamples else limit, minimumPauseSamples)
+        if (valleySamples - keep < frameSamples) return 0
+        val recovered = ring.trimSilentPrefix(keep, frameSamples, minDrop = frameSamples, retainZeros = minimumPauseSamples)
+        if (spendPad) recoveredPadSamples += recovered else recoveredExcessSamples += recovered
+        return recovered
+    }
 
     private fun measuredStartReady(available: Int, frameSamples: Int, mixerNs: Long): Boolean {
         val blockTicks = limit / frameSamples
@@ -99,6 +121,10 @@ internal class RvcPlayout {
             observedHoldNs = 0
         }
         if (configChanged) {
+            if (generation != voiceGeneration) {
+                rebufferAtGenerationStart = rebufferPadSamples
+                recoveredPadSamples = 0
+            }
             base = floor
             limit = bound
             generation = voiceGeneration

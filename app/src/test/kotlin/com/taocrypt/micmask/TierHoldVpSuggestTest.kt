@@ -67,6 +67,25 @@ class TierHoldVpSuggestTest {
         assertEquals(0, o.snapshot(t, 300).samples)
     }
 
+    @Test fun largerTierNeedsMoreThanTheFiveSlowBlocksFromTheD3Trace() {
+        val stable = RvcTierOverload()
+        val overloaded = RvcTierOverload()
+        val stableWork = listOf(
+            235, 223, 210, 205, 254, 219, 178, 188, 186, 188, 184, 201, 196, 205, 197,
+            195, 209, 187, 191, 172, 184, 374, 359, 362, 370, 302, 290, 340, 364, 422)
+        val overloadedWork = listOf(
+            318, 315, 254, 219, 181, 174, 170, 186, 173, 183, 212, 185, 197, 196, 287,
+            268, 243, 209, 363, 246, 338, 601, 462, 640, 497, 558, 602, 402, 457, 375)
+        stableWork.forEachIndexed { i, work -> stable.block((i + 1) * 300L, 300, work.toLong()) }
+        overloadedWork.forEachIndexed { i, work -> overloaded.block((i + 1) * 300L, 300, work.toLong()) }
+        for (t in listOf(7160L, 7859L, 9000L)) overloaded.trouble(t)
+        assertEquals(8, stable.snapshot(9000, 300).overBudget)
+        assertEquals(13, overloaded.snapshot(9000, 300).overBudget)
+        assertFalse(stable.canTryLarger(9000, 300, captureGrowing = false))
+        assertTrue(stable.canTryLarger(9000, 300, captureGrowing = true))
+        assertTrue(overloaded.canTryLarger(9000, 300, captureGrowing = false))
+    }
+
     @Test fun sessionTierAppliesOnlyToAutoReloadOfSameGraph() {
         val st = RvcSessionTier("atri48_stream_qdq.onnx", "atri48_stream_b50_qdq.onnx", 500)
         assertTrue(st.applies("atri48_stream_qdq.onnx", tier = 0, fixedProfile = false, force = false, toAvailable = true))

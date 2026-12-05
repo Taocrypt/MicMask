@@ -151,6 +151,16 @@ class LiveService : Service() {
         else startForeground(NID, n)
     }
 
+    private var hubertBinding: HubertNpuBinding? = null
+    @Volatile private var destroyed = false
+
+    @Synchronized private fun attachHubert(binding: HubertNpuBinding): Boolean {
+        if (destroyed) { binding.close(); return false }
+        hubertBinding?.close()
+        hubertBinding = binding
+        return true
+    }
+
     private fun startWork(target: String, semis: Float, status: (String) -> Unit, source: Int) {
         Thread {
             val main = android.os.Handler(mainLooper)
@@ -158,12 +168,30 @@ class LiveService : Service() {
                 if (!MicInjector.shizukuGranted()) { main.post { status(MicInjector.notReadyMsg()) }; stopSelf(); return@Thread }
                 main.post { status(tr("把模型交给注入服务…")) }
                 val names = ModelStore.liveNames(applicationContext)
-                val err = MicInjector.sendLiveModels(applicationContext, names)
-                if (err != null) throw IllegalStateException(tr("传模型失败：{0}", err))
+                var peer: android.os.IBinder? = null
+                if (HubertNpu.enabled(applicationContext)) {
+                    runCatching {
+                        val files = HubertNpu.encoderFiles(applicationContext)
+                        val binding = HubertNpuBinding.open(applicationContext)
+                        try {
+                            check(attachHubert(binding)) { "Session ended" }
+                            check(MicInjector.sendLiveModels(applicationContext, names, files) == null) { "Could not transfer hybrid encoder" }
+                            peer = checkNotNull(binding.peer)
+                        } catch (e: Exception) {
+                            binding.close()
+                            throw e
+                        }
+                    }.onFailure { L.w("RVC_MTK_LIVE selected=CPU reason=${it.message}") }
+                }
+                if (peer == null) {
+                    val err = MicInjector.sendLiveModels(applicationContext, names)
+                    if (err != null) throw IllegalStateException(tr("传模型失败：{0}", err))
+                }
+                if (destroyed) return@Thread
                 // 推理放在 shell 进程里跑：App 切到后台会被系统降频/冻结（日志里出现过 11~28 s 停顿），shell 进程不会
                 MicInjector.startLive(applicationContext, target, semis,
                     source, external = true,
-                    primeMs = 380, rvcInShell = true) { msg ->
+                    primeMs = 380, rvcInShell = true, hubertNpuPeer = peer) { msg ->
                     status(msg)
                     if (!MicInjector.liveOn) stopSelf()
                 }
@@ -176,6 +204,11 @@ class LiveService : Service() {
     }
 
     override fun onDestroy() {
+        synchronized(this) {
+            destroyed = true
+            hubertBinding?.close()
+            hubertBinding = null
+        }
         running = false
         super.onDestroy()
     }

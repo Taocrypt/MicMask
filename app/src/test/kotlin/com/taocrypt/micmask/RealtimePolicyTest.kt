@@ -127,6 +127,19 @@ private fun compareTiers() {
 }
 
 class RealtimePolicyTest {
+    @org.junit.Test fun abortLargerTierEarlyOnlyWhenBothThroughputAndCaptureWorsen() {
+        val trial = RvcTierTrial(48_000)
+        val before = RvcTierTrial.Rate(601, 0, 0)
+        fun observe(id: Long, lost: Long) = trial.observe(id, id * 1_000_000_000L, 500, lost, rejectSlowLossEarly = true)
+        trial.begin(before)
+        check(observe(1, 0) == null)
+        check(observe(2, 0) == null)
+        check(observe(3, 14_400)?.let { !it.keep && it.reason == "slower" } == true)
+        trial.begin(before)
+        repeat(3) { check(observe(it + 1L, 0) == null) }
+        check(observe(4, 0)?.keep == false)
+    }
+
     @org.junit.Test fun verifiesRealtimePolicy() {
         val changes = mutableListOf<Int>()
         val applyTier: (Int) -> Unit = { changes += it }

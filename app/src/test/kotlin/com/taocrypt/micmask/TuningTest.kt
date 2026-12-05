@@ -6,6 +6,18 @@ import java.util.Properties
 import java.util.concurrent.CancellationException
 
 class TuningTest {
+    @org.junit.Test fun skipsOnlyLongerSplitsThatCannotWin() {
+        val short = RvcGraphScreen("short", 162, 300, 166)
+        val wide = RvcGraphScreen("wide", 233, 500)
+        check(RvcGraphScreen.shorterGraphQualifies(listOf(short), 500, 187, serial = false))
+        check(RvcGraphScreen.choose(listOf(short, wide.copy(neonMs = 1)), 187, false, true, false) == short)
+        check(!RvcGraphScreen.shorterGraphQualifies(listOf(short), 300, 187, serial = false))
+        check(!RvcGraphScreen.shorterGraphQualifies(listOf(short), 500, 187, serial = true))
+        check(!RvcGraphScreen.shorterGraphQualifies(listOf(short), 500, 241, serial = false))
+        check(!RvcGraphScreen.shorterGraphQualifies(listOf(short), 500, 0, serial = false))
+        check(RvcGraphScreen.shorterGraphQualifies(listOf(short.copy(ortMs = 340, neonMs = 220)), 500, 187, serial = false))
+    }
+
     @org.junit.Test fun verifiesTuning() {
         val normal = "atri48_stream_qdq.onnx"
         val long = "atri48_stream_b50_qdq.onnx"

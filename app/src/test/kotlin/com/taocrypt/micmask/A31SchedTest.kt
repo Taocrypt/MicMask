@@ -12,12 +12,29 @@ class A31SchedTest {
     private val sr = 48_000
     private val block = 14_400   // 300 ms
 
+    @Test fun defaultAndAggressivePathsStayPlatformSpecific() {
+        assertFalse(RvcSched.usePr3(RvcSched.AUTO, mediaTek = false))
+        assertFalse(RvcSched.usePr3(RvcSched.AGGRESSIVE, mediaTek = false))
+        assertTrue(RvcSched.usePr3(RvcSched.AGGRESSIVE, mediaTek = true))
+        fun target(mode: Int, dimensity: Boolean, qualcomm: Boolean) =
+            RvcAdpf.targetNs(250, true, RvcSched.aggressiveTarget(mode, dimensity, qualcomm))
+        assertEquals(150_000_000L, target(RvcSched.AUTO, false, true))
+        assertEquals(87_500_000L, target(RvcSched.AGGRESSIVE, false, true))
+        assertEquals(100_000_000L, target(RvcSched.AGGRESSIVE, true, false))
+        assertEquals(150_000_000L, target(RvcSched.AGGRESSIVE, false, false))
+    }
+
     @Test fun platformDefaults() {
         // 自动：天玑 → PR #3，骁龙等 → 27 版；强制选项不看平台
         assertTrue(RvcSched.usePr3(RvcSched.AUTO, mediaTek = true))
         assertFalse(RvcSched.usePr3(RvcSched.AUTO, mediaTek = false))
         assertFalse(RvcSched.usePr3(RvcSched.A27, mediaTek = true))
         assertTrue(RvcSched.usePr3(RvcSched.PR3, mediaTek = false))
+        assertTrue(RvcSched.useAggressive(RvcSched.AGGRESSIVE, mediaTek = true))
+        assertFalse(RvcSched.useAggressive(RvcSched.AGGRESSIVE, mediaTek = false))
+        assertFalse(RvcSched.useAggressive(RvcSched.AUTO, mediaTek = true))
+        assertTrue(RvcSched.usePr3(RvcSched.AGGRESSIVE, mediaTek = true))
+        assertFalse(RvcSched.usePr3(RvcSched.AGGRESSIVE, mediaTek = false))
         // 默认值跟着路径：27 版（骁龙）积压关、ADPF 整块、NPU 不退 NEON；PR #3（天玑）3 块静音优先、ADPF 60%、退 NEON
         assertEquals(RvcBacklog.OFF, RvcSched.defaultBacklog(false))
         assertEquals(RvcBacklog.CAP_3, RvcSched.defaultBacklog(true))
@@ -25,14 +42,43 @@ class A31SchedTest {
         assertFalse(RvcSched.defaultNpuGrey(false)); assertTrue(RvcSched.defaultNpuGrey(true))
     }
 
+    @Test fun aggressiveAppliesOnlyToDimensityAndKeepsSavedTuning() {
+        val saved = RvcSched.Tune(2, 7, 6, LiveRvc.FCPE_FLAG or 2, RvcBacklog.OFF, false)
+        val aggressive = RvcSched.effectiveTune(RvcSched.AGGRESSIVE, true, saved)
+        assertEquals(RvcSched.Tune(2, LiveRvc.FEAT_THREADS, LiveRvc.SYN_THREADS, saved.voc, RvcBacklog.CAP_3, true), aggressive)
+        assertEquals(saved, RvcSched.effectiveTune(RvcSched.AUTO, true, saved))
+        assertEquals(saved, RvcSched.effectiveTune(RvcSched.AGGRESSIVE, false, saved))
+        val auto = RvcSched.effectiveTune(RvcSched.AGGRESSIVE, true, saved.copy(tier = 0))
+        assertEquals(RvcTierStep.UNCROP, nextRvcTier(auto.tier, true, 250))
+    }
+
     @Test fun packRoundTrip() {
-        for (m in 0..2) for (b in 0..2) for (g in listOf(true, false)) {
+        for (m in RvcSched.AUTO..RvcSched.AGGRESSIVE) for (b in 0..2) for (g in listOf(true, false)) {
             assertEquals(Triple(m, b, g), RvcSched.unpack(RvcSched.pack(m, b, g)))
         }
         assertNull(RvcSched.unpack(0))            // 旧版 App 不传
         assertNull(RvcSched.unpack(1))            // 不是本格式
-        assertNull(RvcSched.unpack(RvcSched.pack(3, 0, false)))
         assertNull(RvcSched.unpack(RvcSched.pack(0, 3, false)))
+    }
+
+    @Test fun shortRestartNeedsConsecutiveOverBudgetWorkAndActualWait() {
+        val health = RvcProfileHealth()
+        val work = listOf(415L, 385L, 418L)
+        val wait = listOf(0L, 0L, 134L)
+        val lag = listOf(620L, 766L, 886L)
+        val switched = work.indices.map { i ->
+            health.overBudget(work[i] > 250, required = 3) &&
+                shortStartupPressure(250, 1_100_000_000L + i * 400_000_000L, work[i], lag[i], 0, wait[i])
+        }
+        assertEquals(listOf(false, false, true), switched)
+        assertFalse(shortStartupPressure(250, 3_000_000_000L, 247L, 477L, 20, 30))
+        assertFalse(shortStartupPressure(250, 3_000_000_000L, 410L, 620L, 10, 20))
+        assertFalse(shortStartupPressure(300, 3_000_000_000L, 410L, 620L, 300, 400))
+        assertEquals(100_000_000L, RvcAdpf.targetNs(250, tight = true, aggressivePermille = RvcAdpf.DIMENSITY_AGGRESSIVE))
+        assertEquals(120_000_000L, RvcAdpf.targetNs(300, tight = true, aggressivePermille = RvcAdpf.DIMENSITY_AGGRESSIVE))
+        assertEquals(200_000_000L, RvcAdpf.targetNs(500, tight = true, aggressivePermille = RvcAdpf.DIMENSITY_AGGRESSIVE))
+        assertEquals(150_000_000L, RvcAdpf.targetNs(250, tight = true))
+        assertEquals(250_000_000L, RvcAdpf.targetNs(250, tight = false, aggressivePermille = RvcAdpf.DIMENSITY_AGGRESSIVE))
     }
 
     private fun speech(n: Int, amp: Int = 8000) = ShortArray(n) { i -> (amp * kotlin.math.sin(i * 0.07)).toInt().toShort() }

@@ -23,6 +23,7 @@ object FcpeMel {
     const val HOP = 160
     const val N_MELS = 128
     private const val BINS = N_FFT / 2 + 1
+    private const val PAD_LEFT = (N_FFT - HOP) / 2
     private const val CLAMP = 1e-5
 
     fun frames(n: Int) = n / HOP + 1
@@ -70,19 +71,40 @@ object FcpeMel {
     }
 
     /** 16 kHz 单声道 → log-mel，按 [T][128] 展平（T = [frames]） */
-    fun logMel(x: FloatArray): FloatArray {
+    fun logMel(x: FloatArray): FloatArray = calculate(x, null, IntRange.EMPTY, 0)
+
+    /** One feature worker. The returned spectrum is read-only until the next call. */
+    class Sliding {
+        private var input = FloatArray(0)
+        private var spectrum: FloatArray? = null
+
+        fun logMel(x: FloatArray, advance: Int): FloatArray {
+            val shared = matchingInteriorFrames(input, x, advance, HOP, PAD_LEFT, N_FFT - PAD_LEFT - 1)
+            val next = calculate(x, spectrum, shared, advance / HOP)
+            if (input.size != x.size) input = FloatArray(x.size)
+            x.copyInto(input)
+            spectrum = next
+            return next
+        }
+    }
+
+    private fun calculate(x: FloatArray, previous: FloatArray?, shared: IntRange, shift: Int): FloatArray {
         val n = x.size
         require(n > 1) { "音频太短" }
-        val pl = (N_FFT - HOP) / 2
+        val pl = PAD_LEFT
         val pr = max((N_FFT - HOP + 1) / 2, N_FFT - n - pl)
         val refl = pr < n
         val len = n + pl + pr
         val nf = 1 + (len - N_FFT) / HOP
         val t = frames(n)
         val out = FloatArray(t * N_MELS)
+        if (previous != null && !shared.isEmpty()) {
+            previous.copyInto(out, shared.first * N_MELS, (shared.first + shift) * N_MELS, (shared.last + shift + 1) * N_MELS)
+        }
         val re = DoubleArray(N_FFT); val im = DoubleArray(N_FFT)
         val f = fb
         for (fr in 0 until min(nf, t)) {
+            if (fr in shared) continue
             val base = fr * HOP - pl
             for (i in 0 until N_FFT) {
                 val j = base + i

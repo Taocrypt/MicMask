@@ -141,9 +141,9 @@ internal class RvcProfileHealth {
 
     @Synchronized fun reset() { consecutive = 0; failed = false }
 
-    @Synchronized fun overBudget(over: Boolean): Boolean {
+    @Synchronized fun overBudget(over: Boolean, required: Int = 5): Boolean {
         consecutive = if (over) consecutive + 1 else 0
-        return consecutive >= 5
+        return consecutive >= required
     }
 
     @Synchronized fun firstFailure(): Boolean {
