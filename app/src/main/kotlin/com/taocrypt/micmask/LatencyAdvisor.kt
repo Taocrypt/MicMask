@@ -140,7 +140,20 @@ data class LatencySnapshot(
     val output: LatOutput = LatOutput.UNKNOWN,
     val fg: PhaseStats? = null,
     val bg: PhaseStats? = null,
+    /** 2.1.4-alpha.2：最近一次被判定「丢块多且大核被限频」的目标应用（注入服务的目标窗口小结），没有为 null */
+    val slowApp: SlowAppInfo? = null,
 )
+
+/** 注入服务状态字段 slow=包名,丢块率,大核MHz,频率比%,27版调度 解析结果 */
+data class SlowAppInfo(val pkg: String, val dropPct: Int, val bigMhz: Int, val freqPct: Int, val sched27: Boolean) {
+    companion object {
+        fun parse(v: String?): SlowAppInfo? {
+            val p = v?.takeIf { it.isNotBlank() }?.split(",") ?: return null
+            if (p.size < 5 || p[0].isBlank()) return null
+            return SlowAppInfo(p[0], p[1].toIntOrNull() ?: 0, p[2].toIntOrNull() ?: -1, p[3].toIntOrNull() ?: -1, p[4] == "1")
+        }
+    }
+}
 
 enum class LatItem { CHIP, THERMAL, POWER, MEMORY, CPU, RUNTIME, OUTPUT, BACKGROUND }
 
@@ -158,6 +171,8 @@ enum class LatReason {
 enum class LatVerdict { NO_DATA, BUFFER_BOUND, MARGINAL, COMPUTE_BOUND }
 
 enum class LatTip {
+    /** 2.1.4-alpha.2：某个目标应用在前台录音时丢块多且大核被限频 */
+    APP_THROTTLED,
     THROTTLED, FASTER_TIER, CHIP_UPGRADE, USE_LINK, POWER_SAVE_OFF, COOL_DOWN, CHARGE, CLEAR_BG,
     BG_LOCK_RECENTS, BATTERY_OPT, BG_FLOAT, BG_GAME_QUALITY, LIGHT_VOICE, WIRED,
 }
@@ -292,6 +307,7 @@ object LatencyAdvisor {
 
         // ---- 建议（去重、按优先级）
         val fasterOk = ft >= 0 && v == LatVerdict.BUFFER_BOUND
+        if (s.slowApp != null) tips += LatTip.APP_THROTTLED
         if (throttled) tips += LatTip.THROTTLED
         if (high && chipLimited) tips += LatTip.CHIP_UPGRADE           // 实时率接近 / 超过 1：换手机置顶
         if (fasterOk) tips += LatTip.FASTER_TIER
@@ -316,6 +332,19 @@ object LatencyAdvisor {
         return LatencyReport(chip, v, f, tips.toList(), bw, if (LatTip.FASTER_TIER in tips) ft else -1)
     }
 
+    /**
+     * 2.1.4-alpha.2：状态行实时率。原口径 = 阶段负载中位 ÷ 块长，只算处理了的块；27 版调度在途满就丢块，被丢的块不进统计、
+     * 丢块还让剩下的块少抢核跑得快，于是持续过载时实时率反而偏低（ks-tun 日志：丢块 12 仍显示 RTF 0.85，推断）。
+     * 最近 [winN] 次放行里有 [winDrop] 块被丢，说明处理已饱和：这段时间只处理得了 winN 块，需求是 winN + winDrop 块，
+     * 负载下限 = (winN + winDrop) / winN。取两者大值；没有丢块时不变
+     */
+    fun effectiveRtf(work: Long, blk: Long, winN: Long, winDrop: Long): Float {
+        if (blk <= 0L) return 0f
+        val base = work.toFloat() / blk
+        if (winDrop <= 0L || winN <= 0L) return base
+        return maxOf(base, (winN + winDrop).toFloat() / winN)
+    }
+
     /** 状态行「流畅 / 偏慢」：true = 流畅 */
     fun fluent(rtf: Float, recentDrops: Long): Boolean = rtf < LatencyRules.FLUENT_RTF_MAX && recentDrops == 0L
 
@@ -333,6 +362,7 @@ object LatencyAdvisor {
         append(" 内存可用=").append(s.availMemMb ?: "-").append("/").append(s.totalMemMb ?: "-").append("MB low=").append(s.lowMemory ?: "-").append(" 本进程PSS=").append(s.procPssMb ?: "-").append("MB")
         append(" 本进程CPU=").append(s.procCpuPct?.let { "%.0f%%".format(it) } ?: "-").append(" 系统CPU=").append(s.sysCpuPct?.let { "%.0f%%".format(it) } ?: "不可读")
         append(" 输出=").append(s.output)
+        append(" 限频应用=").append(s.slowApp?.let { "${it.pkg}/丢块${it.dropPct}%/大核${it.bigMhz}MHz(${it.freqPct}%)/${if (it.sched27) "27版" else "PR3"}" } ?: "-")
         append(" | 前台=").append(phase(s.fg)).append(" 后台=").append(phase(s.bg)).append(" 后台明显更差=").append(r.bgWorse)
         append(" | 各项=").append(r.findings.joinToString(",") { "${it.item}:${it.level}" })
         append(" | 建议=").append(r.tips.joinToString(","))

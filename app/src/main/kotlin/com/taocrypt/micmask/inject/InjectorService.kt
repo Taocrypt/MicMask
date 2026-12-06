@@ -1623,6 +1623,8 @@ class InjectorService : Binder {
      * 输入积压处理（关 / 1.5 块 / 3 块）、NPU 过载退 NEON。旧版 App 不传 → 自动 + 按平台默认
      */
     @Volatile private var tuneSchedMode = com.taocrypt.micmask.RvcSched.AUTO
+    /** 2.1.4-alpha.2 B2：蓝牙麦只在目标录音时占用通话链路（tune Parcel 调度诊断之后一个 int；旧版 App 不传 → 关 = 一直占用，行为同以前） */
+    @Volatile private var tuneBtLazy = false
     @Volatile private var tuneBacklog = com.taocrypt.micmask.RvcSched.defaultBacklog(CpuPin.mediaTek)
     @Volatile private var tuneNpuGrey = com.taocrypt.micmask.RvcSched.defaultNpuGrey(CpuPin.mediaTek)
     /** 实际生效的调度：true = PR #3 调度，false = 27 版调度 */
@@ -1661,8 +1663,11 @@ class InjectorService : Binder {
         if (warn && tuneMic == 2 && head == null) slog('W', "输入麦克风选了耳机麦，但没找到 USB/有线耳机麦 → 用机身麦")
         // phone15：蓝牙耳机（SCO / LE Audio）。没连上就回退「自动」（有线/USB 耳机麦优先，否则机身麦）；「自动」不主动选蓝牙（行为不变）
         // round11 P0：本次变声里蓝牙耳机麦已判定全 0 并回退 → 按「自动」选
-        val bt = if (tuneMic == 3 && !btFellBack) mics.firstOrNull { it.type in BT_IN_TYPES } else null
+        // 2.1.4-alpha.2 B2：蓝牙麦按需占用时，目标停录后（btParked）和重新建链中（btPendingNs）按「自动」选，机身麦顶上
+        val btHold = btParked || btPendingNs != 0L
+        val bt = if (tuneMic == 3 && !btFellBack && !btHold) mics.firstOrNull { it.type in BT_IN_TYPES } else null
         if (warn && tuneMic == 3 && btFellBack) slog('W', "输入麦克风选了蓝牙耳机，但本次变声里蓝牙耳机麦只录到全 0，已回退自动")
+        else if (warn && tuneMic == 3 && btHold) slog('I', "输入麦克风选了蓝牙耳机，蓝牙麦按需占用：${if (btParked) "目标未在录音，蓝牙通话链路已释放" else "通话链路建立中"}，暂用自动")
         else if (warn && tuneMic == 3 && bt == null) slog('W', "输入麦克风选了蓝牙耳机，但没找到蓝牙耳机麦（SCO/LE）→ 回退自动")
         return when (tuneMic) { 1 -> builtin ?: head; 3 -> bt ?: head ?: builtin; else -> head ?: builtin }
     }
@@ -1670,6 +1675,9 @@ class InjectorService : Binder {
     @Volatile private var btFellBack = false
     /** 当前录音指定的输入设备是不是蓝牙耳机麦 */
     @Volatile private var curMicBt = false
+    /** 2.1.4-alpha.2 B2：蓝牙麦按需占用——目标停录 ≥3 s 已释放通话链路（录音回落自动）；目标开麦后重新建链的起点（0 = 不在建链） */
+    @Volatile private var btParked = false
+    @Volatile private var btPendingNs = 0L
     /** TYPE_BLUETOOTH_SCO(7)、TYPE_BLE_HEADSET(26，API 31) */
     private val BT_IN_TYPES = setOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO, 26)
     /** 我们为蓝牙输入打开的通信设备 / SCO（停止时还原）；只在 shell 的 liveLoop 线程与看门狗线程里改 */
@@ -1753,6 +1761,12 @@ class InjectorService : Binder {
                         // alpha.31 调度诊断：追加在 ADPF 之后（旧版 App 不传 → 自动 + 平台默认）
                         if (d.dataAvail() >= 4) com.taocrypt.micmask.RvcSched.unpack(d.readInt())?.let { (m, b, g) ->
                             tuneSchedMode = m; tuneBacklog = b; tuneNpuGrey = g
+                        }
+                        // 2.1.4-alpha.2：蓝牙麦按需占用，追加在调度诊断之后（旧版 App 不传 → 关）
+                        if (d.dataAvail() >= 4) {
+                            val bl = d.readInt() != 0
+                            if (bl != tuneBtLazy) slog('I', "蓝牙麦按需占用 → ${if (bl) "开" else "关"}")
+                            tuneBtLazy = bl
                         }
                     }
                 }
@@ -2134,12 +2148,59 @@ class InjectorService : Binder {
     private fun linkRxOnly(): Boolean = liveExternal && linkRx && !liveRvcHere && !(linkTap && linkTapMic)
     /** 目标开麦（其他应用录音数 0 → ≥1）的时刻，看门狗线程置、liveLoop 取走处理；0 = 无（2.1.1：按住说话开头的旧积压裁剪） */
     private val tgtOpenNs = java.util.concurrent.atomic.AtomicLong(0L)
+    /** 2.1.4-alpha.2 A1：目标开麦时刻（看门狗置，开麦后 [TargetOpenRules.SIL_FAST_WINDOW_MS] 内查本机是否被静音；0 = 不在开麦窗口） */
+    @Volatile private var tgtOpenAtNs = 0L
+    /** A1：看门狗发现「目标开麦即被静音」→ 读麦线程立即跑一次每秒检查并按被静音 2 s 处理；值为开麦至发现的毫秒数，-1 = 无 */
+    @Volatile private var silFastAgeMs = -1L
     /** 外部（AI）输出里最近一次出现人声的时刻；峰值约 -30 dBFS 以上算有声 */
     @Volatile private var lastVoicedNs = 0L
     private val VOICED_PEAK = 1000
     /** after-211：积压裁剪时视为「安静」的峰值上限（约 -40 dBFS，远低于有声判定 VOICED_PEAK ≈ -30 dBFS） */
     private val QUIET_TRIM_PEAK = 330
     @Volatile private var underruns = 0L
+    // ---- 2.1.4-alpha.2（快手隔字吞 F1）：目标录音窗口小结（只在看门狗线程里读写；slowApps 线程安全，状态行读）
+    private val slowApps = SlowAppTracker()
+    private var twStartNs = 0L; private var twPkg = ""; private var twUnder0 = 0L
+    private var twEng: com.taocrypt.micmask.LiveRvc? = null
+    private val twMhz = ArrayList<Int>(); private val twRatio = ArrayList<Float>(); private val twFg = ArrayList<String>()
+    private var twTick = 0
+    /** 目标开麦：记窗口起点，让推理引擎开始单独统计这一窗口的块 */
+    private fun twBegin() {
+        twStartNs = System.nanoTime(); twUnder0 = underruns; twMhz.clear(); twRatio.clear(); twFg.clear(); twTick = 0
+        twPkg = recordingTargets().map { it.second }.firstOrNull { it.isNotEmpty() } ?: ""
+        twEng = engine?.takeIf { liveExternal && liveRvcHere && engineState == "运行" }
+        twEng?.targetWindowBegin()
+    }
+    /** 目标在录时每 1 s：大核当前频率、前台应用 */
+    private fun twSample() {
+        if (twStartNs == 0L) return
+        com.taocrypt.micmask.CpuFreq.bigNow()?.let { (m, r) -> twMhz += m; twRatio += r }
+        if (twFg.size < 120) twFg += fgPkg()
+        if (twPkg.isEmpty()) twPkg = recordingTargets().map { it.second }.firstOrNull { it.isNotEmpty() } ?: ""
+    }
+    /** 目标停录：写一行窗口小结，更新「某应用丢块多且被限频」提示 */
+    private fun twEnd() {
+        val st = twStartNs; twStartNs = 0L
+        val eng = twEng; twEng = null
+        if (st == 0L || eng == null) return
+        val a = eng.takeIf { it === engine }?.targetWindowEnd()
+        if (a == null) { slog('I', "目标窗口小结：${twPkg.ifEmpty { "?" }} 推理引擎在窗口内重载 / 换了，不统计"); return }
+        if (twMhz.isEmpty()) com.taocrypt.micmask.CpuFreq.bigNow()?.let { (m, r) -> twMhz += m; twRatio += r }
+        val w = TargetWindow(pkg = twPkg, durMs = (System.nanoTime() - st) / 1_000_000, blocks = a[0], drops = a[1], gated = a[2],
+            under = underruns - twUnder0, featP50 = a[3], synP50 = a[4], blockMs = a[5].toInt(),
+            bigMhz = SlowAppTracker.median(twMhz), bigRatio = SlowAppTracker.medianF(twRatio),
+            fg = SlowAppTracker.mode(twFg.ifEmpty { listOf(fgPkg()) }), sched27 = eng.sched27)
+        val was = slowApps.latest()?.pkg
+        val slow = slowApps.update(w)
+        slog('I', "目标窗口小结：${w.pkg.ifEmpty { "?" }} 时长 ${"%.1f".format(w.durMs / 1000f)}s 推理块 ${w.blocks} 丢块 ${w.drops}（${w.dropPct}%）静音块 ${w.gated} 断流 ${w.under} " +
+            "特征/合成 p50 ${w.featP50}/${w.synP50}ms 块长 ${w.blockMs}ms 大核 ${if (w.bigMhz < 0) "?" else "${w.bigMhz}MHz"}（峰值的 ${if (w.bigRatio < 0f) "?" else "${(w.bigRatio * 100).toInt()}%"}，中位 ${twMhz.size} 次采样）" +
+            " 前台 ${w.fg} 调度 ${if (w.sched27) "27 版" else "PR #3/测速配置"} 积压处理 ${com.taocrypt.micmask.RvcBacklog.label(tuneBacklog)}" +
+            when {
+                slow -> " → 丢块多且大核被限频（≤ ${(SlowAppTracker.SLOW_FREQ_RATIO * 100).toInt()}%），提示：调度改自动、积压 3 块、开性能模式"
+                was == w.pkg && slowApps.latest()?.pkg != w.pkg -> " → 本次正常，撤掉限频提示"
+                else -> ""
+            })
+    }
     @Volatile private var liveLevelDb = -120f
     @Volatile private var liveFrames = 0L
 
@@ -2677,6 +2738,10 @@ class InjectorService : Binder {
                     curMicId = want?.id ?: -1
                     curMicBt = want != null && want.type in BT_IN_TYPES
                     if (curMicBt) btEnable()
+                    // 2.1.4-alpha.2 B3：这次没指定蓝牙麦（没找到蓝牙耳机麦回退自动 / 改了输入通道），但之前为蓝牙打开的通话链路还开着 → 撤掉，
+                    // 免得耳机一直停在通话模式（单声道）而录音其实用的是机身麦（22:33:11 日志）。重新建链中（B2）不撤
+                    else if ((btCommSet || btScoStarted) && btPendingNs == 0L)
+                        btRestore(if (tuneMic == 3) (if (btParked) "蓝牙麦按需占用：目标未在录音" else "没找到蓝牙耳机麦，回退自动") else "输入通道不是蓝牙耳机")
                     if (want != null) slog('I', "LIVE 指定输入设备 ${want.type}/${want.productName} → ${r.setPreferredDevice(want)}")
                 }
                 r.startRecording()
@@ -2750,7 +2815,8 @@ class InjectorService : Binder {
                 micHint = ""; agc.stop()
                 slog('I', "传音：$why，关闭本机麦（避免系统静音目标应用）")
             }
-            micHint = ""; recRebuilds = 0; btFellBack = false
+            micHint = ""; recRebuilds = 0; btFellBack = false; btParked = false; btPendingNs = 0L
+            tgtOpenAtNs = 0L; silFastAgeMs = -1L; twStartNs = 0L; twEng = null
             echoReset()
             // 传音仅接收：不开本机麦，注入循环改由单调时钟按 10 ms 一帧驱动
             var noMicSince = 0L
@@ -2766,6 +2832,7 @@ class InjectorService : Binder {
             watchdog = Thread({
                 var micChk = 0
                 var tgtPrev = -1
+                var btIdleSince = 0L
                 while (running) {
                     runCatching { Thread.sleep(200) }
                     // 目标开麦检测（只 AI 外部模式用）：放在看门狗线程（每 200 ms 一次），不在读麦/写出的主循环里做 binder 调用。
@@ -2778,10 +2845,32 @@ class InjectorService : Binder {
                     // phone15：目标开麦（0 → ≥1）→ 重置快速重新接管的次数；通话模式下自己开的麦 → 学习「会自己开麦」
                     if (tgtPrev == 0 && rc > 0) {
                         retakeCount = 0; ownLoopTries = 0
+                        tgtOpenAtNs = System.nanoTime()
+                        runCatching { twBegin() }
                         val m0 = runCatching { am?.mode ?: -9 }.getOrDefault(-9)
                         if ((m0 == AudioManager.MODE_IN_COMMUNICATION || m0 == AudioManager.MODE_IN_CALL) && policy != null && !cycling) noteSelfOpen("通话中未撤注入时开麦", learn = true)
                     }
+                    // 2.1.4-alpha.2 F1：目标停录写窗口小结；在录时每 1 s 采样大核频率 / 前台应用
+                    if (tgtPrev > 0 && rc == 0) runCatching { twEnd() }
+                    else if (rc > 0 && ++twTick >= 5) { twTick = 0; runCatching { twSample() } }
                     tgtPrev = rc
+                    // 2.1.4-alpha.2 A1：目标开麦后 2 s 内本机录音被系统静音 → 不等每秒计数满 2 s，通知读麦线程立即处理（和每秒检查走同一套分支：进程内供音改非隐私 → 改无障碍 → 重建）。
+                    // 看门狗这里本来每 200 ms 就要查一次录音会话，多查一次本机静音状态；重建中（curRec=null）或 1 s 内刚重建过（含本看门狗 read 出错触发的）不报
+                    val openAt = tgtOpenAtNs
+                    if (openAt != 0L && Build.VERSION.SDK_INT >= 29) {
+                        val nowO = System.nanoTime()
+                        val age = (nowO - openAt) / 1_000_000
+                        val r0 = curRec
+                        if (age > TargetOpenRules.SIL_FAST_WINDOW_MS || rc <= 0) tgtOpenAtNs = 0L
+                        else if (r0 != null && silFastAgeMs < 0) {
+                            val silNow = runCatching {
+                                val sid = r0.audioSessionId
+                                am?.activeRecordingConfigurations?.firstOrNull { it.clientAudioSessionId == sid }?.isClientSilenced == true
+                            }.getOrDefault(false)
+                            val sinceRb = if (lastRecRebuildNs == 0L) Long.MAX_VALUE else (nowO - lastRecRebuildNs) / 1_000_000
+                            if (TargetOpenRules.fastSilence(age, silNow, sinceRb)) { silFastAgeMs = age; tgtOpenAtNs = 0L }
+                        }
+                    }
                     // phone15：注入串道检测（目标在录时每 200 ms 查一次路由，异常就快速重新接管）
                     if (rc > 0) {
                         val m1 = runCatching { am?.mode ?: -9 }.getOrDefault(-9)
@@ -2789,6 +2878,50 @@ class InjectorService : Binder {
                         if (m1 != AudioManager.MODE_IN_CALL) routeCheck(m1 == AudioManager.MODE_IN_COMMUNICATION, curRec)
                     }
                     val r = curRec ?: continue
+                    // 2.1.4-alpha.2 B2：蓝牙麦按需占用。目标停录 3 s → 释放通话链路（耳机回媒体模式、视频 / 音乐恢复立体声），录音回落机身麦；
+                    // 目标开麦 → 立即重新打开通话链路，建链期间（0.3–1 s）继续用机身麦顶上，通信设备已是蓝牙且过 0.5 s（最多等 1.5 s）再切到蓝牙麦。
+                    // 不重建录音（和中途插拔耳机一样改首选设备），所以不会和 A1 的开麦静音重建 / 看门狗重建叠加
+                    if (tuneBtLazy && tuneMic == 3 && !btFellBack) {
+                        val nowB = System.nanoTime()
+                        if (rc > 0) btIdleSince = 0L else if (btIdleSince == 0L) btIdleSince = nowB
+                        val idleMs = if (btIdleSince == 0L) 0L else (nowB - btIdleSince) / 1_000_000
+                        if (curMicBt && TargetOpenRules.btShouldPark(true, true, btFellBack, rc, idleMs, btParked)) {
+                            btParked = true; btPendingNs = 0L
+                            runCatching {
+                                btRestore("蓝牙麦按需占用：目标停录 ${idleMs}ms")
+                                val alt = pickMic(false)
+                                if (alt != null) {
+                                    curMicId = alt.id; curMicBt = false
+                                    slog('I', "蓝牙麦按需占用：目标停录 ${idleMs}ms，释放蓝牙通话链路，录音回落 ${alt.type}/${alt.productName} ${r.setPreferredDevice(alt)}（耳机回到媒体模式，视频 / 音乐恢复立体声）")
+                                }
+                            }
+                        }
+                        if (btParked && rc > 0 && btPendingNs == 0L) {
+                            btPendingNs = nowB
+                            val ok = btEnable()
+                            slog('I', "蓝牙麦按需占用：目标开麦，重新打开蓝牙通话链路（${if (ok) "已发起" else "失败，交给每秒重选"}），建链期间机身麦顶上")
+                            if (!ok) { btParked = false; btPendingNs = 0L }
+                        }
+                        val pend = btPendingNs
+                        if (pend != 0L) {
+                            val el = (nowB - pend) / 1_000_000
+                            val commBt = Build.VERSION.SDK_INT < 31 || runCatching { am?.communicationDevice?.type in BT_IN_TYPES }.getOrDefault(false)
+                            if (TargetOpenRules.btSwitchNow(el, commBt)) {
+                                btParked = false; btPendingNs = 0L
+                                runCatching {
+                                    val bt = pickMic(false)
+                                    if (bt != null && bt.type in BT_IN_TYPES) {
+                                        curMicId = bt.id; curMicBt = true
+                                        slog('I', "蓝牙麦按需占用：通话链路${if (commBt) "就绪" else "等待超时"}（开麦后 ${el}ms），录音切到蓝牙麦 ${bt.productName} ${r.setPreferredDevice(bt)}")
+                                        Thread({ runCatching { Thread.sleep(600) }; logRoute(r, "蓝牙耳机：") }, "bt-route").apply { isDaemon = true; start() }
+                                    } else slog('W', "蓝牙麦按需占用：重新打开通话链路后没找到蓝牙耳机麦，继续用 ${bt?.type}/${bt?.productName}")
+                                }
+                            }
+                        }
+                    } else if (btParked || btPendingNs != 0L) {
+                        // 开关关了 / 改了输入通道 / 已回退：清掉按需状态，交给下面每 1 s 的重选
+                        btParked = false; btPendingNs = 0L; btIdleSince = 0L
+                    }
                     // 中途插拔耳机：每 1 s 按「输入麦克风」设置重选一次，变了就改录音的首选设备（不重建录音）
                     if (++micChk >= 5) {
                         micChk = 0
@@ -3087,6 +3220,9 @@ class InjectorService : Binder {
             var lastExt = 0f; var fadeInNext = false
             // 目标开麦裁掉旧积压后，下一帧开头 5 ms 从上一样本平滑接过去（裁剪处前后两段不连续）
             var joinNext = false
+            // 2.1.4-alpha.2 A2：开麦前近 1 s 全是静音输出时，开麦裁剪改用积极口径（谷底拉到预缓冲一半、≥150 ms）；
+            // 积极裁剪后 2 s 内断流 → 本次变声改回原口径（弱机保护）
+            var openAggrNs = 0L; var openAggrOff = false
             val tapBuf = ShortArray(hop)
             var statT = System.nanoTime(); var rdMax = 0L; var wrMax = 0L; var obMin = Int.MAX_VALUE; var obMax = 0
             var lastUnder = 0L; var lastRec = -1; var liveDrop0 = liveDropSamples
@@ -3313,8 +3449,11 @@ class InjectorService : Binder {
                         stuckSec = 0
                     }
                 }
-                if (Build.VERSION.SDK_INT >= 29 && System.nanoTime() - silChkT >= 1_000_000_000L) {
+                // 2.1.4-alpha.2 A1：看门狗报「目标开麦即被静音」→ 这一帧就跑每秒检查（只提前这一次，之后照常每 1 s）
+                if (silFastAgeMs >= 0 && rec == null) silFastAgeMs = -1L
+                if (Build.VERSION.SDK_INT >= 29 && (System.nanoTime() - silChkT >= 1_000_000_000L || silFastAgeMs >= 0)) {
                     silChkT = System.nanoTime()
+                    val fastAge = silFastAgeMs; silFastAgeMs = -1L
                     val secPk = agc.takeSecPeak()   // 本秒原始（增益前）电平峰值，-200 = 本秒没读到
                     val sil = runCatching {
                         val sid = rec?.audioSessionId ?: -1
@@ -3605,6 +3744,11 @@ class InjectorService : Binder {
                         if (sil) {
                             silSec++
                             if (!micHint.startsWith("麦克风被系统静音")) { micHint = "麦克风被系统静音（其他应用可能占用了录音）"; slog('W', micHint) }
+                            // 2.1.4-alpha.2 A1：目标刚开麦（2 s 内）本机就被静音 → 按「已静音 2 s」走下面同一套分支（顺序不变），省掉约 1–2 s 开头空白
+                            if (fastAge >= 0 && silSec < 2) {
+                                silSec = 2
+                                slog('W', "目标开麦即被静音，立即重建：开麦后 ${fastAge}ms 本机录音源 $liveSource 被系统静音（${silWho()}），不等 2 s 计数")
+                            }
                             if (silSec >= 2 && shmActive && inApp && ShellAudioRecord.privacySensitive) {
                                 // 进程内供音 + priv-app：隐私敏感录音仍被静音 → 改非隐私录音，靠 CAPTURE_AUDIO_OUTPUT（Android 16+ 还有 BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION）绕过并发仲裁
                                 silSec = 0
@@ -3801,6 +3945,10 @@ class InjectorService : Binder {
                     val ob = outRing.size() + (if (linkRx) rxRate.buffered() else 0); obMin = minOf(obMin, ob); obMax = maxOf(obMax, ob)
                     if (under) { underruns++; val nearRb = System.nanoTime() - lastRecRebuildNs < 1_500_000_000L
                         slog('W', "断流#$underruns：输出缓冲只剩 ${k * 1000 / SR}ms" + if (nearRb) "（重建录音后 1.5 s 内，不计入自动降档）" else "")
+                        if (openAggrNs != 0L && !openAggrOff && nowRd - openAggrNs < TargetOpenRules.QUIET_GUARD_MS * 1_000_000L) {
+                            openAggrOff = true
+                            slog('W', "目标开麦：积极裁剪后 ${(nowRd - openAggrNs) / 1_000_000}ms 断流，本次变声开麦裁剪改回原口径（预缓冲 + 余量）")
+                        }
                         // round8 P1-b：换源 / 重建录音造成的断流不是算力不够，不算进降档
                         if (!nearRb) engine?.takeIf { engineState == "运行" }?.noteTrouble("断流") }
                     // after-211：预缓冲自适应（天玑 0.5 s 档 outBuf 长期 500–1050 ms、整段断流 3 次，预缓冲 580 ms 偏保守）
@@ -3842,19 +3990,26 @@ class InjectorService : Binder {
                     val openEv = tgtOpenNs.getAndSet(0L)
                     if (openEv != 0L) {
                         val late = (nowRd - openEv) / 1_000_000
-                        val keep = if (valley < 0) obNow else maxOf(prime + trimJit, obNow - (valley - prime))
+                        // 2.1.4-alpha.2 A2：开麦前近 1 s 输出全是静音（没有人声尖峰）且本次没触发弱机保护 → 积极口径：谷底拉到 max(150 ms, 预缓冲一半)；
+                        // 否则原口径（谷底拉回预缓冲，至少留 预缓冲 + 余量）。传音接收不用积极口径
+                        val quietOk = !linkRx && !openAggrOff && System.nanoTime() - lastVoicedNs > TargetOpenRules.QUIET_BEFORE_MS * 1_000_000L
+                        val keep = TargetOpenRules.openKeep(obNow, valley, prime, trimJit, SR, quietOk)
+                        val qTgt = TargetOpenRules.quietTarget(prime, SR)
+                        val rule = if (quietOk) "积极口径：开麦前 1 s 全静音，谷底拉到 ${qTgt * 1000 / SR}ms（预缓冲一半，下限 ${TargetOpenRules.QUIET_KEEP_MIN_MS}ms）"
+                            else "原口径：预缓冲 ${livePrimeMs}ms + 余量 ${trimJit * 1000 / SR}ms" + if (openAggrOff) "，积极口径本次已关（弱机保护）" else ""
                         val why = when {
                             !primed -> "未在出声（预缓冲中），不裁"
                             late > 500 -> "检测晚了 ${late}ms，不裁（避免裁到按下后的声音）"
                             valley < 0 -> "还没有完整 1 s 的缓冲统计，不裁"
-                            keep >= obNow -> "近 1 s 谷底 ${valley * 1000 / SR}ms 未高于预缓冲 ${livePrimeMs}ms，已在下限"
+                            keep >= obNow -> "近 1 s 谷底 ${valley * 1000 / SR}ms 已在下限；$rule"
                             else -> null
                         }
                         if (why == null) {
                             val removed = if (bufferedAi) trimQuietHead(keep, minOf(blkS, obNow - keep)) else outRing.trimTo(keep, obNow - keep)
                             if (bufferedAi) rvcValley.trimmed(removed)
                             joinArm = removed > 0
-                            slog('I', "目标开麦：裁掉旧积压 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms（近 1 s 谷底 ${valley * 1000 / SR}ms，预缓冲 ${livePrimeMs}ms + 余量 ${trimJit * 1000 / SR}ms）")
+                            if (quietOk && removed > 0) openAggrNs = nowRd
+                            slog('I', "目标开麦：裁掉旧积压 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms（近 1 s 谷底 ${valley * 1000 / SR}ms；$rule）")
                             trimLastMin = -1; trimWinMin = Int.MAX_VALUE; trimWinT = nowRd
                             obNow = keep
                         } else slog('I', "目标开麦：裁掉旧积压 0ms，剩 ${obNow * 1000 / SR}ms（$why）")
@@ -4723,6 +4878,7 @@ class InjectorService : Binder {
             "recPath=$recPath",
             "mic=$micHint",
             "echo=${if (echoFlag) 1 else 0}",
+            "slow=${slowApps.statusValue()}",
             "note=${outHint.ifEmpty { if (tuneFocus != 0 && liveExternal) focus.note else "" }.ifEmpty { engine?.tierNote.orEmpty() }}",
             "err=$lastError",
         ).joinToString("|")

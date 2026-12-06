@@ -1956,5 +1956,19 @@
   "剪贴板里的仓库已添加": "The repository in your clipboard is already added",
   "添加非官方仓库": "Add unofficial repository",
   "该仓库由第三方维护，MicMask 无法审核其内容，可能含未经授权或有版权的音色、错误或有害的文件。请只添加你信任、有权使用的仓库，使用后果自行承担。": "This repo is maintained by a third party and MicMask cannot review its content. It may contain unlicensed or copyrighted voices, or broken or harmful files. Only add repos you trust and have the right to use; you use it at your own risk.",
-  "我已了解风险，继续添加": "I understand the risk, add it"
+  "我已了解风险，继续添加": "I understand the risk, add it",
+  "{0} 录音时被限频，点「延迟太高？」": "{0} is throttled while recording, tap \"Latency too high?\"",
+  "最近 {0} 次放行丢了 {1} 块，实时率按处理不过来的比例计": "{1} of the last {0} blocks were dropped; RTF counts the share that couldn't be processed",
+  "{0} 在前台录音时丢块 {1}%，大核约 {2} MHz（峰值的 {3}%），像是系统给它限了频": "While {0} records in the foreground: dropped blocks {1}%, big cores about {2} MHz (peak share {3}%); the system seems to throttle it",
+  "{0} 在前台录音时变声跟不上（最近一次丢块 {1}%，大核约 {2} MHz，只有峰值的 {3}%），像是系统给这个应用限了频。建议：调度方式改「自动」、积压处理选「3 块」，并在系统设置里打开性能模式；说完多按 1–2 秒再松手": "Voice changing can't keep up while {0} records in the foreground (last time: dropped blocks {1}%, big cores about {2} MHz, peak share only {3}%); the system seems to throttle this app. Try: set Scheduling mode to \"Auto\", Input backlog handling to \"3 blocks\", and turn on performance mode in system settings; keep holding 1–2 s after you finish speaking",
+  "某个应用在前台录音时被系统限频，变声跟不上": "An app is throttled by the system while recording in the foreground, so voice changing can't keep up",
+  "调度改自动、积压 3 块": "Scheduling Auto, backlog 3 blocks",
+  "。期间耳机处于通话模式，播放的视频 / 音乐会变成单声道、音质下降，建议用机身麦": ". The headset stays in call mode meanwhile, so videos / music play in mono at lower quality; the phone mic is recommended",
+  "蓝牙麦按需占用": "Bluetooth mic only when needed",
+  "已开：目标应用停止录音 3 秒后释放蓝牙通话链路，视频 / 音乐恢复立体声；开麦时先用机身麦顶上，约 0.5–1.5 秒后切到蓝牙麦": "On: the Bluetooth call link is released 3 s after the target app stops recording, so videos / music return to stereo; when it starts recording, the phone mic fills in and switches to the Bluetooth mic after about 0.5–1.5 s",
+  "已关：变声期间一直占用蓝牙通话链路（开头不会混入机身麦，但视频 / 音乐一直是单声道）": "Off: the Bluetooth call link is held while voice changing (no phone-mic audio at the start, but videos / music stay mono)",
+  "蓝牙耳机麦克风": "Bluetooth headset mic",
+  "用蓝牙耳机的麦克风时，系统会让耳机进入通话模式：期间播放的视频、音乐会变成单声道，音质也明显下降（只有约 16 kHz）。这是蓝牙通话协议的限制，不是 MicMask 的问题。": "When the Bluetooth headset mic is used, the system switches the headset to call mode: videos and music play in mono with clearly lower quality (only about 16 kHz). This is a limit of the Bluetooth call profile, not a MicMask issue.",
+  "建议：输入通道用机身麦，耳机只用来听。一定要用蓝牙麦时，可打开下面的「蓝牙麦按需占用」，只在目标应用录音时占用通话链路。": "Recommended: use the phone mic as input and the headset only for listening. If you must use the Bluetooth mic, turn on \"Bluetooth mic only when needed\" below so the call link is held only while the target app records.",
+  "改用机身麦": "Use phone mic"
 }
