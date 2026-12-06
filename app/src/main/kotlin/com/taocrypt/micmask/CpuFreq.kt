@@ -22,6 +22,21 @@ internal object CpuFreq {
         group(vals)
     }.getOrDefault("?")
 
+    /**
+     * 2.1.4-alpha.2：大核当前频率（各大核里最高的 scaling_cur_freq，MHz）与它 ÷ 该核 cpuinfo_max_freq；读不到为 null。
+     * 目标窗口小结每秒采样一次，用来判断「前台应用被系统限频」
+     */
+    fun bigNow(): Pair<Int, Float>? = runCatching {
+        var best: Pair<Int, Float>? = null
+        for (c in cores) {
+            val cur = rd("/sys/devices/system/cpu/cpu$c/cpufreq/scaling_cur_freq") ?: continue
+            val hw = rd("/sys/devices/system/cpu/cpu$c/cpufreq/cpuinfo_max_freq") ?: continue
+            if (hw <= 0) continue
+            if (best == null || cur > best.first) best = cur.toInt() to cur.toFloat() / hw
+        }
+        best
+    }.getOrNull()
+
     /** 相邻核心、相同取值合并成一段 */
     internal fun group(vals: List<Pair<Int, String>>): String {
         if (vals.isEmpty()) return "?"

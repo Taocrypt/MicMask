@@ -67,6 +67,7 @@ object LatencyProbe {
             rtf = if (live) inj.perfRtf else null, latencyMs = if (live) inj.perfEst else null,
             recentDrops = inj.latStats.recentDrops(System.currentTimeMillis()), output = out,
             fg = inj.latStats.phase(true), bg = inj.latStats.phase(false),
+            slowApp = if (inj.liveOn) inj.slowApp else null,
         )
     }
 

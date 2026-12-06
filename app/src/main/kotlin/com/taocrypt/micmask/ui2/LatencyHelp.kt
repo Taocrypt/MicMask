@@ -134,7 +134,11 @@ private fun verdictText(r: LatencyReport, s: LatencySnapshot): String {
     }
 }
 
-private fun tipText(t: LatTip) = when (t) {
+private fun tipText(t: LatTip, s: LatencySnapshot) = when (t) {
+    LatTip.APP_THROTTLED -> s.slowApp?.let {
+        tr("{0} 在前台录音时变声跟不上（最近一次丢块 {1}%，大核约 {2} MHz，只有峰值的 {3}%），像是系统给这个应用限了频。建议：调度方式改「自动」、积压处理选「3 块」，并在系统设置里打开性能模式；说完多按 1–2 秒再松手",
+            com.taocrypt.micmask.inject.MicInjector.appLabel(it.pkg), it.dropPct, it.bigMhz, it.freqPct)
+    } ?: tr("某个应用在前台录音时被系统限频，变声跟不上")
     LatTip.THROTTLED -> tr("手机发热降频：建议先降温、关掉后台不用的应用，再看延迟")
     LatTip.FASTER_TIER -> tr("换更快档位：算力有余，块长越短延迟越低")
     LatTip.CHIP_UPGRADE -> tr("延迟偏高主要受芯片性能限制，最有效的办法是换性能更强的手机（实测骁龙 8 Gen 3 及以上可在 1000 ms 以内）")
@@ -211,13 +215,18 @@ internal fun LatencyHelpDialog(vm: MainViewModel, st: UiState, openLink: () -> U
                 if (rep.tips.isNotEmpty()) {
                     Text(tr("建议"), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                     rep.tips.forEachIndexed { i, t ->
-                        Text("${i + 1}. ${tipText(t)}", fontSize = 13.sp)
+                        Text("${i + 1}. ${tipText(t, s)}", fontSize = 13.sp)
                         when (t) {
                             LatTip.FASTER_TIER -> if (rep.fasterTier >= 0) TextButton(tr("改用 {0}", tierLabel(rep.fasterTier)), onClick = {
                                 L.i("延迟自检：一键换档 → ${rep.fasterTier}")
                                 vm.setAiTune(tier = rep.fasterTier); vm.commitAiTune(); close()
                             }, modifier = Modifier.fillMaxWidth())
                             LatTip.USE_LINK -> TextButton(tr("打开传音"), onClick = { close(); openLink() }, modifier = Modifier.fillMaxWidth())
+                            LatTip.APP_THROTTLED -> if (vm.aiSchedMode() != com.taocrypt.micmask.RvcSched.AUTO || vm.aiBacklog() != com.taocrypt.micmask.RvcBacklog.CAP_3)
+                                TextButton(tr("调度改自动、积压 3 块"), onClick = {
+                                    L.i("延迟自检：限频应用一键 → 调度自动、积压 3 块")
+                                    vm.setAiSchedMode(com.taocrypt.micmask.RvcSched.AUTO); vm.setAiBacklog(com.taocrypt.micmask.RvcBacklog.CAP_3); gen++
+                                }, modifier = Modifier.fillMaxWidth())
                             LatTip.POWER_SAVE_OFF -> TextButton(tr("省电设置"), onClick = {
                                 runCatching { ctx.startActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                             }, modifier = Modifier.fillMaxWidth())

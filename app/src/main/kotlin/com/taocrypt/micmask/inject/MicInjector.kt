@@ -1118,20 +1118,35 @@ object MicInjector {
     }
     /** 开始一次新的实时变声时清空前后台统计 */
     private fun latReset() { latStats.reset(); latFg = null; perfBlk = 0L; perfRtf = -1f; perfEst = 0L; perfFluent = null }
+    /** 2.1.4-alpha.2：注入服务报的「丢块多且被限频」的目标应用（状态字段 slow=），没有为 null */
+    @Volatile var slowApp: com.taocrypt.micmask.SlowAppInfo? = null
+    private var slowLogged = ""
+    /** 包名 → 应用名（取不到用包名） */
+    private val labelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    fun appLabel(pkg: String): String = labelCache[pkg] ?: runCatching {
+        val pm = appCtx?.packageManager ?: return pkg
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString().ifBlank { pkg }
+    }.getOrDefault(pkg).also { labelCache[pkg] = it }
     private fun perfOf(kv: Map<String, String>) {
+        val sa = com.taocrypt.micmask.SlowAppInfo.parse(kv["slow"])
+        slowApp = sa
+        val sk = kv["slow"].orEmpty()
+        if (sk != slowLogged) { slowLogged = sk; if (sa != null) L.w("限频提示：${sa.pkg} 在前台录音时丢块 ${sa.dropPct}%、大核约 ${sa.bigMhz} MHz（峰值的 ${sa.freqPct}%），调度=${if (sa.sched27) "27 版" else "PR #3"}") else L.i("限频提示：已撤掉") }
+        val slowTail = sa?.let { " · " + tr("{0} 录音时被限频，点「延迟太高？」", appLabel(it.pkg)) }.orEmpty()
         val p = kv["perf"].orEmpty().split(";").mapNotNull { it.split(":", limit = 2).takeIf { a -> a.size == 2 } }.associate { it[0] to (it[1].toLongOrNull() ?: 0L) }
         val ob = (kv["outBuf"]?.toIntOrNull() ?: 0) / 48
         val blk = p["blk"] ?: 0L
         if (blk <= 0L) { perfLine = ""; perfDetail = ""; perfRtf = -1f; perfFluent = null; return }
         if ((p["n"] ?: 0L) == 0L) {
             latFeed(blk, 0L, -1f, p, kv)
-            perfLine = tr("等待说话… · 块长 {0} ms", blk)
+            perfLine = tr("等待说话… · 块长 {0} ms", blk) + slowTail
             perfDetail = tr("输出缓冲 {0} ms · 断流 {1} · 麦电平 {2} · 目标在录 {3}", ob, kv["under"], kv["live"], kv["recs"])
             return
         }
         val feat = p["feat"] ?: 0L; val syn = p["syn"] ?: 0L; val lag = p["lag"] ?: 0L
         val work = p["work"] ?: maxOf(feat, syn)
-        val rtf = work.toFloat() / blk
+        // 2.1.4-alpha.2：27 版调度在途满丢块时按「处理了的 / 需求」修正（旧服务不报 wn/wdrop → 原口径）
+        val rtf = com.taocrypt.micmask.LatencyAdvisor.effectiveRtf(work, blk, p["wn"] ?: 0L, p["wdrop"] ?: 0L)
         val pending = kv["pendingAudioSamples"]?.toLongOrNull()?.takeIf { it >= 0 }
         // ui/merge-29：第一行回到 alpha.27 的通俗口径「延迟约 · 实时率」，但用 PR #3 的新数据算：
         // 延迟约 = 块长 + 块就绪至推送 + 至混音器待播（旧服务不报待播时用输出缓冲代替）；实时率 = 阶段负载 ÷ 块长。新版细项放进展开明细第一行
@@ -1139,7 +1154,7 @@ object MicInjector {
         // 热切换后 generation 对不上退回输出缓冲口径显示 700 多，看起来像「热切换降延迟」）。统一按 块长 + 就绪至推送 + 输出缓冲，冷启动与热切换同口径
         val est = blk + lag + ob.toLong()
         latFeed(blk, est, rtf, p, kv)
-        perfLine = tr("延迟约 {0} ms · 实时率 {1}", est, "%.2f".format(rtf)) + if (rtf > 0.9f) " ⚠" else ""
+        perfLine = tr("延迟约 {0} ms · 实时率 {1}", est, "%.2f".format(rtf)) + (if (rtf > 0.9f) " ⚠" else "") + slowTail
         perfDetail = listOf(
             if (pending != null) tr("至混音器待播 {0} ms · 阶段负载 {1} ms（{2}×块长）", pending / 48, work, "%.2f".format(rtf))
             else tr("阶段负载 {0} ms · 块长 {1} ms", work, blk),
@@ -1147,9 +1162,11 @@ object MicInjector {
             tr("合成 {0} / {1} ms（中位/p95）", syn, p["sp95"]),
             tr("块就绪至推送 {0} / {1} ms（中位/p95）· 块长 {2} ms", lag, p["lp95"], blk),
             tr("超预算 {0}/{1} 块 · 丢块 {2} · 静音块 {3}", p["over"], p["n"], p["drop"], p["gated"]),
+            if ((p["wdrop"] ?: 0L) > 0L) tr("最近 {0} 次放行丢了 {1} 块，实时率按处理不过来的比例计", (p["wn"] ?: 0L) + (p["wdrop"] ?: 0L), p["wdrop"] ?: 0L) else "",
             tr("输出缓冲 {0} ms · 断流 {1} · 麦电平 {2} · 目标在录 {3}", ob, kv["under"], kv["live"], kv["recs"]),
             kv["micQueued"]?.toLongOrNull()?.let { tr("输入排队 {0} ms · 本次采集覆盖 {1} ms", it / 48, (kv["micLost"]?.toLongOrNull() ?: 0) / 48) }.orEmpty(),
             tr("延迟约 = 块长 + 块就绪至推送 + 输出缓冲；实时率 = 阶段负载 ÷ 块长，接近 1 会断音"),
+            sa?.let { tr("{0} 在前台录音时丢块 {1}%，大核约 {2} MHz（峰值的 {3}%），像是系统给它限了频", appLabel(it.pkg), it.dropPct, it.bigMhz, it.freqPct) }.orEmpty(),
         ).filter { it.isNotEmpty() }.joinToString("\n")
     }
 
@@ -1332,6 +1349,8 @@ object MicInjector {
     @Volatile var tuneAdpf = true
     /** alpha.31 调度诊断（RvcSched.pack：调度方式 + 输入积压处理 + NPU 过载退 NEON）；0 = 不传（shell 按自动 + 平台默认） */
     @Volatile var tuneSched = 0
+    /** 2.1.4-alpha.2：蓝牙麦只在目标录音时占用通话链路（输入通道 = 蓝牙耳机时才起作用）；默认关 */
+    @Volatile var tuneBtLazy = false
     private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(if (tuneDnIn) 1 else 0); d.writeInt(if (tuneDnOut) 1 else 0); d.writeInt(tuneMic)
         // 声纹门限（追加在末尾，旧版 shell 读到 tuneMic 就停，兼容）
         val e = tuneVpEmb
@@ -1348,6 +1367,8 @@ object MicInjector {
         d.writeInt(if (tuneAdpf) 1 else 0)
         // 调度诊断（alpha.31）：追加在 ADPF 之后；旧版 shell 读完 ADPF 就停，忽略此字段
         d.writeInt(tuneSched)
+        // 按需占用（2.1.4-alpha.2）：追加在调度诊断之后；旧版 shell 读完调度诊断就停，忽略此字段
+        d.writeInt(if (tuneBtLazy) 1 else 0)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,

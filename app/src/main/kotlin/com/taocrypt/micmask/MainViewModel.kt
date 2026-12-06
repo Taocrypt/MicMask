@@ -1473,6 +1473,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneVoc = aiTuneVoc()
         inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnOut = aiDnOut()
         inj.tuneMic = aiMic()
+        inj.tuneBtLazy = btLazy()
         inj.tuneAec = aecMode()
         inj.tuneCallRecycle = callRecycle()
         syncVp()
@@ -1944,6 +1945,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.liveOn) Thread { com.taocrypt.micmask.inject.MicInjector.pushTune() }.start()
         else Thread { com.taocrypt.micmask.inject.MicInjector.pushTuneIfAlive() }.start()
     }
+    /**
+     * 2.1.4-alpha.2：按需占用（只在目标应用录音时打开蓝牙通话链路，停录 3 s 后释放，开麦时先用机身麦顶上）。默认关：
+     * 按住说话每次都要重新建链，开头 0.5–1.5 s 是机身麦的声音，部分耳机切换时会有提示音 / 媒体声断一下
+     */
+    fun btLazy(): Boolean = prefs.getBoolean("bt_lazy", false)
+    fun setBtLazy(v: Boolean) {
+        prefs.edit().putBoolean("bt_lazy", v).apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneBtLazy = v
+        L.i("按需占用 → ${if (v) "开" else "关"}")
+        if (_state.value.liveOn) Thread { com.taocrypt.micmask.inject.MicInjector.pushTune() }.start()
+        else Thread { com.taocrypt.micmask.inject.MicInjector.pushTuneIfAlive() }.start()
+    }
+    /** 2.1.4-alpha.2 B1：选「蓝牙耳机」时的一次性说明（通话模式 → 视频 / 音乐变单声道）是否已看过 */
+    fun btMicHintSeen(): Boolean = prefs.getBoolean("bt_mic_hint_seen", false)
+    fun setBtMicHintSeen() { prefs.edit().putBoolean("bt_mic_hint_seen", true).apply() }
     /** 当前能看到的蓝牙耳机输入（SCO / LE Audio），给设置页提示用 */
     fun btInputNames(): String = runCatching {
         val am = ctx.getSystemService(android.media.AudioManager::class.java)

@@ -117,6 +117,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         /** 热切换时等新音色 NPU 声码器准备好的上限（rt-overload）：已有 QNN 缓存时约 1 s，首次编译 5–9 s，日志见过 36 s；
          *  界面等热切换出声的超时是 60 s，留出加载合成器与试跑的时间，取 20 s。超时就先 ORT 出声，准备好再换上（原逻辑） */
         const val HOT_PREBUILD_WAIT_MS = 20_000L
+        /** 2.1.4-alpha.2：perf() 里 wn/wdrop 统计的放行次数窗口 */
+        const val W_ADM = 30
         const val FEAT_THREADS = 3
         const val SYN_THREADS = 4
         /** setVocoder 位域：低 2 位声码器、4 = HuBERT NPU、8 = 音高 FCPE（alpha.27）、16 = NEON 合并计算（PR #3 原为 8，合并时让给 FCPE） */
@@ -579,7 +581,26 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Synchronized fun perf(): String {
         if (wLag.isEmpty()) return "blk:${BLOCK * 10};n:0;gated:$gated;drop:$dropped"
         return "blk:${BLOCK * 10};feat:${pct(wFeat.toList(), .5)};syn:${pct(wSyn.toList(), .5)};lag:${pct(wLag.toList(), .5)};" +
-            "fp95:${pct(wFeat.toList(), .95)};sp95:${pct(wSyn.toList(), .95)};lp95:${pct(wLag.toList(), .95)};work:${pct(wWork.toList(), .5)};over:$nOver;n:$nBlocks;drop:$dropped;gated:$gated"
+            "fp95:${pct(wFeat.toList(), .95)};sp95:${pct(wSyn.toList(), .95)};lp95:${pct(wLag.toList(), .95)};work:${pct(wWork.toList(), .5)};over:$nOver;n:$nBlocks;drop:$dropped;gated:$gated" +
+            // 2.1.4-alpha.2：27 版调度最近 30 次放行中处理 / 在途满丢弃的块数（App 据此修正实时率：丢块说明已饱和）
+            ";wn:${wAdm.count { !it }};wdrop:${wAdm.count { it }}"
+    }
+    /** 2.1.4-alpha.2：27 版调度最近 [W_ADM] 次放行结果（false = 处理，true = 在途满丢弃）；PR #3 调度只有 false */
+    private val wAdm = ArrayDeque<Boolean>()
+    private fun noteAdmit(drop: Boolean) { wAdm.addLast(drop); while (wAdm.size > W_ADM) wAdm.removeFirst() }
+
+    // ---- 2.1.4-alpha.2（快手隔字吞 F1）：目标录音窗口小结，由注入服务在目标开麦 / 停录时调用
+    private val twFeat = ArrayList<Long>(); private val twSyn = ArrayList<Long>()
+    private var twOn = false; private var twDrop0 = 0L; private var twGated0 = 0L; private var twN = 0L
+    /** 27 版调度（true）还是 PR #3 调度 / 有测速配置（false） */
+    val sched27: Boolean get() = !adaptiveCpu
+    @Synchronized fun targetWindowBegin() { twFeat.clear(); twSyn.clear(); twOn = true; twDrop0 = dropped; twGated0 = gated; twN = 0 }
+    /** [推理块, 丢块, 静音块, 特征 p50, 合成 p50, 块长 ms]；没开窗口为 null */
+    @Synchronized fun targetWindowEnd(): LongArray? {
+        if (!twOn) return null
+        twOn = false
+        return longArrayOf(twN, (dropped - twDrop0).coerceAtLeast(0), (gated - twGated0).coerceAtLeast(0),
+            if (twFeat.isEmpty()) -1 else pct(twFeat, .5), if (twSyn.isEmpty()) -1 else pct(twSyn, .5), BLOCK * 10L)
     }
     /** 27 版调度（alpha.27 phone15）：偶发尖峰多容 1 块在途的次数 */
     @Volatile private var spikeTolerated = 0L
@@ -589,6 +610,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Synchronized private fun record(feat: Long, syn: Long, lag: Long, blockMs: Int, work: Long, lagIn: Long = lag) {
         wWork.addLast(work); wFeat.addLast(feat); wSyn.addLast(syn); wLag.addLast(lag)
         while (wLag.size > 30) { wWork.removeFirst(); wFeat.removeFirst(); wSyn.removeFirst(); wLag.removeFirst() }
+        noteAdmit(false)
+        if (twOn) { twN++; if (twFeat.size < 4000) { twFeat.add(feat); twSyn.add(syn) } }
         nBlocks++; if (work > blockMs) nOver++
         if (replay == null) tierOverload.block(System.nanoTime() / 1_000_000L, blockMs, work)
         stFeat.add(feat); stSyn.add(syn); stLag.add(lag); stLagIn.add(lagIn)
@@ -1283,7 +1306,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         if (tier == 3 && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
         history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
             stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
-            stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0 }
+            stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0; wAdm.clear(); twDrop0 = 0; twGated0 = 0 }
         runStartNs = System.nanoTime()
         // alpha.31：一行记下本次实际生效的调度（反馈日志一眼看清走的是哪条路径）
         L.i("RVC_SCHED 调度方式=${RvcSched.pathLabel(adaptiveCpu)}${if (profile != null && !schedPr3) "（有测速配置）" else ""} 积压处理=${RvcBacklog.label(backlogMode)} " +
@@ -1818,7 +1841,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         if (spikeTolerated % 20 == 1L) L.i("live 块#$id 尖峰容忍：在途 2 块但稳态有余量，多排 1 块不丢（累计 $spikeTolerated 次）")
                     }
                     blockOrder.tryAcquire(step, cap) ?: run {
-                        synchronized(this) { dropped++; admitDrops++ }
+                        synchronized(this) { dropped++; admitDrops++; noteAdmit(true) }
                         L.w("live 块#$id 丢弃：处理跟不上（在途 ${blockOrder.pending}），按顺序补静音 ${step * 1000 / SR}ms（淡出/淡入）")
                         // after-212a3：以前在这里直接 push 整块全零——在途的 2–3 块还没送出，静音会插到它们前面（顺序错位），
                         // 两头都是硬切，用户听到的「电音」。改为跟在在途块后面按顺序送出，并走 emit()：前一块尾巴淡出、下一块头淡入（XF）
