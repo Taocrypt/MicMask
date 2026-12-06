@@ -1944,14 +1944,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         else Thread { com.taocrypt.micmask.inject.MicInjector.pushTuneIfAlive() }.start()
     }
     /**
-     * 2.1.4-alpha.2：蓝牙麦按需占用（只在目标应用录音时打开蓝牙通话链路，停录 3 s 后释放，开麦时先用机身麦顶上）。默认关：
+     * 2.1.4-alpha.2：按需占用（只在目标应用录音时打开蓝牙通话链路，停录 3 s 后释放，开麦时先用机身麦顶上）。默认关：
      * 按住说话每次都要重新建链，开头 0.5–1.5 s 是机身麦的声音，部分耳机切换时会有提示音 / 媒体声断一下
      */
     fun btLazy(): Boolean = prefs.getBoolean("bt_lazy", false)
     fun setBtLazy(v: Boolean) {
         prefs.edit().putBoolean("bt_lazy", v).apply()
         com.taocrypt.micmask.inject.MicInjector.tuneBtLazy = v
-        L.i("蓝牙麦按需占用 → ${if (v) "开" else "关"}")
+        L.i("按需占用 → ${if (v) "开" else "关"}")
         if (_state.value.liveOn) Thread { com.taocrypt.micmask.inject.MicInjector.pushTune() }.start()
         else Thread { com.taocrypt.micmask.inject.MicInjector.pushTuneIfAlive() }.start()
     }

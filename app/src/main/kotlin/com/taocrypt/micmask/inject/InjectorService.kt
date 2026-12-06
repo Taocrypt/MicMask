@@ -1663,11 +1663,11 @@ class InjectorService : Binder {
         if (warn && tuneMic == 2 && head == null) slog('W', "输入麦克风选了耳机麦，但没找到 USB/有线耳机麦 → 用机身麦")
         // phone15：蓝牙耳机（SCO / LE Audio）。没连上就回退「自动」（有线/USB 耳机麦优先，否则机身麦）；「自动」不主动选蓝牙（行为不变）
         // round11 P0：本次变声里蓝牙耳机麦已判定全 0 并回退 → 按「自动」选
-        // 2.1.4-alpha.2 B2：蓝牙麦按需占用时，目标停录后（btParked）和重新建链中（btPendingNs）按「自动」选，机身麦顶上
+        // 2.1.4-alpha.2 B2：按需占用时，目标停录后（btParked）和重新建链中（btPendingNs）按「自动」选，机身麦顶上
         val btHold = btParked || btPendingNs != 0L
         val bt = if (tuneMic == 3 && !btFellBack && !btHold) mics.firstOrNull { it.type in BT_IN_TYPES } else null
         if (warn && tuneMic == 3 && btFellBack) slog('W', "输入麦克风选了蓝牙耳机，但本次变声里蓝牙耳机麦只录到全 0，已回退自动")
-        else if (warn && tuneMic == 3 && btHold) slog('I', "输入麦克风选了蓝牙耳机，蓝牙麦按需占用：${if (btParked) "目标未在录音，蓝牙通话链路已释放" else "通话链路建立中"}，暂用自动")
+        else if (warn && tuneMic == 3 && btHold) slog('I', "输入麦克风选了蓝牙耳机，按需占用：${if (btParked) "目标未在录音，蓝牙通话链路已释放" else "通话链路建立中"}，暂用自动")
         else if (warn && tuneMic == 3 && bt == null) slog('W', "输入麦克风选了蓝牙耳机，但没找到蓝牙耳机麦（SCO/LE）→ 回退自动")
         return when (tuneMic) { 1 -> builtin ?: head; 3 -> bt ?: head ?: builtin; else -> head ?: builtin }
     }
@@ -1675,7 +1675,7 @@ class InjectorService : Binder {
     @Volatile private var btFellBack = false
     /** 当前录音指定的输入设备是不是蓝牙耳机麦 */
     @Volatile private var curMicBt = false
-    /** 2.1.4-alpha.2 B2：蓝牙麦按需占用——目标停录 ≥3 s 已释放通话链路（录音回落自动）；目标开麦后重新建链的起点（0 = 不在建链） */
+    /** 2.1.4-alpha.2 B2：按需占用——目标停录 ≥3 s 已释放通话链路（录音回落自动）；目标开麦后重新建链的起点（0 = 不在建链） */
     @Volatile private var btParked = false
     @Volatile private var btPendingNs = 0L
     /** TYPE_BLUETOOTH_SCO(7)、TYPE_BLE_HEADSET(26，API 31) */
@@ -1762,10 +1762,10 @@ class InjectorService : Binder {
                         if (d.dataAvail() >= 4) com.taocrypt.micmask.RvcSched.unpack(d.readInt())?.let { (m, b, g) ->
                             tuneSchedMode = m; tuneBacklog = b; tuneNpuGrey = g
                         }
-                        // 2.1.4-alpha.2：蓝牙麦按需占用，追加在调度诊断之后（旧版 App 不传 → 关）
+                        // 2.1.4-alpha.2：按需占用，追加在调度诊断之后（旧版 App 不传 → 关）
                         if (d.dataAvail() >= 4) {
                             val bl = d.readInt() != 0
-                            if (bl != tuneBtLazy) slog('I', "蓝牙麦按需占用 → ${if (bl) "开" else "关"}")
+                            if (bl != tuneBtLazy) slog('I', "按需占用 → ${if (bl) "开" else "关"}")
                             tuneBtLazy = bl
                         }
                     }
@@ -2741,7 +2741,7 @@ class InjectorService : Binder {
                     // 2.1.4-alpha.2 B3：这次没指定蓝牙麦（没找到蓝牙耳机麦回退自动 / 改了输入通道），但之前为蓝牙打开的通话链路还开着 → 撤掉，
                     // 免得耳机一直停在通话模式（单声道）而录音其实用的是机身麦（22:33:11 日志）。重新建链中（B2）不撤
                     else if ((btCommSet || btScoStarted) && btPendingNs == 0L)
-                        btRestore(if (tuneMic == 3) (if (btParked) "蓝牙麦按需占用：目标未在录音" else "没找到蓝牙耳机麦，回退自动") else "输入通道不是蓝牙耳机")
+                        btRestore(if (tuneMic == 3) (if (btParked) "按需占用：目标未在录音" else "没找到蓝牙耳机麦，回退自动") else "输入通道不是蓝牙耳机")
                     if (want != null) slog('I', "LIVE 指定输入设备 ${want.type}/${want.productName} → ${r.setPreferredDevice(want)}")
                 }
                 r.startRecording()
@@ -2878,7 +2878,7 @@ class InjectorService : Binder {
                         if (m1 != AudioManager.MODE_IN_CALL) routeCheck(m1 == AudioManager.MODE_IN_COMMUNICATION, curRec)
                     }
                     val r = curRec ?: continue
-                    // 2.1.4-alpha.2 B2：蓝牙麦按需占用。目标停录 3 s → 释放通话链路（耳机回媒体模式、视频 / 音乐恢复立体声），录音回落机身麦；
+                    // 2.1.4-alpha.2 B2：按需占用。目标停录 3 s → 释放通话链路（耳机回媒体模式、视频 / 音乐恢复立体声），录音回落机身麦；
                     // 目标开麦 → 立即重新打开通话链路，建链期间（0.3–1 s）继续用机身麦顶上，通信设备已是蓝牙且过 0.5 s（最多等 1.5 s）再切到蓝牙麦。
                     // 不重建录音（和中途插拔耳机一样改首选设备），所以不会和 A1 的开麦静音重建 / 看门狗重建叠加
                     if (tuneBtLazy && tuneMic == 3 && !btFellBack) {
@@ -2888,18 +2888,18 @@ class InjectorService : Binder {
                         if (curMicBt && TargetOpenRules.btShouldPark(true, true, btFellBack, rc, idleMs, btParked)) {
                             btParked = true; btPendingNs = 0L
                             runCatching {
-                                btRestore("蓝牙麦按需占用：目标停录 ${idleMs}ms")
+                                btRestore("按需占用：目标停录 ${idleMs}ms")
                                 val alt = pickMic(false)
                                 if (alt != null) {
                                     curMicId = alt.id; curMicBt = false
-                                    slog('I', "蓝牙麦按需占用：目标停录 ${idleMs}ms，释放蓝牙通话链路，录音回落 ${alt.type}/${alt.productName} ${r.setPreferredDevice(alt)}（耳机回到媒体模式，视频 / 音乐恢复立体声）")
+                                    slog('I', "按需占用：目标停录 ${idleMs}ms，释放蓝牙通话链路，录音回落 ${alt.type}/${alt.productName} ${r.setPreferredDevice(alt)}（耳机回到媒体模式，视频 / 音乐恢复立体声）")
                                 }
                             }
                         }
                         if (btParked && rc > 0 && btPendingNs == 0L) {
                             btPendingNs = nowB
                             val ok = btEnable()
-                            slog('I', "蓝牙麦按需占用：目标开麦，重新打开蓝牙通话链路（${if (ok) "已发起" else "失败，交给每秒重选"}），建链期间机身麦顶上")
+                            slog('I', "按需占用：目标开麦，重新打开蓝牙通话链路（${if (ok) "已发起" else "失败，交给每秒重选"}），建链期间机身麦顶上")
                             if (!ok) { btParked = false; btPendingNs = 0L }
                         }
                         val pend = btPendingNs
@@ -2912,9 +2912,9 @@ class InjectorService : Binder {
                                     val bt = pickMic(false)
                                     if (bt != null && bt.type in BT_IN_TYPES) {
                                         curMicId = bt.id; curMicBt = true
-                                        slog('I', "蓝牙麦按需占用：通话链路${if (commBt) "就绪" else "等待超时"}（开麦后 ${el}ms），录音切到蓝牙麦 ${bt.productName} ${r.setPreferredDevice(bt)}")
+                                        slog('I', "按需占用：通话链路${if (commBt) "就绪" else "等待超时"}（开麦后 ${el}ms），录音切到蓝牙麦 ${bt.productName} ${r.setPreferredDevice(bt)}")
                                         Thread({ runCatching { Thread.sleep(600) }; logRoute(r, "蓝牙耳机：") }, "bt-route").apply { isDaemon = true; start() }
-                                    } else slog('W', "蓝牙麦按需占用：重新打开通话链路后没找到蓝牙耳机麦，继续用 ${bt?.type}/${bt?.productName}")
+                                    } else slog('W', "按需占用：重新打开通话链路后没找到蓝牙耳机麦，继续用 ${bt?.type}/${bt?.productName}")
                                 }
                             }
                         }

@@ -9,7 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 2.1.4-alpha.2：目标开麦即被静音、开麦裁剪积极口径、蓝牙麦按需占用、目标窗口限频提示、27 版实时率修正（纯规则，不调 tr()） */
+/** 2.1.4-alpha.2：目标开麦即被静音、开麦裁剪积极口径、按需占用、目标窗口限频提示、27 版实时率修正（纯规则，不调 tr()） */
 class A214OpenBtTest {
     private val sr = 48_000
     private fun ms(v: Int) = sr * v / 1000

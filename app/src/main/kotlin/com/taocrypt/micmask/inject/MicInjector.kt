@@ -1346,7 +1346,7 @@ object MicInjector {
         d.writeInt(if (tuneAdpf) 1 else 0)
         // 调度诊断（alpha.31）：追加在 ADPF 之后；旧版 shell 读完 ADPF 就停，忽略此字段
         d.writeInt(tuneSched)
-        // 蓝牙麦按需占用（2.1.4-alpha.2）：追加在调度诊断之后；旧版 shell 读完调度诊断就停，忽略此字段
+        // 按需占用（2.1.4-alpha.2）：追加在调度诊断之后；旧版 shell 读完调度诊断就停，忽略此字段
         d.writeInt(if (tuneBtLazy) 1 else 0)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
