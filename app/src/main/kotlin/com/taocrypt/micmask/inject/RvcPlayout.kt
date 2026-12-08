@@ -36,6 +36,10 @@ internal class RvcQueueValley {
     }
 }
 
+/** A trim now also lowers the next sawtooth valley; keep the first-speech runway there. */
+internal fun firstSpeechTrimKeep(queued: Int, valley: Int, requestedKeep: Int, reserve: Int): Int =
+    if (reserve <= 0) requestedKeep else maxOf(requestedKeep, queued - (valley - reserve).coerceAtLeast(0))
+
 /** One consumer, one live session. All lengths are mono PCM samples at the consumer's sample rate. */
 internal class RvcPlayout {
     var primed = false; private set

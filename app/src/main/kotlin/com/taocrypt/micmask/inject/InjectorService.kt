@@ -2036,12 +2036,19 @@ class InjectorService : Binder {
         try {
             runCatching { android.os.Process.setThreadPriority(-16) }
             val e = loadEngine(liveSemis) { my == startSeq.get() && running }
+            e.protectFirstSpeech = CpuPin.qualcomm
             e.io = object : LiveRvc.BufferedIo {
                 private val session = armGen
                 private val adaptiveRvcInput = schedPr3 || profileKey != null
                 override fun queuedInputSamples() = micRing.size()
                 override fun overwrittenInputSamples() = micRing.overwrittenSamples
                 override fun silencePaceCredit(blockSamples: Int) = outRing.silencePaceCredit(micRing.size(), blockSamples)
+                override fun firstSpeechOutputSamples(): Int? {
+                    if (!running || session != armGen) return null
+                    val out = outRing.stats()
+                    // Before the first read, keep the normal prebuffering.
+                    return out.queued.takeIf { out.written > out.overwritten + out.trimmed + out.queued }
+                }
                 // 输入排队上限（rt-overload，LiveRvc / RvcInputCap）：只丢本会话 micRing 里还没取走的录音
                 override fun dropQueuedInput(keepHead: Int, drop: Int, fade: Int) =
                     synchronized(micRing) { if (running && session == armGen) micRing.spliceOut(keepHead, drop, fade) else 0 }
@@ -3986,6 +3993,8 @@ class InjectorService : Binder {
                     // 目标开麦（按住说话 / 接通）：这一刻 outRing 里全是按下之前的旧音频（缓冲里的音频比现在晚 端到端 + 缓冲 ≈ 0.6 s 以上），
                     // 一次性裁掉多出来的部分，让按下后的第一句早点进对方录音。下限与静音段裁剪完全相同：把近 1 s 谷底拉回预缓冲，且至少留 预缓冲 + 余量，
                     // 不按人声与否、不要求谷底超过余量；谷底没高于预缓冲就不裁。检测晚于 0.5 s（看门狗被卡）或还没有完整 1 s 统计就不裁，避免裁到按下后的声音或在不明状态下裁
+                    val firstSpeechReserve = if (CpuPin.qualcomm && liveRvcHere && !linkRx && primed)
+                        (engine?.firstSpeechReserveMs ?: 0) * SR / 1000 else 0
                     var joinArm = false
                     val openEv = tgtOpenNs.getAndSet(0L)
                     if (openEv != 0L) {
@@ -3993,7 +4002,8 @@ class InjectorService : Binder {
                         // 2.1.4-alpha.2 A2：开麦前近 1 s 输出全是静音（没有人声尖峰）且本次没触发弱机保护 → 积极口径：谷底拉到 max(150 ms, 预缓冲一半)；
                         // 否则原口径（谷底拉回预缓冲，至少留 预缓冲 + 余量）。传音接收不用积极口径
                         val quietOk = !linkRx && !openAggrOff && System.nanoTime() - lastVoicedNs > TargetOpenRules.QUIET_BEFORE_MS * 1_000_000L
-                        val keep = TargetOpenRules.openKeep(obNow, valley, prime, trimJit, SR, quietOk)
+                        val keep = firstSpeechTrimKeep(obNow, valley,
+                            TargetOpenRules.openKeep(obNow, valley, prime, trimJit, SR, quietOk), firstSpeechReserve)
                         val qTgt = TargetOpenRules.quietTarget(prime, SR)
                         val rule = if (quietOk) "积极口径：开麦前 1 s 全静音，谷底拉到 ${qTgt * 1000 / SR}ms（预缓冲一半，下限 ${TargetOpenRules.QUIET_KEEP_MIN_MS}ms）"
                             else "原口径：预缓冲 ${livePrimeMs}ms + 余量 ${trimJit * 1000 / SR}ms" + if (openAggrOff) "，积极口径本次已关（弱机保护）" else ""
@@ -4011,13 +4021,14 @@ class InjectorService : Binder {
                             if (quietOk && removed > 0) openAggrNs = nowRd
                             slog('I', "目标开麦：裁掉旧积压 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms（近 1 s 谷底 ${valley * 1000 / SR}ms；$rule）")
                             trimLastMin = -1; trimWinMin = Int.MAX_VALUE; trimWinT = nowRd
-                            obNow = keep
+                            obNow = if (firstSpeechReserve > 0) outRing.size() else keep
                         } else slog('I', "目标开麦：裁掉旧积压 0ms，剩 ${obNow * 1000 / SR}ms（$why）")
                     }
                     // round7 N6：传音接收只在突发积压（谷底超出预缓冲 200 ms 以上）时裁；平时的时钟差 / 消费偏慢交给连续追速
                     val trimOver = if (linkRx) SR / 5 else trimJit
                     if (!joinArm && obNow > prime + blkS && valley > prime + trimOver && (linkRx || System.nanoTime() - lastVoicedNs > 500_000_000L)) {
-                        val keep = maxOf(prime + trimJit, obNow - (valley - prime))
+                        val keep = firstSpeechTrimKeep(obNow, valley,
+                            maxOf(prime + trimJit, obNow - (valley - prime)), firstSpeechReserve)
                         if (keep < obNow) {
                             val removed = if (bufferedAi) trimQuietHead(keep, minOf(blkS, obNow - keep)) else outRing.trimTo(keep, obNow - keep)
                             if (bufferedAi) rvcValley.trimmed(removed)
@@ -4039,16 +4050,17 @@ class InjectorService : Binder {
                     // 谷底高出它 30 ms 以上才动，每 1 s 最多一次、每次最多 80 ms，裁的量不超过 谷底 − 目标（裁后谷底不低于目标），只裁安静段。
                     // 目标谷底 150 ms：谷底 80–100 ms 跑 50 s 后目标开麦时断流过一次，不往更低收。
                     // alpha.5 实测（V2329A 11:33）：200 ms 目标、每 3 s 60 ms 且裁后缓冲须≥预缓冲，一场 6–8 s 只收回 60–120 ms，谷底仍在 250–300 ms，太慢
-                    else if (!joinArm && !linkRx && primed && valley >= 0 && valley > SR * (SLOW_VALLEY_MS + 30) / 1000 &&
+                    else if (!joinArm && !linkRx && primed && valley >= 0 && valley > maxOf(SR * SLOW_VALLEY_MS / 1000, firstSpeechReserve) + SR * 30 / 1000 &&
                         System.nanoTime() - lastVoicedNs > 500_000_000L && nowRd - slowTrimNs >= 1_000_000_000L) {
                         slowTrimNs = nowRd
-                        val keep = obNow - minOf(valley - SR * SLOW_VALLEY_MS / 1000, SR * 80 / 1000)
+                        val floor = maxOf(SR * SLOW_VALLEY_MS / 1000, firstSpeechReserve)
+                        val keep = obNow - minOf(valley - floor, SR * 80 / 1000)
                         if (keep < obNow) {
                             val removed = if (bufferedAi) trimQuietHead(keep, obNow - keep) else outRing.trimTo(keep, obNow - keep)
                             if (bufferedAi) rvcValley.trimmed(removed)
                             if (bufferedAi && removed > 0 && lastQuietTrim) joinArm = true
                             if (removed > 0) {
-                                slog('I', "输出缓冲收回：近 1 s 谷底 ${valley * 1000 / SR}ms 高于目标 ${SLOW_VALLEY_MS}ms（预缓冲 ${livePrimeMs}ms），静音段丢掉 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms")
+                                slog('I', "输出缓冲收回：近 1 s 谷底 ${valley * 1000 / SR}ms 高于目标 ${floor * 1000 / SR}ms（预缓冲 ${livePrimeMs}ms），静音段丢掉 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms")
                                 trimLastMin = -1; trimWinMin = Int.MAX_VALUE; trimWinT = nowRd
                             }
                         }

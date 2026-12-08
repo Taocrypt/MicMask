@@ -65,6 +65,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         fun queuedInputSamples(): Int
         fun overwrittenInputSamples(): Long
         fun silencePaceCredit(blockSamples: Int): Int = 0
+        fun firstSpeechOutputSamples(): Int? = null
         /** 输入排队上限（[RvcInputCap]）：保留积压最前面 keepHead 个，丢掉其后 drop 个，接缝淡出/淡入 fade 个；返回实际丢掉的样本数 */
         fun dropQueuedInput(keepHead: Int, drop: Int, fade: Int): Int = 0
         /** 输入积压处理（[RvcBacklog]，alpha.31）：保留积压最前面 keepHead 个，在其后压缩低于 thresholdDb 的句间静音，最多 want 个；返回实际去掉的样本数 */
@@ -108,6 +109,14 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private var loadComplete = false
     /** 上次特征模型测速（HuBERT+RMVPE+抽取），换音色时沿用 */
     @Volatile private var benchFeatMs = 0L
+
+    internal var protectFirstSpeech = false
+    @Volatile private var firstSpeechBenchMs = 0L
+    @Volatile private var awaitingSpeechAfterQuiet = true
+    internal val firstSpeechReserveMs: Int get() =
+        if (protectFirstSpeech && awaitingSpeechAfterQuiet && (firstSpeechBenchMs > 0 || lastLagMs > 0))
+            (maxOf(firstSpeechBenchMs, lastLagMs) + 70L).coerceAtMost(BLOCK * 10L).toInt()
+        else 0
 
     fun stats(): String = "特征 ${lastFeatMs}ms / 合成 ${lastSynMs}ms（预算 ${BLOCK * 10}ms）· 丢块 $dropped"
 
@@ -996,6 +1005,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 tmp.writeText((listOf(listOf(key, pick.name, timing, "$LEN")) + old).take(16).flatten().joinToString("\n"))
             }
         }.onFailure { L.w("live 选档缓存未保存：${it.message}") }
+        firstSpeechBenchMs = if (featMs > 0 && synMs > 0) featMs + synMs else 0L
         val tier = if (BLOCK <= 25) "高级" else if (BLOCK <= 30) "标准" else "省电"
         benchSummary = (if (compatOf(netG!!) != null) "兼容模式·" else "") + "${tier}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote" +
             (if (hubNpuNote.isEmpty()) "" else " · $hubNpuNote") + (if (resume) " · 沿用本次降档" else "")
@@ -1277,6 +1287,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         resetRuntimeSchedule()
         running = true
         health.reset(); noB50Logged = false; speechGate.reset(); phAcc = 0f; lastLagMs = 0
+        awaitingSpeechAfterQuiet = true
         startT = System.nanoTime(); synchronized(trouble) { trouble.clear() }
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if (tier == 3 && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
@@ -1900,16 +1911,21 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     /** 跳过推理的块（静音门限 / 声纹门限）：送一块静音，按最近一块真实推理的延迟送出 */
-    private fun emitSilence(block: RvcBlockOrder.Block, tAvail: Long, inEnd: Long = -1L, tStart: Long = tAvail) {
+    private fun emitSilence(block: RvcBlockOrder.Block, tAvail: Long, inEnd: Long = -1L, tStart: Long = tAvail,
+                            gateQuiet: Boolean = false) {
         // 静音块也要按真实推理的延迟送出：否则静音→说话时输出时间轴突然往后跳一个推理延迟（~360ms），
         // shell 侧先断流再积压，积压被裁掉就是「说到一半被吞」（alpha103 真机日志）
         synExec.execute {
             try {
-                val target = lastLagMs
+                if (protectFirstSpeech && gateQuiet) awaitingSpeechAfterQuiet = true
+                val cold = protectFirstSpeech && gateQuiet && lastLagMs == 0L
+                val target = if (cold) firstSpeechBenchMs else lastLagMs
                 val elapsedMs = (System.nanoTime() - tAvail) / 1_000_000
                 val credit = if (adaptiveCpu && target > elapsedMs)
                     (io as? BufferedIo)?.silencePaceCredit(block.samples) ?: 0 else 0
-                val waitMs = minOf(target - elapsedMs, block.samples * 2000L / SR) - credit * 1000L / SR
+                val plannedMs = minOf(target - elapsedMs, block.samples * 2000L / SR) - credit * 1000L / SR
+                val outputSamples = if (cold && plannedMs > 0) (io as? BufferedIo)?.firstSpeechOutputSamples() else null
+                val waitMs = rvcSilenceWaitMs(plannedMs, outputSamples, SR)
                 if (running && waitMs > 0) Thread.sleep(waitMs)
                 if (credit > 0 && L.enabled) L.m("RVC_SILENCE_PACE creditSamples=$credit waitMs=${waitMs.coerceAtLeast(0L)}")
                 outGain = 1f
@@ -1951,7 +1967,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 if (decision == RvcSpeechGate.Decision.QUIET || zeroTail) {
                     gated++
                     if (L.enabled) L.m("live 块#$id 静音（${"%.0f".format(db)}dB < $threshold）跳过推理 gate=QUIET blockMs=$blockMs zeroTail=$zeroTail")
-                    emitSilence(block, tAvail, inEnd, t0)
+                    emitSilence(block, tAvail, inEnd, t0, gateQuiet = true)
                     return@execute
                 }
                 // 声纹门限：静音门限放行的块，与 HuBERT/RMVPE 并行算声纹（约每 2 块算一次），合成前取结果
@@ -2024,6 +2040,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                             else L.w("live 块#$id 延迟偏高：就绪到推送 ${lag}ms（块长 ${blockMs}ms）")
                         }
                         lastLagMs = lag
+                        if (protectFirstSpeech && emitted != null && decision == RvcSpeechGate.Decision.ACTIVE) awaitingSpeechAfterQuiet = false
                         record(featMs, lastSynMs, lag, blockMs, slow, lag + inQueueMs)
                         if (replay != null) {
                             replaySamples += ReplaySample(lag, featMs, lastSynMs, waitFeat, (t1 - tQ) / 1_000_000,
@@ -2460,4 +2477,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     @Suppress("unused") private fun rms(x: FloatArray) = sqrt(x.sumOf { (it * it).toDouble() } / x.size)
+}
+
+/** Quiet PCM is ready. Leave one mixer tick before the remaining audio runs out. */
+internal fun rvcSilenceWaitMs(plannedMs: Long, outputSamples: Int?, sampleRate: Int): Long {
+    if (plannedMs <= 0 || outputSamples == null) return plannedMs
+    return minOf(plannedMs, (outputSamples * 1000L / sampleRate - 10L).coerceAtLeast(0))
 }
