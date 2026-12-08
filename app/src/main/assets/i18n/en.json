@@ -1541,8 +1541,6 @@
   "插件找不到可写的日志目录（{0}）。本版本已在启动插件前准备好目录，点「重试」；仍失败请导出日志": "The plugin could not find a writable log directory ({0}). This version prepares the directories before starting the plugin; tap Retry, and export logs if it still fails",
   "Tailscale 插件崩溃，已自动关闭远程连接（App 没有受影响）。原因：{0}": "The Tailscale plugin crashed, so remote connection was turned off (the app was not affected). Reason: {0}",
   "插件崩溃：{0}。点「重试」重新启动": "Plugin crashed: {0}. Tap Retry to start again",
-  "🔒 已加密": "🔒 Encrypted",
-  "⚠ {0}": "⚠ {0}",
   "端到端 {0} ms": "End-to-end {0} ms",
   "耳返：{0}{1}": "Monitor: {0}{1}",
   " · {0} ms": " · {0} ms",
