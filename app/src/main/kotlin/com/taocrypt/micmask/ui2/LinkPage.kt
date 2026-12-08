@@ -35,6 +35,9 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -127,10 +131,17 @@ private fun clipCode(ctx: Context): String = runCatching {
     LinkHub.findCode(c?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx))
 }.getOrDefault("")
 
+/** 状态行里的一个标签；icon 为可选的前置矢量图标（与文字同色），目前只有加密状态用 */
+private data class Chip(val text: String, val icon: ImageVector? = null)
+
+/** 加密状态标签：「已加密」配锁图标，其他（如「未加密（… 隧道内）」）配警告图标；不用表情符号 */
+private fun cryptoChip(crypto: String): Chip =
+    if (crypto == tr("已加密")) Chip(tr("已加密"), Icons.Outlined.Lock) else Chip(crypto, Icons.Outlined.WarningAmber)
+
 /** 状态：0 空闲 / 1 进行中（闪烁）/ 2 正常 / 3 出错 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StatusLine(state: Int, text: String, chips: List<String> = emptyList(), detail: String = "") {
+private fun StatusLine(state: Int, text: String, chips: List<Chip> = emptyList(), detail: String = "") {
     val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val color = when (state) { 1 -> Amber; 2 -> Green; 3 -> MiuixTheme.colorScheme.error; else -> summary }
     val pulse = if (state == 1) rememberInfiniteTransition(label = "pulse").animateFloat(0.25f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "a").value else 1f
@@ -143,8 +154,14 @@ private fun StatusLine(state: Int, text: String, chips: List<String> = emptyList
         }
         if (chips.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             chips.forEach { c ->
-                Text(c, fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurface, maxLines = 1,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.surface.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 3.dp))
+                val chipColor = MiuixTheme.colorScheme.onSurface
+                val chipMod = Modifier.clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.surface.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 3.dp)
+                if (c.icon == null) Text(c.text, fontSize = 13.sp, color = chipColor, maxLines = 1, modifier = chipMod)
+                else Row(chipMod, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(c.icon, contentDescription = null, modifier = Modifier.size(13.dp), tint = chipColor)
+                    Spacer(Modifier.width(3.dp))
+                    Text(c.text, fontSize = 13.sp, color = chipColor, maxLines = 1)
+                }
             }
         }
         if (detail.isNotEmpty()) Text(detail, fontSize = 13.sp, color = summary)
@@ -175,15 +192,15 @@ private fun DeviceRow(phone: Boolean, title: String, sub: String, tag: String?, 
     }
 }
 
-private fun latencyChips(ls: LinkState): List<String> = buildList {
-    if (ls.txTransport.isNotEmpty()) add(ls.txTransport)
-    if (ls.txCodec.isNotEmpty() && ls.txCodec != "?") add(ls.txCodec)
-    if (ls.txCrypto.isNotEmpty()) add(if (ls.txCrypto == tr("已加密")) tr("🔒 已加密") else tr("⚠ {0}", ls.txCrypto))
+private fun latencyChips(ls: LinkState): List<Chip> = buildList {
+    if (ls.txTransport.isNotEmpty()) add(Chip(ls.txTransport))
+    if (ls.txCodec.isNotEmpty() && ls.txCodec != "?") add(Chip(ls.txCodec))
+    if (ls.txCrypto.isNotEmpty()) add(cryptoChip(ls.txCrypto))
     // 第 6 轮：有端到端实测（代为变声打点 / 监听流往返）时优先显示它
     val lat = if (ls.e2eMs >= 0) ls.e2eMs else if (ls.txPeerLatency >= 0) ls.txPeerLatency else if (ls.txRtt >= 0) ls.txRtt / 2 + 10 else -1
-    add(if (lat >= 0) tr("端到端 {0} ms", lat) else tr("延迟 —"))
-    if (ls.txPeerLoss >= 0f) add(tr("丢包 {0}%", "%.1f".format(ls.txPeerLoss * 100)))
-    if (ls.txKbps > 0) add("${ls.txKbps} kbps")
+    add(Chip(if (lat >= 0) tr("端到端 {0} ms", lat) else tr("延迟 —")))
+    if (ls.txPeerLoss >= 0f) add(Chip(tr("丢包 {0}%", "%.1f".format(ls.txPeerLoss * 100))))
+    if (ls.txKbps > 0) add(Chip("${ls.txKbps} kbps"))
 }
 
 private data class PendingConn(val host: String, val port: Int, val label: String, val id: String)
@@ -428,11 +445,11 @@ private fun LinkRecvCard(st: UiState) {
             val rxLive = ls.rxOn || ls.rxUsb
             if (rxLive && ls.rxWant) {
                 if (ls.rxPeer != null) StatusLine(2, tr("已连接 {0}", ls.rxPeer!!), buildList {
-                    if (ls.rxCrypto.isNotEmpty()) add(if (ls.rxCrypto == tr("已加密")) tr("🔒 已加密") else tr("⚠ {0}", ls.rxCrypto))
-                    add(if (ls.rxLatency >= 0) tr("延迟 {0} ms", ls.rxLatency) else tr("延迟 —"))
-                    add(tr("丢包 {0}", ls.rxLost))
-                    add(tr("缓冲 {0} ms", ls.rxBufMs))
-                    add(if (ls.rxInjecting) tr("注入中") else if (ls.rxPlayback) tr("外放中") else tr("未出声"))
+                    if (ls.rxCrypto.isNotEmpty()) add(cryptoChip(ls.rxCrypto))
+                    add(Chip(if (ls.rxLatency >= 0) tr("延迟 {0} ms", ls.rxLatency) else tr("延迟 —")))
+                    add(Chip(tr("丢包 {0}", ls.rxLost)))
+                    add(Chip(tr("缓冲 {0} ms", ls.rxBufMs)))
+                    add(Chip(if (ls.rxInjecting) tr("注入中") else if (ls.rxPlayback) tr("外放中") else tr("未出声")))
                 }, if (!ls.rxInjecting && !ls.rxPlayback) ls.rxStatus else "")
                 else if (ls.rxUsb) StatusLine(1, tr("USB 接收：等待电脑回传声音…"), detail = ls.rxStatus)
                 else StatusLine(1, tr("等待发送端连接…"), detail = ls.rxStatus.takeIf { it.isNotEmpty() && !it.startsWith(tr("等待发送端连接…")) } ?: "")

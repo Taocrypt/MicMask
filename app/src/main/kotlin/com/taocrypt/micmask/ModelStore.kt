@@ -104,7 +104,7 @@ object ModelStore {
     /** 某音色的全部文件（两个目录） */
     fun voiceFiles(ctx: Context, v: String): List<File> = candidateDirs(ctx).flatMap { d ->
         d.listFiles()?.filter { it.isFile && (VOICE_RE.matchEntire(it.name) ?: INDEX_RE.matchEntire(it.name))?.groupValues?.get(1) == v } ?: emptyList()
-    }
+    }.let { fs -> staleExternal(ctx).let { st -> if (st.isEmpty()) fs else fs.filterNot { it.parentFile == externalDir(ctx) && it.name in st } } }
     fun hasIndex(ctx: Context, v: String) = locate(ctx, voiceFile(v, LIVE_INDEX)) != null
     fun voiceSize(ctx: Context, v: String): Long = voiceFiles(ctx, v).sumOf { it.length() }
     /** 删除音色：删文件 + 测速缓存 + 别名 */
@@ -142,7 +142,7 @@ object ModelStore {
     /** 内部私有目录：/data/data/com.taocrypt.micmask/files/models */
     fun internalDir(ctx: Context): File = File(ctx.filesDir, "models")
 
-    /** 搜索顺序：外部优先（方便随时替换），再内部 */
+    /** 搜索顺序：外部优先（方便随时替换），再内部；外部删不掉的同名旧副本除外（见 [staleExternal]，locate 对它优先内部） */
     fun candidateDirs(ctx: Context): List<File> {
         val internal = internalDir(ctx)
         val external = externalDir(ctx)
@@ -161,8 +161,20 @@ object ModelStore {
             val pending = runCatching { marker.readText() }.getOrNull()
             if (pending == null || PthInstall.suffixes.any { name == pending + it }) return null
         }
-        return dirs.map { File(it, name) }.firstOrNull { it.exists() && it.length() > 1024 }
+        // 外部同名旧副本删不掉（外部目录不可写）时，这个名字优先用内部目录的新文件
+        val order = if (name in staleExternal(ctx)) dirs.reversed() else dirs
+        return order.map { File(it, name) }.firstOrNull { it.exists() && it.length() > 1024 }
     }
+
+    /** 外部删不掉、内部已有新文件的名字（见 [PthInstall.dropExternal]）；内部那份不在了就不算，仍用外部 */
+    fun staleExternal(ctx: Context): Set<String> {
+        val internal = internalDir(ctx)
+        return PthInstall.staleExternal(internal, externalDir(ctx)).filterTo(HashSet()) { File(internal, it).let { f -> f.isFile && f.length() > 1024 } }
+    }
+
+    /** 新文件写进内部目录后删外部同名旧副本；删不掉只记日志，查找时优先内部 */
+    fun dropExternal(ctx: Context, name: String, what: String) =
+        PthInstall.dropExternal(internalDir(ctx), externalDir(ctx), name, what)
 
     /** 展示用主目录：优先返回真的装着东西的那个 */
     fun primaryDir(ctx: Context): File =

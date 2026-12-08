@@ -1541,8 +1541,6 @@
   "插件找不到可写的日志目录（{0}）。本版本已在启动插件前准备好目录，点「重试」；仍失败请导出日志": "The plugin could not find a writable log directory ({0}). This version prepares the directories before starting the plugin; tap Retry, and export logs if it still fails",
   "Tailscale 插件崩溃，已自动关闭远程连接（App 没有受影响）。原因：{0}": "The Tailscale plugin crashed, so remote connection was turned off (the app was not affected). Reason: {0}",
   "插件崩溃：{0}。点「重试」重新启动": "Plugin crashed: {0}. Tap Retry to start again",
-  "🔒 已加密": "🔒 Encrypted",
-  "⚠ {0}": "⚠ {0}",
   "端到端 {0} ms": "End-to-end {0} ms",
   "耳返：{0}{1}": "Monitor: {0}{1}",
   " · {0} ms": " · {0} ms",
@@ -1998,5 +1996,6 @@
   "音高、共振峰、检索、保护、响度、增益、音高算法、相位锁定；对方导入后自动用这套设置": "Pitch, formant, index, protect, loudness, gain, pitch algorithm and phase lock; applied automatically when imported",
   "这个音色还没有单独配置": "This voice has no settings of its own yet",
   "首句缓冲保护（实验）": "First-phrase buffer guard (experimental)",
-  "静音后开口的第一句被吞时可以试试：静音时多留一点输出缓冲给第一句。会让开口延迟略增加，最多约一个块长。默认关，即时生效": "Try this if the first phrase after silence gets cut off: keeps a little more output buffered during silence for the first phrase. Adds a bit of delay when you start talking, at most about one block. Off by default, takes effect immediately"
+  "静音后开口的第一句被吞时可以试试：静音时多留一点输出缓冲给第一句。会让开口延迟略增加，最多约一个块长。默认关，即时生效": "Try this if the first phrase after silence gets cut off: keeps a little more output buffered during silence for the first phrase. Adds a bit of delay when you start talking, at most about one block. Off by default, takes effect immediately",
+  "App 外部数据目录（Android/data/com.taocrypt.micmask）无法写入，部分功能可能失败。可用文件管理器或 root 删除该目录后重启 App": "The app's external data folder (Android/data/com.taocrypt.micmask) can't be written, so some features may fail. Delete that folder with a file manager or root, then restart the app"
 }
