@@ -424,7 +424,9 @@ private fun LinkRecvCard(st: UiState) {
                 else -> tr("「为对方变声」已开（高级）：本机在监听但不注入收到的声音，配对码和地址见下")
             }, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 14.sp, color = primary)
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (ls.rxOn && ls.rxWant) {
+            // rxUsb = USB 接收（端口被电脑版 USB 映射占着，经本机连 127.0.0.1 的发送连接接收），按「接收开着」显示
+            val rxLive = ls.rxOn || ls.rxUsb
+            if (rxLive && ls.rxWant) {
                 if (ls.rxPeer != null) StatusLine(2, tr("已连接 {0}", ls.rxPeer!!), buildList {
                     if (ls.rxCrypto.isNotEmpty()) add(if (ls.rxCrypto == tr("已加密")) tr("🔒 已加密") else tr("⚠ {0}", ls.rxCrypto))
                     add(if (ls.rxLatency >= 0) tr("延迟 {0} ms", ls.rxLatency) else tr("延迟 —"))
@@ -432,11 +434,12 @@ private fun LinkRecvCard(st: UiState) {
                     add(tr("缓冲 {0} ms", ls.rxBufMs))
                     add(if (ls.rxInjecting) tr("注入中") else if (ls.rxPlayback) tr("外放中") else tr("未出声"))
                 }, if (!ls.rxInjecting && !ls.rxPlayback) ls.rxStatus else "")
+                else if (ls.rxUsb) StatusLine(1, tr("USB 接收：等待电脑回传声音…"), detail = ls.rxStatus)
                 else StatusLine(1, tr("等待发送端连接…"), detail = ls.rxStatus.takeIf { it.isNotEmpty() && !it.startsWith(tr("等待发送端连接…")) } ?: "")
-            } else if (!ls.rxOn && ls.rxStatus.isNotEmpty() && ls.rxStatus != tr("已关闭")) StatusLine(3, ls.rxStatus)
-            if (ls.rxOn && ls.rxWant && st.liveOn && !ls.rxInjecting) Text(tr("变声正在运行：接收的声音改为外放（停止变声后自动改回注入）"), fontSize = 14.sp, color = primary)
-            if (ls.rxOn && ls.rxWant && ls.txOn && ls.biDir) Text(tr("双向会开本机麦，部分 App 可能被系统静音"), fontSize = 14.sp, color = primary)
-            if (ls.rxOn && ls.rxWant && ls.txOn) Text(tr("同时在发送：接收注入时发送取的是真麦，不会把收到的声音发回去；外放播放时请戴耳机，否则对方会听到回声"), fontSize = 13.sp, color = summary)
+            } else if (!rxLive && ls.rxStatus.isNotEmpty() && ls.rxStatus != tr("已关闭")) StatusLine(3, ls.rxStatus)
+            if (rxLive && ls.rxWant && st.liveOn && !ls.rxInjecting) Text(tr("变声正在运行：接收的声音改为外放（停止变声后自动改回注入）"), fontSize = 14.sp, color = primary)
+            if (rxLive && ls.rxWant && ls.txOn && ls.biDir) Text(tr("双向会开本机麦，部分 App 可能被系统静音"), fontSize = 14.sp, color = primary)
+            if (rxLive && ls.rxWant && ls.txOn) Text(tr("同时在发送：接收注入时发送取的是真麦，不会把收到的声音发回去；外放播放时请戴耳机，否则对方会听到回声"), fontSize = 13.sp, color = summary)
 
             if (mm) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SectionLabel(tr("配对码"))
@@ -603,7 +606,7 @@ private fun LinkAdvanced(st: UiState) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(modifier = Modifier.fillMaxWidth().heightIn(max = maxH).verticalScroll(rememberScrollState()), text = (if (ls.proto == LinkHub.PROTO_MM) listOf(
                 tr("· 加密：配对码换算出密钥（SPAKE2 + AES-GCM），不知道配对码的人连不上、也听不到。"),
-                tr("· 电脑：装 MicMask 电脑版并打开「接收」，这里点它、输入电脑上的配对码。USB 连接时在电脑上执行 adb reverse tcp:47310 tcp:47310，再手填 127.0.0.1。"),
+                tr("· 电脑：装 MicMask 电脑版并打开「接收」，这里点它、输入电脑上的配对码。USB 连接：电脑版点「USB 一键连接」（或执行 adb reverse tcp:47310 tcp:47310），这里「发送」手填 127.0.0.1。USB 下本机「接收」端口被映射占用，电脑传给手机的声音走这条发送连接（同一连接双向），本机「接收」开着即可。"),
                 tr("· 手机之间：一台打开「接收」（注入需要 Shizuku / ROOT / 系统权限），另一台在「发送」里点它；建议同一个 5 GHz Wi-Fi 或一台开热点。"),
                 tr("· 跨网络：两台设备用 EasyTier、Tailscale、ZeroTier 组网后，手填对方「本机地址」里标着 VPN 的那个 IP（局域网搜索跨不了网段）。连接超时多半是电脑防火墙没放行 TCP/UDP 47310，Windows 常把虚拟网卡当成「公用网络」。"),
                 tr("· 自动连接：连上过的设备会被记住（按设备 ID，换了 IP 也认得），打开 App 时自动连上，断线后自动重连。"),

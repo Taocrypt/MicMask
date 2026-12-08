@@ -1303,7 +1303,7 @@
   "连接已断开：对方超过 5 秒没有回应（网络中断或对方被系统冻结）": "Disconnected: no reply for 5 s (network dropped or the other app was frozen)",
   "对方已停止接收": "The other side stopped receiving",
   "对方被另一台设备连上了": "Another device took over the receiver",
-  "端口 {0} 被占用，无法开始接收（关掉占用它的程序或另一个 MicMask 后再试）": "Port {0} is in use, can't receive (close the program or other MicMask using it)",
+  "端口 {0} 被占用，无法开始接收：可能是电脑版的 USB 映射（adb reverse），或本机其他程序 / 另一个 MicMask 占用了它": "Port {0} is in use, can't receive: it may be the desktop app's USB mapping (adb reverse), or another program / another MicMask on this phone",
   "延迟 {0} ms": "Latency {0} ms",
   "延迟 —": "Latency —",
   "丢包 {0}%": "Loss {0}%",
@@ -1363,7 +1363,7 @@
   "使用说明": "How to use",
   "电脑端、USB、跨网络（EasyTier / Tailscale）": "PC, USB, across networks (EasyTier / Tailscale)",
   "· 加密：配对码换算出密钥（SPAKE2 + AES-GCM），不知道配对码的人连不上、也听不到。": "· Encrypted: the pairing code derives the keys (SPAKE2 + AES-GCM); without the code nobody can connect or listen.",
-  "· 电脑：装 MicMask 电脑版并打开「接收」，这里点它、输入电脑上的配对码。USB 连接时在电脑上执行 adb reverse tcp:47310 tcp:47310，再手填 127.0.0.1。": "· PC: install MicMask desktop and turn on Receive, then tap it here and enter the code shown on the PC. Over USB, run adb reverse tcp:47310 tcp:47310 on the PC and enter 127.0.0.1.",
+  "· 电脑：装 MicMask 电脑版并打开「接收」，这里点它、输入电脑上的配对码。USB 连接：电脑版点「USB 一键连接」（或执行 adb reverse tcp:47310 tcp:47310），这里「发送」手填 127.0.0.1。USB 下本机「接收」端口被映射占用，电脑传给手机的声音走这条发送连接（同一连接双向），本机「接收」开着即可。": "· PC: install MicMask desktop and turn on Receive, then tap it here and enter the code shown on the PC. Over USB: click \"One-click USB connect\" in MicMask desktop (or run adb reverse tcp:47310 tcp:47310), then in Send enter 127.0.0.1. Over USB this phone's Receive port is taken by the mapping, so audio from the PC comes back on this Send connection (two-way on one connection); just keep Receive on.",
   "· 跨网络：两台设备用 EasyTier、Tailscale、ZeroTier 组网后，手填对方「本机地址」里标着 VPN 的那个 IP（局域网搜索跨不了网段）。连接超时多半是电脑防火墙没放行 TCP/UDP 47310，Windows 常把虚拟网卡当成「公用网络」。": "· Across networks: after joining both devices with EasyTier, Tailscale or ZeroTier, enter the other side's address marked VPN (search doesn't cross subnets). Timeouts usually mean the PC firewall blocks TCP/UDP 47310; Windows often treats virtual adapters as Public networks.",
   "· 自动连接：连上过的设备会被记住（按设备 ID，换了 IP 也认得），打开 App 时自动连上，断线后自动重连。": "· Auto-connect: devices you've connected to are remembered by device ID (even if the IP changes), connected when the app opens, and reconnected after drops.",
   "设备名称": "Device name",
@@ -1970,5 +1970,11 @@
   "蓝牙耳机麦克风": "Bluetooth headset mic",
   "用蓝牙耳机的麦克风时，系统会让耳机进入通话模式：期间播放的视频、音乐会变成单声道，音质也明显下降（只有约 16 kHz）。这是蓝牙通话协议的限制，不是 MicMask 的问题。": "When the Bluetooth headset mic is used, the system switches the headset to call mode: videos and music play in mono with clearly lower quality (only about 16 kHz). This is a limit of the Bluetooth call profile, not a MicMask issue.",
   "建议：输入通道用机身麦，耳机只用来听。一定要用蓝牙麦时，可打开下面的「按需占用」，只在目标应用录音时占用通话链路。": "Recommended: use the phone mic as input and the headset only for listening. If you must use the Bluetooth mic, turn on \"Use only when needed\" below so the call link is held only while the target app records.",
-  "改用机身麦": "Use phone mic"
+  "改用机身麦": "Use phone mic",
+  "端口 {0} 打开失败，无法开始接收：{1}": "Couldn't open port {0}, can't receive: {1}",
+  "端口 {0} 被占用，正在检查是不是电脑版的 USB 映射…": "Port {0} is in use; checking whether it's the desktop app's USB mapping…",
+  "USB 接收：已经由发送连接连上电脑，电脑回传的声音在这条连接上接收": "USB receive: connected to the PC through Send; audio from the PC is received on that connection",
+  "USB 映射占用了端口 {0}：请在「发送」里连 127.0.0.1，电脑回传的声音会走同一条连接": "The USB mapping is using port {0}: connect to 127.0.0.1 in Send, and audio from the PC will come back on the same connection",
+  "端口 {0} 一直被占用，已停止自动重试（共 {1} 次）。拔掉 USB 线或关掉占用它的程序后，关掉再打开「接收」即可重试": "Port {0} is still in use; stopped retrying automatically (after {1} tries). Unplug the USB cable or close the program using it, then turn Receive off and on to retry",
+  "USB 接收：等待电脑回传声音…": "USB receive: waiting for audio from the PC…"
 }

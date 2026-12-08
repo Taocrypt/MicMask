@@ -61,6 +61,8 @@ data class LinkState(
     val rxLatency: Int = -1,
     val rxInjecting: Boolean = false,
     val rxPlayback: Boolean = false,
+    /** USB 接收：端口被电脑版的 USB 映射（adb reverse）占着，不开监听，改为在本机连 127.0.0.1 的发送连接上接收电脑回传的声音 */
+    val rxUsb: Boolean = false,
     // 协议：0 = MicMask 自有（MicMask Link v1，加密），1 = 兼容 MicYou（明文）
     val proto: Int = 0,
     /** MicMask 自有协议：本机当接收端时显示的 6 位配对码 */
@@ -388,7 +390,7 @@ object LinkHub {
      */
     fun autoKick(reason: String) {
         if (app == null || !autoOn()) return
-        if (listenWanted() && !rxRun) { L.i("传音：自动连接 恢复${if (rxWanted()) "接收" else "监听（为对方变声）"}（$reason）"); startReceive(user = false) }
+        if (listenWanted() && !rxOpen) { rxRetryN = 0; L.i("传音：自动连接 恢复${if (rxWanted()) "接收" else "监听（为对方变声）"}（$reason）"); startReceive(user = false) }
         if (txRun || userStoppedTx || !txWanted()) return
         // alpha.25：恢复 alpha.17 的「发送」「接收」两张卡同时可开：接收注入时也自动连已保存设备发送（发真麦，防回环），不再跳过正在发来音频的同一台设备
         val cands = savedTargets()
@@ -423,6 +425,7 @@ object LinkHub {
     /** 切换协议：收发都停着才允许 */
     fun setProto(p: Int): Boolean {
         if (busy || (p != PROTO_MM && p != PROTO_MICYOU)) return false
+        if (rxViaTx) stopReceive(user = false)   // USB 接收只在自有协议下有意义
         stopDiscovery()
         proto = p
         prefs()?.edit()?.putInt("link_proto", p)?.apply()
@@ -470,7 +473,7 @@ object LinkHub {
         if (codecPref() == 1) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS, followPeerCodec = true, plainInTunnel = plainOn(), extraCaps = MmLink.CAP_MON)
 
     /** 发送连接的意图：发；「接收」也开着（自有协议）时同时声明收——对端若也在发，可以直接在这条连接上回传（同一条会话双向） */
-    private fun txIntent() = MmLink.CAP_SEND or (if ((rxRun && rxInj && rxProto == PROTO_MM) || vcReqNow) MmLink.CAP_RECV else 0) or (if (vcReqNow) MmLink.CAP_VC_REQ else 0) or
+    private fun txIntent() = MmLink.CAP_SEND or (if ((rxOpen && rxInj && rxProto == PROTO_MM) || vcReqNow) MmLink.CAP_RECV else 0) or (if (vcReqNow) MmLink.CAP_VC_REQ else 0) or
         (if (monWanted()) MmLink.CAP_MON_REQ else 0)
     /**
      * 第 6 轮：本机发的不是变声输出（没在本机变声）、也不是代为变声（那个本来就回传）时，请对方回传监听流当耳返。
@@ -829,6 +832,8 @@ object LinkHub {
             client = cl
             connectedAt = System.currentTimeMillis()
             upd { it.copy(txConnected = true, txPhase = 2, txError = false, txStatus = tr("已连接"), txCodec = if (p == PROTO_MM) "" else "PCM", txTransport = cl.transport) }
+            // USB 接收：连上 127.0.0.1（经 adb reverse 到电脑）后，接收卡片改为「已经由发送连接连上电脑」
+            if (rxViaTx) { L.i("传音：USB 接收 发送连接已连上 $host:$port，电脑回传的声音在这条连接上接收（同一连接双向）"); usbRxStatus() }
             L.i("传音：发送开始 → $host:$port 协议=${if (p == PROTO_MM) "MicMask 自有（加密）" else "兼容 MicYou"} ${if (tcpOnly) "纯 TCP（USB）" else "TCP+UDP"}")
             val buf = ShortArray(MicYou.FRAME)
             var src = ""          // "tap" / "mic"
@@ -968,6 +973,7 @@ object LinkHub {
             val ms0 = (c0 as? MmTx)?.s
             if (ms0 != null && rxSrc === ms0) { rxSrc = null; if (server?.peer == null) onRxPeer(null, endMsg) }
             client = null
+            if (rxViaTx && !rxRun) usbRxStatus()
             rec?.let { runCatching { it.stop() }; it.release(); micBtRestore() }
             if (tapOn) { MicInjector.linkTap(false); MicInjector.linkTapMic(false) }
             txSrcNow = ""; LinkMonitor.shellActive(false); LinkMonitor.stop()
@@ -1044,11 +1050,27 @@ object LinkHub {
     private var shizukuMode = false
 
     @Volatile private var rxRetryGen = 0
+    /** 自动重试接收端口的次数（这一轮：用户手动打开 / 打开成功 / 进入 USB 接收时清零） */
+    @Volatile private var rxRetryN = 0
+    private val RX_RETRY_S = intArrayOf(5, 10, 30, 60)
+    private const val RX_RETRY_MAX = 10
+
+    /**
+     * USB 接收（2.1.4-alpha.3）：电脑版 USB 一键连接对手机做了 adb reverse tcp:47310，手机上的 adbd 占着 47310，本机「接收」必然绑不上（EADDRINUSE）。
+     * 此时不开监听，置 [rxViaTx]：本机连 127.0.0.1（经 USB 到电脑）的发送连接上，电脑回传的声音按接收处理并注入（同一连接双向，发送连接声明 CAP_RECV）。
+     * 判定：绑定 EADDRINUSE 后在后台连一下 127.0.0.1:47310（300 ms，连上即关），能连上 = 有人在本机回环上监听这个端口 = USB 映射（本机自己的监听端此时没开）。
+     * 不会擅自开麦发送；USB 拔掉 / 映射撤销后（[startUsbWatch] 每 3 s 试绑一次端口）自动改回普通监听。
+     */
+    @Volatile private var rxViaTx = false
+    /** 接收侧是否在收：普通监听（[rxRun]）或 USB 接收（[rxViaTx]） */
+    private val rxOpen: Boolean get() = rxRun || rxViaTx
+    /** USB 探测 / 端口观察线程的代号：退出 USB 接收、关闭接收、重新探测时递增，旧线程据此退出 */
+    @Volatile private var usbGen = 0
 
     /** [user] = 用户手动打开（记住「想接收」，下次打开 App 自动恢复）；自动连接调用时为 false */
     fun startReceive(user: Boolean = true) {
         val c = app ?: return
-        if (user) { setRxWanted(true); rxRetryGen++ }
+        if (user) { setRxWanted(true); rxRetryGen++; rxRetryN = 0 }
         if (rxRun) { if (user) { reAdvertise(); syncTxIntent(); upd { it.copy(rxStatus = if (it.rxPeer != null) tr("已连接 {0}，等待音频…", it.rxPeer) else tr("等待发送端连接…")) } }; return }
         val p = proto
         val port = if (p == PROTO_MM) MmLink.DEFAULT_PORT else MicYou.DEFAULT_PORT
@@ -1072,10 +1094,15 @@ object LinkHub {
             }
         } catch (t: Throwable) {
             L.w("传音：接收端口 $port 打开失败：${t.message}")
-            upd { it.copy(rxOn = false, rxStatus = tr("端口 {0} 被占用，无法开始接收（关掉占用它的程序或另一个 MicMask 后再试）", port)) }
-            scheduleRxRetry()
+            if (addrInUse(t)) { onPortBusy(port, p); return }
+            if (rxViaTx) { usbRxStatus(); startUsbWatch(port); return }   // USB 接收中：保持，继续观察端口
+            upd { it.copy(rxOn = false, rxStatus = tr("端口 {0} 打开失败，无法开始接收：{1}", port, t.message ?: t.javaClass.simpleName)) }
+            scheduleRxRetry(port)
             return
         }
+        // 端口空出来了（USB 拔掉 / 映射撤销）：从 USB 接收改回普通监听
+        if (rxViaTx) leaveUsbRx("端口 $port 已能监听，改回普通接收")
+        rxRetryN = 0
         if (!rxInj) L.i("传音：只开监听（为对方变声），收到的普通音频不注入")
         server = srv; rxRun = true; rxProto = p
         shizukuMode = MicInjector.shizukuGranted()
@@ -1086,24 +1113,122 @@ object LinkHub {
         serviceSync()
         L.i("传音：接收开启（${if (shizukuMode) "注入模式" else "普通模式，外放播放"}）协议=${if (p == PROTO_MM) "MicMask 自有（加密，配对码）" else "兼容 MicYou"} 本机 ${addrs.joinToString { a -> "${a.ip}（${a.iface}${if (a.vpn.isNotEmpty()) " " + a.vpn else ""}）" }} 监听 0.0.0.0 端口 " +
             if (p == PROTO_MM) "$port（TCP/UDP）" else "$port/${port + 1}")
-        rxStatThread = Thread({ rxMonitor() }, "link-rx-stat").apply { isDaemon = true; start() }
+        startRxMonitor()
         syncTxIntent()
     }
 
-    /** 端口打开失败且「想接收」+ 自动连接开着：5、10、20、30 秒退避重试 */
-    private fun scheduleRxRetry() {
-        if (!autoOn() || !listenWanted()) return
-        val g = ++rxRetryGen
+    /** 统计线程：先赋值再启动（线程用 rxStatThread === 自己 判断是否该退出，旧的那条自然结束） */
+    private fun startRxMonitor() {
+        val t = Thread({ rxMonitor() }, "link-rx-stat"); t.isDaemon = true
+        rxStatThread = t; t.start()
+    }
+
+    private fun addrInUse(t: Throwable): Boolean {
+        var e: Throwable? = t; var n = 0
+        while (e != null && n++ < 5) {
+            val m = e.message ?: ""
+            if (m.contains("EADDRINUSE") || m.contains("Address already in use", ignoreCase = true)) return true
+            e = e.cause
+        }
+        return t is java.net.BindException && (t.message ?: "").isEmpty()
+    }
+
+    /** 本机回环上这个端口有没有人在监听（连上即关，不发任何数据） */
+    private fun loopbackListening(port: Int): Boolean = runCatching {
+        java.net.Socket().use { s -> s.connect(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), port), 300) }
+        true
+    }.getOrDefault(false)
+
+    /** 端口现在能不能绑（试绑后立即关闭，与 MmLinkServer 一样 reuseAddress + 0.0.0.0） */
+    private fun portBindable(port: Int): Boolean = runCatching {
+        java.net.ServerSocket().use { s -> s.reuseAddress = true; s.bind(java.net.InetSocketAddress(port)) }
+        true
+    }.getOrDefault(false)
+
+    /** 绑定 EADDRINUSE：自有协议 + 想接收时后台探测是不是 USB 映射，是就进 USB 接收，否则按普通占用处理（退避重试） */
+    private fun onPortBusy(port: Int, p: Int) {
+        if (rxViaTx) { usbRxStatus(); startUsbWatch(port); return }   // 已在 USB 接收：保持，重新开始观察端口
+        if (p != PROTO_MM || !rxWanted()) { portBusyFail(port); return }
+        val g = ++usbGen
+        upd { it.copy(rxOn = false, rxStatus = tr("端口 {0} 被占用，正在检查是不是电脑版的 USB 映射…", port)) }
         Thread({
-            var i = 0
-            while (g == rxRetryGen && !rxRun && autoOn() && listenWanted() && i < 20) {
-                val w = intArrayOf(5, 10, 20, 30)[minOf(i, 3)]; i++
-                L.i("传音：自动连接 接收端口打开失败，${w}s 后重试（第 $i 次）")
-                try { Thread.sleep(w * 1000L) } catch (_: InterruptedException) { return@Thread }
-                if (g != rxRetryGen || rxRun) return@Thread
-                main.post { if (g == rxRetryGen && !rxRun) startReceive(user = false) }
-                try { Thread.sleep(1500) } catch (_: InterruptedException) { return@Thread }
+            val usb = loopbackListening(port)
+            L.i("传音：接收端口 $port 被占用，探测 127.0.0.1:$port ${if (usb) "能连上 → 判定为 USB 映射（adb reverse）" else "连不上 → 不是 USB 映射"}")
+            main.post {
+                // 探测期间用户关了接收 / 换了协议 / 已重新探测：作废
+                if (g == usbGen && !rxRun && !rxViaTx && rxWanted() && proto == PROTO_MM) { if (usb) enterUsbRx(port) else portBusyFail(port) }
             }
+        }, "link-rx-usbprobe").apply { isDaemon = true; start() }
+    }
+
+    private fun portBusyFail(port: Int) {
+        upd { it.copy(rxOn = false, rxUsb = false, rxStatus = tr("端口 {0} 被占用，无法开始接收：可能是电脑版的 USB 映射（adb reverse），或本机其他程序 / 另一个 MicMask 占用了它", port)) }
+        scheduleRxRetry(port)
+    }
+
+    private fun enterUsbRx(port: Int) {
+        rxViaTx = true; rxProto = PROTO_MM; rxRetryN = 0; rxRetryGen++
+        rxSrc = null; rxIgnoreLogged = false
+        shizukuMode = MicInjector.shizukuGranted()
+        L.i("传音：USB 接收 开启：端口 $port 被 USB 映射占用，不开监听；在本机连 127.0.0.1 的发送连接上接收电脑回传的声音（同一连接双向，${if (shizukuMode) "注入模式" else "普通模式，外放播放"}）")
+        upd { it.copy(rxUsb = true, rxOn = false, rxPeer = null, rxPackets = 0, rxLost = 0, rxBufMs = 0, rxLatency = -1, rxInjecting = false, rxPlayback = false) }
+        usbRxStatus()
+        startRxMonitor()
+        startUsbWatch(port)
+        syncTxIntent()
+    }
+
+    /** 退出 USB 接收（只清 USB 这一路的状态；调用方随后改回普通监听或关闭接收） */
+    private fun leaveUsbRx(why: String) {
+        if (!rxViaTx) return
+        rxViaTx = false; usbGen++; rxStatThread = null
+        L.i("传音：USB 接收 结束（$why）")
+        stopInject(why); stopPlayback()
+        rxSrc = null; rxSpeakerFallback = false
+        upd { it.copy(rxUsb = false, rxPeer = null, rxInjecting = false, rxPlayback = false) }
+    }
+
+    /** USB 接收时每 3 s 试绑一次端口：绑得上 = 映射撤销 / USB 已拔，改回普通监听 */
+    private fun startUsbWatch(port: Int) {
+        val g = ++usbGen
+        Thread({
+            while (true) {
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { return@Thread }
+                if (g != usbGen || !rxViaTx || rxRun) return@Thread
+                if (portBindable(port)) {
+                    main.post { if (g == usbGen && rxViaTx && !rxRun) { L.i("传音：USB 接收 端口 $port 已空出（USB 映射撤销或 USB 已拔出）→ 改回普通监听"); startReceive(user = false) } }
+                    return@Thread
+                }
+            }
+        }, "link-rx-usbwatch").apply { isDaemon = true; start() }
+    }
+
+    /** 本机发送连接是不是正连着 127.0.0.1（USB） */
+    private fun usbTxUp(): Boolean = (client as? MmTx)?.s?.let { !it.closed && it.peerIp.isLoopbackAddress } == true
+
+    private fun usbHint(): String = if (usbTxUp()) tr("USB 接收：已经由发送连接连上电脑，电脑回传的声音在这条连接上接收")
+        else tr("USB 映射占用了端口 {0}：请在「发送」里连 127.0.0.1，电脑回传的声音会走同一条连接", MmLink.DEFAULT_PORT)
+
+    private fun usbRxStatus() { if (rxViaTx) { val h = usbHint(); upd { it.copy(rxStatus = h) } } }
+
+    /**
+     * 端口打开失败且「想接收」+ 自动连接开着：每次失败排一次重试，退避 5、10、30、60 秒（之后都是 60 秒），
+     * 连续 [RX_RETRY_MAX] 次后停止并提示（用户关掉再打开「接收」、或下次打开 App 时重新计数）。
+     */
+    private fun scheduleRxRetry(port: Int) {
+        if (!autoOn() || !listenWanted()) return
+        if (rxRetryN >= RX_RETRY_MAX) {
+            L.w("传音：自动连接 接收端口 $port 已连续 $RX_RETRY_MAX 次打开失败，停止自动重试")
+            upd { it.copy(rxStatus = tr("端口 {0} 一直被占用，已停止自动重试（共 {1} 次）。拔掉 USB 线或关掉占用它的程序后，关掉再打开「接收」即可重试", port, RX_RETRY_MAX)) }
+            return
+        }
+        val n = ++rxRetryN
+        val w = RX_RETRY_S[minOf(n - 1, RX_RETRY_S.size - 1)]
+        val g = ++rxRetryGen
+        L.i("传音：自动连接 接收端口打开失败，${w}s 后重试（第 $n/$RX_RETRY_MAX 次）")
+        Thread({
+            try { Thread.sleep(w * 1000L) } catch (_: InterruptedException) { return@Thread }
+            main.post { if (g == rxRetryGen && !rxOpen && autoOn() && listenWanted()) startReceive(user = false) }
         }, "link-rx-retry").apply { isDaemon = true; start() }
     }
 
@@ -1120,15 +1245,17 @@ object LinkHub {
     /** [user] = 用户手动关闭（不再自动恢复接收） */
     fun stopReceive(user: Boolean = true) {
         if (user) { setRxWanted(false); rxRetryGen++ }
-        if (!rxRun) return
-        rxRun = false; rxPeerId = ""; rxIgnoreLogged = false
+        usbGen++
+        if (!rxOpen) return
+        val usb = rxViaTx
+        rxRun = false; rxViaTx = false; rxPeerId = ""; rxIgnoreLogged = false
         stopVcNode(tr("接收已关闭"))
         unregisterNsd()
         server?.stop(); server = null
         stopInject(tr("接收已关闭"))
         stopPlayback()
-        upd { it.copy(rxOn = false, rxPeer = null, rxInjecting = false, rxPlayback = false, rxStatus = tr("已关闭")) }
-        L.i("传音：接收关闭")
+        upd { it.copy(rxOn = false, rxUsb = false, rxPeer = null, rxInjecting = false, rxPlayback = false, rxStatus = tr("已关闭")) }
+        L.i(if (usb) "传音：接收关闭（USB 接收）" else "传音：接收关闭")
         rxSrc = null; rxSpeakerFallback = false
         syncTxIntent()
         serviceSync()
@@ -1171,7 +1298,8 @@ object LinkHub {
         } else {
             stopInject(tr("发送端断开，已恢复真麦"))
             stopPlayback()
-            upd { it.copy(rxPeer = null, rxInjecting = false, rxPlayback = false, rxStatus = if (rxRun) tr("发送端已断开，等待重新连接…") else tr("已关闭")) }
+            val st = when { rxRun -> tr("发送端已断开，等待重新连接…"); rxViaTx -> usbHint(); else -> tr("已关闭") }
+            upd { it.copy(rxPeer = null, rxInjecting = false, rxPlayback = false, rxStatus = st) }
         }
     }
 
@@ -1199,7 +1327,7 @@ object LinkHub {
         if (src is MmSession && src.peerWantsMonitor && pcm.size == MmLink.FRAME) src.sendMonitor(pcm, src.rxPos - MmLink.FRAME)
         // 对方请求的是「代为变声」（发来的是原声）但本机节点没在跑（加载失败 / 关了）：原声不注入、不外放
         if (src is MmSession && src.peerCaps?.vcReq == true) return
-        if (!rxRun) return
+        if (!rxOpen) return
         rxLevelAcc(pcm)
         val now = System.currentTimeMillis()
         val cur = rxSrc
@@ -1279,7 +1407,7 @@ object LinkHub {
 
     private fun startInject() {
         val c = app ?: return
-        if (!rxRun || (server?.peer == null && rxSrc !is MmSession)) return
+        if (!rxOpen || (server?.peer == null && rxSrc !is MmSession)) return
         if (MicInjector.liveOn) {
             injectFailMs = System.currentTimeMillis()
             upd { it.copy(rxStatus = tr("变声正在运行：先停止变声，接收的声音才能注入")) }
@@ -1303,7 +1431,7 @@ object LinkHub {
                 val was = injected
                 if (!was) injectFailMs = System.currentTimeMillis()
                 injected = false; injectStarting = false; linkRxActive = false
-                if (was || msg.isNotEmpty()) upd { it.copy(rxInjecting = false, rxStatus = if (rxRun) msg else it.rxStatus) }
+                if (was || msg.isNotEmpty()) upd { it.copy(rxInjecting = false, rxStatus = if (rxOpen) msg else it.rxStatus) }
             }
         }
     }
@@ -1332,7 +1460,7 @@ object LinkHub {
             upd { it.copy(rxPlayback = true, rxStatus = if (rxSpeakerFallback) tr("变声正在运行：接收的声音改为外放（停止变声后自动改回注入）") else tr("正在外放播放（普通模式不能注入）")) }
             val b = ShortArray(MicYou.FRAME)
             try {
-                while (rxRun && playThread === Thread.currentThread()) {
+                while (rxOpen && playThread === Thread.currentThread()) {
                     playBuf.read(b, b.size)
                     at.write(b, 0, b.size)
                 }
@@ -1348,12 +1476,19 @@ object LinkHub {
         var lastLog = System.currentTimeMillis(); var firstLog = true; var lastPk = 0L; var lastLost = 0L
         var tick = 0
         var lastTargetLog = 0
-        while (rxRun) {
+        val me = Thread.currentThread()
+        while (rxOpen && rxStatThread === me) {
             // 250 ms 一次：采样注入缓冲水位喂漂移裁剪、更新自适应目标；每秒刷新界面，每 5–10 s 写日志
             try { Thread.sleep(250) } catch (_: InterruptedException) { break }
             tick++
-            if (server == null) break
-            val s = rxView() ?: break
+            if (server == null && !rxViaTx) break
+            val s = rxView()
+            if (s == null) {
+                // USB 接收：没有监听端，发送连接上 3 s 没音频时 rxView 为空——照常做断流保护（停注入 / 外放）
+                if (!rxViaTx) break
+                if (tick % 4 == 0) rxIdleCheck(System.currentTimeMillis())
+                continue
+            }
             val now = System.currentTimeMillis()
             val level = when {
                 injected -> MicInjector.outState()?.second ?: -1
@@ -1377,11 +1512,7 @@ object LinkHub {
                 lastTargetLog = target
             }
             if (tick % 4 != 0) continue
-            if ((injected || injectStarting) && now - lastPushMs > 3000) {
-                stopInject(tr("3 秒没有收到音频，已恢复真麦"))
-                upd { it.copy(rxStatus = tr("音频中断，已恢复真麦；恢复后自动重新接管")) }
-            }
-            if (playThread != null && now - lastPushMs > 3000) stopPlayback()
+            rxIdleCheck(now)
             // STATS.bufMs = 最近 1 s 待播放队列的谷底（注入：shell 输出缓冲；外放：播放缓冲）
             val bufMs = when {
                 injected -> rxDrift.lowWaterMs.takeIf { it >= 0 } ?: level.coerceAtLeast(0)
@@ -1405,6 +1536,15 @@ object LinkHub {
                 lastLog = now; firstLog = false; lastPk = s.packets; lastLost = s.lost
             }
         }
+    }
+
+    /** 3 s 没收到音频：停注入（恢复真麦）/ 停外放 */
+    private fun rxIdleCheck(now: Long) {
+        if ((injected || injectStarting) && now - lastPushMs > 3000) {
+            stopInject(tr("3 秒没有收到音频，已恢复真麦"))
+            upd { it.copy(rxStatus = tr("音频中断，已恢复真麦；恢复后自动重新接管")) }
+        }
+        if (playThread != null && now - lastPushMs > 3000) stopPlayback()
     }
 
     // ================================================================= 推理节点（第 5 轮：强机替弱机变声）
@@ -1524,8 +1664,8 @@ object LinkHub {
     /** 「接收」开关（界面）：开 = 打开监听并把收到的声音注入 / 外放；关 = 不再注入（「为对方变声」开着时监听端继续运行） */
     fun setReceive(on: Boolean) {
         if (on) { startReceive(user = true); return }
-        setRxWanted(false); rxRetryGen++
-        if (!rxRun) return
+        setRxWanted(false); rxRetryGen++; usbGen++
+        if (!rxRun) { if (rxViaTx) stopReceive(user = false) else upd { it.copy(rxStatus = "") }; return }   // 端口占用的提示随开关关掉一起清掉
         if (vcNodeOn()) {
             stopInject(tr("接收已关闭")); stopPlayback()
             upd { it.copy(rxInjecting = false, rxPlayback = false, rxStatus = "") }
