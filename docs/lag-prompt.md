@@ -48,6 +48,8 @@
 - 「RVC_BACKLOG_SILENCE block=N trimmedMs=X queuedMs=Q limitMs=L gateDb=G totalMs=T（积压超过上限，先压缩句间静音）」（alpha.31）：积压超过上限，从积压里删掉了 X ms 句间停顿（低于静音门限 G）。只删静音，不算丢块。静音门限 -60 dB 而环境有底噪时几乎删不到（底噪高于门限），这时只能丢说话段；门限调到 -45～-40 dB 能让静音压缩起作用。
 - 「RVC_START_FLUSH 丢弃加载期间录音 X ms」（2.1.2-alpha.5 起；alpha.5 末尾还带「保留 1020ms 上下文」，那 1 s 会变成多出来的延迟，alpha.6 起全部丢弃）：开始变声时模型加载期间录到的声音被丢掉，正常现象。X 越大说明加载越慢；加载期间说的话不会出声。
   - 2.1.4-alpha.1 起这一行每次引擎启动都写（含 0 ms），格式「RVC_START_FLUSH session=N first=1/0 setupMs= inputBeforeMs= droppedMs= blockMs= 丢弃加载期间录音 X ms」：session = 本次变声会话号；first=1 是本会话第一次启动引擎，0 是改参数 / 测速配置回退等重载；setupMs = 从开始加载到丢弃这一刻的耗时；inputBeforeMs = 丢弃前排着的录音；droppedMs = 实际丢掉的；blockMs = 块长。重载时 droppedMs 也大是正常的（行为和首次一样，全丢），重载期间说的话不会出声。
+  - 骁龙的 RVC_STARTUP 增加 path。resident-reuse 表示复用已加载的模型，pick-cache 表示沿用测速结果，screen 表示重新筛选，profile 表示按测速配置加载。
+  - 骁龙的 RVC_START_FLUSH 增加 gen、loadEngineMs 和单调时钟 atMs。按 session、gen 对齐 RVC_START_PCM，可比较清输入到首块写入的耗时。RVC_START_PLAYOUT 每个会话只记混音器第一次读到 PCM，按 session 对齐首次写入，避免将重载前缓冲误记为重载后输出。首块 PCM 可能是静音，接收端延迟需用接收端录音对齐。
 - 「RVC_INPUT_CAP block=N droppedMs=X queuedMs=Q afterSilenceMs=A limitMs=L mode=… speechDroppedSamples=S …（压缩静音后积压仍超过上限，丢掉最旧 X ms 说话段）」（alpha.30 起；alpha.31 起先压静音，A = 压缩静音后的积压）：推理跟不上，录音积压超过上限 L ms，丢掉了积压里最旧的一整块（接缝 10 ms 淡出淡入），计入「丢块」。偶尔出现正常；连续出现说明算力不够，建议省电档、降温、关检索和降噪。以前的版本没有上限，会一直排队到「RVC_CAPTURE_OVERRUN」（录音被覆盖、随机吞约 300 ms）；有了上限后再出现 CAPTURE_OVERRUN 属于软件问题，带上反馈。
 - 「RVC_NPU_GREY snr=S neonMs=N … choice=NEON/ORT」：NPU 声码器校验 SNR 在 15–20 dB 之间没通过。choice=NEON = 改用 NEON fp16（音质正常，CPU 更忙）；choice=ORT = NEON 跟不上，用 ORT 整图，音质可能下降。界面上会多一行提示。
 - 「live 换档：块长 500ms 的 NPU 声码器已就绪」「live 换档候选：块长 500ms NPU 合成 Xms（负载 P%）」→「live 已自动降档到 …」：用 NPU 声码器时过载，自动降到省电档也换上了 NPU 声码器。「live 更大块长不可用（原因），本次保留当前档位」：原因写的是「没有块长更大的合成器」（音色只有标准档文件）或「候选…不比当前 NPU 划算」。旧版本这里一律写「本音色没有可用的更大块长」，其中很多其实是后者。

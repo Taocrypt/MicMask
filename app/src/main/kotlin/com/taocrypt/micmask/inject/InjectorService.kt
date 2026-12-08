@@ -2036,7 +2036,11 @@ class InjectorService : Binder {
         try {
             runCatching { android.os.Process.setThreadPriority(-16) }
             val e = loadEngine(liveSemis) { my == startSeq.get() && running }
+            val traceStartup = CpuPin.qualcomm
+            val loadedNs = if (traceStartup) System.nanoTime() else 0L
+            val generation = engGen + 1
             e.io = object : LiveRvc.BufferedIo {
+                private var traceFirstWrite = traceStartup
                 private val session = armGen
                 private val adaptiveRvcInput = schedPr3 || profileKey != null
                 override fun queuedInputSamples() = micRing.size()
@@ -2066,8 +2070,17 @@ class InjectorService : Binder {
                     return pcm
                 }
                 override fun push(pcm: ShortArray) {
-                    synchronized(outRing) {
-                        if (running && session == armGen) outRing.write(pcm, 0, pcm.size)
+                    val firstPcmNs = synchronized(outRing) {
+                        if (!running || session != armGen) return
+                        outRing.write(pcm, 0, pcm.size)
+                        if (traceFirstWrite && pcm.isNotEmpty()) {
+                            traceFirstWrite = false
+                            System.nanoTime()
+                        } else 0L
+                    }
+                    if (firstPcmNs != 0L) {
+                        slog('I', "RVC_START_PCM session=$session gen=$generation atMs=${firstPcmNs / 1_000_000} " +
+                            "sinceLoadMs=${(firstPcmNs - loadedNs) / 1_000_000} pcmMs=${pcm.size * 1000 / SR}")
                     }
                 }
             }
@@ -2084,7 +2097,9 @@ class InjectorService : Binder {
                 val d = if (running && stale > 0) micRing.spliceOut(0, stale, 0) else 0
                 val first = flushSession != armGen.toLong()
                 flushSession = armGen.toLong()
-                slog('I', "RVC_START_FLUSH session=$armGen first=${if (first) 1 else 0} setupMs=${(System.nanoTime() - setupT0) / 1_000_000} " +
+                val now = System.nanoTime()
+                val stages = if (traceStartup) "gen=$generation loadEngineMs=${(loadedNs - setupT0) / 1_000_000} atMs=${now / 1_000_000} " else ""
+                slog('I', "RVC_START_FLUSH session=$armGen first=${if (first) 1 else 0} setupMs=${(now - setupT0) / 1_000_000} $stages" +
                     "inputBeforeMs=${stale * 1000 / SR} droppedMs=${d * 1000 / SR} blockMs=${e.BLOCK_S * 1000 / SR} 丢弃加载期间录音 ${d * 1000 / SR}ms")
             }
             previewOrigin = PreviewOrigin(armGen, engGen + 1, micRing.stats(), outRing.writtenSamples)
@@ -3241,6 +3256,7 @@ class InjectorService : Binder {
             }
             val rvcPlayout = RvcPlayout()
             val rvcValley = RvcQueueValley()
+            var traceFirstRvcRead = CpuPin.qualcomm && liveRvcHere && !linkRx
             var outTargetLogged = -1   // 2.1.4-alpha.1：RVC_OUT_TARGET 上次记录的播放目标（采样）
             var primed = false
             // 外部模式先攒够再开始放：App 每 300 ms 推一整块，缓冲必须 > 一块，否则每块之间都会断
@@ -3943,6 +3959,11 @@ class InjectorService : Binder {
                         if (under) primed = false
                     }
                     val ob = outRing.size() + (if (linkRx) rxRate.buffered() else 0); obMin = minOf(obMin, ob); obMax = maxOf(obMax, ob)
+                    if (traceFirstRvcRead && k > 0) {
+                        traceFirstRvcRead = false
+                        slog('I', "RVC_START_PLAYOUT session=$armGen atMs=${System.nanoTime() / 1_000_000} " +
+                            "primeMs=${prime * 1000 / SR} outRemainingMs=${ob * 1000 / SR} buffered=$bufferedAi")
+                    }
                     if (under) { underruns++; val nearRb = System.nanoTime() - lastRecRebuildNs < 1_500_000_000L
                         slog('W', "断流#$underruns：输出缓冲只剩 ${k * 1000 / SR}ms" + if (nearRb) "（重建录音后 1.5 s 内，不计入自动降档）" else "")
                         if (openAggrNs != 0L && !openAggrOff && nowRd - openAggrNs < TargetOpenRules.QUIET_GUARD_MS * 1_000_000L) {
