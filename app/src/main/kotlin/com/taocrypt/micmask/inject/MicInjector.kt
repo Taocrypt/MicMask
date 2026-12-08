@@ -446,8 +446,11 @@ object MicInjector {
 
     /** 模块的 Zygisk loader 在 MicMask 进程启动时设的环境变量（值 = Zygisk 部分版本）；null = Zygisk 部分没生效 */
     fun zygiskVersion(): String? = runCatching { android.system.Os.getenv("MICMASK_ZYGISK") }.getOrNull()?.takeIf { it.isNotBlank() }
-    /** round11：本版 App 对应的模块构建号（= 模块 module.prop versionCode = loader 设的 MICMASK_ZYGISK = micmask_shm.h MM_MODULE_BUILD） */
-    const val MODULE_BUILD = 3
+    /**
+     * round11：本版 App 对应的模块构建号（= 模块 module.prop versionCode = loader 设的 MICMASK_ZYGISK）。
+     * 2.1.4 起为 4（防卡开机自救 + 开机诊断 + 关键进程硬拒绝）；micmask_shm.h 的 MM_MODULE_BUILD 是共享内存统计头里的构建号，布局没变仍为 3，只用于日志。
+     */
+    const val MODULE_BUILD = 4
     /**
      * round11：手机上的模块与 App 版本不一致（多为升级 App 后没重刷模块）→ 返回给用户看的提示；一致 / 没装模块 → null。
      * 依据：loader 设的 MICMASK_ZYGISK（实际加载的 Zygisk 部分），以及 post-fs-data 写的 module_code（旧模块没有这一行）。开机后不会变，算一次缓存。
@@ -470,6 +473,9 @@ object MicInjector {
     fun zygAvailable(): Boolean = zygiskVersion() != null && ShmSink.present()
     /** 不可用时的原因（日志 / 界面） */
     fun zygUnavailableWhy(): String = when {
+        // 2.1.4：模块上次开机没完成，自动关掉了进程内供音（zygisk → zygisk.off）
+        ShmSink.status().lineSequence().any { it == "mode=soft" || it == "mode=partial" } && zygiskVersion() == null ->
+            tr("上次开机异常，模块已自动关闭进程内供音：到「设置 → 运行模式 → 模块自救」里恢复")
         zygiskVersion() == null && !ShmSink.present() -> tr("没有检测到新版 MicMask 模块（需刷入含进程内供音的模块并重启）")
         zygiskVersion() == null -> tr("模块已装但 Zygisk 没有生效：请在 Magisk 开启 Zygisk，KernelSU / APatch 需装 Zygisk Next 等")
         !ShmSink.present() -> tr("Zygisk 已生效但共享通道 /dev/micmask 不存在：请重启手机")
@@ -484,7 +490,8 @@ object MicInjector {
 
     /** 写白名单：App 直接写 /dev/micmask/targets.txt，失败再经注入服务写；返回 null = 成功 */
     fun pushZygTargets(): String? {
-        val text = ShmSink.normalize(zygTargets)
+        // 2.1.4：关键系统进程（SystemUI、桌面、GMS…）不写进白名单（模块 loader 也会硬拒绝）
+        val text = ShmSink.normalize(ZygDeny.allowed(zygTargets))
         val direct = ShmSink.writeTargets(text) ?: return null
         if (binder == null) return direct
         return runCatching {
@@ -503,11 +510,11 @@ object MicInjector {
         val why = when {
             !want -> null
             !zygAvailable() -> zygUnavailableWhy()
-            zygTargets.isEmpty() -> tr("进程内供音的目标应用白名单为空")
+            ZygDeny.allowed(zygTargets).isEmpty() -> tr("进程内供音的目标应用白名单为空")
             else -> null
         }
         val wantShm = want && why == null
-        val text = if (wantShm) ShmSink.normalize(zygTargets) else null
+        val text = if (wantShm) ShmSink.normalize(ZygDeny.allowed(zygTargets)) else null
         if (wantShm) ShmSink.writeTargets(text!!)?.let { L.w("进程内供音：App 直接写白名单失败（$it），交给注入服务写") }
         val res = runCatching {
             call(InjectorService.TX_SINK, { it.writeInt(1); it.writeInt(if (wantShm) 1 else 0); it.writeString(text) }) { r ->

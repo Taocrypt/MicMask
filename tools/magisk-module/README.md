@@ -43,9 +43,9 @@ zip 里 **不含 APK**。刷入时 `customize.sh` 会用 `pm path` 找到手机�
 
 - **正常覆盖更新（同一签名）会保留。** 刷模块后，`/data` 里的 App 变成「系统应用的更新版」，
   系统按 priv-app 的系统副本授予特权权限；以后再覆盖安装新版本也一样。
-- 前提：新版本没有新增别的 `signature|privileged` 权限（只会不被授予，不会出错）。
-  若以后 App 清单新增了特权权限，要同步加进 `privapp-permissions-*.xml` 并重新刷模块，
-  否则在 `ro.control_privapp_permissions=enforce` 的机型上重新刷模块后可能卡开机。
+- 构建 4 起 `customize.sh` 刷入时按已装 App **实际申请的特权权限**生成 `privapp-permissions-*.xml`
+  （`dumpsys package` 的 requested permissions ∩ `pm list permissions -f` 里保护级别含 privileged 的，再并上静态三项；取不到时用 zip 里的静态 XML），
+  App 以后新增特权权限时重刷模块即可，不会再因白名单缺项在 `ro.control_privapp_permissions=enforce` 的机型上卡开机。
 - **不能装不同签名的包**（例如自己编译的 debug 包换正式包）：系统会拒绝更新。要换签名，先移除模块、重启、卸载 App 再装。
 - 「卸载更新」会退回模块里那份（刷模块时的版本）；想彻底卸载 MicMask，**先在管理器里移除模块并重启**，再卸载 App。
 - 想让系统副本跟上新版本（可选）：更新 App 后重新刷一次模块并重启。
@@ -80,3 +80,20 @@ Copyright (c) 2026 IndiTheo and IndiDevs），详见仓库根目录 `NOTICE.md`�
 
 写入端在 MicMask 注入服务里（Shizuku / ROOT 的 shell 进程，或系统权限模式的 App 进程），经 JNI 写共享内存，
 所以进程内供音不需要 `MODIFY_AUDIO_ROUTING`。编译：`bash tools/magisk-module/build.sh`（需要 NDK；CI 里 `MM_REQUIRE_ZYGISK=1`）。
+
+## 防卡开机自救与开机诊断（模块构建 4，2.1.4-alpha.5 起）
+
+| 文件 | 作用 |
+| --- | --- |
+| `post-fs-data.sh` | 判定上一次开机；轮转保留最近 4 次开机诊断；自动降级；后台限时抓 logcat（W 级以上 + 开机相关 tag，1 MB×3）/ dmesg（2 MB），各 240 s |
+| `service.sh` | 开机看门狗、心跳与阶段时间戳、收集 Zygisk 阶段标记；开机完成 120 s 后调用 `diag-export.sh` |
+| `diag-export.sh` | 把摘要与日志包复制到 App 的 DE 私有目录 `/data/user_de/0/com.taocrypt.micmask/files/module-diag/`（改属主、照抄 App 目录的 SELinux 标签） |
+| `zygisk/arm64-v8a.so` | 追加写 `/dev/micmask/zyg`：`ss_spec`（system_server 分叉）、`self`、`hit`、`deny`、`nopcm`、`fail`、`prepared`，64 KB 封顶 |
+
+- **失败判定**（上一次开机没到 `sys.boot_completed`，且满足任一）：post-fs-data 起到最后一次心跳 ≥ 45 s；看门狗主动重启过；system_server 或 zygote 重启（pid 变化）≥ 2 次。没到 45 s、也没有重启迹象的（多半是用户自己强制重启）不计。
+- **降级**：normal / partial 失败 1 次 → `soft`：写 `skip_mount`（不挂 `system/`：priv-app 与两个 XML）、`zygisk/` 改名 `zygisk.off`（不加载 loader），脚本与诊断照跑，Magisk 上本次开机生效；`soft` 再失败 1 次 → `hard`：写 `disable`。`hard` 后用户在管理器里重新启用 → 回到 `soft`。重刷模块 → `normal`。
+- **看门狗**：开机完成前 system_server 或 zygote 重启（不含第一次出现）≥ 3 次 → 记 `watchdog_reboot` 后主动 `reboot`；1 小时内最多 2 次；`hard` 或存在 `diag/norescue` 时不重启；开机 600 s 内没完成也没有重启迹象只记 `watchdog_timeout`。
+- **状态与诊断**：`/data/adb/micmask/diag/`（root 0700）：`state`、`cur/`、`boot.1..3/`（含上一次的 pstore / last_kmsg 与判定 `verdict`）、`incident/*.tgz`（自救时的事故快照，留 3 个）、`RESCUE.txt`、`install.txt`；`diag/norescue` 存在时只诊断不降级（开发用）。`/dev/micmask/status` 多了 `mode=` 与（非 normal 时）`rescue=`。
+- **App**：启动时检测到新的自救记录弹「上次开机异常，模块已自动降级」，可分项恢复（su：删 `skip_mount` / 把 `zygisk.off` 改回 / 删 `disable`，`state` 改为 partial 或 normal）；「导出日志」打包 `module-diag/`，有 root 时再经 su 拉完整诊断 `full-diag.tgz`。
+- **关键系统进程硬拒绝**：loader 不在 SystemUI、桌面、GMS 及其进程、GSF、Play 商店、电话、通话管理、设置、权限控制器、网络栈、蓝牙、NFC、安全元件、`com.android.providers.*`、`android.process.*` 里加载（名单见 `native/loader.cpp` 与 App `inject/ZygDeny.kt`，两边由 JVM 单测核对一致）。
+- **管理器内更新**：`module.prop` 的 `updateJson` 由 `build.sh` 按 App 版本选通道：测试版 → `update-feed/module-beta.json`，正式版 → `update-feed/module-stable.json`（发版时 build.yml 生成）。

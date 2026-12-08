@@ -15,7 +15,16 @@ rm -rf "$OUT" "$STAGE"
 mkdir -p "$STAGE"
 
 cd "$HERE"
-cp -r META-INF module.prop customize.sh system post-fs-data.sh service.sh uninstall.sh sepolicy.rule licenses "$STAGE/"
+cp -r META-INF module.prop customize.sh system post-fs-data.sh service.sh diag-export.sh uninstall.sh sepolicy.rule licenses "$STAGE/"
+
+# 管理器内一键更新（Magisk / KernelSU / APatch 都认 module.prop 的 updateJson）：按 App 版本号分通道，
+# 测试版（versionName 含 alpha/beta/rc）→ module-beta.json，正式版 → module-stable.json（都在 update-feed 滚动发布里，由 build.yml 发版时生成）。
+# 分通道是因为模块必须与 App 同构建（MODULE_BUILD），正式版用户不能被推到测试版模块。MM_MODULE_CHANNEL=beta|stable 可覆盖。
+APPVER="$(sed -n 's/^ *versionName *= *"\(.*\)".*/\1/p' "$ROOT/app/build.gradle.kts" | head -n1)"
+CH="${MM_MODULE_CHANNEL:-}"
+if [ -z "$CH" ]; then if echo "$APPVER" | grep -qiE 'alpha|beta|rc'; then CH=beta; else CH=stable; fi; fi
+sed -i "s|^updateJson=.*|updateJson=https://github.com/Taocrypt/MicMask/releases/download/update-feed/module-$CH.json|" "$STAGE/module.prop"
+echo "模块更新通道：$CH（App $APPVER）"; grep '^updateJson=' "$STAGE/module.prop"
 
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 if [ -z "$NDK" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
