@@ -2063,7 +2063,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 高级页「恢复默认」（确认框里确认后调用）。全局项照旧恢复；当前音色的音色参数（共振峰+算法、检索、保护、响度、相位锁定、音高算法）
      * 回出厂值并存回当前音色，其他音色的单独配置不动；音高 ai_semis 与增益 ai_gain 不动。
-     * [clearAllVoices] = 同时清除所有音色的单独配置（「已配置」标签随之消失；下次切换音色时再按「沿用」重新建立）
+     * [clearAllVoices] = 同时清除所有音色的单独配置；当前音色随即以恢复默认后的值重新建立配置（「已配置」只留当前音色），其他音色下次切换时再按「沿用」重新建立
      */
     fun resetAiTune(clearAllVoices: Boolean = false) {
         // 全局项
@@ -2081,7 +2081,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val (store, t) = VoiceCfg.resetStore(vcfgAll(), voice, vcfgCurrent(), clearAllVoices)
         vcfgSaveAll(store)
         vcfgApply(t)
-        L.i("UI 恢复默认：全局高级参数 + 当前音色「${voice ?: "无"}」音色参数（${t.logLine()}）${if (clearAllVoices) "；已清除所有音色的单独配置" else "；其他音色不动"}")
+        L.i("UI 恢复默认：全局高级参数 + 当前音色「${voice ?: "无"}」音色参数（${t.logLine()}）${if (clearAllVoices) "；已清除所有音色的单独配置，当前音色以默认值重新建立" else "；其他音色不动"}")
         commitAiTune(); aiResetGen.intValue++
     }
 
@@ -2105,7 +2105,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val k = keys ?: prefs.all.keys.mapNotNull { VoiceCfg.voiceOfKey(it) }.toSet()
         if (k != _state.value.voiceCfgs) _state.value = _state.value.copy(voiceCfgs = k)
     }
-    /** 改了某项音色参数：当前音色已有单独配置时同步更新它（清除全部之后不自动重建，等下次切换音色） */
+    /** 改了某项音色参数：当前音色已有单独配置时同步更新它（「清除所有音色的单独配置」后当前音色已立即重建，照常写入） */
     private fun vcfgTouch() {
         val v = prefs.getString(VoiceCfg.KEY_ACTIVE, null) ?: return
         if (vcfgHas(v)) prefs.edit().putString(VoiceCfg.key(v), VoiceCfg.encode(vcfgCurrent())).apply()

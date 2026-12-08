@@ -1086,7 +1086,7 @@ private fun ResetAiDialog(vm: MainViewModel, st: UiState, onDismiss: () -> Unit)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(tr("同时清除所有音色的单独配置"), fontSize = 14.sp)
-                    Text(tr("所有音色的「已配置」标记会消失；之后切换音色时沿用上一个音色的设置"), fontSize = 11.sp, color = Summary)
+                    Text(tr("当前音色以默认值重新建立配置，其他音色的「已配置」标记会消失；之后切换到它们时沿用上一个音色的设置"), fontSize = 11.sp, color = Summary)
                 }
             }
             Spacer(Modifier.height(12.dp))

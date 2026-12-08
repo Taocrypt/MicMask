@@ -57,12 +57,31 @@ class VoiceCfgTest {
     }
 
     @Test fun resetClearAll() {
-        val (s, t) = VoiceCfg.resetStore(mapOf("A" to a0, "B" to a0, "C" to a0), "A", a0, clearAll = true)
-        assertTrue(s.isEmpty())   // 「已配置」标签全部消失
+        val other = a0.copy(semis = 7f)
+        val (s, t) = VoiceCfg.resetStore(mapOf("A" to a0, "B" to other, "C" to a0), "A", a0, clearAll = true)
+        // 清除全部后当前音色立即以恢复默认值重建：「已配置」只留当前音色，值与不勾选时恢复默认一致（音高、增益不动）
+        assertEquals(setOf("A"), s.keys)
         assertEquals(VoiceCfg.reset(a0), t)
-        // 清除后再切换：先存回当前音色，目标没有配置 → 沿用
+        assertEquals(t, s["A"])
+        assertEquals(VoiceTune(semis = 12f, gain = 3f), s["A"])
+        assertEquals(VoiceCfg.resetStore(mapOf("A" to a0, "B" to other), "A", a0, clearAll = false).second, t)
+        // 清除后再切换：先存回当前音色，目标没有配置 → 沿用当前值
         val r = VoiceCfg.switch(s, "A", t, "B")
-        assertFalse(r.loaded); assertEquals(setOf("A", "B"), r.store.keys)
+        assertFalse(r.loaded); assertEquals(setOf("A", "B"), r.store.keys); assertEquals(t, r.store["B"])
+    }
+
+    @Test fun resetClearAllThenTuneKeepsWriting() {
+        // 清除全部后在当前音色上调滑块（vcfgTouch 照常写回：当前音色已有配置），切走再切回仍是调过的值；B 不被复活成旧值
+        val (s0, t0) = VoiceCfg.resetStore(mapOf("A" to a0, "B" to a0.copy(semis = 7f)), "A", a0, clearAll = true)
+        val tuned = t0.copy(formant = -2f, rms = 0.5f)
+        val s1 = s0 + ("A" to tuned)   // 等价于 vcfgTouch：当前音色有配置 → 写回
+        var r = VoiceCfg.switch(s1, "A", tuned, "B")
+        assertFalse(r.loaded); assertEquals(tuned, r.apply)   // B 旧配置已清，沿用 A
+        r = VoiceCfg.switch(r.store, "B", r.apply.copy(semis = -1f), "A")
+        assertTrue(r.loaded); assertEquals(tuned, r.apply)
+        // 没有当前音色时清除全部 = 全部清空
+        val (e, _) = VoiceCfg.resetStore(mapOf("A" to a0), null, a0, clearAll = true)
+        assertTrue(e.isEmpty())
     }
 
     @Test fun encodeDecodeRoundTrip() {

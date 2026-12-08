@@ -120,11 +120,12 @@ object VoiceCfg {
 
     /**
      * 高级页「恢复默认」：当前音色 [voice] 的参数按 [reset] 回出厂值并存回它，其他音色不动；
-     * [clearAll] = 同时清除所有音色的单独配置（包括当前音色，「已配置」标签全部消失）。返回 (新配置表, 要写回全局的值)
+     * [clearAll] = 同时清除所有音色的单独配置：清空后当前音色立即以同样的恢复默认值（[reset]，音高与增益不动）重新建立单独配置，
+     * 「已配置」标签只留当前音色；没有当前音色（[voice] = null）时全部清空。返回 (新配置表, 要写回全局的值)
      */
     fun resetStore(store: Map<String, VoiceTune>, voice: String?, cur: VoiceTune, clearAll: Boolean): Pair<Map<String, VoiceTune>, VoiceTune> {
         val t = reset(cur)
-        if (clearAll) return emptyMap<String, VoiceTune>() to t
+        if (clearAll) return (if (voice != null) mapOf(voice to t) else emptyMap()) to t
         val s = LinkedHashMap(store)
         if (voice != null) s[voice] = t
         return s to t
