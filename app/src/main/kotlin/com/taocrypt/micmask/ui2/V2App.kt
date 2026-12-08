@@ -1031,6 +1031,12 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         var pl by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPhaseLock()) }
         SwitchPreference(checked = pl, onCheckedChange = { pl = it; vm.setAiPhaseLock(it) }, title = tr("相位锁定"),
             summary = tr("让每段合成的声音首尾相位接上，减轻块与块之间的轻微「嗒嗒」声。实验功能，切换会重新加载模型"))
+        // 首句缓冲保护（PR #9，实验，默认关；2.1.4-alpha.5 草稿起排在 NEON 合并计算之前）：只在骁龙显示，非骁龙 shell 也不启用
+        if (com.taocrypt.micmask.CpuPin.qualcomm) {
+            var fsg by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFirstSpeechGuard()) }
+            SwitchPreference(checked = fsg, onCheckedChange = { fsg = it; vm.setAiFirstSpeechGuard(it) }, title = tr("首句缓冲保护（实验）"),
+                summary = tr("静音后开口的第一句被吞时可以试试：静音时多留一点输出缓冲给第一句。会让开口延迟略增加，最多约一个块长。默认关，即时生效"))
+        }
         val neonSelected = com.taocrypt.micmask.rvcCanUseNeon(voc)
         var fused by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFusedNeon()) }
         val status = when {
@@ -1046,12 +1052,6 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             },
             title = tr("NEON 合并计算（实验）"),
             summary = tr("实验功能，默认关，一般不需要打开。把合成声音的几步计算合成一步，可能少卡一点、延迟低一点。") + " " + status)
-        // 首句缓冲保护（PR #9，实验，默认关）：只在骁龙显示，非骁龙 shell 也不启用
-        if (com.taocrypt.micmask.CpuPin.qualcomm) {
-            var fsg by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFirstSpeechGuard()) }
-            SwitchPreference(checked = fsg, onCheckedChange = { fsg = it; vm.setAiFirstSpeechGuard(it) }, title = tr("首句缓冲保护（实验）"),
-                summary = tr("静音后开口的第一句被吞时可以试试：静音时多留一点输出缓冲给第一句。会让开口延迟略增加，最多约一个块长。默认关，即时生效"))
-        }
         // alpha.31：只有走 PR #3 调度时测速配置才会被用到（27 版调度不读它），所以 27 版路径下不显示
         if (!com.taocrypt.micmask.CpuPin.mediaTek && vm.aiSchedPr3()) {
             Text(tr("实验：CPU／NEON 联合测速（默认不需要）"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
@@ -1066,6 +1066,11 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         }
     }
 
+    // 音色独立配置总开关（2.1.4-alpha.5 草稿，默认关）：放在「恢复默认」上方，恢复默认的范围随它变
+    SwitchPreference(checked = st.voiceCfgOn, onCheckedChange = { vm.setVoiceCfgEnabled(it) }, enabled = st.voicePending.isEmpty(),
+        title = tr("音色独立配置"),
+        summary = if (st.voiceCfgOn) tr("每个音色单独记住音高、增益、共振峰、检索等，切换音色时自动换上。关闭后所有音色共用此刻这套设置，已存的配置保留")
+            else tr("关闭：所有音色共用同一套音高、增益、共振峰、检索等设置。打开后每个音色单独记住，切换时自动换上"))
     var resetAsk by remember { mutableStateOf(false) }
     Text(tr("恢复默认"), Modifier.padding(top = 12.dp).clip(RoundedCornerShape(8.dp)).clickable { resetAsk = true }.padding(vertical = 4.dp),
         fontSize = 14.sp, color = MiuixTheme.colorScheme.primary)
@@ -1077,10 +1082,12 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
 private fun ResetAiDialog(vm: MainViewModel, st: UiState, onDismiss: () -> Unit) {
     var clearAll by remember { mutableStateOf(false) }
     WindowDialog(show = true, title = tr("恢复默认"),
-        summary = tr("高级参数恢复默认；当前音色「{0}」的共振峰、检索、保护、响度、相位锁定、音高算法回到默认值，音高和增益不变。其他音色的单独配置不受影响。", vm.voiceLabel(st.liveVoice)),
+        summary = if (st.voiceCfgOn) tr("高级参数恢复默认；当前音色「{0}」的共振峰、检索、保护、响度、相位锁定、音高算法回到默认值，音高和增益不变。其他音色的单独配置不受影响。", vm.voiceLabel(st.liveVoice))
+            else tr("高级参数恢复默认；共振峰、检索、保护、响度、相位锁定、音高算法回到默认值（所有音色共用），音高和增益不变。"),
         onDismissRequest = onDismiss) {
         Column {
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { clearAll = !clearAll }.padding(vertical = 6.dp),
+            // 总开关关着：不动每音色配置，不给「清除全部」
+            if (st.voiceCfgOn) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { clearAll = !clearAll }.padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(state = ToggleableState(clearAll), onClick = { clearAll = !clearAll })
                 Spacer(Modifier.width(10.dp))
@@ -1092,7 +1099,7 @@ private fun ResetAiDialog(vm: MainViewModel, st: UiState, onDismiss: () -> Unit)
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(tr("取消"), onClick = onDismiss, modifier = Modifier.weight(1f))
-                TextButton(tr("恢复默认"), onClick = { vm.resetAiTune(clearAll); onDismiss() }, modifier = Modifier.weight(1f),
+                TextButton(tr("恢复默认"), onClick = { vm.resetAiTune(clearAll && st.voiceCfgOn); onDismiss() }, modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
@@ -1584,7 +1591,9 @@ private fun VoiceExportDialog(vm: MainViewModel, v: String, onDismiss: () -> Uni
     val ctx = LocalContext.current
     var withBase by remember { mutableStateOf(false) }
     // 音色独立配置：默认带上；该音色没有单独配置时置灰
-    val hasCfg = remember(v) { vm.vcfgHas(v) }
+    // 总开关关着：不附带配置，也不显示这一项
+    val cfgOn = remember { vm.vcfgEnabled() }
+    val hasCfg = remember(v) { cfgOn && vm.vcfgHas(v) }
     var withCfg by remember { mutableStateOf(true) }
     val mb = remember(withBase) { vm.voiceExportBytes(v, withBase) / 1048576f }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -1599,7 +1608,7 @@ private fun VoiceExportDialog(vm: MainViewModel, v: String, onDismiss: () -> Uni
             Text(tr("「{0}」约 {1} MB", vm.voiceLabel(v), "%.1f".format(mb)), fontSize = 14.sp)
             SwitchPreference(checked = withBase, onCheckedChange = { withBase = it }, title = tr("同时打包基础模型"),
                 summary = tr("HuBERT / RMVPE，约 210 MB；对方还没有基础模型时才需要"))
-            SwitchPreference(checked = withCfg && hasCfg, onCheckedChange = { withCfg = it }, enabled = hasCfg, title = tr("附带该音色的配置"),
+            if (cfgOn) SwitchPreference(checked = withCfg && hasCfg, onCheckedChange = { withCfg = it }, enabled = hasCfg, title = tr("附带该音色的配置"),
                 summary = if (hasCfg) tr("音高、共振峰、检索、保护、响度、增益、音高算法、相位锁定；对方导入后自动用这套设置")
                     else tr("这个音色还没有单独配置"))
             Spacer(Modifier.height(8.dp))
