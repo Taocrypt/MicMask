@@ -1996,5 +1996,7 @@
   "已配置": "Configured",
   "附带该音色的配置": "Include this voice's settings",
   "音高、共振峰、检索、保护、响度、增益、音高算法、相位锁定；对方导入后自动用这套设置": "Pitch, formant, index, protect, loudness, gain, pitch algorithm and phase lock; applied automatically when imported",
-  "这个音色还没有单独配置": "This voice has no settings of its own yet"
+  "这个音色还没有单独配置": "This voice has no settings of its own yet",
+  "首句缓冲保护（实验）": "First-phrase buffer guard (experimental)",
+  "静音后开口的第一句被吞时可以试试：静音时多留一点输出缓冲给第一句。会让开口延迟略增加，最多约一个块长。默认关，即时生效": "Try this if the first phrase after silence gets cut off: keeps a little more output buffered during silence for the first phrase. Adds a bit of delay when you start talking, at most about one block. Off by default, takes effect immediately"
 }

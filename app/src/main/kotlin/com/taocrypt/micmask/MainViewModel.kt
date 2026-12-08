@@ -1485,6 +1485,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnOut = aiDnOut()
         inj.tuneMic = aiMic()
         inj.tuneBtLazy = btLazy()
+        inj.tuneFirstSpeechGuard = aiFirstSpeechGuard()
         inj.tuneAec = aecMode()
         inj.tuneCallRecycle = callRecycle()
         syncVp()
@@ -1732,6 +1733,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         commitAiTune()
     }
     fun aiPhaseLock(): Boolean = prefs.getBoolean("ai_phase_lock", false)
+    /**
+     * 首句缓冲保护（PR #9，实验，pref ai_first_speech_guard，默认关）：静音期给输出缓冲留够「特征 + 合成」的余量，减少静音后开口第一句被吞；
+     * 代价是静音→开口延迟略增（最多约一个块长）。只对骁龙生效（非骁龙界面不显示、shell 不启用）。全局项，不进音色独立配置
+     */
+    fun aiFirstSpeechGuard(): Boolean = prefs.getBoolean("ai_first_speech_guard", false)
+    fun setAiFirstSpeechGuard(on: Boolean) {
+        prefs.edit().putBoolean("ai_first_speech_guard", on).apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneFirstSpeechGuard = on
+        L.i("UI 首句缓冲保护（实验）→ ${if (on) "开" else "关"}")
+        commitAiTune()
+    }
     /** 输入/输出降噪（谱门限）：即时生效，不重载 */
     fun aiDnIn(): Boolean = prefs.getBoolean("ai_dn_in", false)
     fun aiDnOut(): Boolean = prefs.getBoolean("ai_dn_out", false)
@@ -2059,6 +2071,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // alpha.31：调度诊断几项回到「自动 + 按平台默认」（清掉键，默认跟着调度路径走）
         prefs.edit().remove("ai_sched").remove("ai_backlog").remove("ai_adpf_tight").remove("ai_npu_grey_neon").apply()
         syncSched()
+        // 首句缓冲保护（PR #9，实验）：清掉键 = 关
+        prefs.edit().remove("ai_first_speech_guard").apply(); com.taocrypt.micmask.inject.MicInjector.tuneFirstSpeechGuard = false
         setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).apply()
         com.taocrypt.micmask.inject.MicInjector.tuneDnIn = false; com.taocrypt.micmask.inject.MicInjector.tuneDnOut = false
