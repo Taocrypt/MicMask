@@ -183,6 +183,14 @@ object DeskLog {
                 f.bufferedReader(Charsets.UTF_8).useLines { ls -> ls.forEach { z.write((redact(it) + "\n").toByteArray(Charsets.UTF_8)) } }
                 z.closeEntry()
             }
+            // A9（12-09）：启动时收进日志目录的 JVM 崩溃报告（hs_err_pid*.log，最多 3 个，见 CrashFiles）一起打包。
+            // 按字节原样读写（ISO-8859-1 往返不改字节，报告里系统语言的编码不定），同样过一遍脱敏；单个最多 4 MB
+            for (f in CrashFiles.files()) runCatching {
+                z.putNextEntry(ZipEntry("crash/" + f.name))
+                f.bufferedReader(Charsets.ISO_8859_1).useLines { ls -> var n = 0L
+                    for (l in ls) { val b = (redact(l) + "\n").toByteArray(Charsets.ISO_8859_1); n += b.size; if (n > 4L shl 20) break; z.write(b) } }
+                z.closeEntry()
+            }.onFailure { runCatching { z.closeEntry() } }
         }
         return dst
     }

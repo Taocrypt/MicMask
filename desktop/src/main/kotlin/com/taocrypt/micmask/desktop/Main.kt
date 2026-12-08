@@ -16,6 +16,11 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.unit.isSpecified
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -51,8 +56,14 @@ fun main(args: Array<String>) {
     // 构建期 AppCDS 训练 / 首帧测量（build.gradle.kts）：正常开窗口，首帧后 1.5 秒把耗时写进文件并退出；不做单实例、不发统计
     args.firstOrNull { it.startsWith("--startup-probe=") }?.let { StartupTimer.probeOut = java.io.File(it.substringAfter('=')); gui(startInTray = false); return }
     // 单实例：已有实例时把参数和激活请求交给它（窗口前置，含从托盘恢复），本进程立即退出
-    if (!SingleInstance().acquire(args.toList()) { a -> SwingUtilities.invokeLater { DeskLog.i("系统", "收到另一次启动的激活请求 ${a.joinToString(" ")}".trim()); Ui.show() } }) kotlin.system.exitProcess(0)
+    val si = SingleInstance()
+    val onActivate: (List<String>) -> Unit = { a -> SwingUtilities.invokeLater { DeskLog.i("系统", "收到另一次启动的激活请求 ${a.joinToString(" ")}".trim()); Ui.show() } }
+    if (!si.acquire(args.toList(), onActivate)) {
+        // A7（12-09）：转交成功 = 已有窗口已前置，安静退出；联系不上（旧实例卡死）时弹框说明，可结束旧进程后继续启动
+        if (si.handedOff || !InstanceRescue.ask(si.peerPid) || !si.acquire(args.toList(), onActivate)) kotlin.system.exitProcess(0)
+    }
     StartupTimer.mark("单实例锁")
+    StartArgs.afterUpdate = "--after-update" in args
     gui(startInTray = "--tray" in args)
 }
 
@@ -65,6 +76,9 @@ private fun applyUpdateCli(f: java.io.File, extra: List<String>) {
     DeskLog.flushNow()
     Runtime.getRuntime().halt(code)
 }
+
+/** 启动参数里界面以外要用的 */
+object StartArgs { @Volatile var afterUpdate = false }
 
 /** 窗口 / 托盘的界面状态 */
 object Ui {
@@ -150,13 +164,15 @@ private fun stepAsync(times: MutableList<String>, name: String, timeoutMs: Long,
 
 /** 启动后台部分（设备监视、mDNS 发现、自动连接、恢复接收）；各步耗时写进 [times] */
 fun startBackground(times: MutableList<String> = ArrayList()) {
-    step(times, "本机名") { DeskLink.addLog("MicMask 电脑版 ${BuildInfo.VERSION} 启动；${System.getProperty("os.name")} ${System.getProperty("os.version")}，Java ${System.getProperty("java.version")}；本机「${DeskLink.deviceName}」") }
+    step(times, "本机名") { DeskLink.addLog("MicMask 电脑版 ${BuildInfo.VERSION} 启动${if (StartArgs.afterUpdate) "（应用内更新装完后自动重新打开）" else ""}；${System.getProperty("os.name")} ${System.getProperty("os.version")}，Java ${System.getProperty("java.version")}；本机「${DeskLink.deviceName}」") }
+    step(times, "崩溃报告") { CrashFiles.collect() }
     step(times, "声卡枚举") { AudioIO.startWatch(DeskLink::onDevicesChanged) }
     step(times, "mDNS") { DeskLink.startDiscovery() }
     step(times, "自动连接") { DeskLink.startAuto() }
     if (Settings.getBool("rx_restore", true) && Settings.getBool("rx_on", false)) step(times, "恢复接收") { DeskLink.startReceive() }
     if (StartupTimer.probeOut == null) step(times, "Beacon") { DeskBeacon.start() }
     step(times, "Tailscale") { DeskTailscale.restoreOnStartup() }
+    if (StartupTimer.probeOut == null) step(times, "开机启动项") { AutoStart.repairOnStartup() }
 }
 
 private fun gui(startInTray: Boolean) {
@@ -191,10 +207,28 @@ private fun gui(startInTray: Boolean) {
 /** 主窗口（托盘由 AppTray 管，不在组合里；自测也用这一份） */
 @Composable
 fun ApplicationScope.AppContent(title: String = "MicMask") {
-    val state: WindowState = rememberWindowState(size = DpSize(1100.dp, 720.dp))
+    // C4（12-09）：恢复上次的窗口大小 / 位置 / 最大化，夹到当前显示器可用区内（拔了副屏、分辨率变小不会跑到屏外）
+    val screens = remember { WinGeom.screens() }
+    val geo = remember { WinGeom.fit(WinGeom.saved(), screens) }
+    val state: WindowState = rememberWindowState(placement = if (WinGeom.maximized) WindowPlacement.Maximized else WindowPlacement.Floating,
+        position = WindowPosition(geo.x.dp, geo.y.dp), size = DpSize(geo.w.dp, geo.h.dp))
+    LaunchedEffect(state) {
+        snapshotFlow { Triple(state.size, state.position, state.placement) }.collectLatest { (sz, pos, pl) ->
+            delay(800)
+            WinGeom.maximized = pl == WindowPlacement.Maximized
+            if (pl == WindowPlacement.Floating && pos.isSpecified && sz.isSpecified)
+                WinGeom.save(WinGeom.R(pos.x.value.toInt(), pos.y.value.toInt(), sz.width.value.toInt(), sz.height.value.toInt()))
+        }
+    }
     if (!Ui.releaseOnTray || Ui.windowShown) {
-        Window(onCloseRequest = { Ui.onCloseRequest() }, state = state, visible = Ui.windowShown, title = title, icon = appIcon) {
-            remember { StartupTimer.mark("窗口创建"); window.minimumSize = java.awt.Dimension(900, 600); Ui.renderApi = runCatching { window.renderApi.toString() }.getOrDefault("?"); 0 }
+        Window(onCloseRequest = { Ui.onCloseRequest() }, state = state, visible = Ui.windowShown, title = title, icon = appIcon,
+            onPreviewKeyEvent = { DlgKeys.handle(it) }) {
+            remember {
+                StartupTimer.mark("窗口创建")
+                val scr = screens.firstOrNull()
+                window.minimumSize = java.awt.Dimension(minOf(WinGeom.MIN_W, scr?.w ?: WinGeom.MIN_W), minOf(WinGeom.MIN_H, scr?.h ?: WinGeom.MIN_H))
+                Ui.renderApi = runCatching { window.renderApi.toString() }.getOrDefault("?"); 0
+            }
             LaunchedEffect(Ui.activateTick) {
                 if (Ui.activateTick > 0 && Ui.windowShown) {
                     state.isMinimized = false

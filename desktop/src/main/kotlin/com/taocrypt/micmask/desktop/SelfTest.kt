@@ -172,6 +172,58 @@ object SelfTest {
             require(d.size == 2 && d[0].serial == "R5CT1234" && d[0].state == "device" && d[0].model == "SM S9180" && d[1].state == "unauthorized") { "adb devices 解析不对：$d" }
             "ok；本机 adb：${DeskAdb.find()?.path ?: "（没装）"}"
         }
+        // ---- 12-09 电脑端优化（纯函数，不调 tr）
+        check("dev-retry") {
+            require((1..5).map { DevRetry.delayMs(it) } == listOf(1000L, 2000L, 4000L, 10_000L, 10_000L) && DevRetry.delayMs(0) == 0L) { "重试间隔不对" }
+            require(!DevRetry.fallbackAllowed(3, false, false, false)) { "快速重试没用完就回退了" }
+            require(DevRetry.fallbackAllowed(4, false, false, false)) { "普通设备快速重试用完应可临时回退" }
+            require(!DevRetry.fallbackAllowed(9, false, true, false)) { "所选是虚拟线（CABLE）时不应回退（会外放 / 发错麦）" }
+            require(!DevRetry.fallbackAllowed(9, false, false, true)) { "系统默认是虚拟线时不应回退" }
+            require(!DevRetry.fallbackAllowed(9, true, false, false)) { "选的就是系统默认，没有可回退的" }
+            "ok"
+        }
+        check("win-geom") {
+            val prim = WinGeom.R(0, 0, 1280, 680)            // 1920×1080 @150% 去掉任务栏
+            val side = WinGeom.R(1280, 0, 1920, 1040)
+            val a = WinGeom.fit(null, listOf(prim))
+            require(a.w == 1100 && a.h == 612 && a.x == 90 && a.y == 34) { "首次默认尺寸 / 居中不对：$a" }
+            val b = WinGeom.fit(WinGeom.R(1500, 100, 1000, 700), listOf(prim, side))
+            require(b == WinGeom.R(1500, 100, 1000, 700)) { "副屏上的位置没保留：$b" }
+            val c = WinGeom.fit(WinGeom.R(1500, 100, 1000, 700), listOf(prim))   // 副屏拔掉
+            require(c.x >= 0 && c.x + c.w <= 1280 && c.y >= 0 && c.y + c.h <= 680) { "拔掉副屏后没回到主屏：$c" }
+            val d = WinGeom.fit(WinGeom.R(-50, 600, 2000, 1500), listOf(prim))
+            require(d.w == 1280 && d.h == 680 && d.x == 0 && d.y == 0) { "超大窗口没夹到屏内：$d" }
+            val e = WinGeom.fit(WinGeom.R(10, -500, 800, 600), listOf(prim))   // 标题栏在屏外
+            require(e.y >= 0) { "标题栏在屏外没校正：$e" }
+            "ok"
+        }
+        check("port-diag-parse") {
+            val ns = "\r\n活动连接\r\n\r\n  协议  本地地址          外部地址        状态           PID\r\n" +
+                "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1044\r\n" +
+                "  TCP    0.0.0.0:47310          0.0.0.0:0              LISTENING       5120\r\n" +
+                "  TCP    192.168.1.5:47310      192.168.1.9:51000      ESTABLISHED     5120\r\n" +
+                "  TCP    [::]:47310             [::]:0                 ABH\u00d6REN        5120\r\n" +
+                "  UDP    0.0.0.0:47310          *:*                                    5120\r\n" +
+                "  UDP    0.0.0.0:473100         *:*                                    9\r\n"
+            val h = PortDiag.parseNetstat(ns, 47310)
+            require(h == listOf(PortDiag.Holder("TCP", 5120), PortDiag.Holder("UDP", 5120))) { "netstat 解析不对：$h" }
+            val ex = PortDiag.parseExcluded("\r\n协议 tcp 端口排除范围\r\n\r\n开始端口    结束端口\r\n----------    --------\r\n     47284       47383\r\n     50000       50059     *\r\n\r\n* - 管理的端口排除。\r\n")
+            require(ex == listOf(47284..47383, 50000..50059) && ex.any { 47310 in it }) { "保留端口解析不对：$ex" }
+            "ok"
+        }
+        check("adb-reverse-list") {
+            require(DeskAdb.hasReverse("UsbFfs tcp:47310 tcp:47310\n", 47310) && !DeskAdb.hasReverse("UsbFfs tcp:47311 tcp:47311\n", 47310) && !DeskAdb.hasReverse("", 47310)) { "reverse --list 解析不对" }
+            "ok"
+        }
+        check("autostart-relaunch") {
+            require(AutoStart.command("C:\\Program Files\\MicMask\\MicMask.exe") == "\"C:\\Program Files\\MicMask\\MicMask.exe\" --tray") { "启动项命令不对" }
+            val q = WinProc.quote(AutoStart.command("C:\\Program Files\\MicMask\\MicMask.exe"))
+            require(q == "\"\\\"C:\\Program Files\\MicMask\\MicMask.exe\\\" --tray\"") { "reg /d 参数加引号不对：$q" }
+            val ps = Relaunch.script(1234, "D:\\it's\\MicMask.exe", "--after-update")
+            require(ps.contains("Wait-Process -Id 1234") && ps.contains("'D:\\it''s\\MicMask.exe'") && ps.contains("-ArgumentList '--after-update'")) { "重新打开脚本不对：$ps" }
+            require(CrashFiles.isOurs("java_command: com.taocrypt.micmask.desktop.MainKt") && !CrashFiles.isOurs("java_command: org.other.Main")) { "hs_err 归属判断不对" }
+            "启动项：${if (AutoStart.supported) AutoStart.exe else "（非安装版，不提供）"}"
+        }
         check("beacon-slot") {
             val c = org.json.JSONObject("""{"slots":[{"id":1,"position":"about","title":"A","weight":1,"priority":0},{"id":2,"position":"about","title":"B","weight":3,"priority":5},{"id":3,"position":"about","title":"C","weight":1,"priority":5},{"id":4,"position":"home_bottom","title":"D","platforms":["android"]},{"id":5,"position":"home_bottom","title":"E","plat":"windows,android"}]}""")
             val ss = DeskBeacon.slots(c)

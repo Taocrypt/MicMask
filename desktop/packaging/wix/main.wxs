@@ -127,6 +127,14 @@
                   ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command &quot;$e = '[INSTALLDIR]MicMaskCds.exe'; if (Test-Path -LiteralPath $e) { $p = Start-Process -FilePath $e -WindowStyle Hidden -PassThru; if (-not $p.WaitForExit(120000)) { $p.Kill() } }&quot;"/>
     <!-- ===== MicMask AppCDS 结束 ===== -->
 
+    <!-- ===== MicMask（12-09 C7）：卸载时清除「开机时在托盘启动」 =====
+         这个启动项是程序在设置里按用户写的（HKCU\Software\Microsoft\Windows\CurrentVersion\Run「MicMask」），不是 MSI 装的，
+         所以卸载时以执行卸载的用户身份（Impersonate=yes）删掉它；升级（新版 MSI 先卸旧版，UPGRADINGPRODUCTCODE 有值）时不删。
+         值不存在时 reg 返回 1，Return="ignore" 不影响卸载。在 RemoveFiles 之前执行（工作目录 INSTALLDIR 还在）。 -->
+    <CustomAction Id="MmRunKeyCleanup" Directory="INSTALLDIR" Execute="deferred" Impersonate="yes" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v MicMask /f"/>
+    <!-- ===== MicMask 启动项清除结束 ===== -->
+
     <Feature Id="DefaultFeature" Title="!(loc.MainFeatureTitle)" Level="1">
       <ComponentGroupRef Id="Shortcuts"/>
       <ComponentGroupRef Id="Files"/>
@@ -185,6 +193,7 @@
       <?endif?>
       <RemoveExistingProducts Before="CostInitialize"/>
       <Custom Action="MmGenCds" Before="InstallFinalize">NOT REMOVE~="ALL"</Custom>
+      <Custom Action="MmRunKeyCleanup" Before="RemoveFiles">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="JpFindRelatedProducts" After="FindRelatedProducts"/>
     </InstallExecuteSequence>
 

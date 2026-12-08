@@ -43,11 +43,11 @@ object VbCable {
      * 静默参数 -i -h：VB-CABLE 安装程序的命令行参数（社区/分发方普遍使用，官网未成文，推断）；失败时提示用户手动运行解压目录里的安装程序。
      */
     fun install(log: (String) -> Unit): String {
-        if (!System.getProperty("os.name").lowercase().contains("win")) return "只有 Windows 需要安装 VB-CABLE"
+        if (!System.getProperty("os.name").lowercase().contains("win")) return tr("只有 Windows 需要安装 VB-CABLE")
         val work = File(System.getProperty("java.io.tmpdir"), "MicMask-VBCABLE").apply { deleteRecursively(); mkdirs() }
-        val zip = bundled() ?: File(work, PACK).also { runCatching { download(it, log) }.onFailure { e -> return "下载失败：${e.message}。可手动到 $SITE 下载安装" } }
+        val zip = bundled() ?: File(work, PACK).also { runCatching { download(it, log) }.onFailure { e -> return tr("下载失败：{0}。可手动到 {1} 下载安装", e.message ?: "", SITE) } }
         val sum = sha256(zip)
-        if (sum != SHA256) return "安装包校验失败（sha256 $sum），已取消。可手动到 $SITE 下载安装"
+        if (sum != SHA256) return tr("安装包校验失败（sha256 {0}），已取消。可手动到 {1} 下载安装", sum, SITE)
         ZipInputStream(zip.inputStream()).use { z ->
             while (true) {
                 val e = z.nextEntry ?: break
@@ -58,13 +58,13 @@ object VbCable {
         }
         val arch = (System.getenv("PROCESSOR_ARCHITEW6432") ?: System.getenv("PROCESSOR_ARCHITECTURE") ?: "").uppercase()
         val exe = File(work, if (arch.contains("64")) "VBCABLE_Setup_x64.exe" else "VBCABLE_Setup.exe")
-        if (!exe.isFile) return "安装包里没有 ${exe.name}"
+        if (!exe.isFile) return tr("安装包里没有 {0}", exe.name)
         log("以管理员身份运行 ${exe.name} -i -h（会弹出 Windows 权限确认）")
         val ps = "Start-Process -FilePath '${exe.absolutePath.replace("'", "''")}' -ArgumentList '-i','-h' -WorkingDirectory '${work.absolutePath.replace("'", "''")}' -Verb RunAs -Wait"
         val p = ProcessBuilder("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText()
         val rc = p.waitFor()
-        if (rc != 0) return "安装未完成（可能取消了权限确认）：${out.trim().take(200)}。也可手动运行 ${exe.absolutePath}"
-        return if (installed()) "VB-CABLE 已安装。建议重启电脑后再用" else "安装程序已运行完。VB-CABLE 需要重启电脑后才会出现；重启后在聊天软件里把麦克风选成「CABLE Output」"
+        if (rc != 0) return tr("安装未完成（可能取消了权限确认）：{0}。也可手动运行 {1}", out.trim().take(200), exe.absolutePath)
+        return if (installed()) tr("VB-CABLE 已安装。建议重启电脑后再用") else tr("安装程序已运行完。VB-CABLE 需要重启电脑后才会出现；重启后在聊天软件里把麦克风选成「CABLE Output」")
     }
 }

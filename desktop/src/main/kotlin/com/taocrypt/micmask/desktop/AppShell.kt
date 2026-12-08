@@ -27,7 +27,8 @@ import javax.swing.event.PopupMenuListener
  * 单实例：%LOCALAPPDATA%\MicMask\instance.lock（FileChannel.tryLock，进程结束系统自动释放），
  * 拿到锁的进程在 127.0.0.1 随机端口监听激活请求，端口 + 随机令牌写进 instance.port。
  * 再次启动时拿不到锁 → 把命令行参数和「激活」请求发给已运行的实例（它把窗口前置显示，含从托盘恢复）→ 新进程立即退出。
- * 已有实例还在启动、端口文件没写好时最多重试 5 秒；仍连不上也退出（宁可不响应一次，也不开出第二个实例抢端口和声卡）。
+ * 已有实例还在启动、端口文件没写好时最多重试 5 秒；仍连不上也不开第二个实例（抢端口和声卡），
+ * 12-09（A7）起不再静默退出：[InstanceRescue] 弹原生对话框说明「已在运行但没有响应」，可结束旧进程（只结束端口文件里记录、仍是 MicMask 的那个 PID）后继续启动。
  */
 class SingleInstance(private val dir: File = defaultDir) {
     companion object {
@@ -38,6 +39,9 @@ class SingleInstance(private val dir: File = defaultDir) {
     private var channel: FileChannel? = null
     private var lock: FileLock? = null
     private var server: ServerSocket? = null
+    /** 上一次 acquire 没拿到锁时：是否已成功转交给已运行的实例；已运行实例的 PID（端口文件第三项，旧版本没有） */
+    var handedOff = false; private set
+    var peerPid: Long? = null; private set
 
     /** true = 本进程是唯一实例（已开始监听）；false = 已有实例，请求已转交（或转交失败），调用方应立即退出 */
     fun acquire(args: List<String>, onActivate: (List<String>) -> Unit): Boolean {
@@ -48,7 +52,9 @@ class SingleInstance(private val dir: File = defaultDir) {
         if (l == null) {
             ch.close()
             val ok = signal(pf, args)
-            System.err.println("MicMask 已在运行，${if (ok) "已把窗口前置" else "未能联系到已运行的实例"}，本进程退出")
+            handedOff = ok
+            peerPid = runCatching { pf.readText().trim().split(" ").getOrNull(2)?.toLong() }.getOrNull()
+            System.err.println("MicMask 已在运行，${if (ok) "已把窗口前置" else "未能联系到已运行的实例（PID ${peerPid ?: "?"}）"}")
             return false
         }
         channel = ch; lock = l
@@ -56,7 +62,7 @@ class SingleInstance(private val dir: File = defaultDir) {
         val ss = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
         server = ss
         val tmp = File(dir, "instance.port.tmp")
-        tmp.writeText("${ss.localPort} $tok")
+        tmp.writeText("${ss.localPort} $tok ${ProcessHandle.current().pid()}")
         if (!tmp.renameTo(pf)) { pf.delete(); tmp.renameTo(pf) }
         Thread({
             while (!ss.isClosed) {
@@ -82,7 +88,7 @@ class SingleInstance(private val dir: File = defaultDir) {
         val end = System.currentTimeMillis() + 5000
         while (System.currentTimeMillis() < end) {
             val ok = runCatching {
-                val (port, tok) = pf.readText().trim().split(" ").let { it[0].toInt() to it[1] }
+                val (port, tok) = pf.readText().trim().split(" ").let { it[0].toInt() to it[1] }   // 12-09 起第三项是 PID，这里不用
                 Socket().use { s ->
                     s.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 1000)
                     s.soTimeout = 3000
@@ -100,6 +106,42 @@ class SingleInstance(private val dir: File = defaultDir) {
     fun release() {
         runCatching { server?.close() }; runCatching { lock?.release() }; runCatching { channel?.close() }
         server = null; lock = null; channel = null
+    }
+}
+
+
+/**
+ * A7（12-09）：另一次启动联系不上已运行的实例（界面线程卡死、Skia 挂起…）时，以前只往 stderr 写一行就退出，GUI 程序没有控制台，
+ * 用户看到的是「双击没反应」（11-30 反馈「打不开 app」）。现在弹 Swing 原生对话框（不依赖 Compose）：
+ *  - 知道旧进程 PID 且它确实是 MicMask.exe：可「结束旧进程并重新打开」→ 强制结束、等它退出（锁随进程释放），返回 true 让调用方继续启动；
+ *  - 不知道 PID（旧版本写的端口文件）或不是 MicMask：只提示去任务管理器结束「MicMask」。
+ * 对话框文字走 tr()，字体用托盘同一套挑选（精简运行时里逻辑字体显示不了中文）。
+ */
+object InstanceRescue {
+    fun ask(pid: Long?): Boolean {
+        if (java.awt.GraphicsEnvironment.isHeadless()) return false
+        val ph = pid?.let { ProcessHandle.of(it).orElse(null) }?.takeIf { h ->
+            h.isAlive && h.info().command().map { c -> c.endsWith("MicMask.exe", true) || c.endsWith("java.exe", true) || c.endsWith("java", true) }.orElse(false)
+        }
+        val title = "MicMask"
+        val msg = if (ph != null) tr("MicMask 已经在运行（PID {0}），但没有响应，没能把它的窗口调出来。\n\n可以结束旧的 MicMask 再重新打开（正在进行的收发会中断）。", ph.pid())
+            else tr("MicMask 已经在运行，但没有响应，没能把它的窗口调出来。\n\n请在任务管理器里结束「MicMask」后再打开。")
+        val kill = tr("结束旧进程并重新打开"); val cancel = tr("取消"); val ok = tr("知道了")
+        var choice = -1
+        runCatching {
+            SwingUtilities.invokeAndWait {
+                runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
+                val f = AppTray.pickFont(msg + kill + cancel + ok)
+                for (k in listOf("OptionPane.messageFont", "OptionPane.buttonFont", "Button.font", "Label.font")) UIManager.put(k, javax.swing.plaf.FontUIResource(f))
+                choice = if (ph != null) javax.swing.JOptionPane.showOptionDialog(null, msg, title, javax.swing.JOptionPane.YES_NO_OPTION, javax.swing.JOptionPane.WARNING_MESSAGE, null, arrayOf(kill, cancel), cancel)
+                    else { javax.swing.JOptionPane.showOptionDialog(null, msg, title, javax.swing.JOptionPane.DEFAULT_OPTION, javax.swing.JOptionPane.WARNING_MESSAGE, null, arrayOf(ok), ok); 1 }
+            }
+        }
+        if (ph == null || choice != 0) return false
+        ph.destroyForcibly()
+        runCatching { ph.onExit().get(5, java.util.concurrent.TimeUnit.SECONDS) }
+        Thread.sleep(300)
+        return !ph.isAlive
     }
 }
 

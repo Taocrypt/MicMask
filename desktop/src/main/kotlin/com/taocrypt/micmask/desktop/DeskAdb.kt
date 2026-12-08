@@ -13,6 +13,10 @@ import java.util.concurrent.TimeUnit
  *    复用手机连进来的接收会话（DeskLink.duplexCandidate，按设备 ID 或 127.0.0.1 认），同一条连接双向。
  * 找 adb：设置 adb_path → PATH → ANDROID_HOME / ANDROID_SDK_ROOT / %LOCALAPPDATA%\Android\Sdk 的 platform-tools。
  * 「USB 自动连接」开着时每 3 秒看一次 adb devices，新出现的已授权设备自动做映射（找不到 adb 时什么都不跑）。
+ * 12-09（A2）：映射只在电脑「接收」开着时做，并且会撤销 —— reverse 让手机上的 adbd 占住手机自己的 47310，
+ * 以前映射默认开、从不撤销：插着充电的手机（开着 USB 调试）一直被占，手机「接收」只能退化成「USB 接收」，MicMask 退出后照样占着。
+ * 现在：关闭接收、关掉「USB 自动连接」、退出 MicMask 时对本次映射过的设备 adb reverse --remove tcp:47310；
+ * 接收没开时，新插上的手机若带着旧版本留下的 47310 映射（reverse --list 里有）也顺手撤掉。
  */
 object DeskAdb {
     data class Dev(val serial: String, val state: String, val model: String)
@@ -23,11 +27,42 @@ object DeskAdb {
     @Volatile var lastOk = false
         private set
     private val done = HashSet<String>()
+    /** 本次运行里做过 reverse 的设备（撤销时只动这些） */
+    private val mapped = LinkedHashSet<String>()
+    /** 接收没开时已检查过旧映射的设备（每次插上查一次） */
+    private val staleChecked = HashSet<String>()
     @Volatile private var watcher: Thread? = null
 
     var auto: Boolean
         get() = Settings.getBool("usb_auto", true)
-        set(v) { Settings.setBool("usb_auto", v); if (v) startWatch() }
+        set(v) {
+            Settings.setBool("usb_auto", v)
+            if (v) { startWatch(); kick() } else Thread({ removeAll("关闭了「USB 自动连接」") }, "mm-adb-rm").apply { isDaemon = true; start() }
+        }
+
+    /** 接收开 / 关（DeskLink 调）：开 → 马上看一次 USB 设备并映射；关 → 撤销本次的映射 */
+    fun onRxChanged(on: Boolean) {
+        if (on) kick()
+        // 不在界面线程上拿锁（自动映射线程跑 adb 时可能持锁十几秒）：后台线程里判断，没映射过 removeAll 直接返回
+        else Thread({ removeAll("关闭了接收") }, "mm-adb-rm").apply { isDaemon = true; start() }
+    }
+    private fun kick() { watcher?.interrupt() }
+
+    /** 撤销本次做过的 adb reverse（每台最多等 3 秒）；没映射过什么就什么都不跑 */
+    fun removeAll(why: String) {
+        val list = synchronized(this) { mapped.toList().also { mapped.clear(); done.clear() } }
+        if (list.isEmpty()) return
+        val adb = find() ?: return
+        val p = MmLink.DEFAULT_PORT
+        for (serial in list) {
+            val r = runCatching { run(adb, "-s", serial, "reverse", "--remove", "tcp:$p", timeoutS = 3) }.getOrElse { -1 to (it.message ?: "") }
+            DeskLink.addLog("USB：$why，撤销 $serial 的映射（reverse --remove tcp:$p）${if (r.first == 0) "成功" else "：" + r.second.trim().take(120).ifEmpty { "退出码 ${r.first}" }}")
+        }
+        status = ""; lastOk = false
+    }
+
+    /** reverse --list 的输出里有没有 tcp:<port> 的映射（纯函数，自测覆盖） */
+    fun hasReverse(listOut: String, port: Int): Boolean = listOut.lines().any { l -> l.split(Regex("\\s+")).any { it == "tcp:$port" } }
 
     fun find(): File? {
         val exe = if (System.getProperty("os.name").startsWith("Windows")) "adb.exe" else "adb"
@@ -50,8 +85,15 @@ object DeskAdb {
         }
 
     /** 对所有已授权设备做 reverse，返回给界面看的一句话；失败原因也写日志 */
-    @Synchronized fun connectAll(): String {
+    @Synchronized fun connectAll(startRx: Boolean = false): String {
         lastOk = false
+        // 「USB 一键连接」（手动）：映射只有电脑「接收」开着才有用（手机连 127.0.0.1 = 电脑的接收端口），没开就先开
+        var rxNote = ""
+        if (startRx && !DeskLink.rxOn) {
+            DeskLink.startReceive()
+            if (!DeskLink.rxOn) return DeskLink.rxError.ifEmpty { tr("电脑「接收」打不开，没有做映射") }.also { status = it }
+            rxNote = tr("已开启电脑「接收」。")
+        }
         val adb = find() ?: return tr("没找到 adb：请安装 Android SDK Platform-Tools 并加入 PATH（MicMask 不附带 adb）").also { status = it }
         val (code, out) = runCatching { run(adb, "devices", "-l", timeoutS = 15) }.getOrElse { return tr("adb 运行失败：{0}", it.message ?: "").also { s -> status = s } }
         if (code != 0) return tr("adb devices 失败：{0}", out.trim().take(200)).also { status = it; DeskLink.addLog(it) }
@@ -63,32 +105,42 @@ object DeskAdb {
             val p = MmLink.DEFAULT_PORT
             val r = run(adb, "-s", d.serial, "reverse", "tcp:$p", "tcp:$p")
             val name = d.model.ifEmpty { d.serial }
-            if (r.first == 0) { done += d.serial; DeskLink.addLog("USB：$name 已映射（reverse $p；电脑 → 手机走手机发起的同一条连接）"); name }
+            if (r.first == 0) { done += d.serial; mapped += d.serial; DeskLink.addLog("USB：$name 已映射（reverse $p；电脑 → 手机走手机发起的同一条连接）"); name }
             else { DeskLink.addLog("USB：$name 映射失败：${r.second.trim().take(200)}"); null }
         }
         val names = res.filterNotNull()
         lastOk = names.isNotEmpty()
-        status = if (names.isEmpty()) tr("端口映射失败，详见日志")
-            else tr("已通过 USB 映射：{0}。手机「发送」连 127.0.0.1 即可双向：手机的声音传到电脑，电脑对这台手机点发送时走同一条连接传回手机", names.joinToString())
+        status = rxNote + (if (names.isEmpty()) tr("端口映射失败，详见日志")
+            else tr("已通过 USB 映射：{0}。手机「发送」连 127.0.0.1 即可双向：手机的声音传到电脑，电脑对这台手机点发送时走同一条连接传回手机", names.joinToString()) +
+                tr("（关闭接收或退出 MicMask 时自动撤销映射）"))
         return status
     }
 
-    /** 自动模式：新插上的已授权设备自动映射；没有 adb 时线程直接结束 */
+    /** 自动模式：电脑「接收」开着时，新插上的已授权设备自动映射；没有 adb 时线程直接结束 */
     fun startWatch() {
         if (watcher?.isAlive == true || !auto) return
         val adb = find() ?: return
         watcher = Thread({
-            DeskLink.addLog("USB 自动连接：使用 ${adb.path}")
+            DeskLink.addLog("USB 自动连接：使用 ${adb.path}（只在电脑「接收」开着时映射）")
             while (auto) {
                 runCatching {
                     val (code, out) = run(adb, "devices", "-l", timeoutS = 15)
                     if (code == 0) {
                         val now = parseDevices(out).filter { it.state == "device" }.map { it.serial }.toSet()
-                        synchronized(this) { done.retainAll(now) }
-                        if (now.any { it !in done }) connectAll()
+                        synchronized(this) { done.retainAll(now); mapped.retainAll(now); staleChecked.retainAll(now) }
+                        if (DeskLink.rxOn) { if (now.any { it !in done }) connectAll() }
+                        else for (sn in now.filter { synchronized(this) { staleChecked.add(it) } }) {
+                            // 接收没开：旧版本（12-09 之前）映射了从不撤销，手机的 47310 可能还被 adbd 占着 → 撤掉
+                            val p = MmLink.DEFAULT_PORT
+                            val (lc, lo) = run(adb, "-s", sn, "reverse", "--list", timeoutS = 5)
+                            if (lc == 0 && hasReverse(lo, p)) {
+                                val r = run(adb, "-s", sn, "reverse", "--remove", "tcp:$p", timeoutS = 5)
+                                DeskLink.addLog("USB：$sn 上有之前留下的 47310 映射（电脑接收没开），已撤销${if (r.first == 0) "" else "失败：" + r.second.trim().take(120)}")
+                            }
+                        }
                     }
                 }
-                Thread.sleep(3000)
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { }
             }
         }, "mm-adb").apply { isDaemon = true; start() }
     }

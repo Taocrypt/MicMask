@@ -242,10 +242,10 @@ object Updater {
             c.setRequestProperty("User-Agent", "MicMask-Desktop/${BuildInfo.VERSION}")
             val code = c.responseCode
             if (code in 300..399) { u = URL(URL(u), c.getHeaderField("Location")).toString(); c.disconnect(); return@repeat }
-            if (code != 200) throw IllegalStateException("下载返回 HTTP $code")
+            if (code != 200) throw IllegalStateException(tr("下载返回 HTTP {0}", code))
             return c
         }
-        throw IllegalStateException("重定向次数过多")
+        throw IllegalStateException(tr("重定向次数过多"))
     }
 
     private fun sha256(f: File): String {
@@ -256,15 +256,15 @@ object Updater {
 
     /** 下载安装包并校验，返回本地文件；onProgress(已下载, 总大小, 来源名)。按 [plan] 逐个来源尝试，失败换下一个 */
     fun download(rel: Release, onProgress: (Long, Long, String) -> Unit = { _, _, _ -> }): File {
-        val a = rel.installer() ?: throw IllegalStateException("这个版本没有 Windows 安装包")
+        val a = rel.installer() ?: throw IllegalStateException(tr("这个版本没有 Windows 安装包"))
         onProgress(0, a.size, tr("测速中…"))
-        var err: Throwable = IllegalStateException("下载失败")
+        var err: Throwable = IllegalStateException(tr("下载失败"))
         for (b in plan(a.url)) {
             val name = nameOf(b)
             try { return downloadFrom(rel, a, b) { got, total -> onProgress(got, total, name) } }
             catch (t: Throwable) { err = t; DeskLog.w("更新", "从 $name 下载失败：${t.message}，换下一个") }
         }
-        throw IllegalStateException(err.message ?: "下载失败", err)
+        throw IllegalStateException(err.message ?: tr("下载失败"), err)
     }
 
     private fun downloadFrom(rel: Release, a: Asset, base: String?, onProgress: (Long, Long) -> Unit): File {
@@ -272,9 +272,9 @@ object Updater {
         val part = File(downloadDir, a.name + ".part")
         DeskLog.i("更新", "下载 ${a.name}（${a.size} 字节）← ${nameOf(base)} ${a.url}")
         val c = open(mirrorUrl(base, a.url))
-        if (c.contentType?.startsWith("text/html") == true) { c.disconnect(); throw IllegalStateException("返回了网页") }
+        if (c.contentType?.startsWith("text/html") == true) { c.disconnect(); throw IllegalStateException(tr("返回了网页，不是安装包")) }
         val total = c.contentLengthLong.takeIf { it > 0 } ?: a.size
-        if (a.size > 0 && total != a.size) { c.disconnect(); throw IllegalStateException("大小不对：$total / ${a.size} 字节") }
+        if (a.size > 0 && total != a.size) { c.disconnect(); throw IllegalStateException(tr("大小不对：{0} / {1} 字节", total, a.size)) }
         var got = 0L
         c.inputStream.use { i -> part.outputStream().use { o ->
             val b = ByteArray(1 shl 16); var last = 0L
@@ -282,14 +282,14 @@ object Updater {
                 val now = System.currentTimeMillis(); if (now - last > 200) { last = now; onProgress(got, total) } }
         } }
         onProgress(got, total)
-        if (a.size > 0 && got != a.size) { part.delete(); throw IllegalStateException("下载不完整：$got / ${a.size} 字节") }
+        if (a.size > 0 && got != a.size) { part.delete(); throw IllegalStateException(tr("下载不完整：{0} / {1} 字节", got, a.size)) }
         // SHA256SUMS：同一来源取，不通再直连（镜像只是加速，校验值必须来自同一 Release）
         val want = rel.sums()?.let { s -> (listOf(base, null).distinct()).firstNotNullOfOrNull { sb -> runCatching {
             open(mirrorUrl(sb, s.url)).inputStream.bufferedReader().readLines().map { it.trim().split(Regex("\\s+")) }
                 .firstOrNull { it.size >= 2 && it.last().removePrefix("*") == a.name }?.first()?.lowercase()
         }.onFailure { DeskLog.w("更新", "取 SHA256SUMS 失败（${nameOf(sb)}）：${it.message}") }.getOrNull() } }
         val have = sha256(part)
-        if (want != null && want != have) { part.delete(); throw IllegalStateException("校验失败（SHA-256 不符），已删除下载文件") }
+        if (want != null && want != have) { part.delete(); throw IllegalStateException(tr("校验失败（SHA-256 不符），已删除下载文件")) }
         dst.delete()
         if (!part.renameTo(dst)) { part.copyTo(dst, true); part.delete() }
         DeskLog.i("更新", "下载完成 ${dst.path}，SHA-256 $have${if (want == null) "（没有 SHA256SUMS，未比对）" else "，与 Release 一致"}")
@@ -314,8 +314,10 @@ object Updater {
         // 路径类参数按 Windows 规则加引号；属性参数（INSTALLDIR="…"）已按 msiexec 的写法拼好，原样放
         val line = (head.map { WinProc.quote(it) } + keep + extra.map { if (it.contains('=')) it else WinProc.quote(it) }).joinToString(" ")
         DeskLog.i("更新", "启动安装：$line")
+        lastInstallerPid = 0
         val code: Int? = if (System.getProperty("os.name").startsWith("Windows")) {
             val p = WinProc.start(line)
+            lastInstallerPid = p.pid
             p.waitFor(1500).also { p.close() }
         } else {
             val p = ProcessBuilder(head + keep + extra).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
@@ -323,7 +325,7 @@ object Updater {
         }
         if (code != null && code != 0 && code != 3010) {
             DeskLog.e("更新", "安装程序立即退出，退出码 $code（${msiError(code)}），日志 ${log.path}")
-            throw IllegalStateException("安装程序退出码 $code（${msiError(code)}），日志：${log.path}")
+            throw IllegalStateException(tr("安装程序退出码 {0}（{1}），日志：{2}", code, msiErrorUi(code), log.path))
         }
         return log
     }
@@ -355,6 +357,15 @@ object Updater {
         .firstOrNull { it.startsWith("$name ", true) || it.startsWith("$name\t", true) }
         ?.let { Regex("^\\S+\\s+REG_\\w+\\s+(.*)$").find(it)?.groupValues?.get(1)?.trim() }
 
+    /** 最近一次 [launchInstaller] 启动的安装程序 PID（D1：更新后重新打开要等它结束） */
+    @Volatile var lastInstallerPid = 0; private set
+
+    /** msiexec 退出码说明（界面用，C8）；日志与自测用下面的 [msiError]（中文） */
+    fun msiErrorUi(code: Int) = when (code) {
+        0 -> tr("成功"); 1602 -> tr("用户取消"); 1603 -> tr("安装出错"); 1618 -> tr("另一个安装正在进行"); 1619 -> tr("安装包打不开")
+        1638 -> tr("已安装同一产品的另一版本"); 3010 -> tr("成功，需要重启"); else -> tr("见日志")
+    }
+
     fun msiError(code: Int) = when (code) {
         0 -> "成功"; 1602 -> "用户取消"; 1603 -> "安装出错"; 1618 -> "另一个安装正在进行"; 1619 -> "安装包打不开"
         1638 -> "已安装同一产品的另一版本"; 3010 -> "成功，需要重启"; else -> "见日志"
@@ -364,6 +375,8 @@ object Updater {
     fun downloadAndInstall(rel: Release, onProgress: (Long, Long, String) -> Unit) {
         val f = try { download(rel, onProgress) } catch (t: Throwable) { DeskLog.e("更新", "下载失败：${t.message}"); throw t }
         launchInstaller(f)
+        // D1（12-09）：安装结束后以当前用户身份自动重新打开（窗口开着就开窗口，在托盘就回托盘）
+        if (lastInstallerPid > 0) Relaunch.afterInstaller(lastInstallerPid, window = Ui.windowShown)
         DeskLog.i("更新", "安装程序已启动，退出 MicMask 以便覆盖安装（${BuildInfo.VERSION} → ${rel.version}）")
         AppExit.quit()
     }

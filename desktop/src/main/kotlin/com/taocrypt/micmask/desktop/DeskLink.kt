@@ -92,7 +92,12 @@ object DeskLink {
             // 已保存设备刚出现：清掉它的退避，自动连接马上试；被接管暂停的也恢复（手机重新开了「接收」= 之前那条会话已结束）
             l.filter { it.name !in old }.forEach { p -> SavedDevices.match(p)?.let { backoff.remove(it.id); resumeTakeover(it.id, "手机重新出现在局域网（重新开启了接收）") } }
         }
-        bg("mdns-start") { Discovery.start(::addLog) }
+        // A3（12-09）：网络变化（换 Wi-Fi / 睡眠唤醒 / 开机时网络还没就绪）后重建 mDNS、重新广播；已保存设备的自动连接退避清零马上重试
+        Discovery.onNetChange = { _ ->
+            val n = backoff.size; backoff.clear()
+            if (n > 0) addLog("自动连接：网络变化，清掉 $n 台已保存设备的重连等待，马上重试")
+        }
+        bg("mdns-start") { Discovery.start(::addLog); Discovery.startNetWatch(::addLog) }
     }
 
     // ================================================================ 输入通道 / 编码设置
@@ -165,8 +170,9 @@ object DeskLink {
     fun onDevicesChanged(added: List<String>, removed: List<String>, input: Boolean) {
         if (added.isNotEmpty()) addLog("${if (input) "录音" else "播放"}设备接入：${added.joinToString()}")
         if (removed.isNotEmpty()) addLog("${if (input) "录音" else "播放"}设备移除：${removed.joinToString()}")
-        if (input && inputKey.startsWith("dev:") && inputKey.removePrefix("dev:") in removed) devNotice = tr("所选录音设备「{0}」已拔出，已改用系统默认录音设备", inputKey.removePrefix("dev:"))
-        if (!input && outName.isNotEmpty() && outName in removed) devNotice = tr("所选播放设备「{0}」已拔出，已改用系统默认播放设备", outName)
+        // 12-09 A1：设备出错后的重试 / 回退 / 切回由 rxMonitor、txLoop 处理（见 [DevRetry]）；这里只在所选设备重新出现时让它们马上再试
+        if (!input && rxWantName.isNotEmpty() && rxWantName in added) rxRetryAt = 0L
+        if (input && txWantName.isNotEmpty() && txWantName in added) txRetryAt = 0L
     }
     /** 设备拔出 / 回退等提示（界面显示，可关闭） */
     var devNotice by mutableStateOf(""); internal set
@@ -192,7 +198,6 @@ object DeskLink {
                 devNotice = tr("输入通道「{0}」没有找到对应设备，已改用系统默认录音设备", inputLabel(key))
                 AudioIO.Dev("", null, isDefault = true)
             }
-            srcIsDefault = dev.mixer == null
             AudioIO.Capturer(dev, gain = gain, onFrame = sink).start()
         }
     }
@@ -212,8 +217,17 @@ object DeskLink {
     private var server: MmLinkServer? = null
     val playBuf = DeskPlayout()
     @Volatile private var player: AudioIO.Player? = null
-    @Volatile private var playerIsDefault = false
     @Volatile private var rxGen = 0
+    /** 接收开启时打不开端口等错误（接收卡在「接收」关着时显示）；A5 */
+    var rxError by mutableStateOf(""); private set
+
+    // ---- A1（12-09）：播放设备出错后的恢复。rxWantName = 用户要的播放设备（"" = 系统默认）；见 [DevRetry]
+    @Volatile private var rxWantName = ""
+    @Volatile private var rxFails = 0
+    @Volatile private var rxRetryAt = 0L
+    /** 正在临时用系统默认播放设备（所选设备恢复后自动切回） */
+    @Volatile private var rxTemp = false
+    @Volatile private var rxPlayerSince = 0L
 
     /** 默认输出：上次选的；没选过用 VB-CABLE「CABLE Input」；都没有用系统默认 */
     fun resolveOutput(list: List<AudioIO.Dev> = AudioIO.outList.ifEmpty { AudioIO.outputs() }): AudioIO.Dev? =
@@ -228,7 +242,7 @@ object DeskLink {
         val srv = MmLinkServer(MmLink.DEFAULT_PORT, cfg(MmLink.CAP_RECV, rxCodecId()), { code },
             listenerFor = { object : MmSessionListener {
                 override fun onPcm(s: MmSession, pcm: ShortArray) = onRxPcm(s, pcm)
-                override fun onClosed(s: MmSession, reason: String) { if (server?.current === s || server?.current == null) { rxPeer = null; rxStatus = tr("手机已断开：{0}", reason) } }
+                override fun onClosed(s: MmSession, reason: String) { if (server?.current === s || server?.current == null) { rxPeer = null; rxStatus = tr("手机已断开：{0}", reasonText(reason)) } }
             } },
             onSession = { ses ->
                 ses.localBufMs = { playBuf.lowWaterMs() }
@@ -238,12 +252,26 @@ object DeskLink {
             },
             log = { addLog("接收：$it") })
         try { srv.start() } catch (t: Throwable) {
-            rxStatus = tr("端口 {0} 被占用或无法监听：{1}。可能另一个 MicMask 已在运行", MmLink.DEFAULT_PORT, t.message ?: ""); addLog(rxStatus); return
+            // A5（12-09）：单实例锁已保证不会有第二个 MicMask，旧提示「可能另一个 MicMask 已在运行」会误导。后台查出真正原因：
+            // 被哪个进程（PID）占用，或落在 Windows 保留端口范围（Hyper-V / WSL / Docker）里
+            val port = MmLink.DEFAULT_PORT
+            rxError = tr("端口 {0} 无法监听，正在查找原因…", port); rxStatus = rxError
+            addLog("接收开启失败：监听 0.0.0.0:$port 出错：${t.javaClass.simpleName}: ${t.message}")
+            bg("port-diag") { val m = PortDiag.explain(port, t.message ?: t.javaClass.simpleName); addLog("接收：端口诊断：$m"); if (!rxOn) { rxError = m; rxStatus = m } }
+            return
         }
+        rxError = ""
         server = srv
-        playerIsDefault = out == null || out.mixer == null
-        player = AudioIO.Player(out, playBuf).start()
+        // A1：记住用户要的播放设备；它现在找不到（拔出 / 驱动还没起来）时不改用系统默认（避免手机声音从扬声器外放），先暂停播放、出现后自动开始
+        val wantName = if (outName.isNotEmpty()) outName else out?.takeIf { it.mixer != null && AudioIO.isCableInput(it.name) }?.name ?: ""
+        rxWantName = wantName; rxFails = 0; rxRetryAt = 0L; rxTemp = false
+        if (wantName.isNotEmpty() && (out == null || out.name != wantName)) {
+            player = null; rxFails = DevRetry.QUICK + 1; rxRetryAt = System.currentTimeMillis() + DevRetry.delayMs(rxFails)
+            devNotice = tr("播放设备「{0}」现在找不到：已暂停播放，设备出现后自动开始（关闭接收后可换一个「播放到」）", wantName)
+            addLog("接收：所选播放设备「$wantName」现在找不到，暂停播放、不改用系统默认（避免外放），每 ${DevRetry.delayMs(rxFails) / 1000} 秒或设备接入时重试")
+        } else { player = AudioIO.Player(out, playBuf).start(); rxPlayerSince = System.currentTimeMillis() }
         rxOn = true; Settings.setBool("rx_on", true)
+        DeskAdb.onRxChanged(true)
         // 发送会话开着：同一条会话也收（双向），手机新版会在这条会话上直接回传
         txSession?.takeIf { !it.closed && !txReused }?.let { it.updateIntent(txIntent()) }
         rxStatus = tr("等待手机连接…（手机「传音」页 → 发送 → 选本机 → 输入配对码）")
@@ -265,7 +293,9 @@ object DeskLink {
         pl?.stop()
         rxPeer = null; rxStatus = tr("已关闭"); rxStats = ""
         rxLevel.reset()
+        rxTemp = false; rxFails = 0
         addLog("接收关闭")
+        DeskAdb.onRxChanged(false)
         bg("rx-stop") { srv?.stop(); Discovery.unregister(); playBuf.clear() }
     }
     private fun stopReceiveSync() {
@@ -323,20 +353,7 @@ object DeskLink {
         var n = 0
         while (rxOn && rxGen == gen) {
             try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
-            val pl = player
-            if (pl != null && pl.lost) {
-                if (!playerIsDefault) {
-                    // 播放设备拔出/出错：回退到系统默认播放设备，继续接收
-                    addLog("播放设备出错（${pl.error}），回退到系统默认播放设备")
-                    devNotice = tr("播放设备「{0}」不可用（{1}），已改用系统默认播放设备", outName.ifEmpty { tr("系统默认") }, pl.error ?: "")
-                    playerIsDefault = true
-                    player = AudioIO.Player(AudioIO.Dev("", null, isDefault = true), playBuf).start()
-                } else {
-                    // 系统默认也打不开（没有任何播放设备）：报一次，不再反复重试
-                    addLog("播放设备出错（${pl.error}），没有可用的播放设备")
-                    rxStatus = tr("没有可用的播放设备：{0}", pl.error ?: ""); player = null
-                }
-            }
+            runCatching { rxDeviceTick(gen) }.onFailure { addLog("接收：播放设备恢复出错：$it") }
             val s = rxSession() ?: continue
             playBuf.jitterMs = s.jitterMs
             playBuf.tcp = !s.rxViaUdp
@@ -356,6 +373,117 @@ object DeskLink {
         }
     }
 
+
+    // ---------------------------------------------------------------- A1（12-09）：播放设备出错后的恢复
+    /**
+     * 每秒一次（rxMonitor）。睡眠唤醒、音频服务重启、驱动重载时 WASAPI 报 device lost：以前直接改用系统默认播放设备并一直用下去，
+     * 播放到 CABLE Input 的手机声音会变成扬声器外放、聊天软件里没声音。现在：
+     *  - 先对所选设备快速重试 3 次（1 / 2 / 4 秒），之后每 10 秒一次；所选设备重新接入（onDevicesChanged）时马上再试；
+     *  - 3 次都失败：所选是 CABLE 等虚拟线、或系统默认本身是虚拟线 → 不回退（避免外放 / 把声音送进别的麦克风），暂停播放等它恢复；
+     *    所选是普通耳机 / 扬声器 → 临时改用系统默认播放设备，所选设备能打开后自动切回（先用静音缓冲试开，成功再切，不打断当前播放）。
+     */
+    private fun rxDeviceTick(gen: Int) {
+        val now = System.currentTimeMillis()
+        val pl = player
+        val wantLabel = rxWantName.ifEmpty { tr("系统默认播放设备") }
+        if (pl != null && pl.lost) {
+            player = null; pl.stop()
+            if (rxTemp) {
+                rxTemp = false
+                addLog("接收：临时改用的系统默认播放设备也出错（${pl.error}），暂停播放，继续等「$wantLabel」恢复")
+            } else {
+                rxFails++
+                rxRetryAt = now + DevRetry.delayMs(rxFails)
+                addLog("接收：播放设备「$wantLabel」出错（${pl.error}），第 $rxFails 次，${DevRetry.delayMs(rxFails) / 1000} 秒后重试")
+                if (rxFails <= DevRetry.QUICK) devNotice = tr("播放设备「{0}」出错（{1}），正在重试（第 {2} 次）…", wantLabel, pl.error ?: "", rxFails)
+                else if (rxFails == DevRetry.QUICK + 1) rxGiveUpQuick(wantLabel, gen)
+            }
+            return
+        }
+        if (pl != null && !rxTemp) {
+            // 正常播放 5 秒以上：清掉失败计数（下次出错重新从 1 秒开始快速重试）
+            if (rxFails > 0 && now - rxPlayerSince > 5000) {
+                addLog("接收：已恢复播放到「$wantLabel」")
+                devNotice = tr("已恢复播放到「{0}」", wantLabel); rxFails = 0
+            }
+            return
+        }
+        if (now < rxRetryAt || !rxOn || gen != rxGen) return
+        val dev = rxWantDev() ?: run { rxRetryAt = now + DevRetry.delayMs(maxOf(rxFails, DevRetry.QUICK + 1)); return }   // 设备还不在列表里：等它接入
+        if (rxTemp) {
+            // 临时用着系统默认：先用静音缓冲试开所选设备，能开再切过去，不打断当前声音
+            val trial = AudioIO.Player(dev, DeskPlayout()).start()
+            Thread.sleep(700); val ok = !trial.lost; trial.stop()
+            if (!ok || !rxOn || gen != rxGen) { rxRetryAt = System.currentTimeMillis() + DevRetry.delayMs(maxOf(rxFails, DevRetry.QUICK + 1)); return }
+            val old = player
+            rxSetPlayer(AudioIO.Player(dev, playBuf).start(), gen); old?.stop()
+            rxTemp = false; rxPlayerSince = System.currentTimeMillis()
+            addLog("接收：所选播放设备「$wantLabel」已能打开，从系统默认切回")
+            return
+        }
+        addLog("接收：重试打开播放设备「$wantLabel」")
+        rxSetPlayer(AudioIO.Player(dev, playBuf).start(), gen); rxPlayerSince = System.currentTimeMillis()
+        // 是否成功下一轮看 lost；还在快速重试阶段时把下次重试时间先排上
+        rxRetryAt = rxPlayerSince + DevRetry.delayMs(rxFails + 1)
+    }
+
+    /** 监视线程换播放器：期间接收被关了（stopReceive 在界面线程）就马上停掉，不留一个没人管的播放线程 */
+    private fun rxSetPlayer(p: AudioIO.Player, gen: Int) {
+        player = p
+        if (!rxOn || gen != rxGen) { p.stop(); if (player === p) player = null }
+    }
+
+    /** 快速重试用完：能临时改用系统默认就改，否则暂停播放 */
+    private fun rxGiveUpQuick(wantLabel: String, gen: Int) {
+        val defVirtual = AudioIO.outList.firstOrNull { it.mixer != null && it.isDefault }?.let { isVirtualName(it.name, it.kind) } ?: false
+        val wantDev = AudioIO.outList.firstOrNull { it.name == rxWantName }
+        val wantVirtual = rxWantName.isNotEmpty() && (AudioIO.isCableInput(rxWantName) || isVirtualName(rxWantName, wantDev?.kind ?: AudioIO.guessKind(rxWantName)))
+        if (DevRetry.fallbackAllowed(rxFails, rxWantName.isEmpty(), wantVirtual, defVirtual)) {
+            rxTemp = true
+            rxSetPlayer(AudioIO.Player(AudioIO.Dev("", null, isDefault = true), playBuf).start(), gen)
+            devNotice = tr("播放设备「{0}」一直打不开，已临时改用系统默认播放设备；「{0}」恢复后自动切回", wantLabel)
+            addLog("接收：「$wantLabel」快速重试 ${DevRetry.QUICK} 次都失败，临时改用系统默认播放设备，之后每 10 秒试一次切回")
+        } else if (rxWantName.isEmpty()) {
+            devNotice = tr("没有可用的播放设备（{0}），每 10 秒重试一次", wantLabel)
+            addLog("接收：系统默认播放设备快速重试 ${DevRetry.QUICK} 次都失败，之后每 10 秒重试")
+        } else {
+            devNotice = tr("播放设备「{0}」一直打不开：为避免手机声音从扬声器外放，已暂停播放，每 10 秒重试一次（关闭接收后可换一个「播放到」）", wantLabel)
+            addLog("接收：「$wantLabel」快速重试 ${DevRetry.QUICK} 次都失败，${if (wantVirtual) "它是虚拟线" else "系统默认播放设备是虚拟线"}，不回退（避免外放 / 串进别的麦克风），暂停播放，每 10 秒重试")
+        }
+    }
+
+    /** 要打开的播放设备：系统默认，或列表里同名的设备；不在列表里返回 null（不用 mixer=null 去开，那会落到系统默认） */
+    private fun rxWantDev(): AudioIO.Dev? = if (rxWantName.isEmpty()) AudioIO.Dev("", null, isDefault = true)
+        else AudioIO.outList.ifEmpty { AudioIO.outputs() }.firstOrNull { it.name == rxWantName && it.mixer != null }
+
+    /** 虚拟声卡（VB-CABLE / Voicemeeter 等）：按名字或注册表类型认 */
+    fun isVirtualName(name: String, kind: AudioIO.Kind): Boolean = kind == AudioIO.Kind.VIRTUAL || AudioIO.isCableInput(name) || AudioIO.isCableOutput(name) ||
+        Regex("cable|voicemeeter|vb-audio|virtual|虚拟", RegexOption.IGNORE_CASE).containsMatchIn(name)
+
+    /**
+     * 协议断开原因（共享协议里是中文字面量，协议文件不改）→ 当前界面语言。认不出的原样返回。C8（12-09）
+     */
+    fun reasonText(r: String): String {
+        val hb1 = Regex("^心跳超时（([\\d.]+) 秒没收到对方消息，最近 RTT (-?\\d+) ms）$").find(r)
+        val hb2 = Regex("^心跳超时（(\\d+) s 没收到对方消息）$").find(r)
+        return when {
+            r == "被新连接接管" -> tr("被新连接接管")
+            r == "接收端已关闭" -> tr("接收端已关闭")
+            r == "已停止" -> tr("已停止")
+            r == "电脑端已停止" -> tr("电脑端已停止")
+            r == "对方拒绝" -> tr("对方拒绝")
+            hb1 != null -> tr("心跳超时（{0} 秒没收到对方消息，最近 RTT {1} ms）", hb1.groupValues[1], hb1.groupValues[2])
+            hb2 != null -> tr("心跳超时（{0} 秒没收到对方消息）", hb2.groupValues[1])
+            r.startsWith("对方已断开：") -> tr("对方已断开：{0}", reasonText(r.removePrefix("对方已断开：")))
+            r.startsWith("连接断开：") -> tr("连接断开：{0}", r.removePrefix("连接断开："))
+            r.startsWith("连续发送失败：") -> tr("连续发送失败：{0}", r.removePrefix("连续发送失败："))
+            r.startsWith("发送失败：") -> tr("发送失败：{0}", r.removePrefix("发送失败："))
+            r.startsWith("发送 ping 失败：") -> tr("发送 ping 失败：{0}", r.removePrefix("发送 ping 失败："))
+            r.startsWith("发送控制消息失败：") -> tr("发送控制消息失败：{0}", r.removePrefix("发送控制消息失败："))
+            else -> r
+        }
+    }
+
     // ================================================================ 发送（电脑 → 手机）
 
     enum class TxPhase { IDLE, CONNECTING, ON }
@@ -372,8 +500,17 @@ object DeskLink {
     @Volatile private var txReused = false
     @Volatile private var txRelay = false
     @Volatile private var txSource: AudioIO.Source? = null
-    @Volatile private var srcIsDefault = false
     @Volatile private var txGen = 0
+    // ---- A1（12-09）：发送音源出错后的恢复（见 [txDeviceTick]）
+    /** 发送用的输入通道（开始发送时的 inputKey） */
+    @Volatile private var txKey = ""
+    /** 输入通道对应的设备名（onDevicesChanged 用它判断「所选设备重新接入」）；按应用 / 系统混音 / 系统默认时为空 */
+    @Volatile private var txWantName = ""
+    @Volatile private var txFails = 0
+    @Volatile private var txRetryAt = 0L
+    @Volatile private var txTemp = false
+    @Volatile private var txSrcSince = 0L
+    @Volatile private var txSink: ((ShortArray) -> Unit)? = null
     /** 用户手动停止发送后不再自动连接，直到用户再次手动开始 */
     @Volatile var userStopped = false; private set
     private val backoff = ConcurrentHashMap<String, Pair<Long, Long>>()   // id → (下次尝试时间, 当前间隔)
@@ -429,7 +566,7 @@ object DeskLink {
                         // 跟随手机 = 共享协议的「接收方偏好优先」（MmLinkConfig.followPeerCodec），固定编码 = followPeerCodec=false，电脑端不再改字段
                         addLog("发送：编码 ${if (mode == 0) (if (peer.prefRx) "跟随手机偏好" else "手机是旧版（未声明接收偏好），按电脑接收编码偏好") else "固定"} → ${if (s.txCodec == MmLink.CODEC_OPUS) "Opus" else "PCM"}")
                     }
-                    override fun onClosed(s: MmSession, reason: String) { if (txSession === s) { txStatus = tr("连接已断开：{0}", reason) } }
+                    override fun onClosed(s: MmSession, reason: String) { if (txSession === s) { txStatus = tr("连接已断开：{0}", reasonText(reason)) } }
                 },
                 { addLog("发送：$it") }, timeoutMs = if (auto) 1500 else 3000)
             ses = s
@@ -451,15 +588,7 @@ object DeskLink {
             var lastLevelLog = System.currentTimeMillis()
             while (gen == txGen && !s.closed) {
                 Thread.sleep(500)
-                val cur = txSource
-                if (cur != null && cur.lost && !txRelay && srcIsDefault && txError.isEmpty()) txError = tr("录音设备出错：{0}", cur.error ?: "")
-                if (cur != null && cur.lost && !txRelay && !srcIsDefault) {
-                    srcIsDefault = true
-                    addLog("发送音源出错（${cur.error}），回退到系统默认录音设备")
-                    devNotice = tr("录音设备不可用（{0}），已改用系统默认录音设备", cur.error ?: "")
-                    cur.stop()
-                    txSource = AudioIO.Capturer(AudioIO.Dev("", null, isDefault = true), gain = gain) { f -> if (!drift.drop(f, s.peerStats)) { s.sendPcm(f); monFeed(f, rx = false) } }.start()
-                }
+                if (!txRelay) runCatching { txDeviceTick(gen) }.onFailure { addLog("发送：音源恢复出错：$it") }
                 if (txRelay) {
                     // 来源手机断开后不再算「同一台」（等新的来源出现时 relay() 重新判断）
                     val src = rxSession()
@@ -497,7 +626,7 @@ object DeskLink {
                     txError = tr("已被其他设备或程序接管：{0} 接受了另一条连接。自动连接已暂停，点「连接」可手动接回", txTarget)
                     addLog("发送：${s.peerName} 已被其他设备或程序接管（${s.closeReason}），暂停对它的自动连接，直到手动连接、手机重新开启接收或重新打开自动连接")
                 } else {
-                    txError = tr("连接已断开：{0}", s.closeReason)
+                    txError = tr("连接已断开：{0}", reasonText(s.closeReason))
                     if (autoConnect && !userStopped) txError += tr("。稍后自动重连")
                 }
             }
@@ -536,10 +665,99 @@ object DeskLink {
         }
         val sink: (ShortArray) -> Unit = { f -> if (!drift.drop(f, s.peerStats)) { s.sendPcm(f); monFeed(f, rx = false) } }
         srcError = ""
-        srcIsDefault = true   // 按应用 / 系统混音出错时不回退到麦克风（避免意外把麦克风发出去）
-        val src = makeSource(key, sink)
+        txSink = sink; txKey = key; txFails = 0; txTemp = false; txRetryAt = 0L
+        txWantName = if (key.startsWith("app:") || key == "sysmix" || key.startsWith("test:") || key == "default") "" else resolveInput(key)?.name ?: key.removePrefix("dev:").takeIf { key.startsWith("dev:") } ?: ""
+        val src = if (key.startsWith("app:") || key == "sysmix" || key.startsWith("test:")) makeSource(key, sink) else {
+            // A1：所选设备现在找不到时不再直接改用系统默认（以前一直用下去）：按快速重试用完的规则决定临时用默认还是暂停
+            val dev = resolveInput(key)
+            if (dev != null) AudioIO.Capturer(dev, gain = gain, onFrame = sink).start()
+            else { txFails = DevRetry.QUICK; txGiveUpQuick(); txSource }
+        }
+        if (src != null && src !== txSource) txSource = src
+        if (key.startsWith("app:") && src == null) { txFails = 1; txRetryAt = System.currentTimeMillis() + DevRetry.delayMs(1) }
+        txSrcSince = System.currentTimeMillis()
+        return txSource
+    }
+
+    // ---------------------------------------------------------------- A1（12-09）：发送音源出错后的恢复
+    /**
+     * 发送循环里每 0.5 秒一次。以前录音设备出错（睡眠唤醒等）就改用系统默认录音设备并一直用下去 → 可能把电脑真麦发给手机。现在：
+     *  - 对所选音源快速重试 3 次（1 / 2 / 4 秒），之后每 10 秒一次；所选设备重新接入时马上再试；按应用抓的程序重启后也会接上；
+     *  - 3 次都失败：所选是虚拟线 / 变声软件输出（按应用、系统混音、CABLE 等）、选的就是系统默认、或系统默认录音设备本身是虚拟线
+     *    → 暂停发送声音（不改用别的麦克风）；所选是普通麦克风（耳机麦等）→ 临时改用系统默认录音设备，所选恢复后自动切回。
+     */
+    private fun txDeviceTick(gen: Int) {
+        val now = System.currentTimeMillis()
+        val cur = txSource
+        val label = inputLabel(txKey)
+        if (cur != null && cur.lost) {
+            txSource = null; cur.stop()
+            if (txTemp) {
+                txTemp = false
+                addLog("发送：临时改用的系统默认录音设备也出错（${cur.error}），暂停发送声音，继续等「$label」恢复")
+            } else {
+                txFails++
+                txRetryAt = now + DevRetry.delayMs(txFails)
+                addLog("发送：音源「$label」出错（${cur.error}），第 $txFails 次，${DevRetry.delayMs(txFails) / 1000} 秒后重试")
+                if (txFails <= DevRetry.QUICK) devNotice = tr("录音设备「{0}」出错（{1}），正在重试（第 {2} 次）…", label, cur.error ?: "", txFails)
+                else if (txFails == DevRetry.QUICK + 1) txGiveUpQuick(gen)
+            }
+            return
+        }
+        if (cur != null && !txTemp) {
+            if (txFails > 0 && now - txSrcSince > 5000) { addLog("发送：已恢复用「$label」发送"); devNotice = tr("已恢复用「{0}」发送", label); txFails = 0; srcError = "" }
+            return
+        }
+        if (txFails == 0 || now < txRetryAt || gen != txGen) return
+        val sink = txSink ?: return
+        val key = txKey
+        if (key.startsWith("app:") || key == "sysmix") {
+            val src = makeSource(key, sink)
+            if (src != null) { txSetSource(src, gen); txSrcSince = System.currentTimeMillis(); addLog("发送：重新抓「$label」的声音") }
+            txRetryAt = System.currentTimeMillis() + DevRetry.delayMs(txFails + 1)
+            if (src == null) txFails++
+            return
+        }
+        val dev = resolveInput(key)?.takeIf { key == "default" || it.mixer != null } ?: run { txRetryAt = now + DevRetry.delayMs(maxOf(txFails, DevRetry.QUICK + 1)); return }
+        if (txTemp) {
+            val trial = AudioIO.Capturer(dev) { }.start()
+            Thread.sleep(700); val ok = !trial.lost; trial.stop()
+            if (!ok || gen != txGen) { txRetryAt = System.currentTimeMillis() + DevRetry.delayMs(maxOf(txFails, DevRetry.QUICK + 1)); return }
+            val old = txSource
+            txSetSource(AudioIO.Capturer(dev, gain = gain, onFrame = sink).start(), gen); old?.stop()
+            txTemp = false; txSrcSince = System.currentTimeMillis()
+            addLog("发送：所选音源「$label」已能打开，从系统默认录音设备切回")
+            return
+        }
+        addLog("发送：重试打开音源「$label」")
+        txSetSource(AudioIO.Capturer(dev, gain = gain, onFrame = sink).start(), gen); txSrcSince = System.currentTimeMillis()
+        txRetryAt = txSrcSince + DevRetry.delayMs(txFails + 1)
+    }
+
+    /** 发送循环里换音源：期间发送被停了（stopSend 在界面线程）就马上停掉，不留一个开着的麦克风 */
+    private fun txSetSource(src: AudioIO.Source, gen: Int) {
         txSource = src
-        return src
+        if (gen != txGen || txSink == null) { src.stop(); if (txSource === src) txSource = null }
+    }
+
+    /** 快速重试用完（或开始发送时所选设备就找不到）：能临时改用系统默认录音设备就改，否则暂停发送声音 */
+    private fun txGiveUpQuick(gen: Int = txGen) {
+        val key = txKey; val label = inputLabel(key)
+        val dev = resolveInput(key)
+        val wantVirtual = key.startsWith("app:") || key == "sysmix" || inputIsProcessed(key) || (dev != null && isVirtualName(dev.name, dev.kind))
+        val defVirtual = AudioIO.inList.firstOrNull { it.mixer != null && it.isDefault }?.let { isVirtualName(it.name, it.kind) } ?: false
+        txRetryAt = System.currentTimeMillis() + DevRetry.delayMs(DevRetry.QUICK + 1)
+        if (txFails < DevRetry.QUICK + 1) txFails = DevRetry.QUICK + 1
+        if (DevRetry.fallbackAllowed(txFails, key == "default", wantVirtual, defVirtual)) {
+            val sink = txSink ?: return
+            txTemp = true
+            txSetSource(AudioIO.Capturer(AudioIO.Dev("", null, isDefault = true), gain = gain, onFrame = sink).start(), gen); txSrcSince = System.currentTimeMillis()
+            devNotice = tr("录音设备「{0}」一直打不开，已临时改用系统默认录音设备；「{0}」恢复后自动切回", label)
+            addLog("发送：「$label」打不开，临时改用系统默认录音设备，之后每 10 秒试一次切回")
+        } else {
+            devNotice = tr("音源「{0}」一直打不开：为避免把别的麦克风发出去，已暂停发送声音，每 10 秒重试一次", label)
+            addLog("发送：「$label」打不开，${if (key == "default") "选的就是系统默认" else if (wantVirtual) "它是虚拟线 / 处理链输出" else "系统默认录音设备是虚拟线"}，不改用别的麦克风，暂停发送声音，每 10 秒重试")
+        }
     }
 
     fun inputLabel(key: String): String = when {
@@ -558,6 +776,7 @@ object DeskLink {
 
     private fun stopSendInternal() {
         txSource?.stop(); txSource = null
+        txSink = null; txFails = 0; txTemp = false; txWantName = ""
         txRelay = false; relaySame = false
         val s = txSession; txSession = null
         val reused = txReused; txReused = false
@@ -808,6 +1027,8 @@ object DeskLink {
             // JmDNS 关闭要发告别包、等内部任务，CI 实测单个实例 >1.5 秒；只给 300 ms，没关完就随进程结束（对方记录按 TTL 过期）
             "mdns" to { Discovery.stop(300) },
             "preview" to { stopPreview() },
+            // A2（12-09）：退出时撤销本次做的 adb reverse 映射（只撤销自己映射过的设备，最多等总超时）
+            "adb" to { DeskAdb.removeAll("退出 MicMask") },
             "monitor" to { monPlayer?.stop(); monPlayer = null },
             "beacon" to { DeskBeacon.flush() },
         )
