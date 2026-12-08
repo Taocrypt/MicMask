@@ -433,15 +433,20 @@ jobs:
 
       # 12-09 第二批 D2：每次构建都校验发版通道逻辑（正式版写 win-stable.json 且不标 prerelease；测试版只写 win-beta.json）
       - name: Feed channel check
+        env:
+          PYTHONUTF8: '1'
         run: |
-          python3 desktop/packaging/feed.py selftest
-          echo "本次版本 ${{ steps.ver.outputs.version }} → $(python3 desktop/packaging/feed.py kind '${{ steps.ver.outputs.version }}')"
+          PY=$(command -v python3 || command -v python)
+          "$PY" --version
+          "$PY" desktop/packaging/feed.py selftest
+          echo "本次版本 ${{ steps.ver.outputs.version }} → $("$PY" desktop/packaging/feed.py kind '${{ steps.ver.outputs.version }}')"
 
       # 只有 win-v* 标签才发 Release：测试版 prerelease，正式版不标；一律 --latest=false
       - name: Release
         if: startsWith(github.ref, 'refs/tags/win-v')
         env:
           GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: '1'
         run: |
           VER="${{ steps.ver.outputs.version }}"
           TAG="$GITHUB_REF_NAME"

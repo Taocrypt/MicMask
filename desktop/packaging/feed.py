@@ -51,6 +51,9 @@ def selftest():
 
 
 if __name__ == "__main__":
+    # Windows 上 stdout 默认是 cp1252，打印中文会 UnicodeEncodeError（CI 48131218453 的「Feed channel check」即因此失败，推断）
+    try: sys.stdout.reconfigure(encoding="utf-8")
+    except Exception: pass
     c = sys.argv[1]
     # 不带换行输出：Windows 上 print 会写 \r\n，bash 的 $(...) 只去掉 \n，留下的 \r 会让比较 / 文件名出错
     if c == "kind": sys.stdout.write(kind(sys.argv[2]))
