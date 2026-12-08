@@ -176,6 +176,10 @@ data class UiState(
     val monSpeakerAsk: Boolean = false,
     /** alpha.32：这台手机的系统不允许 shell（Shizuku / adb）注入麦克风的说明弹窗 */
     val shellNoRouteAsk: Boolean = false,
+    /** 2.1.4：模块防卡开机自救——要显示的自救记录（非 null = 弹「上次开机异常」对话框） */
+    val moduleRescue: com.taocrypt.micmask.inject.ModuleRescueInfo.Rescue? = null,
+    /** 2.1.4：模块当前状态 normal / soft / partial / hard（没装 2.1.4 起的模块为 ""） */
+    val moduleMode: String = "",
     /** alpha.32：这台手机装的是第三方 Shizuku 兼容版（它的启动器会把注入进程带崩，自启也不行）的说明弹窗 */
     val shizukuCompatAsk: Boolean = false,
     val logMsg: String = "",
@@ -463,6 +467,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // round11：旧版选的白名单没有「加入时刻」→ 记为 0（时刻未知，按已生效处理，不提示重启；只有之后新加入且未接入的目标才提示）
         run { val m = zygAddedAt(); val miss = com.taocrypt.micmask.inject.MicInjector.zygTargets - m.keys; if (miss.isNotEmpty()) { miss.forEach { m[it] = 0L }; saveZygAddedAt(m) } }
         _state.value = _state.value.copy(zygAvail = zygAvail, zygMode = com.taocrypt.micmask.inject.MicInjector.zygMode, zygTargets = com.taocrypt.micmask.inject.MicInjector.zygTargets)
+        // 2.1.4：本机所有桌面（HOME）应用 → 进程内供音硬拒绝；模块防卡开机自救：有没读过的自救事件就弹提示
+        runCatching {
+            val home = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME)
+            com.taocrypt.micmask.inject.ZygDeny.homePkgs = ctx.packageManager.queryIntentActivities(home, android.content.pm.PackageManager.MATCH_ALL)
+                .map { it.activityInfo.packageName }.filter { it != ctx.packageName }.toSet()
+        }
+        com.taocrypt.micmask.inject.ZygDeny.rejected(com.taocrypt.micmask.inject.MicInjector.zygTargets).takeIf { it.isNotEmpty() }
+            ?.let { L.w("进程内供音：白名单里有关键系统进程，模块不会加载：${it.joinToString()}") }
+        runCatching {
+            val mm = com.taocrypt.micmask.inject.ModuleRescue.mode(ctx)
+            _state.value = _state.value.copy(moduleMode = mm, moduleRescue = com.taocrypt.micmask.inject.ModuleRescue.pending(ctx))
+            if (mm.isNotEmpty() && mm != "normal") L.w("MicMask 模块当前状态：$mm（防卡开机自救已降级，可在「设置 → 运行模式 → 模块自救」恢复）")
+        }
         // round11：开着进程内供音、模块却与 App 不一致 → 启动时提示一次
         if (com.taocrypt.micmask.inject.MicInjector.zygMode) com.taocrypt.micmask.inject.MicInjector.zygModuleMismatch?.let { _state.value = _state.value.copy(toast = it) }
         com.taocrypt.micmask.inject.MicInjector.recCompat = prefs.getBoolean("rec_compat", false)
@@ -2609,6 +2626,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun baseMissing(): Boolean = ModelStore.locate(ctx, ModelStore.HUBERT) == null || ModelStore.locate(ctx, ModelStore.RMVPE) == null
     fun dismissBaseDialog() { _state.value = _state.value.copy(baseMissDialog = false) }
     fun dismissShellNoRoute() { _state.value = _state.value.copy(shellNoRouteAsk = false) }
+    /** 2.1.4：模块自救对话框——设置里手动打开（没有自救记录时按当前状态显示） */
+    fun showModuleRescue() {
+        val r = com.taocrypt.micmask.inject.ModuleRescue.rescue(ctx)
+            ?: com.taocrypt.micmask.inject.ModuleRescueInfo.Rescue("", 0L, if (_state.value.moduleMode == "hard") "hard" else "soft", "unknown", "", "")
+        _state.value = _state.value.copy(moduleRescue = r)
+    }
+    /** 关闭自救对话框（「保持关闭」/ 返回）：记为已读，下次启动不再弹这一次 */
+    fun dismissModuleRescue() {
+        com.taocrypt.micmask.inject.ModuleRescue.markSeen(ctx, _state.value.moduleRescue)
+        _state.value = _state.value.copy(moduleRescue = null)
+    }
+    /** 分项恢复（经 su）：只恢复系统权限 / 只恢复进程内供音 / 全部；重启手机后生效 */
+    fun restoreModule(kind: com.taocrypt.micmask.inject.ModuleRescueInfo.Kind) {
+        com.taocrypt.micmask.inject.ModuleRescue.markSeen(ctx, _state.value.moduleRescue)
+        _state.value = _state.value.copy(moduleRescue = null)
+        L.i("UI 模块自救 → 恢复 $kind")
+        Thread {
+            val (m, out) = com.taocrypt.micmask.inject.ModuleRescue.restore(kind)
+            when {
+                m != null -> toast(tr("已恢复，重启手机后生效"))
+                out.contains("MM_NOMOD") -> toast(tr("没有找到 MicMask 模块目录（可能已被移除）"))
+                else -> toast(tr("恢复失败：需要 ROOT 授权。也可以在 Magisk / KernelSU / APatch 里重新启用或重刷模块"))
+            }
+        }.start()
+    }
     fun dismissShizukuCompat() { _state.value = _state.value.copy(shizukuCompatAsk = false) }
     /** 外放回音提示：关闭；[never] = 不再提示 */
     fun echoHintDone(never: Boolean) {

@@ -101,7 +101,9 @@ jobs:
           # 系统权限 + 进程内供音模块（Magisk/KernelSU/APatch）：不含 APK，刷入时复制手机上已装的 MicMask；
           # Zygisk loader / 后端 / ShadowHook 辅助库用同一个 NDK 编译，缺了直接失败（MM_REQUIRE_ZYGISK=1）
           ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" MM_REQUIRE_ZYGISK=1 bash tools/magisk-module/build.sh
-          unzip -l build/micmask-privapp-module.zip | grep -E 'zygisk/arm64-v8a.so|lib/arm64-v8a/libmicmask_zyg.so|lib/arm64-v8a/libshadowhook_nothing.so|sepolicy.rule|post-fs-data.sh'
+          unzip -l build/micmask-privapp-module.zip | grep -E 'zygisk/arm64-v8a.so|lib/arm64-v8a/libmicmask_zyg.so|lib/arm64-v8a/libshadowhook_nothing.so|sepolicy.rule|post-fs-data.sh|diag-export.sh'
+          unzip -l build/micmask-privapp-module.zip | grep -q 'diag-export.sh'
+          unzip -p build/micmask-privapp-module.zip module.prop | grep -E '^(version|versionCode|updateJson)='
           # APK 里要有供音写入端的 JNI 符号
           unzip -p dist/MicMask-$VER-android-arm64-v8a.apk lib/arm64-v8a/libmicmask_vocoder.so > "$RUNNER_TEMP/voc.so"
           NM=$(ls "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin/llvm-nm | head -1)
@@ -206,9 +208,34 @@ jobs:
           cp artifacts/update.json feed/beta.json
           FILES="feed/beta.json"
           if ! echo "$VER" | grep -qiE 'alpha|beta|rc'; then cp artifacts/update.json feed/stable.json; FILES="$FILES feed/stable.json"; fi
+          # 模块管理器内更新（module.prop 的 updateJson，Magisk 标准格式 {version, versionCode, zipUrl, changelog}）：
+          #   module-beta.json / module-beta.md     每次发版都更新（测试版模块的 updateJson 指向它）
+          #   module-stable.json / module-stable.md 只在正式版更新（正式版模块指向它）
+          # versionCode 取 tools/magisk-module/module.prop；管理器只在它变大时提示更新。changelog 为本版说明 + 「先更新 App 再更新模块」。
+          MZIP="MicMask-$VER-privapp-module.zip"
+          if [ -f "artifacts/$MZIP" ]; then
+            MCODE=$(sed -n 's/^versionCode=//p' tools/magisk-module/module.prop | head -n1)
+            MCHS="beta"; if ! echo "$VER" | grep -qiE 'alpha|beta|rc'; then MCHS="beta stable"; fi
+            for ch in $MCHS; do
+              { echo "## MicMask 模块（$VER，模块构建 $MCODE）"; echo
+                echo "> 请先把 MicMask App 更新到 $VER，再在这里更新模块并重启：模块刷入时复制手机上已装的 App，且必须与 App 同版本。"; echo
+                cat notes.md; } > "feed/module-$ch.md"
+              VER="$VER" MCODE="$MCODE" MZIP="$MZIP" CH="$ch" REPO="$GITHUB_REPOSITORY" TAG="$GITHUB_REF_NAME" python3 -c '
+          import json, os
+          e = os.environ; base = "https://github.com/%s/releases/download" % e["REPO"]
+          json.dump({"version": e["VER"], "versionCode": int(e["MCODE"]),
+                     "zipUrl": "%s/%s/%s" % (base, e["TAG"], e["MZIP"]),
+                     "changelog": "%s/update-feed/module-%s.md" % (base, e["CH"])},
+                    open("feed/module-%s.json" % e["CH"], "w", encoding="utf-8"), ensure_ascii=False, indent=2)'
+              cat "feed/module-$ch.json"
+              FILES="$FILES feed/module-$ch.json feed/module-$ch.md"
+            done
+          else
+            echo "::warning::没有 $MZIP，跳过模块更新清单"
+          fi
           if ! gh release view update-feed >/dev/null 2>&1; then
             gh release create update-feed --target "$GITHUB_SHA" --prerelease --title "update-feed" \
-              --notes "App 内更新通道清单（自动维护，勿删）：stable.json = 稳定版，beta.json = 测试版。"
+              --notes "App 内更新通道清单（自动维护，勿删）：stable.json = 稳定版，beta.json = 测试版；module-*.json / module-*.md = 模块管理器内更新。"
           fi
           gh release upload update-feed $FILES --clobber
           echo "通道清单已更新：$FILES"

@@ -307,6 +307,29 @@ fun V2App(vm: MainViewModel) {
                 }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             }
         }
+        // 2.1.4：模块防卡开机自救——上次开机异常，模块已自动降级 / 停用
+        st.moduleRescue?.let { r ->
+            val why = when (r.reason) {
+                "privapp-allowlist" -> tr("系统权限白名单不全（privapp 权限）")
+                "micmask-zygisk" -> tr("进程内供音（Zygisk）崩溃")
+                "zygisk-env" -> tr("Zygisk 环境（Zygisk 实现冲突或不兼容）")
+                "system_server-crash" -> tr("系统服务崩溃")
+                "watchdog-loop" -> tr("开机时系统进程反复重启")
+                else -> tr("未知（请导出日志）")
+            }
+            WindowDialog(show = true, title = tr("上次开机异常，模块已自动降级"), onDismissRequest = { vm.dismissModuleRescue() }) {
+                Text((if (r.mode == "hard") tr("关闭功能后开机仍然失败，MicMask 模块已整体停用（管理器里显示为已停用），手机这次已正常开机。")
+                    else tr("上次开机没有完成（卡在开机画面 45 秒以上，或系统进程反复重启），MicMask 模块已自动关闭「系统权限」和「进程内供音」，手机这次已正常开机。")) +
+                    tr("\n\n时间：{0}\n原因猜测：{1}\n\n建议先导出日志反馈，再逐项恢复：每次只恢复一项并重启，能正常开机再恢复另一项。恢复后如果再开机失败，模块会再次自动关闭。恢复需要 ROOT 授权，重启手机后生效。", r.time.ifEmpty { "-" }, why),
+                    fontSize = 14.sp)
+                top.yukonga.miuix.kmp.basic.TextButton(tr("导出日志反馈"), onClick = { vm.dismissModuleRescue(); sub = "logs" }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
+                top.yukonga.miuix.kmp.basic.TextButton(tr("只恢复系统权限"), onClick = { vm.restoreModule(com.taocrypt.micmask.inject.ModuleRescueInfo.Kind.PRIV) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                top.yukonga.miuix.kmp.basic.TextButton(tr("只恢复进程内供音"), onClick = { vm.restoreModule(com.taocrypt.micmask.inject.ModuleRescueInfo.Kind.ZYG) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                top.yukonga.miuix.kmp.basic.TextButton(tr("全部恢复"), onClick = { vm.restoreModule(com.taocrypt.micmask.inject.ModuleRescueInfo.Kind.ALL) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                top.yukonga.miuix.kmp.basic.TextButton(tr("保持关闭"), onClick = { vm.dismissModuleRescue() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+        }
         // alpha.32：装的是第三方 Shizuku 兼容版，它启动注入进程后会立即退出（自启也不行）
         if (st.shizukuCompatAsk) {
             WindowDialog(show = true, title = tr("当前 Shizuku 不是官方版"), onDismissRequest = { vm.dismissShizukuCompat() }) {
@@ -2656,6 +2679,8 @@ private fun WhitelistPage(vm: MainViewModel, zyg: Boolean = false, restart: List
                 if (pi.packageName == ctx.packageName) return@mapNotNull null
                 // round7 N12：uid < 10000 的系统应用（系统电话 com.android.phone / incallui 等）注入接管不了，不列出（已选中的保留以便取消）
                 if (ai.uid < android.os.Process.FIRST_APPLICATION_UID && pi.packageName !in sel) return@mapNotNull null
+                // 2.1.4：进程内供音不列关键系统进程（SystemUI、桌面、GMS、电话、设置…，模块 loader 也会硬拒绝）；已选中的保留并标红以便取消
+                if (zyg && pi.packageName !in sel && com.taocrypt.micmask.inject.ZygDeny.isCritical(pi.packageName)) return@mapNotNull null
                 val sys = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 &&
                     (ai.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
                 // 默认只列有桌面图标的用户应用；勾选「系统应用」后列出全部（含系统、无图标的），已选中的始终保留
@@ -2707,6 +2732,8 @@ private fun WhitelistPage(vm: MainViewModel, zyg: Boolean = false, restart: List
             val fmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA) }
             if (zyg) Text(tr("进程内供音只在勾选的应用里加载（默认不选任何应用）。已在运行的应用需重启后生效；游戏的反作弊可能检测到进程内加载的代码。"),
                 fontSize = 12.sp, color = Summary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            if (zyg) Text(tr("为防止卡开机，系统界面、桌面、Google 服务、电话、设置等关键系统应用不会列出，模块也不会在其中加载。"),
+                fontSize = 12.sp, color = Summary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             // round10：勾选 / 保存后检测正在运行、加入白名单前就已启动的目标 → 提示需重启，并提供一键重启（root am force-stop）
             if (zyg && restart.isNotEmpty()) {
                 val names = restart.joinToString("、") { p -> src.firstOrNull { it.pkg == p }?.label ?: p }
@@ -2720,13 +2747,16 @@ private fun WhitelistPage(vm: MainViewModel, zyg: Boolean = false, restart: List
             LazyColumn(Modifier.weight(1f)) {
                 items(list, key = { it.pkg }) { a ->
                     val on = a.pkg in sel
+                    val denied = zyg && com.taocrypt.micmask.inject.ZygDeny.isCritical(a.pkg)
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (a.icon != null) Image(a.icon, null, Modifier.size(40.dp)) else Spacer(Modifier.size(40.dp))
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Text(a.label + (if (a.system) tr(" · 系统") else "") + (if (zyg && a.game) tr(" · 游戏（反作弊风险）") else ""), fontWeight = FontWeight.Medium)
+                            if (denied) Text(tr("系统关键应用，模块不会加载，请取消勾选"), fontSize = 11.sp, color = Color(0xFFE53935))
                             Text("${a.pkg} · ${fmt.format(java.util.Date(a.installed))}", fontSize = 11.sp, color = Summary, maxLines = 1)
                         }
-                        Checkbox(state = ToggleableState(on), onClick = {
+                        Checkbox(state = ToggleableState(on), onClick = cb@{
+                            if (denied && !on) { vm.toast(tr("系统关键应用，模块不会加载，请取消勾选")); return@cb }
                             sel = if (!on) sel + a.pkg else sel - a.pkg
                             if (zyg) {
                                 vm.setZygTargets(sel)
@@ -2865,5 +2895,12 @@ private fun PermModeCard(vm: MainViewModel, st: UiState, open: (String) -> Unit)
                     else tr("已选 {0} 个应用；已在运行的应用需重启才生效", st.zygTargets.size),
                 enabled = !st.liveOn, onClick = { if (st.liveOn) vm.toast(tr("请先关闭变声，再修改目标应用")) else open("zygtargets") })
         }
+        // 2.1.4：模块防卡开机自救——模块被自动降级 / 停用后显示，点开是恢复对话框
+        if (st.moduleMode == "soft" || st.moduleMode == "partial" || st.moduleMode == "hard")
+            ArrowPreference(title = tr("模块自救"), summary = when (st.moduleMode) {
+                "hard" -> tr("模块已整体停用（上次开机异常），点此恢复")
+                "partial" -> tr("模块已部分恢复，另一项仍关闭；点此查看")
+                else -> tr("上次开机异常，模块已自动关闭系统权限与进程内供音，点此恢复")
+            }, onClick = { vm.showModuleRescue() })
     }
 }

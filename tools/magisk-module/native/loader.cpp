@@ -11,6 +11,8 @@
 #include <android/dlext.h>
 #include <android/log.h>
 #include <cerrno>
+#include <cstdarg>
+#include <ctime>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -22,12 +24,75 @@
 #include <unistd.h>
 
 #ifndef MM_ZYG_VERSION
-#define MM_ZYG_VERSION "3"   // = module.prop versionCode = mm::MM_MODULE_BUILD
+#define MM_ZYG_VERSION "4"   // = module.prop versionCode = App MicInjector.MODULE_BUILD（micmask_shm.h 的 MM_MODULE_BUILD 是共享内存头的构建号，布局没变仍为 3）
 #endif
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "MicMaskZyg", __VA_ARGS__)
 
 namespace {
 constexpr const char* SELF_PKG = "com.taocrypt.micmask";
+// 2.1.4：Zygisk 阶段标记（开机诊断用）。post-fs-data.sh 建 /dev/micmask/zyg（0666，micmask_shm 标签），service.sh 收进诊断目录。
+// 只在 system_server 分叉、MicMask 自身、命中白名单 / 被硬拒绝 / 加载失败时各写一行，单次 open+write+close，文件超过 64 KB 不再写。
+constexpr const char* ZYG_MARK = "/dev/micmask/zyg";
+
+void zmark(const char* fmt, ...) {
+    int fd = open(ZYG_MARK, O_WRONLY | O_APPEND | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || st.st_size > 65536) { close(fd); return; }
+    char b[320];
+    int n = snprintf(b, sizeof(b), "%ld %d ", long(time(nullptr)), int(getpid()));
+    if (n < 0) n = 0;
+    va_list ap;
+    va_start(ap, fmt);
+    int m = vsnprintf(b + n, sizeof(b) - size_t(n), fmt, ap);
+    va_end(ap);
+    if (m > 0) n += m;
+    if (n > int(sizeof(b)) - 2) n = int(sizeof(b)) - 2;
+    b[n++] = '\n';
+    ssize_t w = write(fd, b, size_t(n));
+    (void)w;
+    close(fd);
+}
+
+// 2.1.4：关键系统进程硬拒绝名单——不管白名单写了什么都不加载（进程内供音一旦在这些进程里崩溃，会卡开机或触发 RescueParty 重启 / 恢复出厂提示）。
+// 与 App 侧 inject/ZygDeny.kt 保持一致（App 界面同步过滤；App 写白名单时也会剔除）。
+//  - system_server：preServerSpecialize 里直接卸载，从不加载（这里不需要列）
+//  - uid < 10000 的进程（电话 com.android.phone、设置 com.android.settings、蓝牙等多数系统核心）：preAppSpecialize 第一行就卸载；仍列出名字作双保险（部分 ROM 的 uid 不同）
+const char* const kDenyExact[] = {
+    "android",                                   // 框架包（uid 1000）
+    "com.android.systemui",                      // 状态栏 / 锁屏 / 导航：崩溃循环 → RescueParty → 进恢复模式
+    "com.android.settings",                      // 系统设置：救急时要能打开
+    "com.android.phone",                         // 电话 / 基带服务
+    "com.android.server.telecom",                // 通话管理
+    "com.android.permissioncontroller",          // 权限弹窗（开机首屏、授权都依赖）
+    "com.google.android.permissioncontroller",
+    "com.android.networkstack",                  // 网络栈常驻
+    "com.google.android.networkstack",
+    "com.android.bluetooth",                     // 蓝牙常驻
+    "com.android.nfc",
+    "com.android.se",
+    "com.google.android.gsf",                    // Google 服务框架（常驻）
+    "com.android.vending",                       // Play 商店（与 GMS 同为常驻依赖）
+    // 桌面（launcher）：崩溃循环 = 回不到桌面；App 界面另按「本机所有 HOME 应用」动态过滤
+    "com.android.launcher", "com.android.launcher2", "com.android.launcher3",
+    "com.google.android.apps.nexuslauncher", "com.miui.home", "com.mi.android.globallauncher",
+    "com.oppo.launcher", "com.coloros.launcher", "net.oneplus.launcher", "com.bbk.launcher2",
+    "com.huawei.android.launcher", "com.hihonor.android.launcher", "com.sec.android.app.launcher",
+    "com.transsion.hilauncher", "com.zui.launcher", "com.meizu.flyme.launcher",
+};
+// 前缀（含其所有进程）：GMS 各进程名形如 com.google.android.gms.persistent / .unstable / :car
+const char* const kDenyPrefix[] = {
+    "com.google.android.gms",                    // Google Play 服务及其所有进程
+    "com.google.process.",                       // com.google.process.gapps / .location 等 GMS 共享进程
+    "com.android.providers.",                    // 系统内容提供者（媒体库、设置、通讯录…），各应用都依赖
+    "android.process.",                          // android.process.acore / android.process.media
+};
+
+bool critical(const char* name) {
+    for (const char* d : kDenyExact) if (strcmp(name, d) == 0) return true;
+    for (const char* p : kDenyPrefix) if (strncmp(name, p, strlen(p)) == 0) return true;
+    return false;
+}
 
 bool listed(int fd, const char* base) {
     if (fd < 0) return false;
@@ -102,7 +167,7 @@ class MicMaskZygisk final : public zygisk::ModuleBase {
 
 public:
     void onLoad(zygisk::Api* api, JNIEnv* env) override { api_ = api; env_ = env; }
-    void preServerSpecialize(zygisk::ServerSpecializeArgs*) override { unload(); }
+    void preServerSpecialize(zygisk::ServerSpecializeArgs*) override { zmark("ss_spec v=%s", MM_ZYG_VERSION); unload(); }
 
     void preAppSpecialize(zygisk::AppSpecializeArgs* args) override {
         if (args->uid < 10000 || !args->nice_name) { unload(); return; }
@@ -117,6 +182,14 @@ public:
 
         if (strcmp(base, SELF_PKG) == 0) {
             setenv("MICMASK_ZYGISK", MM_ZYG_VERSION, 1);
+            zmark("self %s v=%s", name, MM_ZYG_VERSION);
+            unload();
+            return;
+        }
+        // 关键系统进程：不读白名单、不加载（进程全名和去掉 :后缀的包名都查）
+        if (critical(name) || critical(base)) {
+            // 白名单里确实写了它（旧版 App 或手动写的）才记一行，便于在诊断里看到「被拒绝」
+            if (listed(open(mm::MM_TARGETS, O_RDONLY | O_CLOEXEC), base)) zmark("deny %s", name);
             unload();
             return;
         }
@@ -127,11 +200,14 @@ public:
         if (lf >= 0) hit = listed(lf, base);
         else if (dir >= 0) hit = listed(openat(dir, "targets.txt", O_RDONLY | O_CLOEXEC), base);
         if (!hit) { if (dir >= 0) close(dir); unload(); return; }
+        zmark("hit %s uid=%d", name, int(args->uid));
 
         auto* pcm = mapFile<mm::MmPcm>(mm::MM_PCM, PROT_READ);
         auto* st = mapFile<mm::MmStat>(mm::MM_STAT, PROT_READ | PROT_WRITE);
         if (!pcm) {
-            LOGW("%s 在白名单但打不开 %s（errno=%d），不加载", base, mm::MM_PCM, errno);
+            const int er = errno;
+            LOGW("%s 在白名单但打不开 %s（errno=%d），不加载", base, mm::MM_PCM, er);
+            zmark("nopcm %s errno=%d", name, er);
             if (st) munmap(st, sizeof(mm::MmStat));
             if (dir >= 0) close(dir);
             unload();
@@ -149,6 +225,7 @@ public:
             close(bfd);
         }
         auto fail = [&](uint32_t err) {
+            zmark("fail %u %s", err, name);
             if (slot_) { slot_->error.store(err); slot_->stage.store(mm::MM_STAGE_FAILED); }
             if (nothing >= 0) close(nothing);
             if (backend_) { dlclose(backend_); backend_ = nullptr; }
@@ -167,6 +244,7 @@ public:
         int e = prepare(nothing);
         if (nothing >= 0) close(nothing);
         if (e != 0 && slot_) slot_->error.store(uint32_t(e));
+        zmark("prepared %s e=%d", name, e);
         selected_ = true;
     }
 

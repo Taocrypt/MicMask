@@ -224,12 +224,19 @@ object L {
     fun clearView() = synchronized(ring) { ring.clear(); version++ }
 
     /** 把日志文件 + 本进程 logcat 写进一个 zip 流（导出与反馈共用） */
-    private fun writeZip(os: java.io.OutputStream, files: List<File>, logcatLines: Int, tailBytes: Long = 0L, report: String? = null) {
+    private fun writeZip(os: java.io.OutputStream, files: List<File>, logcatLines: Int, tailBytes: Long = 0L, report: String? = null,
+                         extra: List<Pair<String, File>> = emptyList()) {
         ZipOutputStream(os).use { z ->
             // 用户填写的标题 / 问题描述（导出前弹框），放在包里第一个
             if (report != null) {
                 z.putNextEntry(ZipEntry("report.txt"))
                 z.write(report.toByteArray(Charsets.UTF_8))
+                z.closeEntry()
+            }
+            // 2.1.4：模块开机诊断（module-diag/…）
+            for ((name, f) in extra) runCatching {
+                z.putNextEntry(ZipEntry(name))
+                f.inputStream().use { it.copyTo(z) }
                 z.closeEntry()
             }
             for (f in files) {
@@ -312,6 +319,30 @@ object L {
         while (q.isNotEmpty() && System.currentTimeMillis() - t0 < 2000) Thread.sleep(20)
     }
 
+
+    /**
+     * 2.1.4：模块开机诊断随日志导出。
+     *  - 模块 diag-export.sh 交到 App DE 私有目录 files/module-diag/ 的摘要与日志包（RESCUE.txt、state.txt、boots.txt、last-boots.tgz、
+     *    incident-latest.tgz、exported_at），不需要 root；[small]=true 时只带文本摘要（反馈附件有大小上限）
+     *  - [full]=true 且该目录存在（装了 2.1.4 起的模块）时，再经 su 拉 /data/adb/micmask/diag 完整诊断（含 KernelSU / APatch 自带开机日志）
+     *    → module-diag/full-diag.tgz（≤16 MB）；没有 root 或拒绝授权就只带上面那些
+     */
+    private fun moduleDiag(ctx: Context, full: Boolean, small: Boolean = false): List<Pair<String, File>> {
+      val de = runCatching { com.taocrypt.micmask.inject.ModuleRescue.deDir(ctx) }.getOrNull()
+      if (de == null || !de.isDirectory) return emptyList()
+      return runCatching {
+        val list = de.listFiles()?.filter { it.isFile && (!small || !it.name.endsWith(".tgz")) }?.sortedBy { it.name }
+            ?.map { "module-diag/${it.name}" to it }?.toMutableList() ?: mutableListOf()
+        if (full) {
+            val f = File(ctx.cacheDir, "module-full-diag.tgz").apply { delete() }
+            val got = com.taocrypt.micmask.inject.ModuleRescue.pullFull(f)
+            if (got != null) list += "module-diag/full-diag.tgz" to got
+            i("模块诊断：DE 目录 ${list.size - (if (got != null) 1 else 0)} 个文件；完整诊断（su）${if (got != null) "${got.length() / 1024}KB" else "未取到（无 root 或未授权）"}")
+        }
+        list
+      }.getOrDefault(emptyList())
+    }
+
     /**
      * 反馈附件：日志 zip 生成到 cache/feedback/，保证不超过 [maxBytes]。
      * 超了就从最旧的日志开始丢；只剩最新一个还超就只留它的末尾。
@@ -324,8 +355,9 @@ object L {
         val all = d.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: emptyList()
         var n = all.size
         var logcat = 20000
+        val md = moduleDiag(ctx, full = false, small = true)
         while (true) {
-            out.outputStream().use { writeZip(it, all.take(n).reversed(), logcat) }
+            out.outputStream().use { writeZip(it, all.take(n).reversed(), logcat, extra = md) }
             if (out.length() <= maxBytes) break
             when {
                 logcat > 2000 -> logcat = 2000
@@ -383,7 +415,8 @@ object L {
         val files = d.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: emptyList()
         val outDir = File(ctx.cacheDir, "logshare").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
         val out = File(outDir, name)
-        out.outputStream().use { writeZip(it, files, 20000, report = report) }
+        val md = moduleDiag(ctx, full = true)
+        out.outputStream().use { writeZip(it, files, 20000, report = report, extra = md) }
         val saved = runCatching {
             val cv = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -413,7 +446,8 @@ object L {
         }
         val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
             ?: throw IllegalStateException("无法在下载目录创建文件")
-        ctx.contentResolver.openOutputStream(uri)!!.use { os -> writeZip(os, files, 20000) }
+        val md = moduleDiag(ctx, full = true)
+        ctx.contentResolver.openOutputStream(uri)!!.use { os -> writeZip(os, files, 20000, extra = md) }
         i("日志已导出：$name（${files.size} 个文件）")
         return "下载/MicMask/$name"
     }

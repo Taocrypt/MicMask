@@ -52,6 +52,44 @@ for pair in arm64-v8a:arm64 armeabi-v7a:arm x86_64:x86_64 x86:x86; do
 done
 rm -rf $X
 
+# ---- privapp 白名单：按「已装 APK 实际申请的特权权限」生成（2.1.4 起）
+# 申请的权限（dumpsys package 的 requested permissions 段）∩ 系统里保护级别含 privileged 的权限（pm list permissions -f），
+# 再并上原静态 XML 的三项（系统没定义的权限会被忽略，多写无害）。任何一步取不到 → 保留 zip 里的静态 XML。
+# 以后 App 新增特权权限、或系统副本与 XML 不同步，都不会再出现 enforce 违规（ro.control_privapp_permissions=enforce 时会卡开机）。
+PXML=$(ls $MODPATH/$PART/etc/permissions/privapp-permissions-com.taocrypt.micmask.xml 2>/dev/null)
+[ -n "$PXML" ] || PXML=$(ls $MODPATH/system/etc/permissions/privapp-permissions-com.taocrypt.micmask.xml 2>/dev/null)
+STATIC_PERMS="android.permission.MODIFY_AUDIO_ROUTING
+android.permission.CAPTURE_AUDIO_OUTPUT
+android.permission.BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION"
+REQ=$(dumpsys package $PKG 2>/dev/null | awk '
+  /^ *requested permissions:/ { if (done) exit; f=1; next }
+  f && /^ *[A-Za-z ]+:$/ { f=0; done=1; next }
+  f && /^ *[A-Za-z0-9_.]+(:.*)?$/ { x=$1; sub(/:.*/, "", x); if (x ~ /\./) print x }
+' | sort -u)
+PRIV=$(pm list permissions -f 2>/dev/null | awk '
+  /^\+ permission:/ { p=$0; sub(/^\+ permission:/, "", p); next }
+  /protectionLevel:/ && p != "" { if ($0 ~ /privileged/) print p; p="" }
+' | sort -u)
+GEN=""
+if [ -n "$REQ" ] && [ -n "$PRIV" ]; then
+  GEN=$(printf '%s\n%s\n' "$REQ" "$PRIV" | sort | uniq -d)
+fi
+if [ -n "$PXML" ] && [ -n "$GEN" ]; then
+  ALL=$(printf '%s\n%s\n' "$GEN" "$STATIC_PERMS" | sed '/^$/d' | sort -u)
+  { echo '<?xml version="1.0" encoding="utf-8"?>'
+    echo '<!-- 刷入时按已装 MicMask 实际申请的特权权限生成（customize.sh），并含静态三项 -->'
+    echo '<permissions>'
+    echo '    <privapp-permissions package="com.taocrypt.micmask">'
+    echo "$ALL" | sed 's|.*|        <permission name="&"/>|'
+    echo '    </privapp-permissions>'
+    echo '</permissions>'; } > $PXML.gen && mv -f $PXML.gen $PXML
+  ui_print "- privapp 白名单：按已装 App 申请的特权权限生成，共 $(echo "$ALL" | grep -c .) 项"
+  echo "$GEN" | sed 's/^/-   /' | while read -r l; do ui_print "$l"; done
+else
+  ui_print "- privapp 白名单：没取到已装 App 的特权权限，使用内置的静态清单（3 项）"
+fi
+ui_print "- ro.control_privapp_permissions=$(getprop ro.control_privapp_permissions)"
+
 set_perm_recursive $MODPATH/system 0 0 0755 0644
 
 # ---- 进程内供音（Zygisk）：只有 arm64 包里带 zygisk/arm64-v8a.so
@@ -73,6 +111,25 @@ if [ -f $MODPATH/zygisk/arm64-v8a.so ]; then
     ui_print "- 注意：进程内供音会把代码加载进所选应用，游戏的反作弊可能检测到，请自行斟酌"
   fi
 fi
+
+# ---- 防卡开机自救与开机诊断（post-fs-data.sh / service.sh / diag-export.sh）：(重)刷 = 回到 normal，保留历史诊断
+mkdir -p /data/adb/micmask/diag
+chmod 0700 /data/adb/micmask /data/adb/micmask/diag
+WDN=$(sed -n 's/^watchdog_reboots=//p' /data/adb/micmask/diag/state 2>/dev/null)
+WDL=$(sed -n 's/^last_watchdog_reboot=//p' /data/adb/micmask/diag/state 2>/dev/null)
+RSC=$(sed -n 's/^rescues=//p' /data/adb/micmask/diag/state 2>/dev/null)
+printf 'mode=normal\nfail=0\nrescues=%s\nlast=\nreason=\nwatchdog_reboots=%s\nlast_watchdog_reboot=%s\n' "${RSC:-0}" "${WDN:-0}" "${WDL:-0}" > /data/adb/micmask/diag/state
+rm -f /data/adb/micmask/diag/RESCUE.txt
+for s in post-fs-data.sh service.sh uninstall.sh diag-export.sh; do [ -f $MODPATH/$s ] && set_perm $MODPATH/$s 0 0 0755; done
+{ echo "installed=$(date '+%F %T %z')"; echo "module=$(grep_prop version $MODPATH/module.prop) ($(grep_prop versionCode $MODPATH/module.prop))"
+  echo "app=$VER"; echo "api=$API"; echo "arch=$ARCH"; echo "part=$PART"
+  echo "magisk=$MAGISK_VER_CODE ksu=$KSU $KSU_VER apatch=$APATCH $APATCH_VER"
+  echo "other_zygisk=$(grep -l -i zygisk /data/adb/modules/*/module.prop 2>/dev/null | grep -v micmask_privapp | tr '\n' ' ')"
+  echo "privapp_enforce=$(getprop ro.control_privapp_permissions)"
+  echo "fp=$(getprop ro.build.fingerprint)"
+} > /data/adb/micmask/diag/install.txt 2>/dev/null
+ui_print "- 防卡开机：开机没完成（持续 ≥45 秒，或系统进程反复重启）时，下次开机自动关闭本模块的系统权限与进程内供音；"
+ui_print "  再失败一次则整体停用本模块。MicMask App 会提示并可逐项恢复"
 
 ui_print "- 完成。请重启手机，然后打开 MicMask →「设置 → 运行模式」查看「系统权限模式」"
 ui_print "- 若重启后没有出现，再重启一次（个别系统第二次开机才把权限给到已安装的 App）"
