@@ -994,7 +994,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     // ④ 实验功能：默认收起（展开状态按 rememberSaveable 保留，不新增设置键）
     var expOpen by rememberSaveable { mutableStateOf(false) }
     val expCustom = remember(vm.aiResetGen.intValue, expOpen) {
-        vm.aiRms() > 0.01f || kotlin.math.abs(vm.aiFormant()) >= 0.05f || vm.aiPhaseLock() || vm.aiFusedNeon() || vm.aiSchedCustom()
+        vm.aiRms() > 0.01f || kotlin.math.abs(vm.aiFormant()) >= 0.05f || vm.aiFormantAlgo() != 0 || vm.aiPhaseLock() || vm.aiFusedNeon() || vm.aiSchedCustom()
     }
     AdvFoldTitle(tr("实验功能"), tr("效果和稳定性还在验证，一般不需要动；调度诊断几项骁龙和天玑的默认不同"), expOpen, expCustom) { expOpen = !expOpen }
     if (expOpen) {
@@ -1013,6 +1013,11 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         Slider(value = fmt, onValueChange = { setFmt(it) }, valueRange = -6f..6f,
             onValueChangeFinished = { vm.commitAiTune() })
         Text(tr("音高不变，只改声音的厚薄：往右更细更亮，往左更厚更沉。实验功能，默认 0"), fontSize = 12.sp, color = Summary)
+        var fAlgo by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiFormantAlgo()) }
+        Text(tr("共振峰算法"), Modifier.padding(top = 10.dp), fontSize = 14.sp)
+        SchedChips(listOf(0 to tr("PSOLA"), 1 to tr("包络（实验）")), fAlgo) { fAlgo = it; vm.setAiFormantAlgo(it) }
+        Text(if (fAlgo == 1) tr("实验：只挪共振峰不动音高，含清辅音，更耗 CPU，约多 30 ms 延迟") else tr("默认算法：只处理有声的部分，几乎不耗 CPU、不加延迟"),
+            fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
         var pl by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPhaseLock()) }
         SwitchPreference(checked = pl, onCheckedChange = { pl = it; vm.setAiPhaseLock(it) }, title = tr("相位锁定"),
             summary = tr("让每段合成的声音首尾相位接上，减轻块与块之间的轻微「嗒嗒」声。实验功能，切换会重新加载模型"))

@@ -1636,6 +1636,8 @@ class InjectorService : Binder {
     @Volatile private var tuneVoc = 0
     @Volatile private var tuneRms = 0f
     @Volatile private var tuneFormant = 0f
+    /** 共振峰算法 0 = PSOLA 1 = 包络（实验）；追加在按需占用之后（旧版 App 不传 → PSOLA）；即时生效 */
+    @Volatile private var tuneFormantAlgo = 0
     @Volatile private var tunePl = false
     @Volatile private var tuneDnIn = false
     @Volatile private var tuneDnOut = false
@@ -1767,6 +1769,12 @@ class InjectorService : Binder {
                             val bl = d.readInt() != 0
                             if (bl != tuneBtLazy) slog('I', "按需占用 → ${if (bl) "开" else "关"}")
                             tuneBtLazy = bl
+                            // 共振峰算法：追加在按需占用之后（旧版 App 不传 → PSOLA）
+                            if (d.dataAvail() >= 4) {
+                                val fa = d.readInt().coerceIn(0, 1)
+                                if (fa != tuneFormantAlgo) slog('I', "共振峰算法 → ${com.taocrypt.micmask.LiveRvc.formantAlgoLabel(fa)}")
+                                tuneFormantAlgo = fa
+                            }
                         }
                     }
                 }
@@ -1775,8 +1783,8 @@ class InjectorService : Binder {
         }
         engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false
-        engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut }
-        slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 相位锁定=$tunePl 输入降噪=$tuneDnIn 输出降噪=$tuneDnOut 后期=${postFxLabel(fxPostSrc)}")
+        engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut }
+        slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 共振峰算法=${com.taocrypt.micmask.LiveRvc.formantAlgoLabel(tuneFormantAlgo)} 相位锁定=$tunePl 输入降噪=$tuneDnIn 输出降噪=$tuneDnOut 后期=${postFxLabel(fxPostSrc)}")
         engine?.indexRate = tuneIdx; engine?.protect = tuneProtect; engine?.adpfTight = tuneAdpf
         engine?.backlogMode = tuneBacklog; engine?.npuGreyNeon = tuneNpuGrey
         // 声码器只看低 2 位（4 = HuBERT NPU、8 = 音高 FCPE、16 = NEON 合并计算）
@@ -1877,7 +1885,7 @@ class InjectorService : Binder {
             it.tune(tuneTier, tuneGate, tuneFeat, tuneSyn)
             it.pinBig = tunePin; it.indexRate = tuneIdx; it.protect = tuneProtect; it.adpfTight = tuneAdpf; it.setVocoder(tuneVoc)
             it.schedPr3 = schedPr3; it.backlogMode = tuneBacklog; it.npuGreyNeon = tuneNpuGrey
-            it.rmsFollow = tuneRms; it.formant = tuneFormant; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut
+            it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut
             it.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
             it.focus = focus
             // after-211：本次变声会话的降档记录跨引擎重建保留（改参数重载后直接沿用降后的块长），停止变声时清除

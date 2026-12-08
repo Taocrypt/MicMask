@@ -19,4 +19,6 @@ kotlin {
 
 dependencies {
     compileOnly("com.microsoft.onnxruntime:onnxruntime:1.19.2")
+    // 纯 JVM 单测（FormantEnvShifterTest）：./gradlew :core:test
+    testImplementation("junit:junit:4.13.2")
 }

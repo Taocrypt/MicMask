@@ -1146,7 +1146,9 @@ object MicInjector {
         // 延迟约 = 块长 + 块就绪至推送 + 至混音器待播（旧服务不报待播时用输出缓冲代替）；实时率 = 阶段负载 ÷ 块长。新版细项放进展开明细第一行
         // after-212a6：「至混音器待播」是开麦时起点算出的「已录 − 已播」，本身已含块长与处理时间，再加 blk+lag 重复计算（vivo 实测显示 1100，
         // 热切换后 generation 对不上退回输出缓冲口径显示 700 多，看起来像「热切换降延迟」）。统一按 块长 + 就绪至推送 + 输出缓冲，冷启动与热切换同口径
-        val est = blk + lag + ob.toLong()
+        // 共振峰「包络（实验）」在推送前多 30 ms 算法延迟（fmLat，旁路时不报 = 0）
+        val fmLat = p["fmLat"] ?: 0L
+        val est = blk + lag + ob.toLong() + fmLat
         latFeed(blk, est, rtf, p, kv)
         perfLine = tr("延迟约 {0} ms · 实时率 {1}", est, "%.2f".format(rtf)) + (if (rtf > 0.9f) " ⚠" else "") + slowTail
         perfDetail = listOf(
@@ -1155,6 +1157,7 @@ object MicInjector {
             tr("特征 {0} / {1} ms（中位/p95）", feat, p["fp95"]),
             tr("合成 {0} / {1} ms（中位/p95）", syn, p["sp95"]),
             tr("块就绪至推送 {0} / {1} ms（中位/p95）· 块长 {2} ms", lag, p["lp95"], blk),
+            if (fmLat > 0L) tr("共振峰（包络）算法延迟 {0} ms，已计入延迟约", fmLat) else "",
             tr("超预算 {0}/{1} 块 · 丢块 {2} · 静音块 {3}", p["over"], p["n"], p["drop"], p["gated"]),
             if ((p["wdrop"] ?: 0L) > 0L) tr("最近 {0} 次放行丢了 {1} 块，实时率按处理不过来的比例计", (p["wn"] ?: 0L) + (p["wdrop"] ?: 0L), p["wdrop"] ?: 0L) else "",
             tr("输出缓冲 {0} ms · 断流 {1} · 麦电平 {2} · 目标在录 {3}", ob, kv["under"], kv["live"], kv["recs"]),
@@ -1308,6 +1311,8 @@ object MicInjector {
     @Volatile var tuneVoc = 0
     @Volatile var tuneRms = 0f
     @Volatile var tuneFormant = 0f
+    /** 共振峰算法 0 = PSOLA（默认）1 = 包络（实验，LiveRvc.FORMANT_ENV） */
+    @Volatile var tuneFormantAlgo = 0
     @Volatile var tunePl = false
     @Volatile var tuneDnIn = false
     @Volatile var tuneDnOut = false
@@ -1348,6 +1353,8 @@ object MicInjector {
         d.writeInt(tuneSched)
         // 按需占用（2.1.4-alpha.2）：追加在调度诊断之后；旧版 shell 读完调度诊断就停，忽略此字段
         d.writeInt(if (tuneBtLazy) 1 else 0)
+        // 共振峰算法（2.1.4-alpha.3 草稿）：追加在按需占用之后；旧版 shell 读完按需占用就停，忽略此字段（= PSOLA）
+        d.writeInt(tuneFormantAlgo)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,

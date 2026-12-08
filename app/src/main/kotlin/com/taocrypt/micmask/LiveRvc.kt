@@ -40,6 +40,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile var rmsFollow = 0f
     /** 共振峰偏移（半音，-6..6）：音高不变，只移音色的共振峰 */
     @Volatile var formant = 0f
+    /** 共振峰算法：[FORMANT_PSOLA]（默认，post() 里按基音同步重叠相加，只处理有声帧）/ [FORMANT_ENV]（实验：真包络 warp，
+     *  见 core FormantEnvShifter；含清辅音，更耗 CPU，多 30 ms 算法延迟）。即时生效 */
+    @Volatile var formantAlgo = FORMANT_PSOLA
+    /** 包络算法的流式移相器：在 emit() 里对交叉淡化后的连续输出流处理（合成线程） */
+    private val fenv = micmask.core.FormantEnvShifter(SR)
+    private var fenvBuf = FloatArray(0)
+    /** 包络算法当前带来的额外延迟（ms，旁路 = 0），perf() 报给 App 计入「延迟约」 */
+    @Volatile private var fenvLatMs = 0
+    private var fenvLogged = false
     /** 输入/输出降噪（TorchGate 式谱门限，alpha.7）；即时生效 */
     @Volatile var denoiseIn = false
     @Volatile var denoiseOut = false
@@ -123,6 +132,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
         const val SYN_THREADS = 4
         /** setVocoder 位域：低 2 位声码器、4 = HuBERT NPU、8 = 音高 FCPE（alpha.27）、16 = NEON 合并计算（PR #3 原为 8，合并时让给 FCPE） */
         const val FCPE_FLAG = 8
+        /** 共振峰算法（formantAlgo）：0 = PSOLA（默认），1 = 真包络 warp（实验） */
+        const val FORMANT_PSOLA = 0
+        const val FORMANT_ENV = 1
+        fun formantAlgoLabel(a: Int) = if (a == FORMANT_ENV) "包络（实验）" else "PSOLA"
         const val FUSED_NEON_FLAG = 16
         val NETG_FILES = ModelStore.LIVE_NETG_ALL
         const val SR = 48000
@@ -582,7 +595,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return "blk:${BLOCK * 10};feat:${pct(wFeat.toList(), .5)};syn:${pct(wSyn.toList(), .5)};lag:${pct(wLag.toList(), .5)};" +
             "fp95:${pct(wFeat.toList(), .95)};sp95:${pct(wSyn.toList(), .95)};lp95:${pct(wLag.toList(), .95)};work:${pct(wWork.toList(), .5)};over:$nOver;n:$nBlocks;drop:$dropped;gated:$gated" +
             // 2.1.4-alpha.2：27 版调度最近 30 次放行中处理 / 在途满丢弃的块数（App 据此修正实时率：丢块说明已饱和）
-            ";wn:${wAdm.count { !it }};wdrop:${wAdm.count { it }}"
+            ";wn:${wAdm.count { !it }};wdrop:${wAdm.count { it }}" +
+            // 共振峰「包络（实验）」的算法延迟（旁路时 0，不报）
+            (if (fenvLatMs > 0) ";fmLat:$fenvLatMs" else "")
     }
     /** 2.1.4-alpha.2：27 版调度最近 [W_ADM] 次放行结果（false = 处理，true = 在途满丢弃）；PR #3 调度只有 false */
     private val wAdm = ArrayDeque<Boolean>()
@@ -627,7 +642,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 "（累计 $capDrops 块/${capDroppedSamples * 1000 / SR}ms，说话段丢弃样本 $capDroppedSamples，上限 ${if (backlogMode == RvcBacklog.OFF) "无" else "${RvcBacklog.limitSamples(backlogMode, BLOCK_S) * 1000 / SR}ms"}）" +
                 (if (!adaptiveCpu) " 在途满丢块累计 $admitDrops" else "") +
                 " | 含输入排队 p50=${pct(stLagIn, .5)} p95=${pct(stLagIn, .95)}ms" +
-                " | 大核MHz(当前/上限) ${CpuFreq.bigLine()} | ADPF 目标 ${RvcAdpf.targetNs(BLOCK * 10, adpfTight) / 1_000_000}ms（${RvcAdpf.label(adpfTight)}）")
+                " | 大核MHz(当前/上限) ${CpuFreq.bigLine()} | ADPF 目标 ${RvcAdpf.targetNs(BLOCK * 10, adpfTight) / 1_000_000}ms（${RvcAdpf.label(adpfTight)}）" +
+                fenvSummary())
             stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; stSilMs = 0
         }
     }
@@ -1280,7 +1296,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         startT = System.nanoTime(); synchronized(trouble) { trouble.clear() }
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if (tier == 3 && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
-        history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
+        history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; fenv.reset(); fenvLatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
             stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
             stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0; wAdm.clear(); twDrop0 = 0; twGated0 = 0 }
         runStartNs = System.nanoTime()
@@ -2055,11 +2071,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     @Volatile private var phAcc = 0f
 
-    /** 合成后处理：共振峰偏移（按 f0 的基音同步重叠相加，PSOLA）→ 响度跟随。y 与 win48 末端对齐 */
+    /**
+     * 合成后处理：共振峰偏移（按 f0 的基音同步重叠相加，PSOLA）→ 响度跟随。y 与 win48 末端对齐。
+     * 共振峰选「包络（实验）」时这里不做 PSOLA，改在 [emit] 里对交叉淡化后的连续输出流做真包络 warp：
+     * y 的头 XF 与上一块尾巴重叠，有状态的流式 STFT 只能接在不重叠的连续流上（仍是变声后位置，在响度跟随 / 输出降噪之后）
+     */
     private fun post(y: FloatArray, win48: FloatArray, pitchf: FloatArray) {
         val fm = formant; val rf = rmsFollow
         val n = y.size; val fr = n / UPP; val o = T - fr
-        if (kotlin.math.abs(fm) >= 0.05f && o >= 0) {
+        if (formantAlgo != FORMANT_ENV && kotlin.math.abs(fm) >= 0.05f && o >= 0) {
             val r = Math.pow(2.0, fm / 12.0)
             val src = y.copyOf(); val acc = FloatArray(n); val ws = FloatArray(n)
             var m = 0.0
@@ -2103,7 +2123,27 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val samples = y.size - XF
         val out = ShortArray(samples)
         val tail = prevTail
-        for (i in out.indices) {
+        val env = formantAlgo == FORMANT_ENV
+        if (env || fenv.active) {
+            // 共振峰「包络（实验）」：交叉淡化后的连续流 → 流式真包络 warp（切回 PSOLA / 0 时移相器自己找安静点退回旁路）
+            if (fenvBuf.size < samples) fenvBuf = FloatArray(samples)
+            val b = fenvBuf
+            for (i in 0 until samples) {
+                var v = y[i]
+                if (i < XF) { val p = tail?.get(i) ?: 0f; v = p * (1f - fadeIn[i]) + v * fadeIn[i] }
+                b[i] = v
+            }
+            fenv.setSemitones(if (env) formant else 0f)
+            val t0 = System.nanoTime()
+            fenv.process(b, 0, samples)
+            val us = (System.nanoTime() - t0) / 1000
+            fenvLatMs = if (fenv.active) Math.round(fenv.latencyMs) else 0
+            if (fenv.active) {
+                synchronized(stFenv) { stFenv.add(us) }
+                if (!fenvLogged) { fenvLogged = true; L.i("live 共振峰算法=包络（实验）启用：${"%+.1f".format(formant)} 半音，n_fft ${fenv.nFft} / 帧移 ${fenv.hop} / lifter ${fenv.lifter} / 真包络 ${fenv.iters} 轮，算法延迟 ${fenvLatMs}ms，首块 ${us / 1000.0}ms") }
+            } else fenvLogged = false
+            for (i in 0 until samples) out[i] = (b[i] * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+        } else for (i in out.indices) {
             var v = y[i]
             if (i < XF) {
                 val p = tail?.get(i) ?: 0f
@@ -2116,6 +2156,14 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return out
     }
 
+    /** 包络算法每块耗时（µs），20 块汇总时清空 */
+    private val stFenv = ArrayList<Long>()
+    private fun fenvSummary(): String = synchronized(stFenv) {
+        if (stFenv.isEmpty()) "" else {
+            val s = " | 共振峰 包络（实验）${"%+.1f".format(formant)} 半音 每块 p50=${"%.1f".format(RvcReplayClock.percentile(stFenv, .5) / 1000.0)} max=${"%.1f".format(stFenv.max() / 1000.0)}ms 延迟 +${fenvLatMs}ms（${stFenv.size} 块）"
+            stFenv.clear(); s
+        }
+    }
     @Volatile private var hubertNpu = false
     private var hubMs = 0L
     /** 最近一次特征模型推理（含测速 / 预热）的时间 */
