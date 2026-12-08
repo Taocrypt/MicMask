@@ -544,8 +544,12 @@ private fun LinkAdvanced(st: UiState) {
                 summary = if (busy) tr("收发进行中不能切换，先停止") else if (ls.proto == LinkHub.PROTO_MM) tr("与 MicMask 电脑版或另一台 MicMask 互传，加密") else tr("与 MicYou 电脑端互通，明文、只发 PCM"),
                 enabled = !busy, onSelectedIndexChange = { LinkHub.setProto(it) })
             if (ls.proto == LinkHub.PROTO_MM) WindowDropdownPreference(items = listOf(tr("Opus（省流量、抗丢包）"), tr("PCM（USB / 热点直连）")), selectedIndex = codec, title = tr("编码偏好"),
-                summary = if (busy) tr("收发进行中不能切换，先停止") else (if (codec == 0) tr("约 45 kbps，丢包时能补回") else tr("约 800 kbps，无压缩，丢包只能跳过")) + tr("。本机接收时，对方按这里的编码发给本机；本机发送时，按接收方的设置发（如电脑版「接收编码」），不看这里"),
-                enabled = !busy, onSelectedIndexChange = { codec = it; LinkHub.setCodecPref(it) })
+                summary = (if (codec == 0) tr("约 45 kbps，丢包时能补回") else tr("约 800 kbps，无压缩，丢包只能跳过")) + tr("。本机接收时，对方按这里的编码发给本机；本机发送时，按接收方的设置发（如电脑版「接收编码」），不看这里") +
+                    tr("。改了立即通知已连接的设备"),
+                onSelectedIndexChange = { codec = it; LinkHub.setCodecPref(it) })
+            // 协议修订 2（B9b）：立体声发送（实验，默认关）
+            if (ls.proto == LinkHub.PROTO_MM) SwitchPreference(checked = ls.stereoTx, onCheckedChange = { LinkHub.setStereoTx(it) }, title = tr("立体声发送（实验）"),
+                summary = tr("只在发原始麦克风（没开变声）、对方支持立体声（新版电脑版）时用双声道发送，适合用手机录音乐 / 环境声；对方是旧版或手机时自动按单声道。很多手机的麦克风本身是单声道，打开也不一定有立体声效果"))
             if (ls.proto == LinkHub.PROTO_MM) {
                 WindowDropdownPreference(items = listOf(tr("关"), tr("自动（远端回传优先，没有时听原声）"), tr("只听远端回传")), selectedIndex = ls.monMode, title = tr("传音耳返"),
                     summary = tr("耳返放最终送进目标应用的那路：接收注入时放收到并注入的声音（例如电脑变声软件传回的）；只发送且本机在变声时放本机变声结果；只发送、没变声时请对方回传它收到的声音（低码率），都没有时可放本地原声（会标明是原声）。请戴耳机") +
@@ -591,6 +595,9 @@ private fun LinkAdvanced(st: UiState) {
                     }
                 }
             }
+            // 协议修订 2（E8）：允许已配对设备切换本机音色（默认关）
+            if (ls.proto == LinkHub.PROTO_MM) SwitchPreference(checked = ls.voiceRemote, onCheckedChange = { LinkHub.setVoiceRemote(it) }, title = tr("允许已配对设备切换本机音色"),
+                summary = tr("打开后，已用配对码连上的电脑可以查看本机音色列表并切换当前音色（只在加密连接里，每次切换本机都会提示）。默认关"))
             // alpha.25：「为对方变声」从模式选择移到高级区，与「发送」「接收」独立
             if (ls.proto == LinkHub.PROTO_MM) {
                 var load by remember { mutableStateOf("") }

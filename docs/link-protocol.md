@@ -16,6 +16,9 @@
 > - CAPS `32 = CAP_VC_NODE`（本端开着「为对方变声」）、`64 = CAP_VC_REQ`（请对方代为变声）；内层消息 `0x27 VC`（推理节点状态）——推理节点见 §14；
 > - 漂移裁剪改为按偏差缩短等待、有声段用 WSOLA 式平滑拼接（§7），连续音乐下缓冲不再涨到硬上限；电脑端接收缓冲改用共享 `MmPlayout`；
 > - Tailscale：插件节点接口改名 `ts.TsNode`，适配层 `ts.TsLinkAdapter` 放在插件侧两端共用（§13）。
+>
+> 2026-12-09 协议修订 2（手机 2.1.4-alpha.6 草稿起，未发版、未真机）：`VERSION` **仍是 1**（UDP 头 ver 字节被严格比对，升号会让旧端丢掉全部 UDP），
+> 只新增能力位 / 内层消息 / 帧 flags 位、CAPS 末尾追加修订号字节，旧版全部忽略、不断连（探针 + 新旧两份代码互连实测）。见 §16。
 
 ## 1. 目标与范围
 
@@ -139,8 +142,8 @@ CAPS flags：`1 = 本端会发音频`、`2 = 本端想收音频`、`4 = 支持 O
 | 发送方「固定编码」（`followPeerCodec = false`），或接收方是旧版（没有 `CAP_PREF_RX`） | 发送方自己的偏好编码（v1 原规则） |
 
 - 兼容：旧版发送方不认识 `CAP_PREF_RX`，照旧按自己的偏好发；接收端两种编码都能解，所以任意新旧组合都能出声。
-- 会话中改编码：`MmSession.setTxCodec(codec)`（公开方法；对方不支持 Opus 时只能 PCM）。电脑端不再需要用反射改 `txCodec`。
-- 手机端「高级 › 编码偏好」= 本机的 preferCodec：本机接收时告诉对方按它发；本机发送时默认跟随接收方。
+- 会话中改编码：`MmSession.setTxCodec(codec)`（公开方法；对方不支持 Opus 时只能 PCM）。电脑端不再需要用反射改 `txCodec`。修订 2 起它的语义是「锁住」（§16.1）。
+- 手机端「高级 › 编码偏好」= 本机的 preferCodec：本机接收时告诉对方按它发；本机发送时默认跟随接收方。修订 2 起收发进行中也能改，改后立即重发 CAPS（§16.1）。
 
 ### 5.2 同一条会话双向（CAPS 可重发）
 
@@ -300,3 +303,59 @@ expose 同时开 TCP + UDP、route 缓存 dial 出的本机端口、停用时撤
 - 双方都声明时**音频**改走明文：UDP 类型 `U_AUDIO_PLAIN = 4`（头与类型 1 相同，内容 = 编码数据原样，无 tag）；TCP 外层帧 `T_PLAIN_AUDIO = 0x11`（内容 = 内层 M_AUDIO 原样，不进 SEALED、不占控制计数）。
   握手（SPAKE2 配对码认证）、控制消息、UDP 探测仍加密。任一方没声明 → 照旧加密。本端没声明却收到明文音频 → 丢弃（计入拒收）。
 - 明文数据报仍检查 connId 与 pn 重放窗口，但没有认证：只应在隧道（隧道本身加密并认证对端）里用。
+
+## 16. 协议修订 2（2026-12-09：A11 收发编码分离、E8 远程切换音色、B9 多台接收 / 立体声）
+
+线格式仍是 v1，HELLO 与握手 AAD「MicMask Link v1」不变；`MicYouWire.kt`、`LinkNet.kt`、`MmLinkCrypto.kt` 不改，改动只在 `MmLinkProto.kt`、`MmLinkNet.kt`、`MmLinkOpus.kt`。
+**规则：任何新消息 / 新帧只在对方声明了对应能力位时才发；收到新消息但本端功能关着时，共享层直接回「拒绝」，不进 App 逻辑。**
+
+| 新增 | 值 | 说明 |
+|---|---|---|
+| CAPS 末尾修订号 | `u8`，修订 2 填 `2` | 解码：有剩余字节才读，没有 = 1（旧版）。只用于日志「对端能力：… 修订 2」，**不用于决定功能** |
+| `CAP_STEREO_RX` | 1024 | 本端能收并使用双声道帧（§16.4） |
+| `CAP_VOICE` | 2048 | 本端认识音色控制消息（新版手机、电脑恒置位） |
+| `CAP_VOICE_CTL` | 4096 | 本端允许对方切换本机音色（手机开关开着才置位，默认关） |
+| 内层 `0x2A VOICE_REQ` / `0x2B VOICE_INFO` | — | §16.2 |
+| 音频 flags `AF_STEREO` | 2 | §16.4 |
+| `MmSession.resendCaps()` | — | 意图不变也重发 CAPS（接收偏好 / 动态能力位变了时）。旧版收到第二个 CAPS 只是更新 `peerCaps` 并重算发送编码 |
+
+兼容（「旧」= 修订 1，即手机 2.1.4-alpha.5 及以前、电脑 win-v0.1.0-alpha.7 及以前）：旧端忽略未知能力位、未知内层消息、CAPS 尾字节、未知 flags 位；
+新端看到对方没有对应能力位就不发新东西。实测：探针 T1–T7（`files/bug-reports/proto-v2-20261209/probe/`，旧代码）与新旧两份代码互连 5 组合（`compat/`）。
+
+### 16.1 A11：收发编码分离（线格式不变）
+- CAPS 的「偏好编码」= 本端**接收**偏好（`MmLinkConfig.rxPreferCodec`，不传 = `preferCodec`，旧调用方行为不变）；`preferCodec` 只作**发送**偏好。
+- 发送编码 `MmCaps.pickCodec(txPref, senderOpus, receiver, follow, lock)`：任一方不支持 Opus → PCM；本会话有发送编码锁 → 锁定值；跟随且接收方带 `CAP_PREF_RX` → 接收方偏好；其余 → 本端发送偏好。旧签名保留。
+- 会话中：`setRxPrefer(c)` 改接收偏好并重发 CAPS（对方 2.1.1-alpha.13 起当场改用它发；更旧的按它自己的设置）；`setTxPrefer(c)`；`lockTxCodec(c)`（−1 解锁）。
+  `setTxCodec(c)` = `lockTxCodec(c)`：以前对方之后重发 CAPS 会把它改回（12-08 遗留），现在保持，日志「发送编码保持固定 X（会话锁定，对方重发能力不改）」。
+
+### 16.2 E8：音色控制消息（只走 SEALED）
+```
+0x2A VOICE_REQ（控制方 → 被控方）= u8 0x2A | u8 op | u32 reqId | str8 voiceId
+     op：0 取列表；1 切换到 voiceId；2 只查当前。op ≠ 1 时 voiceId 为空串
+0x2B VOICE_INFO（被控方 → 控制方）= u8 0x2B | u8 kind | u32 reqId | u8 result | u8 state | str8 当前 id | str8 当前显示名
+                                    | u16 n | n × (str8 id | str8 显示名 | u8 vflags)
+     kind：0 回应（reqId 对上）；1 主动推送（reqId = 0：音色变了 / 切换完成，带结果码）。不是列表回应时 n = 0
+     result：0 成功 / 已是该音色；1 已开始切换（完成后再推一条 kind=1）；2 拒绝（没允许）；3 没有这个音色；4 忙；5 切换失败已保留原音色；6 太频繁；7 暂不可用
+     state 位：1 AI 实时变声在跑（热切换）；2 「为对方变声」节点在跑（切换会重启节点、重载模型，几秒无声）；4 列表被截断
+     vflags 位：1 内置音色；2 有独立配置；4 当前音色
+```
+- 文案不进协议：只传结果码，显示端按自己的界面语言出文字。
+- 长度：列表编码超过 60000 字节截断并置 state 位 4；id 的 UTF-8 超过 255 字节的项**跳过不截断**（截断后切换对不上），同样置位 4。
+- 安全：两条都是内层消息，只经 SEALED（AES-GCM + 重放窗口，握手由配对码 SPAKE2 认证）；「隧道内不加密」只放开音频，控制消息照样加密。
+  共享层：未交换 CAPS 前不处理 0x2A；`MmLinkConfig.voiceCtlAllowed()` 为 false 时直接回 result=2（不给列表、不调 App 回调）；每会话「切换」至少间隔 1.5 s，超了回 6。格式不对的音色消息忽略，不断连。
+- 发送：`sendVoiceReq()` / `sendVoiceInfo()` 在对方没有 `CAP_VOICE` 时不发、返回 false。手机开关变化 → `resendCaps()`（`CAP_VOICE_CTL` 随之出现 / 消失）。
+
+### 16.3 B9a：多台同时接收（线格式不变）
+- `MmLinkServer(..., maxSessions = { 1 })`：= 1（默认）时与以前逐行相同（新连接接管旧连接，原因「被新连接接管」）；
+  > 1 时同一设备 ID 的旧会话先关（「同一设备重新连接」）再接入，不同设备在上限内并存；满员时新连接握手成功后立即发 BYE「接收端已满（最多 N 台）」并断开，不踢已在用的。
+- `sessions()` 列出活着的会话；`current` = 最近接入的那条。UDP 分发本来就按 connId。
+- 被拒的旧手机看到「对方已断开：接收端已满…」→ 旧版提示「对方已停止接收」、不自动重连；新手机提示「电脑已连满，没有接收这台手机」、不自动重连。手机自己的接收端保持单会话。
+
+### 16.4 B9b：立体声
+- 发送条件：对方声明 `CAP_STEREO_RX` **且** 本端音源是双声道 **且** 用户开了立体声发送；否则编码前混成单声道（与修订 1 相同）。`MmSession.sendPcmCh(pcm, off, len, ch)`。
+- 帧：`flags |= AF_STEREO`；样本数仍 480（每声道，`ts` / 抖动 / `rxPos` 不变）；PCM = 1920 字节 L/R 交错 s16le；Opus = 双声道包（AUDIO + MUSIC，默认 128 kbps，带内 FEC 开），10 ms 一包约 150–240 字节。
+- UDP：Opus 立体声走 UDP；PCM 立体声数据报 1960 字节 > 1200 → 这类帧按现有规则改走 TCP。
+- 接收：本端声明了 `CAP_STEREO_RX` 时按双声道解，交给 `MmSessionListener.onPcmCh(s, pcm, ch)`（默认实现混单声道后调 `onPcm`，现有调用方零改动）；
+  没声明时与旧版相同：Opus 双声道包用单声道解码器解成混音，PCM 双声道拒收（不断连）。对方开 / 关立体声时 Opus 解码器重建（可能 1 帧 PLC）。
+- 监听流（`AF_MON`）、推理节点回传保持单声道。`MmPlayoutN(channels)`：多声道播放缓冲（给电脑端用，不替换 `MmPlayout`），漂移决策与拼接偏移按中声道算、在所有声道同一位置执行。
+- 手机（2.1.4-alpha.6 草稿）：不声明 `CAP_STEREO_RX`（注入 / 外放是单声道）；「立体声发送（实验）」默认关，只在发 App 自录的原始麦克风、对方声明立体声时双声道采集发送。

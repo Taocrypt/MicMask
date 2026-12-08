@@ -2030,5 +2030,19 @@
   "模块自救": "Module rescue",
   "模块已整体停用（上次开机异常），点此恢复": "Module fully disabled (last boot failed). Tap to restore",
   "模块已部分恢复，另一项仍关闭；点此查看": "Module partly restored, the other item is still off. Tap to view",
-  "上次开机异常，模块已自动关闭系统权限与进程内供音，点此恢复": "Last boot failed: the module turned off system permission and in-process audio. Tap to restore"
+  "上次开机异常，模块已自动关闭系统权限与进程内供音，点此恢复": "Last boot failed: the module turned off system permission and in-process audio. Tap to restore",
+  "原始麦克风 · 立体声（未开变声）": "Raw mic · stereo (voice changer off)",
+  "电脑已连满，没有接收这台手机": "The PC is full and did not accept this phone",
+  "「{0}」请求切换音色失败：{1}": "\"{0}\" failed to switch the voice: {1}",
+  "本机没有这个音色": "this voice isn't on this phone",
+  "正在切换或测速": "busy switching or benchmarking",
+  "请先打开一次 MicMask": "open MicMask once first",
+  "「{0}」把音色切换为 {1}": "\"{0}\" switched the voice to {1}",
+  "已保留原来的音色": "kept the previous voice",
+  "换音色": "Voice changed",
+  "。改了立即通知已连接的设备": ". Changes are sent to connected devices right away",
+  "立体声发送（实验）": "Stereo send (experimental)",
+  "只在发原始麦克风（没开变声）、对方支持立体声（新版电脑版）时用双声道发送，适合用手机录音乐 / 环境声；对方是旧版或手机时自动按单声道。很多手机的麦克风本身是单声道，打开也不一定有立体声效果": "Sends two channels only when sending the raw mic (voice changer off) and the other side supports stereo (new PC version). Good for recording music or ambience; older versions and phones automatically get mono. Many phone mics are mono, so turning this on may not give a stereo effect",
+  "允许已配对设备切换本机音色": "Let paired devices switch this phone's voice",
+  "打开后，已用配对码连上的电脑可以查看本机音色列表并切换当前音色（只在加密连接里，每次切换本机都会提示）。默认关": "When on, a PC connected with the pairing code can see this phone's voice list and switch the current voice (encrypted connections only; this phone shows a notice every time). Off by default"
 }
