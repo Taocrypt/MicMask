@@ -1,5 +1,11 @@
 package com.taocrypt.micmask
 
+/** Quiet PCM is ready. Leave one mixer tick before the remaining audio runs out. */
+internal fun rvcSilenceWaitMs(plannedMs: Long, outputSamples: Int?, sampleRate: Int): Long {
+    if (plannedMs <= 0 || outputSamples == null) return plannedMs
+    return minOf(plannedMs, (outputSamples * 1000L / sampleRate - 10L).coerceAtLeast(0))
+}
+
 internal fun rvcCanUseNeon(vocoder: Int) = vocoder == 0 || vocoder == 2
 
 /** Both layouts use the same decoder weights. The caller serializes access to the native handle. */

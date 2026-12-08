@@ -22,6 +22,9 @@ class ShortRing(cap: Int) {
     data class Stats(val queued: Int, val written: Long, val overwritten: Long, val trimmed: Long)
     @Synchronized fun stats() = Stats(n, writtenSamples, overwrittenSamples, trimmedSamples)
     @Synchronized fun size() = n
+    /** Until the first read, preserve the player's normal prebuffering. */
+    @Synchronized fun queuedAfterRead(): Int? =
+        n.takeIf { writtenSamples > overwrittenSamples + trimmedSamples + n }
     /** Spend at most one already-captured block of silence pacing. Keep a block of playout and room for the write. */
     @Synchronized fun silencePaceCredit(captured: Int, block: Int, pendingReads: Int = 0): Int {
         val ready = (n - pendingReads).coerceAtLeast(0)
