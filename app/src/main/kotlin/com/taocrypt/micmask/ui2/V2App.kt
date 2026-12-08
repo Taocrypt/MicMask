@@ -1590,11 +1590,11 @@ private fun VoiceItem(vm: MainViewModel, st: UiState, v: String, handle: Modifie
 private fun VoiceExportDialog(vm: MainViewModel, v: String, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     var withBase by remember { mutableStateOf(false) }
-    // 音色独立配置：默认带上；该音色没有单独配置时置灰
+    // 音色独立配置：默认不附带（2.1.4-alpha.5 草稿起，总开关开着也不默认勾），用户手动打开才附带；该音色没有单独配置时置灰
     // 总开关关着：不附带配置，也不显示这一项
     val cfgOn = remember { vm.vcfgEnabled() }
     val hasCfg = remember(v) { cfgOn && vm.vcfgHas(v) }
-    var withCfg by remember { mutableStateOf(true) }
+    var withCfg by remember { mutableStateOf(false) }
     val mb = remember(withBase) { vm.voiceExportBytes(v, withBase) / 1048576f }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         // 先关弹窗再 launch 会让这个 launcher 随弹窗一起注销，选完位置收不到结果：SAF 已建好空文件，导出却从没开始（0 B zip）

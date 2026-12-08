@@ -3149,7 +3149,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return files.size
     }
     /** 导出到用户用系统文件选择器（SAF）选的位置 */
-    fun exportVoiceTo(v: String, uri: Uri, withBase: Boolean, withCfg: Boolean = true) {
+    fun exportVoiceTo(v: String, uri: Uri, withBase: Boolean, withCfg: Boolean = false) {
         _state.value = _state.value.copy(toast = tr("正在导出 {0}…", voiceLabel(v)))
         viewModelScope.launch(Dispatchers.IO) {
             val r = runCatching { ctx.contentResolver.openOutputStream(uri, "w")!!.use { writeVoiceZip(it, v, withBase, withCfg) } }
@@ -3158,7 +3158,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     /** 导出到 cache/voiceshare/ 后交给系统分享（FileProvider）；回调在主线程，失败为 null */
-    fun exportVoiceForShare(v: String, withBase: Boolean, withCfg: Boolean = true, done: (File?) -> Unit) {
+    fun exportVoiceForShare(v: String, withBase: Boolean, withCfg: Boolean = false, done: (File?) -> Unit) {
         _state.value = _state.value.copy(toast = tr("正在打包 {0}…", voiceLabel(v)))
         viewModelScope.launch(Dispatchers.IO) {
             val r = runCatching {
