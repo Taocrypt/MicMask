@@ -132,6 +132,20 @@ object NativeAudio {
         val title: String get() = friendly(exe)
     }
 
+    /**
+     * B1（12-09 第二批）：当前 Windows 默认设备（eConsole 角色）的端点名；native 不可用 / 失败返回 null。
+     * 用来让「系统默认」跟随 Windows 默认设备切换、标出列表里的「默认」，以及判断 VB-CABLE 是否被设成了默认设备。
+     * 注意：聊天软件常用的「默认通信设备」（eCommunications）可能和它不同，这里只看「默认设备」。
+     */
+    fun defaultEndpoint(capture: Boolean): String? {
+        val l = if (available) lib else null
+        l ?: return null
+        val b = ByteArray(32 * 1024)
+        val n = runCatching { l.mm_list_endpoints(if (capture) 1 else 0, b, b.size) }.getOrDefault(-1)
+        if (n < 0) return null
+        return EndpointList.defaultOf(String(b, 0, n.coerceAtMost(b.size), Charsets.UTF_8))
+    }
+
     /** 正在用声音的进程（同一进程在多个设备上合并；在出声的排前面）。native 不可用返回空表 */
     fun sessions(): List<AppSession> {
         val l = if (available) lib else null

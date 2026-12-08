@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -99,13 +100,13 @@ private object Dlg {
     var noticesQueued = false
 }
 
-@Composable private fun sub() = MiuixTheme.colorScheme.onSurfaceVariantSummary
-@Composable private fun pri() = MiuixTheme.colorScheme.primary
-@Composable private fun errC() = MiuixTheme.colorScheme.error
+@Composable internal fun sub() = MiuixTheme.colorScheme.onSurfaceVariantSummary
+@Composable internal fun pri() = MiuixTheme.colorScheme.primary
+@Composable internal fun errC() = MiuixTheme.colorScheme.error
 
-private val S12 = 12.sp
-private val S13 = 13.sp
-private val S14 = 14.sp
+internal val S12 = 12.sp
+internal val S13 = 13.sp
+internal val S14 = 14.sp
 
 @Composable
 fun Root() {
@@ -121,9 +122,13 @@ fun Root() {
         Dlg.linkCode?.let { LinkCodeDialog(it) }
         Dlg.delete?.let { DeleteDialog(it) }
         if (Ui.closePrompt) ClosePrompt()
+        if (ConnCheck.open) CheckDialog()
         if (ExportUi.open) ExportDialog()
+        HkUi.capture?.let { HotkeyCaptureDialog(it) }
+        if (RebootUi.confirm) RebootDialog()
         // 弹窗排队：同意框 / 公告 / 其它对话框优先，更新弹窗等它们关掉；正在下载安装时更新弹窗在最上，公告先不弹
-        val otherDlg = Dlg.codePeer != null || Dlg.codeSaved != null || Dlg.rename != null || Dlg.linkCode != null || Dlg.delete != null || Ui.closePrompt || ExportUi.open
+        val otherDlg = Dlg.codePeer != null || Dlg.codeSaved != null || Dlg.rename != null || Dlg.linkCode != null || Dlg.delete != null || Ui.closePrompt || ExportUi.open ||
+            ConnCheck.open || HkUi.capture != null || RebootUi.confirm
         val beacon = BeaconOverlays(hold = AutoUpdate.installing && AutoUpdate.prompt != null)
         UpdateOverlay(blocked = beacon || otherDlg)
     }
@@ -153,6 +158,8 @@ private fun NavRail() {
             when (DeskLink.txPhase) { DeskLink.TxPhase.ON -> tr("● 发送中 → {0}", DeskLink.txTarget); DeskLink.TxPhase.CONNECTING -> tr("… 正在连接"); else -> null },
         )
         Text(if (st.isEmpty()) tr("空闲") else st.joinToString("\n"), fontSize = S12, color = sub(), modifier = Modifier.padding(start = 8.dp))
+        if (DeskLink.rxMuted || DeskLink.txMuted) Text(listOfNotNull(if (DeskLink.rxMuted) tr("接收已静音") else null, if (DeskLink.txMuted) tr("发送已静音") else null).joinToString("\n"),
+            fontSize = S12, color = errC(), modifier = Modifier.padding(start = 8.dp))
     }
 }
 
@@ -180,7 +187,7 @@ private fun Page(title: String, subtitle: String? = null, content: @Composable C
 }
 
 @Composable
-private fun Section(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun Section(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, fontSize = S13, fontWeight = FontWeight.SemiBold, color = sub(), modifier = Modifier.padding(start = 4.dp))
         Card(Modifier.fillMaxWidth()) { content() }
@@ -188,16 +195,16 @@ private fun Section(title: String, modifier: Modifier = Modifier, content: @Comp
 }
 
 @Composable
-private fun Link(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun Link(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Text(text, fontSize = S13, color = if (enabled) pri() else MiuixTheme.colorScheme.disabledOnSurface,
         modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 6.dp, vertical = 4.dp))
 }
 
 @Composable
-private fun Hint(text: String, color: Color = sub()) { Text(text, fontSize = S12, color = color) }
+internal fun Hint(text: String, color: Color = sub()) { Text(text, fontSize = S12, color = color) }
 
 @Composable
-private fun Notice(text: String, onClose: () -> Unit) {
+internal fun Notice(text: String, onClose: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(errC().copy(alpha = 0.10f)).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(text, Modifier.weight(1f), fontSize = S13, color = errC())
         Link(tr("知道了"), onClick = onClose)
@@ -242,16 +249,32 @@ fun LinkPage() {
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { AudioIO.refresh() } }
     Page(tr("传音"), tr("电脑和手机 MicMask 互传声音：左边把电脑的声音发到手机，右边把手机的声音收进电脑")) {
         NoticeBanners()
+        // C3（12-09 第二批）：整条链路一眼看清；点一段滚到对应卡片
+        LinkStrip()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Link(tr("检查连接")) { ConnCheck.show(DeskLink.txErrHost); ConnCheck.start() }
+            if (!Guide.open) Link(tr("使用引导")) { Guide.reopen() }
+        }
+        GuideCard()
         if (DeskLink.devNotice.isNotEmpty()) Notice(DeskLink.devNotice) { DeskLink.devNotice = "" }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth >= 760.dp) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { SendCard(); TargetsCard() }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { ReceiveCard(); MonitorCard(); CableCard() }
-            } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { SendCard(); TargetsCard(); ReceiveCard(); MonitorCard(); CableCard() }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("tx") { SendCard() }; Jump("targets") { TargetsCard() } }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
+            } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("tx") { SendCard() }; Jump("targets") { TargetsCard() }; Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
         }
-        DeviceGraphCard()
+        Jump("graph") { DeviceGraphCard() }
         SlotCard("home_bottom")
     }
+}
+
+/** C3：状态条点到这一段时把卡片滚进视野 */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun Jump(id: String, content: @Composable () -> Unit) {
+    val req = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    LaunchedEffect(CardJump.target) { if (CardJump.target == id) { delay(50); req.bringIntoView(); CardJump.target = "" } }
+    Box(Modifier.fillMaxWidth().bringIntoViewRequester(req)) { content() }
 }
 
 /** 输入通道列表：手机麦克风、系统默认、电脑麦克风、耳机麦克风 + 所有录音设备（全名 + 类型 + 默认标记） */
@@ -339,10 +362,25 @@ private fun SendCard() {
                     Text(DeskLink.txStatus, fontSize = S13, fontWeight = FontWeight.SemiBold)
                     if (DeskLink.txStats.isNotEmpty()) Hint(DeskLink.txStats)
                 }
-                else -> Hint(if (DeskLink.txStatus.isNotEmpty() && DeskLink.txError.isEmpty()) DeskLink.txStatus else tr("在下面「手机」里点一台手机即可连接发送；手机要在「传音」页打开「接收」（需要 Shizuku / ROOT / 系统权限模式才能注入 QQ / 微信 / 游戏）"))
+                else -> Hint(if (DeskLink.txStatus.isNotEmpty() && DeskLink.txError.isEmpty()) DeskLink.txStatus else tr("在下面「设备」里点一台手机即可连接发送；手机要在「传音」页打开「接收」（需要 Shizuku / ROOT / 系统权限模式才能注入 QQ / 微信 / 游戏）"))
             }
             if (DeskLink.duplex) Hint(tr("双向：和这台手机用同一条连接同时收发"), pri())
-            if (DeskLink.txError.isNotEmpty()) Text(DeskLink.txError, fontSize = S13, color = errC())
+            // B5（12-09 第二批）：请手机代为变声时显示手机节点状态（推理耗时 / 温度 / 温控），偏慢偏热黄字、出错红字
+            if (DeskLink.vcLine.isNotEmpty()) Text(DeskLink.vcLine, fontSize = S12, color = when (DeskLink.vcLevel) { 2 -> errC(); 1 -> Color(0xFFE08A00); else -> sub() })
+            // B7：静音 / 按住说话
+            if (busy && DeskLink.txSilent()) Hint(if (DeskLink.txMuted) tr("发送已静音：发的是静音帧，连接不断") else tr("按住说话：按住「{0}」时才发出声音", Hotkeys.get(Hotkeys.Action.PTT)?.let { Hotkeys.format(it) } ?: ""), errC())
+            else if (busy && Hotkeys.pttActive) Hint(tr("按住说话：正在发送"), pri())
+            if (DeskLink.txError.isNotEmpty()) {
+                Text(DeskLink.txError, fontSize = S13, color = errC())
+                // C11：错误带下一步
+                val act = DeskLink.txErrAction
+                if (act == "check") Link(tr("检查连接")) { ConnCheck.show(DeskLink.txErrHost); ConnCheck.start() }
+                else if (act.startsWith("code:")) SavedDevices.byId(act.removePrefix("code:"))?.let { d -> Link(tr("重新输入配对码")) { Dlg.codeSaved = d } }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Link(if (DeskLink.txMuted) tr("取消发送静音") else tr("静音发送")) { DeskLink.toggleTxMute("发送卡") }
+                Hotkeys.get(Hotkeys.Action.TX_MUTE)?.let { Hint(tr("快捷键 {0}", Hotkeys.format(it))) }
+            }
             if (busy) TextButton(if (DeskLink.txPhase == DeskLink.TxPhase.CONNECTING) tr("取消连接") else tr("停止发送"), onClick = { DeskLink.stopSend() }, modifier = Modifier.fillMaxWidth())
         }
         // 0.1.0-alpha.6：请手机代为变声（电脑发原声，手机用它的音色变声后传回，播放到右边所选设备）
@@ -354,12 +392,13 @@ private fun SendCard() {
             if (key != "phone" && DeskLink.gainDb != 0f) tr("增益 {0} dB", "%+.1f".format(DeskLink.gainDb)) else null,
             if (key != "phone" && DeskLink.agcOn) tr("自动增益") else null,
             when (DeskLink.codecMode) { 1 -> tr("发送编码 {0}", "Opus"); 2 -> tr("发送编码 {0}", "PCM"); else -> null },
+            if (DeskLink.opusKbps != 48) tr("Opus {0} kbps", DeskLink.opusKbps) else null,
             if (DeskLink.plainInTunnel) tr("隧道内不加密") else null,
         )
         Row(Modifier.fillMaxWidth().clickable { SendUi.adv = !SendUi.adv }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(tr("高级"), fontSize = S14)
-                Hint(if (changed.isEmpty()) tr("输入增益、自动增益、发送编码、隧道内不加密") else tr("已改：{0}", changed.joinToString(" · ")))
+                Hint(if (changed.isEmpty()) tr("输入增益、自动增益、发送编码、Opus 码率、隧道内不加密") else tr("已改：{0}", changed.joinToString(" · ")))
             }
             Text(if (SendUi.adv) tr("收起 ▴") else tr("展开 ▾"), fontSize = S13, color = pri())
         }
@@ -367,6 +406,11 @@ private fun SendCard() {
             if (key != "phone") Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)) { GainRow() }
             WindowDropdownPreference(items = listOf(tr("跟随手机（默认，手机选什么就用什么）"), tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
                 selectedIndex = DeskLink.codecMode, title = tr("发送编码（电脑 → 手机）"), enabled = !busy, onSelectedIndexChange = { DeskLink.setCodec(it) })
+            // B3（12-09 第二批）：电脑发出的 Opus 码率（共享配置已有的 opusBitrate，只影响电脑发出的 Opus，下次连接生效）
+            WindowDropdownPreference(items = DeskLink.OPUS_KBPS.map { if (it == 48) tr("{0} kbps（默认）", it) else tr("{0} kbps", it) },
+                selectedIndex = DeskLink.OPUS_KBPS.indexOf(DeskLink.opusKbps).coerceAtLeast(0), title = tr("Opus 码率（电脑发出）"), enabled = !busy,
+                summary = tr("唱歌 / 音乐可选 64–96 kbps；只影响电脑发给手机的 Opus（手机发给电脑的码率由手机决定），PCM 不受影响。下次连接生效"),
+                onSelectedIndexChange = { DeskLink.changeOpusKbps(DeskLink.OPUS_KBPS[it]) })
             // 第 6 轮：隧道内不加密（与手机同一协议，双方都开才生效；局域网 / 公网直连始终加密）
             SwitchPreference(checked = DeskLink.plainInTunnel, onCheckedChange = { DeskLink.setPlain(it) }, title = tr("隧道内不加密"),
                 summary = tr("只对经 Tailscale / WireGuard / ZeroTier / EasyTier 等 VPN 隧道的连接生效（隧道本身已加密），省去音频加解密；局域网 / 公网直连始终加密。双方都打开才生效，下次连接起作用") +
@@ -448,20 +492,34 @@ private fun TargetsCard() {
     var host by remember { mutableStateOf(Settings.get("tx_host")) }
     var code by remember { mutableStateOf("") }
     val busy = DeskLink.txOn
-    Section(tr("手机")) {
+    // E1（12-09 第二批）：卡片按「设备」措辞（列表里也会有另一台电脑）
+    Section(tr("设备")) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(tr("局域网里开着「接收」的手机"), fontSize = S14, fontWeight = FontWeight.SemiBold)
+            Text(tr("局域网里开着「接收」的设备（手机或另一台电脑）"), fontSize = S14, fontWeight = FontWeight.SemiBold)
             val found = DeskLink.devices
-            if (found.isEmpty()) Hint(tr("正在扫描…还没发现。请在手机「传音」页打开「接收」并保持在同一 Wi-Fi；异地组网（EasyTier / Tailscale 等）扫不到，请用下面的手动连接。"))
+            // C11：扫描 30 秒还没发现时给下一步和「重新扫描」
+            var scanAt by remember { mutableStateOf(System.currentTimeMillis()) }
+            var tick by remember { mutableStateOf(0) }
+            LaunchedEffect(found.isEmpty()) { while (found.isEmpty()) { delay(5000); tick++ } }
+            val waited = tick >= 0 && System.currentTimeMillis() - scanAt > 30_000
+            if (found.isEmpty() && !waited) Hint(tr("正在扫描…还没发现。请在手机「传音」页打开「接收」并保持在同一 Wi-Fi；异地组网（EasyTier / Tailscale 等）扫不到，请用下面的手动连接。"))
+            if (found.isEmpty() && waited) {
+                Hint(tr("扫了 30 秒还没发现：① 手机「传音」页打开了「接收」吗？② 手机和电脑连的是同一个 Wi-Fi 吗（访客网络 / 路由器「AP 隔离」会挡住发现）？③ 扫不到也能连：手机「接收」页的二维码 / 链接，或下面手动填 IP。"), errC())
+                Row {
+                    Link(tr("重新扫描")) { scanAt = System.currentTimeMillis(); Thread({ Discovery.rescan(DeskLink::addLog) }, "mdns-rescan").apply { isDaemon = true; start() } }
+                    Link(tr("检查连接")) { ConnCheck.show(); ConnCheck.start() }
+                }
+            }
             found.forEach { p ->
                 val sv = SavedDevices.match(p)
                 val cur = busy && (DeskLink.txTarget == (sv?.title ?: p.name))
-                DevRow(sv?.title ?: p.name, "${p.host}:${p.port} · " + (if (p.platform == "windows") tr("电脑") else tr("手机")) + (if (sv != null) tr(" · 已保存") else ""),
+                DevRow(sv?.title ?: p.name, "${p.host}:${p.port} · " + (if (p.platform == "windows") tr("另一台电脑") else tr("手机")) + (if (sv != null) tr(" · 已保存") else ""),
                     action = if (cur) tr("发送中") else if (sv?.code?.length == 6) tr("连接") else tr("添加"), enabled = !busy,
                     disabledWhy = tr("正在发送，先停止")) {
                     if (!DeskLink.connectPeer(p)) Dlg.codePeer = p
                 }
             }
+            if (found.any { it.platform == "windows" }) Hint(tr("电脑 ↔ 电脑（两台都装 MicMask 电脑版）协议上可用，但还没有真机验证过"))
             TailnetPeers(busy)
             Spacer(Modifier.height(4.dp))
             Text(tr("已保存的设备"), fontSize = S14, fontWeight = FontWeight.SemiBold)
@@ -477,7 +535,7 @@ private fun TargetsCard() {
                             (if (d.id in DeskLink.takenOver) tr(" · 已被其他设备或程序接管，自动连接已暂停（点「连接」接回）") else ""))
                     }
                     Link(if (d.code.length == 6) tr("连接") else tr("输入配对码"), enabled = !busy) { if (!DeskLink.connectSaved(d)) Dlg.codeSaved = d }
-                    Link(if (d.auto) tr("自动✓") else tr("自动✗")) { SavedDevices.update(d.id) { it.copy(auto = !it.auto) } }
+                    Link(if (d.auto) tr("自动连接：开") else tr("自动连接：关")) { SavedDevices.update(d.id) { it.copy(auto = !it.auto) } }
                     Link(tr("重命名")) { Dlg.rename = d }
                     Link(tr("删除")) { Dlg.delete = d }
                 }
@@ -489,7 +547,8 @@ private fun TargetsCard() {
             Text(tr("粘贴手机分享的链接"), fontSize = S14, fontWeight = FontWeight.SemiBold)
             var linkText by remember { mutableStateOf("") }
             var clipLink by remember { mutableStateOf<LinkUri.Link?>(null) }
-            LaunchedEffect(Unit) { while (true) { awaitWindowShown(); clipLink = clipboardLink(); delay(1500) } }
+            // C9（12-09 第二批）：只在窗口获得焦点时读一次剪贴板（以前每 1.5 秒轮询）
+            LaunchedEffect(Ui.focusTick) { clipLink = withContext(Dispatchers.IO) { clipboardLink() } }
             TextField(value = linkText, onValueChange = { linkText = it.take(600) }, label = tr("micmask://link?…（手机「接收」页的链接 / 二维码内容）"), singleLine = true, modifier = Modifier.fillMaxWidth())
             val parsed = LinkUri.parse(linkText)
             if (linkText.isNotBlank() && parsed == null) Hint(tr("不是 MicMask 链接：应以 micmask://link? 开头，带 h=地址"), errC())
@@ -503,7 +562,7 @@ private fun TargetsCard() {
             if (cl != null && linkText.isBlank() && !busy) Link(tr("剪贴板里有「{0}」的链接，点这里导入", cl.name.ifEmpty { cl.hosts.first() })) { if (!DeskLink.connectLink(cl)) Dlg.linkCode = cl }
             Spacer(Modifier.height(4.dp))
             Text(tr("手动连接（IP）"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("手机 IP（可带端口，如 192.168.1.5:47310；USB：手机先「发送」连 127.0.0.1，这里填 127.0.0.1）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("对方 IP（可带端口，如 192.168.1.5:47310；USB：手机先「发送」连 127.0.0.1，这里填 127.0.0.1）"), singleLine = true, modifier = Modifier.fillMaxWidth())
             var usb by remember { mutableStateOf(DeskAdb.status) }
             var usbBusy by remember { mutableStateOf(false) }
             val usbScope = rememberCoroutineScope()
@@ -544,7 +603,7 @@ private fun DevRow(title: String, summary: String, action: String, enabled: Bool
 @Composable
 private fun CodeField(code: String, onChange: (String) -> Unit) {
     var clip by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { while (true) { awaitWindowShown(); clip = clipboardCode(); delay(1500) } }
+    LaunchedEffect(Ui.focusTick) { clip = withContext(Dispatchers.IO) { clipboardCode() } }
     TextField(value = code, onValueChange = { v -> onChange(v.filter(Char::isDigit).take(6)) }, label = tr("配对码（手机「接收」显示的 6 位数字）"), singleLine = true, modifier = Modifier.fillMaxWidth())
     val c = clip
     if (c != null && c != code) Link(tr("粘贴剪贴板里的配对码 {0}", c.chunked(3).joinToString(" "))) { onChange(c) }
@@ -580,8 +639,17 @@ private fun ReceiveCard() {
             summary = tr("手机发给电脑时按这里的编码（手机为新版时）。手机上的「编码偏好」只决定别人发给手机用什么") +
                 if (DeskLink.rxOn) "\n" + tr("接收中不能更换，先关闭接收") else "",
             onSelectedIndexChange = { DeskLink.setRxCodec(it) })
+        // B4（12-09 第二批）：延迟模式（接收缓冲），马上生效
+        LatencyModeRow()
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!DeskLink.rxOn && DeskLink.rxError.isNotEmpty()) Text(DeskLink.rxError, fontSize = S13, color = errC())
+            if (!DeskLink.rxOn && DeskLink.rxError.isNotEmpty()) {
+                Text(DeskLink.rxError, fontSize = S13, color = errC())
+                Link(tr("检查连接")) { ConnCheck.show(); ConnCheck.start() }
+            }
+            // A6：开着接收 60 秒没人连进来时的防火墙 / 网络类别提示
+            FwNotice()
+            // B2：接收音量 / 静音
+            RxVolumeRow()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("配对码"), fontSize = S13, color = sub())
                 SelectionContainer { Text(DeskLink.code.chunked(3).joinToString(" "), Modifier.padding(horizontal = 12.dp), fontSize = 28.sp, fontWeight = FontWeight.Bold, color = pri(), fontFamily = FontFamily.Monospace) }
@@ -622,7 +690,7 @@ private fun ReceiveCard() {
             Row { Link(tr("刷新本机地址")) { Discovery.bump() }; Hint(tr("换了网络后地址和二维码会在 10 秒内自动更新")) }
             if (DeskLink.rxOn) LevelBar({ if (DeskLink.rxPeer != null) DeskLink.rxLevel else null }, tr("连上了但没有声音：手机那边可能静音或没在说话"), tr("接收电平"))
             if (DeskLink.rxPeer != null) Hint(tr("来自 {0}", DeskLink.rxPeer ?: "") + (if (DeskLink.duplex) tr("（双向：同一条连接）") else "") + "\n" + DeskLink.rxStats)
-            Hint(tr("首次接收时 Windows 防火墙会询问是否允许 MicMask 访问网络，请勾选「专用网络」并允许。"))
+            Hint(tr("首次接收时 Windows 防火墙会询问是否允许 MicMask 访问网络，请勾选「专用网络」并允许。手机扫得到却连不上时点上面的「检查连接」。"))
         }
     }
 }
@@ -764,6 +832,13 @@ private fun CableCard() {
                     }
                 })
             if (msg.isNotEmpty()) Text(msg, fontSize = S12, color = pri())
+            // D6（12-09 第二批）：装完设备没出现 → 给「立即重启 / 稍后」（重启前二次确认）
+            if (!has && VbCable.needReboot) Row(verticalAlignment = Alignment.CenterVertically) {
+                Link(tr("立即重启电脑")) { RebootUi.confirm = true }
+                Link(tr("稍后")) { msg = tr("重启电脑后 VB-CABLE 才会出现") }
+            }
+            // C12：CABLE 被设成系统默认设备
+            if (has) CableDefaultWarn()
             Hint(tr("VB-CABLE 由 VB-Audio Software 提供，是捐赠软件（donationware），欢迎到 vb-cable.com 支持作者。MicMask 只原样附带其官方安装包，不修改。"))
             Link(tr("访问 vb-cable.com 支持作者")) { openUrl(VbCable.SITE) }
         }
@@ -781,7 +856,10 @@ internal object DlgKeys {
     private val stack = ArrayList<Entry>()
     fun push(e: Entry) { stack.add(e) }
     fun remove(e: Entry) { stack.remove(e) }
+    /** 快捷键录入（B7）时接管所有按键 */
+    var capture: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)? = null
     fun handle(ev: androidx.compose.ui.input.key.KeyEvent): Boolean {
+        capture?.let { return it(ev) }
         if (ev.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return false
         val top = stack.lastOrNull() ?: return false
         return when (ev.key) {
@@ -793,7 +871,7 @@ internal object DlgKeys {
 }
 
 @Composable
-private fun Overlay(onDismiss: () -> Unit, onEnter: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+internal fun Overlay(onDismiss: () -> Unit, onEnter: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val keys = remember { DlgKeys.Entry(onDismiss, onEnter) }
     SideEffect { keys.esc = onDismiss; keys.enter = onEnter }
     DisposableEffect(Unit) { DlgKeys.push(keys); onDispose { DlgKeys.remove(keys) } }
@@ -1106,12 +1184,14 @@ private fun SettingsPage() {
     Page(tr("设置")) {
         Section(tr("通用")) {
             WindowDropdownPreference(items = listOf(tr("跟随系统"), "简体中文", "English"), selectedIndex = I18n.lang, title = tr("语言"), onSelectedIndexChange = { I18n.set(it) })
+            AppearanceRow()
             val ca = Settings.get("close_action")
             var close by remember { mutableStateOf(when (ca) { "exit" -> 1; "tray" -> 0; else -> 2 }) }
             WindowDropdownPreference(items = listOf(tr("最小化到托盘"), tr("直接退出"), tr("每次询问")), selectedIndex = close, title = tr("点关闭按钮时"),
                 summary = if (!Ui.trayOk) tr("这台电脑不支持托盘图标，关闭即退出") else tr("托盘里收发继续工作；托盘菜单可开始/停止接收和发送、退出"),
                 onSelectedIndexChange = { close = it; Settings.set("close_action", when (it) { 0 -> "tray"; 1 -> "exit"; else -> "" }) })
             AutoStartRow()
+            TrayNotifyRow()
             var restore by remember { mutableStateOf(Settings.getBool("rx_restore", true)) }
             SwitchPreference(checked = restore, onCheckedChange = { restore = it; Settings.setBool("rx_restore", it) }, title = tr("启动时恢复接收"),
                 summary = tr("上次退出时开着「接收」，下次启动自动打开"))
@@ -1132,7 +1212,10 @@ private fun SettingsPage() {
             var usbAuto by remember { mutableStateOf(DeskAdb.auto) }
             SwitchPreference(checked = usbAuto, onCheckedChange = { usbAuto = it; DeskAdb.auto = it }, title = tr("USB 自动连接"),
                 summary = tr("电脑上装了 adb 时：电脑「接收」开着，USB 连着并允许调试的手机自动做端口映射（adb reverse {0}），手机发送填 127.0.0.1 即可；关闭接收、关掉这个开关或退出 MicMask 时撤销映射（不再一直占着手机的 {0} 端口）。MicMask 不附带 adb", MmLink.DEFAULT_PORT))
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) { Link(tr("使用说明")) { Ui.openManual() } }
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                Link(tr("使用说明")) { Ui.openManual() }
+                Link(tr("重新显示使用引导")) { Guide.reopen(); Ui.page = 0 }
+            }
         }
         Section(tr("本机设备名")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1157,6 +1240,7 @@ private fun SettingsPage() {
                         else tr("已关：只上报基础统计（启动次数、公告和推荐的曝光点击）"))
             } else Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。")) }
         }
+        HotkeySection()
         TailscaleSection()
         Section(tr("数据与日志")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1168,6 +1252,9 @@ private fun SettingsPage() {
                     ExportLink()
                 }
                 Hint(tr("导出为 zip：日志 + 系统信息（Windows / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、设置项）。配对码和密钥不会写入。"))
+                Hint(tr("配对码（本机的和已保存设备的）在设置文件里加密保存（Windows DPAPI，只有当前 Windows 用户能解开）。卸载时可以选择同时删除设置和日志（默认保留，升级 / 重装后赞助绑定和已保存设备都还在）。"))
+                // E4（12-09 第二批）：设置备份与恢复
+                BackupRow()
             }
         }
     }
@@ -1268,6 +1355,8 @@ private fun AboutPage() {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(tr("MicMask 电脑版 {0}", BuildInfo.VERSION), fontWeight = FontWeight.SemiBold)
                 Hint(tr("测试版，未在真机上完整验证。开源（GPL-3.0）：github.com/Taocrypt/MicMask"))
+                // D3（12-09 第二批）：不做代码签名（作者决定），说明 SmartScreen 与杀软拦截
+                Hint(tr("安装包没有代码签名：Windows 弹「Windows 已保护你的电脑」（SmartScreen）时，点「更多信息」→「仍要运行」。杀毒软件拦了 mmaudio.dll 时 MicMask 会自动改用 DirectSound（兼容模式），也可以把安装目录加入杀软白名单。"))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val rel = AutoUpdate.found
                     Text(AutoUpdate.status.ifEmpty { tr("检查更新（GitHub Release，电脑版标签 win-v…）") }, Modifier.weight(1f), fontSize = S13,
@@ -1412,29 +1501,45 @@ const val MANUAL_URL = Manual.WEB_URL
 
 // ================================================================ 日志
 
+/**
+ * 日志页。C9（12-09 第二批）：惰性列表（LazyColumn，只组合看得见的行，不再一次组合 400 行）+ 关键字过滤 + 「跟随最新」（新日志到来时滚到底）。
+ * 页面本身不滚动（列表自己滚），所以不用 Page()。
+ */
 @Composable
 private fun LogPage() {
     var lv by remember { mutableStateOf(0) }   // 0 全部 1 W+E 2 只看 E
+    var q by remember { mutableStateOf("") }
+    var follow by remember { mutableStateOf(true) }
     val all = DeskLog.tail
-    val shown = all.filter { when (lv) { 1 -> it.level == 'W' || it.level == 'E'; 2 -> it.level == 'E'; else -> true } }.takeLast(400)
-    Page(tr("日志"), tr("反馈问题时请点「导出日志」把 zip 发给作者；日志已脱敏，不含声音和配对码")) {
+    val shown = all.filter { when (lv) { 1 -> it.level == 'W' || it.level == 'E'; 2 -> it.level == 'E'; else -> true } }
+        .let { l -> if (q.isBlank()) l else l.filter { it.line().contains(q.trim(), ignoreCase = true) } }.takeLast(2000)
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(shown.size, follow) { if (follow && shown.isNotEmpty()) listState.scrollToItem(shown.lastIndex) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column {
+            Text(tr("日志"), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(tr("反馈问题时请点「导出日志」把 zip 发给作者；日志已脱敏，不含声音和配对码"), fontSize = S13, color = sub())
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(tr("全部"), tr("警告和错误"), tr("只看错误")).forEachIndexed { i, t ->
                 Text(t, fontSize = S13, color = if (lv == i) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
                     modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(if (lv == i) pri() else MiuixTheme.colorScheme.secondaryContainer).clickable { lv = i }.padding(horizontal = 12.dp, vertical = 5.dp))
             }
             Spacer(Modifier.weight(1f))
+            Link(if (follow) tr("跟随最新：开") else tr("跟随最新：关")) { follow = !follow }
             var copied by remember { mutableStateOf(false) }
             LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
             Link(if (copied) tr("已复制") else tr("复制显示的日志")) { copyText(shown.joinToString("\n") { it.line() }); copied = true }
             ExportLink()
         }
-        Hint(tr("日志文件：{0}（按天保存，保留最近 7 个文件、最多 20 MB）", DeskLog.dir.path))
-        Card(Modifier.fillMaxWidth()) {
+        TextField(value = q, onValueChange = { q = it.take(80) }, label = tr("搜索日志（关键字）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+        Hint(tr("日志文件：{0}（按天保存，保留最近 7 个文件、最多 20 MB）", DeskLog.dir.path) + (if (q.isNotBlank()) "  ·  " + tr("匹配 {0} 行", shown.size) else ""))
+        Card(Modifier.fillMaxWidth().weight(1f)) {
             SelectionContainer {
-                Column(Modifier.padding(14.dp)) {
-                    if (shown.isEmpty()) Text(tr("（暂无）"), fontSize = 11.sp, color = sub())
-                    shown.forEach { e ->
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(14.dp), state = listState) {
+                    if (shown.isEmpty()) item { Text(tr("（暂无）"), fontSize = 11.sp, color = sub()) }
+                    items(shown.size) { i ->
+                        val e = shown[i]
                         Text(e.line(), fontSize = 11.sp, fontFamily = FontFamily.Monospace,
                             color = when (e.level) { 'E' -> errC(); 'W' -> Color(0xFFE08A00); else -> sub() })
                     }
@@ -1455,6 +1560,8 @@ private fun ExportLink() {
 internal fun ExportDialog() {
     var title by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf("") }
+    var type by remember { mutableStateOf("") }
+    var dir by remember { mutableStateOf(DeskLog.exportDir()) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -1463,9 +1570,25 @@ internal fun ExportDialog() {
     Overlay({ if (problem.isBlank()) close() }) {
         Text(tr("导出日志"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Hint(tr("会打包日志和系统信息（配对码、密钥不会写入），保存到桌面并在资源管理器里选中，方便发给开发者。"))
+        // E3（12-09 第二批）：问题类型（文件名加【类型】前缀，便于作者分拣）
+        Text(tr("问题类型"), fontSize = S13, color = sub())
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            DeskLog.PROBLEM_TYPES.forEach { k ->
+                val sel = type == k
+                Text(problemTypeText(k), fontSize = S13, color = if (sel) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(if (sel) pri() else MiuixTheme.colorScheme.secondaryContainer).clickable { type = if (sel) "" else k }.padding(horizontal = 10.dp, vertical = 5.dp))
+            }
+        }
         TextField(value = title, onValueChange = { title = it.replace("\n", " ").take(80) }, label = tr("标题（用作文件名，可留空）"), singleLine = true, modifier = Modifier.fillMaxWidth())
-        val name = DeskLog.safeFileName(title)
-        Hint(tr("文件名：{0}", (name ?: DeskLog.defaultExportName().removeSuffix(".zip")) + ".zip"))
+        Hint(tr("文件名：{0}", (DeskLog.exportBase(type, title) ?: DeskLog.defaultExportName().removeSuffix(".zip")) + ".zip"))
+        // D4：保存位置（默认真实桌面；可改，记住）
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Hint(tr("保存到：{0}", dir.path))
+            Link(tr("更改…"), enabled = !busy) {
+                chooseFile(false, "", dirOnly = true)?.let { d -> dir = d; Settings.set("export_dir", d.path) }
+            }
+            if (Settings.get("export_dir").isNotEmpty()) Link(tr("恢复为桌面"), enabled = !busy) { Settings.set("export_dir", ""); dir = DeskLog.exportDir() }
+        }
         TextField(value = problem, onValueChange = { problem = it.take(4000) }, label = tr("遇到的具体问题（什么时候、做了什么、看到什么）"), singleLine = false, minLines = 4, maxLines = 10, modifier = Modifier.fillMaxWidth())
         if (err.isNotEmpty()) Hint(err, errC())
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1473,7 +1596,7 @@ internal fun ExportDialog() {
             TextButton(if (busy) tr("正在导出…") else tr("导出"), enabled = !busy, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
                 busy = true; err = ""
                 scope.launch {
-                    val r = withContext(Dispatchers.IO) { runCatching { DeskLog.exportWithReport(title, problem) } }
+                    val r = withContext(Dispatchers.IO) { runCatching { DeskLog.exportWithReport(title, problem, type) } }
                     busy = false
                     r.onSuccess { ExportUi.lastMsg = tr("已导出：{0}", it.absolutePath); DeskLog.i("系统", ExportUi.lastMsg); ExportUi.open = false }
                         .onFailure { err = tr("导出失败：{0}", it.message ?: it.javaClass.simpleName); DeskLog.e("系统", err) }
@@ -1482,6 +1605,9 @@ internal fun ExportDialog() {
         }
     }
 }
+
+/** E3：问题类型（存中文）→ 界面文字 */
+fun problemTypeText(k: String) = when (k) { "连不上" -> tr("连不上"); "没声音" -> tr("没声音"); "延迟" -> tr("延迟"); "卡顿" -> tr("卡顿"); else -> tr("其它") }
 
 fun openUrl(u: String) { runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(u)) }.onFailure { DeskLink.addLog("打开链接失败：$u") } }
 

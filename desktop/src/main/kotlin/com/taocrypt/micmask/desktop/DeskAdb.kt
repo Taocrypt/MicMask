@@ -61,6 +61,21 @@ object DeskAdb {
         status = ""; lastOk = false
     }
 
+    /** A12（12-09 第二批）：最近一次看到的 USB 设备（自动映射线程 / 一键连接时刷新） */
+    @Volatile var lastDevs: List<Dev> = emptyList(); private set
+    /** 本次映射着的设备数（同设备判断用：多台 USB 手机时不能按 127.0.0.1 认） */
+    val mappedCount: Int get() = synchronized(this) { mapped.size }
+    fun isMapped(serial: String) = synchronized(this) { serial in mapped }
+    /** 界面显示：型号（序列号） */
+    fun label(d: Dev) = if (d.model.isNotEmpty()) "${d.model}（${d.serial}）" else d.serial
+
+    /** 现在跑一次 adb devices -l（「检查连接」用，最多 8 秒）；没装 adb 返回空 */
+    fun listNow(): List<Dev> {
+        val adb = find() ?: return emptyList()
+        val (c, o) = runCatching { run(adb, "devices", "-l", timeoutS = 8) }.getOrDefault(-1 to "")
+        return if (c == 0) parseDevices(o).also { lastDevs = it } else lastDevs
+    }
+
     /** reverse --list 的输出里有没有 tcp:<port> 的映射（纯函数，自测覆盖） */
     fun hasReverse(listOut: String, port: Int): Boolean = listOut.lines().any { l -> l.split(Regex("\\s+")).any { it == "tcp:$port" } }
 
@@ -98,13 +113,14 @@ object DeskAdb {
         val (code, out) = runCatching { run(adb, "devices", "-l", timeoutS = 15) }.getOrElse { return tr("adb 运行失败：{0}", it.message ?: "").also { s -> status = s } }
         if (code != 0) return tr("adb devices 失败：{0}", out.trim().take(200)).also { status = it; DeskLink.addLog(it) }
         val devs = parseDevices(out)
+        lastDevs = devs
         val ok = devs.filter { it.state == "device" }
         if (ok.isEmpty()) return (if (devs.any { it.state == "unauthorized" }) tr("手机上还没允许 USB 调试：解锁手机，在弹窗里点「允许」")
             else tr("没有检测到 USB 连接的手机（需要在开发者选项里打开 USB 调试）")).also { status = it }
         val res = ok.map { d ->
             val p = MmLink.DEFAULT_PORT
             val r = run(adb, "-s", d.serial, "reverse", "tcp:$p", "tcp:$p")
-            val name = d.model.ifEmpty { d.serial }
+            val name = label(d)
             if (r.first == 0) { done += d.serial; mapped += d.serial; DeskLink.addLog("USB：$name 已映射（reverse $p；电脑 → 手机走手机发起的同一条连接）"); name }
             else { DeskLink.addLog("USB：$name 映射失败：${r.second.trim().take(200)}"); null }
         }
@@ -112,7 +128,9 @@ object DeskAdb {
         lastOk = names.isNotEmpty()
         status = rxNote + (if (names.isEmpty()) tr("端口映射失败，详见日志")
             else tr("已通过 USB 映射：{0}。手机「发送」连 127.0.0.1 即可双向：手机的声音传到电脑，电脑对这台手机点发送时走同一条连接传回手机", names.joinToString()) +
-                tr("（关闭接收或退出 MicMask 时自动撤销映射）"))
+                tr("（关闭接收或退出 MicMask 时自动撤销映射）")) +
+            // A12：adb reverse 对多台设备用同一个电脑端口，手机连进来时都是 127.0.0.1，分不出是哪一台
+            (if (names.size > 1) "\n" + tr("检测到 {0} 台 USB 手机：USB 同时只支持一台（手机经 USB 连进来时都是 127.0.0.1，电脑分不出是哪一台），请只插一台，或在「已保存的设备」里点那台手机连接", names.size) else "")
         return status
     }
 
@@ -126,7 +144,8 @@ object DeskAdb {
                 runCatching {
                     val (code, out) = run(adb, "devices", "-l", timeoutS = 15)
                     if (code == 0) {
-                        val now = parseDevices(out).filter { it.state == "device" }.map { it.serial }.toSet()
+                        val all = parseDevices(out); lastDevs = all
+                        val now = all.filter { it.state == "device" }.map { it.serial }.toSet()
                         synchronized(this) { done.retainAll(now); mapped.retainAll(now); staleChecked.retainAll(now) }
                         if (DeskLink.rxOn) { if (now.any { it !in done }) connectAll() }
                         else for (sn in now.filter { synchronized(this) { staleChecked.add(it) } }) {

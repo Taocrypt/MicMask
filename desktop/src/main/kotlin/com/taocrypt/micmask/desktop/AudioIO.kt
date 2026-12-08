@@ -51,8 +51,26 @@ object AudioIO {
         Dev(mi.name, mi, e?.kind?.takeIf { it != Kind.OTHER } ?: guessKind(mi.name), e?.isDefault == true)
     }
 
-    fun outputs(): List<Dev> = listOf(Dev("", null, isDefault = true)) + build(mixers(SourceDataLine::class.java), WinEndpoints.render())
-    fun inputs(): List<Dev> = listOf(Dev("", null, isDefault = true)) + build(mixers(TargetDataLine::class.java), WinEndpoints.capture())
+    fun outputs(): List<Dev> = listOf(Dev("", null, isDefault = true)) + markDefault(build(mixers(SourceDataLine::class.java), WinEndpoints.render()), false)
+    fun inputs(): List<Dev> = listOf(Dev("", null, isDefault = true)) + markDefault(build(mixers(TargetDataLine::class.java), WinEndpoints.capture()), true)
+
+    /**
+     * B1（12-09 第二批）：「默认」标记优先用 WASAPI 查到的当前默认设备（实时），查不到再用注册表推断的（注册表 Role:0 时间戳，可能滞后）。
+     * 不在界面线程上加载 native（NativeAudio.available 在界面线程上没加载完时返回 false → 走注册表）。
+     */
+    private fun markDefault(l: List<Dev>, capture: Boolean): List<Dev> {
+        val def = runCatching { NativeAudio.defaultEndpoint(capture) }.getOrNull() ?: return l
+        if (l.none { DevName.same(it.name, def) }) return l
+        return l.map { it.copy(isDefault = DevName.same(it.name, def)) }
+    }
+
+    /**
+     * 当前系统默认设备名。fresh = true（后台线程）：WASAPI 实时查；否则取设备列表里标了「默认」的那台（列表 2 秒刷新一次，界面线程可调）。
+     * 都没有返回 null。
+     */
+    fun defaultName(capture: Boolean, fresh: Boolean = false): String? =
+        (if (fresh) runCatching { NativeAudio.defaultEndpoint(capture) }.getOrNull() else null)
+            ?: (if (capture) inList else outList).firstOrNull { it.mixer != null && it.isDefault }?.name
 
     /** 设备显示名：mixer=null 的是「系统默认」，后面带上当前默认设备的全名（能查到时） */
     fun label(d: Dev?, list: List<Dev>, input: Boolean): String {

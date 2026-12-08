@@ -127,6 +127,12 @@ object Discovery {
     }
 
     fun current(): List<PeerDevice> = synchronized(found) { found.values.sortedBy { it.name } }
+
+    /** 正在运行的 JmDNS 实例数（= 开了 mDNS 的网卡数；「检查连接」用） */
+    @Synchronized fun instanceCount() = inst.size
+
+    /** C11（12-09 第二批）：「重新扫描」——按现在的网卡重建发现与广播（清空已发现列表，重新查询） */
+    fun rescan(log: (String) -> Unit) { synchronized(this) { rebuild(log, mdnsKeyNow()) } }
     private fun publish() { onChange(current()) }
 
     /** 广播本机接收端 */

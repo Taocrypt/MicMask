@@ -65,6 +65,22 @@ object VbCable {
         val out = p.inputStream.bufferedReader().readText()
         val rc = p.waitFor()
         if (rc != 0) return tr("安装未完成（可能取消了权限确认）：{0}。也可手动运行 {1}", out.trim().take(200), exe.absolutePath)
-        return if (installed()) tr("VB-CABLE 已安装。建议重启电脑后再用") else tr("安装程序已运行完。VB-CABLE 需要重启电脑后才会出现；重启后在聊天软件里把麦克风选成「CABLE Output」")
+        // D6（12-09 第二批）：装完等最多 10 秒看设备是否出现；没出现就要重启（界面给「立即重启 / 稍后」）
+        val end = System.currentTimeMillis() + 10_000
+        while (!installed() && System.currentTimeMillis() < end) { Thread.sleep(1000); WinEndpoints.invalidate() }
+        needReboot = !installed()
+        log("安装程序退出码 0；设备${if (needReboot) "还没出现，需要重启电脑" else "已出现"}")
+        return if (!needReboot) tr("VB-CABLE 已安装。建议重启电脑后再用") else tr("安装程序已运行完。VB-CABLE 需要重启电脑后才会出现；重启后在聊天软件里把麦克风选成「CABLE Output」")
+    }
+
+    /** 上次安装后设备没出现，需要重启电脑 */
+    @Volatile var needReboot = false; private set
+
+    /** D6：重启电脑（10 秒后；界面先二次确认）。返回 true = 已发出重启命令 */
+    fun reboot(log: (String) -> Unit): Boolean {
+        val sys = System.getenv("SystemRoot") ?: "C:\\Windows"
+        val ok = runCatching { ProcessBuilder("$sys\\System32\\shutdown.exe", "/r", "/t", "10", "/c", "MicMask: VB-CABLE").start().waitFor() == 0 }.getOrDefault(false)
+        log("VB-CABLE：请求重启电脑（shutdown /r /t 10）${if (ok) "已发出" else "失败"}")
+        return ok
     }
 }

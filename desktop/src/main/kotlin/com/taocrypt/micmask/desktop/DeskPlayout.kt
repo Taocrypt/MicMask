@@ -18,6 +18,8 @@ class DeskPlayout(private val sr: Int = MmLink.SR) {
     private val pb = MmPlayout(targetMs = 30, hardMs = 400, sr = sr)
 
     @Volatile var jitterMs = 0f
+    /** B4（12-09 第二批）：延迟模式 0 延迟优先 / 1 平衡（默认）/ 2 稳定优先，见 [bounds] */
+    @Volatile var mode = 1
     /** 音频经 TCP 到达（UDP 不通 / 隧道只走 TCP）：水位下限、上限更高 */
     @Volatile var tcp = false
     // 最近 10 秒每秒最大到达间隔（毫秒）
@@ -36,9 +38,24 @@ class DeskPlayout(private val sr: Int = MmLink.SR) {
     val plcFrames get() = pb.plcFrames
 
     fun targetMs(): Int {
-        val (lo, hi) = if (tcp) 60 to 250 else 30 to 150
+        val b = bounds(mode, tcp)
         val gap = synchronized(this) { gapMax.max() } - 10
-        return maxOf((2 * jitterMs + 20).toInt(), gap).coerceIn(lo, hi) + boostMs
+        return maxOf((2 * jitterMs + 20).toInt(), gap).coerceIn(b.lo, b.hi) + boostMs.coerceAtMost(b.boostMax)
+    }
+
+    /** 目标水位下限 / 上限 / 断流补偿上限（毫秒） */
+    data class Bounds(val lo: Int, val hi: Int, val boostMax: Int)
+
+    companion object {
+        /**
+         * B4：延迟模式 → 水位范围（纯函数，自测覆盖）。平衡 = 以前的固定值（UDP 30–150 / TCP 60–250，补偿 60 / 100）；
+         * 延迟优先压低下限和补偿（Wi-Fi 下断流会多）；稳定优先抬高下限（多 30–40 ms 延迟换更少断流）。
+         */
+        fun bounds(mode: Int, tcp: Boolean): Bounds = when (mode) {
+            0 -> if (tcp) Bounds(40, 180, 60) else Bounds(20, 100, 30)
+            2 -> if (tcp) Bounds(100, 300, 150) else Bounds(60, 200, 100)
+            else -> if (tcp) Bounds(60, 250, 100) else Bounds(30, 150, 60)
+        }
     }
     /** 最近 10 秒最大到达间隔（日志用） */
     @Synchronized fun peakGapMs() = gapMax.max()
@@ -72,7 +89,7 @@ class DeskPlayout(private val sr: Int = MmLink.SR) {
         synchronized(this) {
             clock += len
             val u = pb.underruns
-            if (u > lastUnderruns) { boostMs = (boostMs + 10 * (u - lastUnderruns).toInt()).coerceAtMost(if (tcp) 100 else 60); lastUnderruns = u; lastUnderrunAt = clock }
+            if (u > lastUnderruns) { boostMs = (boostMs + 10 * (u - lastUnderruns).toInt()).coerceAtMost(bounds(mode, tcp).boostMax); lastUnderruns = u; lastUnderrunAt = clock }
             // 30 秒没断流，补偿每 5 秒回落 5 ms
             if (boostMs > 0 && clock - lastUnderrunAt > 30L * sr) { boostMs -= 5; lastUnderrunAt = clock - 25L * sr }
         }

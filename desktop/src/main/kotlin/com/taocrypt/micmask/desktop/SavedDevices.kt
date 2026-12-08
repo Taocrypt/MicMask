@@ -29,21 +29,31 @@ data class SavedDev(
 object SavedDevices {
     var list by mutableStateOf(load()); private set
 
+    /** D5（12-09 第二批）：配对码在设置文件里用 DPAPI 加密（CodeStore）；读到旧版明文时写回一次即迁移 */
     private fun load(): List<SavedDev> = runCatching {
         val a = JSONArray(Settings.get("saved_devs", "[]"))
-        (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map {
+        var plain = false
+        val l = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map {
+            val st = it.optString("code")
+            if (CodeStore.isPlain(st)) plain = true
             SavedDev(it.optString("id"), it.optString("name"), it.optString("alias"), it.optString("host"), it.optInt("port", 47310),
-                it.optString("code"), it.optBoolean("auto", true), it.optLong("lastOk"))
+                CodeStore.decode(st).takeIf { c -> c.length == 6 } ?: "", it.optBoolean("auto", true), it.optLong("lastOk"))
         }.filter { it.id.isNotEmpty() }
+        if (plain) { store(l); DeskLog.i("传音", "已保存设备的配对码改为加密保存（DPAPI）") }
+        l
     }.getOrDefault(emptyList())
 
-    private fun save(l: List<SavedDev>) {
-        list = l
+    private fun store(l: List<SavedDev>) {
         Settings.set("saved_devs", JSONArray(l.map {
             JSONObject().put("id", it.id).put("name", it.name).put("alias", it.alias).put("host", it.host).put("port", it.port)
-                .put("code", it.code).put("auto", it.auto).put("lastOk", it.lastOk)
+                .put("code", CodeStore.encode(it.code)).put("auto", it.auto).put("lastOk", it.lastOk)
         }).toString())
     }
+
+    private fun save(l: List<SavedDev>) { list = l; store(l) }
+
+    /** E4：从备份恢复后重新读一次（备份里不含配对码，同 ID 设备沿用本机的） */
+    fun reload() { list = load() }
 
     fun byId(id: String) = list.firstOrNull { it.id == id }
     fun match(p: PeerDevice) = list.firstOrNull { it.matches(p) }

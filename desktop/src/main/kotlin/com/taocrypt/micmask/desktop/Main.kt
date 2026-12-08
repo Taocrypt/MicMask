@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.graphics.luminance
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshotFlow
@@ -92,6 +93,11 @@ object Ui {
     var activateTick by mutableIntStateOf(0)
     /** 缩到托盘时释放窗口（销毁 Compose 窗口与 Skia 上下文，更省内存、恢复稍慢）；默认关 = 只隐藏，恢复即时 */
     var releaseOnTray by mutableStateOf(Settings.getBool("tray_release", false))
+    /** C5（12-09 第二批）：外观 0 跟随系统 / 1 浅色 / 2 深色 */
+    var theme by mutableIntStateOf(Settings.getInt("theme", 0).coerceIn(0, 2))
+    fun changeTheme(v: Int) { theme = v.coerceIn(0, 2); Settings.setInt("theme", theme) }
+    /** C9（12-09 第二批）：窗口每次获得焦点加一（剪贴板只在这时读一次，不再每 1.5 秒轮询） */
+    var focusTick by mutableIntStateOf(0)
     /** 「使用说明」：用系统浏览器打开网页版（本机渲染内存超预算，见 Manual.kt） */
     fun openManual() { Manual.open() }
 
@@ -173,6 +179,7 @@ fun startBackground(times: MutableList<String> = ArrayList()) {
     if (StartupTimer.probeOut == null) step(times, "Beacon") { DeskBeacon.start() }
     step(times, "Tailscale") { DeskTailscale.restoreOnStartup() }
     if (StartupTimer.probeOut == null) step(times, "开机启动项") { AutoStart.repairOnStartup() }
+    if (StartupTimer.probeOut == null) step(times, "快捷键") { Hotkeys.start() }
 }
 
 private fun gui(startInTray: Boolean) {
@@ -227,7 +234,10 @@ fun ApplicationScope.AppContent(title: String = "MicMask") {
                 StartupTimer.mark("窗口创建")
                 val scr = screens.firstOrNull()
                 window.minimumSize = java.awt.Dimension(minOf(WinGeom.MIN_W, scr?.w ?: WinGeom.MIN_W), minOf(WinGeom.MIN_H, scr?.h ?: WinGeom.MIN_H))
-                Ui.renderApi = runCatching { window.renderApi.toString() }.getOrDefault("?"); 0
+                Ui.renderApi = runCatching { window.renderApi.toString() }.getOrDefault("?")
+                window.addWindowFocusListener(object : java.awt.event.WindowAdapter() {
+                    override fun windowGainedFocus(e: java.awt.event.WindowEvent) { Ui.focusTick++ }
+                }); 0
             }
             LaunchedEffect(Ui.activateTick) {
                 if (Ui.activateTick > 0 && Ui.windowShown) {
@@ -236,9 +246,13 @@ fun ApplicationScope.AppContent(title: String = "MicMask") {
                     window.toFront(); window.isAlwaysOnTop = true; window.isAlwaysOnTop = false; window.requestFocus()
                 }
             }
-            MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.System) }) {
+            val mode = when (Ui.theme) { 1 -> ColorSchemeMode.Light; 2 -> ColorSchemeMode.Dark; else -> ColorSchemeMode.System }
+            MiuixTheme(controller = remember(mode) { ThemeController(mode) }) {
                 // 读 activateTick 让每次唤起都重绘一帧（StartupTimer 测首帧 / 恢复耗时）
                 remember { StartupTimer.mark("首组合"); 0 }
+                // C5：深色主题时系统标题栏也改深色（DWM），随主题 / 窗口重新显示更新
+                val dark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
+                LaunchedEffect(dark, Ui.windowShown) { if (Ui.windowShown) { delay(50); DarkTitle.apply(window, dark) } }
                 Box(Modifier.fillMaxSize().drawBehind { Ui.activateTick; StartupTimer.frame() }) { Root() }
             }
         }
@@ -251,6 +265,8 @@ fun ApplicationScope.AppContent(title: String = "MicMask") {
 internal fun trayTooltip(): String = "MicMask · " + listOfNotNull(
     if (DeskLink.rxOn) (if (DeskLink.rxPeer != null) tr("接收中") else tr("等待手机")) else null,
     when (DeskLink.txPhase) { DeskLink.TxPhase.ON -> tr("发送中 → {0}", DeskLink.txTarget); DeskLink.TxPhase.CONNECTING -> tr("连接中"); else -> null },
+    if (DeskLink.rxMuted) tr("接收已静音") else null,
+    if (DeskLink.txMuted) tr("发送已静音") else null,
 ).ifEmpty { listOf(tr("空闲")) }.joinToString(" · ")
 
 /**

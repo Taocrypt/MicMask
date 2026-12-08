@@ -224,6 +224,104 @@ object SelfTest {
             require(CrashFiles.isOurs("java_command: com.taocrypt.micmask.desktop.MainKt") && !CrashFiles.isOurs("java_command: org.other.Main")) { "hs_err 归属判断不对" }
             "启动项：${if (AutoStart.supported) AutoStart.exe else "（非安装版，不提供）"}"
         }
+        // ---- 12-09 电脑端优化第二批（纯函数，不调 tr）
+        check("hotkey-parse") {
+            val c = Hotkeys.parse("Ctrl+Alt+M")
+            require(c == Hotkeys.Combo(Hotkeys.MOD_CTRL or Hotkeys.MOD_ALT, 0x4D) && Hotkeys.format(c) == "Ctrl+Alt+M") { "Ctrl+Alt+M 解析不对：$c" }
+            require(Hotkeys.parse("f9") == Hotkeys.Combo(0, 0x78) && Hotkeys.format(Hotkeys.Combo(0, 0x78)) == "F9") { "F9 不对" }
+            require(Hotkeys.parse("shift + win + 7")?.let { Hotkeys.format(it) } == "Shift+Win+7") { "Shift+Win+7 不对" }
+            require(Hotkeys.parse("M") == null && Hotkeys.parse("Ctrl+F13") == null && Hotkeys.parse("Hyper+A") == null && Hotkeys.parse("") == null) { "非法组合没拒绝" }
+            require(Hotkeys.fromAwt(java.awt.event.KeyEvent.VK_P, true, false, true, false) == Hotkeys.Combo(Hotkeys.MOD_CTRL or Hotkeys.MOD_SHIFT, 0x50)) { "AWT 键码转换不对" }
+            require(Hotkeys.fromAwt(java.awt.event.KeyEvent.VK_F8, false, false, false, false) == Hotkeys.Combo(0, 0x77)) { "F8 单独应可用" }
+            require(Hotkeys.fromAwt(java.awt.event.KeyEvent.VK_CONTROL, true, false, false, false) == null && Hotkeys.fromAwt(java.awt.event.KeyEvent.VK_A, false, false, false, false) == null) { "只按修饰键 / 字母不带修饰键应继续等" }
+            "ok"
+        }
+        check("tray-level-notify") {
+            require(TrayLevel.of(false, false, false, false, false, false) == TrayLevel.IDLE) { "空闲" }
+            require(TrayLevel.of(true, false, false, false, false, false) == TrayLevel.WAIT && TrayLevel.of(false, false, true, true, false, false) == TrayLevel.WAIT) { "等待 / 连接中" }
+            require(TrayLevel.of(true, true, false, false, false, false) == TrayLevel.ACTIVE && TrayLevel.of(false, false, true, false, false, false) == TrayLevel.ACTIVE) { "收发中" }
+            require(TrayLevel.of(true, true, true, false, false, true) == TrayLevel.ERROR && TrayLevel.of(false, false, false, false, true, false) == TrayLevel.ERROR) { "静音 / 出错应为红" }
+            val th = Throttle(60_000)
+            require(th.allow("rx-drop", 0) && !th.allow("rx-drop", 59_999) && th.allow("tx-drop", 10) && th.allow("rx-drop", 60_000)) { "同类 1 分钟合并不对" }
+            "ok"
+        }
+        check("latency-mode-advice") {
+            require(DeskPlayout.bounds(1, false) == DeskPlayout.Bounds(30, 150, 60) && DeskPlayout.bounds(1, true) == DeskPlayout.Bounds(60, 250, 100)) { "平衡档应与以前一致" }
+            require(DeskPlayout.bounds(0, false).lo < 30 && DeskPlayout.bounds(2, false).lo > 30 && DeskPlayout.bounds(2, true).hi >= 250) { "延迟优先 / 稳定优先范围不对" }
+            val pb = DeskPlayout(); pb.mode = 0; val lo0 = pb.targetMs(); pb.mode = 2; val lo2 = pb.targetMs()
+            require(lo0 == 20 && lo2 == 60) { "模式没作用到目标水位：$lo0 / $lo2" }
+            require(LatencyAdvice.rxEstimate(60, 30, 20) == 100 && LatencyAdvice.rxEstimate(60, 30, null) == 90) { "端到端估算不对" }
+            require(LatencyAdvice.advise(LatencyAdvice.In()) == listOf("none")) { "没有会话应为 none" }
+            require(LatencyAdvice.advise(LatencyAdvice.In(rxBufMs = 40, jitterMs = 3f, lossPct = 0f, rttMs = 8, tcp = false, underruns = 0)) == listOf("ok")) { "好网络应为 ok" }
+            val bad = LatencyAdvice.advise(LatencyAdvice.In(rxBufMs = 180, jitterMs = 35f, lossPct = 5f, rttMs = 120, tcp = true, underruns = 9, mode = 0, vcInferMs = 200, vcThermal = 3))
+            require(listOf("tcp", "jitter", "loss", "rtt", "underrun", "vc_slow", "vc_hot").all { it in bad }) { "差网络建议不全：$bad" }
+            "ok"
+        }
+        check("vc-stat-level") {
+            fun v(st: Int = com.taocrypt.micmask.link.MmVcStat.RUNNING, inf: Int = 60, t: Int = 350, th: Int = 0) = com.taocrypt.micmask.link.MmVcStat(st, 80, t, inf, 40, "x", th)
+            require(VcInfo.level(v()) == 0 && VcInfo.level(v(inf = 160)) == 1 && VcInfo.level(v(th = 1)) == 1 && VcInfo.level(v(t = 430)) == 1) { "黄色判断不对" }
+            require(VcInfo.level(v(st = com.taocrypt.micmask.link.MmVcStat.FAILED)) == 2 && VcInfo.level(v(th = 2)) == 2 && VcInfo.level(v(inf = 300)) == 2 && VcInfo.level(v(t = -2000)) == 0) { "红色 / 未知温度判断不对" }
+            "ok"
+        }
+        check("fw-parse") {
+            val out = "NET\tWLAN\tPublic\r\nNET\t以太网\t1\r\nFW\tDomain\tTrue\r\nFW\tPrivate\tTrue\r\nFW\tPublic\tTrue\r\nRULE\tTrue\tBlock\tPublic\r\nRULE\tTrue\tAllow\tPrivate\r\nRULES-DONE\r\n"
+            val r = FwCheck.parse(out)
+            require(r.nets == listOf(FwCheck.Net("WLAN", "Public"), FwCheck.Net("以太网", "Private")) && r.rulesKnown && r.rules.size == 2) { "解析不对：$r" }
+            val iss = FwCheck.assess(r).map { it.code }
+            require(iss == listOf("block", "noallow", "public")) { "评估不对：$iss" }
+            val ok = FwCheck.assess(FwCheck.parse("NET\tWLAN\tPrivate\nFW\tPrivate\tTrue\nRULE\tTrue\tAllow\tDomain, Private\nRULES-DONE\n"))
+            require(ok.isEmpty()) { "专用网络 + 放行规则应无问题：$ok" }
+            require(FwCheck.assess(FwCheck.parse("NET\tWLAN\tPublic\nFW\tPublic\tFalse\nRULES-DONE\n")).isEmpty()) { "防火墙关着不应报问题" }
+            require(FwCheck.assess(FwCheck.parse("NET\tWLAN\tPrivate\nFW\tPrivate\tTrue\nRULE\tTrue\tAllow\tAny\nRULES-DONE\n")).isEmpty()) { "Any 规则应覆盖" }
+            require(FwCheck.script("C:\\it's\\MicMask.exe").contains("'C:\\it''s\\MicMask.exe'") && FwCheck.fixScript("D:\\M.exe", listOf("Private", "Public")).contains("-Profile Private,Public")) { "脚本引号 / 配置文件不对" }
+            "ok"
+        }
+        check("usb-same-device") {
+            val id = "0123456789abcdef0123456789abcdef"
+            require(UsbRule.sameDevice(id, id, "127.0.0.1", "127.0.0.1", 3)) { "按设备 ID 应认" }
+            require(UsbRule.sameDevice(null, id, "127.0.0.1", "127.0.0.1", 1) && UsbRule.sameDevice(null, id, "127.0.0.1", "127.0.0.1", 0)) { "单台 USB 应按 127.0.0.1 认" }
+            require(!UsbRule.sameDevice(null, id, "127.0.0.1", "127.0.0.1", 2)) { "多台 USB 不应按 127.0.0.1 认" }
+            require(UsbRule.sameDevice(null, id, "192.168.1.9", "192.168.1.9", 2) && !UsbRule.sameDevice(null, id, "192.168.1.9", "192.168.1.8", 0)) { "局域网按地址认不对" }
+            require(!UsbRule.sameDevice("ffff0000", id, "192.168.1.9", "192.168.1.8", 0)) { "ID 不同、地址不同不应认" }
+            "ok"
+        }
+        check("dev-name-monclash") {
+            require(DevName.same("CABLE Input (VB-Audio Virtual Cable)", "cable input (vb-audio virtual cable)") && !DevName.same("", "") && !DevName.same("Speakers", "Speakers (Realtek)")) { "同名判断不对" }
+            require(DevName.same("Speakers (Realtek(R) Audio)", "Speakers (Realtek(R) Audio) 2nd")) { "截短名（≥24 字）应认同一台" }
+            require(DevName.monClash(true, "", "", null) && DevName.monClash(true, "", "CABLE Input (VB-Audio Virtual Cable)", "CABLE Input (VB-Audio Virtual Cable)")) { "耳返系统默认 = CABLE 时应冲突" }
+            require(!DevName.monClash(true, "", "CABLE Input (VB-Audio Virtual Cable)", "Speakers (Realtek(R) Audio)") && !DevName.monClash(false, "", "", null)) { "不该冲突的冲突了" }
+            require(DevName.monClash(true, "Speakers (Realtek(R) Audio)", "", "Speakers (Realtek(R) Audio)")) { "播放到系统默认 = 耳返设备时应冲突" }
+            val ep = EndpointList.parse("0\tSpeakers (Realtek(R) Audio)\n1\tCABLE Input (VB-Audio Virtual Cable)\n\nbad\n")
+            require(ep.size == 2 && EndpointList.defaultOf("0\tA\n1\tB\n") == "B" && EndpointList.defaultOf("0\tA\n") == null) { "mm_list_endpoints 解析不对：$ep" }
+            "ok"
+        }
+        check("settings-backup") {
+            val all = mapOf("beacon_iid" to "IID", "link_code" to "123456", "link_dev_id" to "abc", "in_key" to "pcmic", "lang" to "2", "win_x" to "5",
+                "saved_devs" to "[{\"id\":\"a\",\"name\":\"P\",\"code\":\"dpapi:xx\"}]")
+            val f = SettingsBackup.filter(all)
+            require(f.keys == setOf("in_key", "lang", "saved_devs") && !f.getValue("saved_devs").contains("dpapi")) { "备份内容不对：$f" }
+            require(SettingsBackup.parse(mapOf("beacon_iid" to "X", "lang" to "1", "micmask_desktop_backup" to "1")) == mapOf("lang" to "1")) { "恢复白名单不对" }
+            val m = SettingsBackup.mergeSaved("[{\"id\":\"a\",\"code\":\"dpapi:LOCAL\"},{\"id\":\"b\",\"code\":\"\"}]", "[{\"id\":\"a\",\"name\":\"New\",\"code\":\"\"},{\"id\":\"c\",\"code\":\"\"}]")
+            val a = org.json.JSONArray(m)
+            require(a.length() == 3 && a.getJSONObject(0).getString("name") == "New" && a.getJSONObject(0).getString("code") == "dpapi:LOCAL") { "合并已保存设备不对：$m" }
+            "ok"
+        }
+        check("code-store") {
+            require(CodeStore.decode("123456") == "123456" && CodeStore.decode("") == "" && CodeStore.isPlain("123456") && !CodeStore.isPlain("dpapi:AAAA")) { "旧明文兼容不对" }
+            val fake = CodeStore.encode("654321") { it.reversedArray() }
+            require(fake.startsWith("dpapi:") && CodeStore.decode(fake) { it.reversedArray() } == "654321" && CodeStore.decode(fake) { null } == "" && CodeStore.decode("dpapi:@@@") == "") { "加解密包装不对" }
+            require(CodeStore.encode("111222") { null } == "111222") { "DPAPI 不可用时应退回明文" }
+            val real = CodeStore.encode("987654")
+            require(CodeStore.decode(real) == "987654") { "本机往返失败" }
+            "本机 DPAPI ${if (real.startsWith("dpapi:")) "可用（已加密）" else "不可用（明文）"}"
+        }
+        check("export-name") {
+            require(DeskLog.exportBase("连不上", "手机扫不到") == "【连不上】手机扫不到" && DeskLog.exportBase("", "a/b") == "a b" && DeskLog.exportBase("瞎写", "") == null) { "文件名不对" }
+            require(DeskLog.exportBase("卡顿", "")?.startsWith("【卡顿】micmask-desktop-logs-") == true) { "只有类型时文件名不对" }
+            val (d1, d23, d4) = KnownFolder.guidParts(KnownFolder.DESKTOP)
+            require(d1 == 0xB4BFCC3A.toInt() && d23.first == 0xDB2C.toShort() && d23.second == 0x424C.toShort() && d4[0] == 0xB0.toByte() && d4[7] == 0x41.toByte()) { "FOLDERID_Desktop 解析不对" }
+            "桌面：${KnownFolder.desktop()?.path ?: "（Shell 没给，用旧写法）"} → 导出目录 ${DeskLog.exportDir().path}"
+        }
         check("beacon-slot") {
             val c = org.json.JSONObject("""{"slots":[{"id":1,"position":"about","title":"A","weight":1,"priority":0},{"id":2,"position":"about","title":"B","weight":3,"priority":5},{"id":3,"position":"about","title":"C","weight":1,"priority":5},{"id":4,"position":"home_bottom","title":"D","platforms":["android"]},{"id":5,"position":"home_bottom","title":"E","plat":"windows,android"}]}""")
             val ss = DeskBeacon.slots(c)

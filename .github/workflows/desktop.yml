@@ -2,7 +2,8 @@ name: Desktop (Windows)
 
 # MicMask 电脑版（desktop/，Compose Desktop）。与安卓 build.yml 完全分开：
 #   push 到 feat/desktop-windows -> 打包 MSI + EXE，上传为 workflow 产物（版本号 <appVersion>-dev.<run>）
-#   push win-v* 标签             -> 同上，再发 GitHub Release：一律 prerelease、make_latest=false，绝不顶掉安卓的 Latest
+#   push win-v* 标签             -> 同上，再发 GitHub Release：测试版（版本号含 alpha/beta/rc/dev）标 prerelease，正式版不标；
+#                                   两者都 --latest=false，绝不顶掉安卓的 Latest（12-09 第二批 D2：打通正式版通道，见 desktop/packaging/feed.py）
 #   workflow_dispatch            -> 手动跑一次（同分支构建）
 # 安卓 build.yml 只认 main 分支与 v* 标签，这里的分支/标签都不会触发它。
 on:
@@ -430,7 +431,13 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-      # 只有 win-v* 标签才发 Release：prerelease + --latest=false
+      # 12-09 第二批 D2：每次构建都校验发版通道逻辑（正式版写 win-stable.json 且不标 prerelease；测试版只写 win-beta.json）
+      - name: Feed channel check
+        run: |
+          python3 desktop/packaging/feed.py selftest
+          echo "本次版本 ${{ steps.ver.outputs.version }} → $(python3 desktop/packaging/feed.py kind '${{ steps.ver.outputs.version }}')"
+
+      # 只有 win-v* 标签才发 Release：测试版 prerelease，正式版不标；一律 --latest=false
       - name: Release
         if: startsWith(github.ref, 'refs/tags/win-v')
         env:
@@ -443,30 +450,27 @@ jobs:
             on && /^## \[/ { exit }
             on { print }
           ' desktop/CHANGELOG.md > notes.md || true
-          [ -s notes.md ] || echo "MicMask 电脑版 $VER（测试版）" > notes.md
+          KIND=$(python3 desktop/packaging/feed.py kind "$VER")
+          if [ "$KIND" = stable ]; then PRE="--prerelease=false"; LABEL="正式版"; else PRE="--prerelease"; LABEL="测试版"; fi
+          echo "发版：$VER → $LABEL（$PRE --latest=false）"
+          [ -s notes.md ] || echo "MicMask 电脑版 $VER（$LABEL）" > notes.md
           printf '\n---\nVB-CABLE 由 VB-Audio Software 提供，是捐赠软件，欢迎到 https://vb-cable.com 支持作者；安装包原样附带其官方驱动包。\n' >> notes.md
           # 官网「全部版本」按此关键词筛选（GitHub 只搜标题和说明，不搜标签名），勿删
           printf '\n版本系列：MicMaskWin\n' >> notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "MicMask 电脑版 $VER" --notes-file notes.md --prerelease --latest=false
+            gh release edit "$TAG" --title "MicMask 电脑版 $VER" --notes-file notes.md $PRE --latest=false
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --title "MicMask 电脑版 $VER" --notes-file notes.md --verify-tag --prerelease --latest=false
+            if [ "$KIND" = stable ]; then
+              gh release create "$TAG" dist/* --title "MicMask 电脑版 $VER" --notes-file notes.md --verify-tag --latest=false
+            else
+              gh release create "$TAG" dist/* --title "MicMask 电脑版 $VER" --notes-file notes.md --verify-tag --prerelease --latest=false
+            fi
           fi
           # 电脑版更新通道清单（App 内 GitHub API 不通时经镜像读取，格式同手机端 update.json），放进与手机共用的滚动发布 update-feed：
           #   win-beta.json 每次发版都更新；win-stable.json 只在版本号不含 alpha/beta/rc/dev 时更新。手机端只读 beta.json / stable.json，互不影响
-          TAG="$TAG" VER="$VER" REPO="$GITHUB_REPOSITORY" python3 - <<'PY'
-          import json, os, datetime
-          tag, ver, repo = os.environ["TAG"], os.environ["VER"], os.environ["REPO"]
-          assets = [{"name": n, "size": os.path.getsize(os.path.join("dist", n)),
-                     "url": f"https://github.com/{repo}/releases/download/{tag}/{n}"} for n in sorted(os.listdir("dist"))]
-          data = {"version": ver, "tag": tag, "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                  "notes": open("notes.md", encoding="utf-8").read(), "min_supported_version": None, "assets": assets}
-          os.makedirs("feed", exist_ok=True)
-          json.dump(data, open("feed/win-beta.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-          PY
-          FILES="feed/win-beta.json"
-          if ! echo "$VER" | grep -qiE 'alpha|beta|rc|dev'; then cp feed/win-beta.json feed/win-stable.json; FILES="$FILES feed/win-stable.json"; fi
+          FILES=$(python3 desktop/packaging/feed.py write "$VER" "$TAG" "$GITHUB_REPOSITORY" dist notes.md feed)
+          echo "update-feed：$FILES"
           if ! gh release view update-feed >/dev/null 2>&1; then
             gh release create update-feed --target "$GITHUB_SHA" --prerelease --latest=false --title "update-feed" \
               --notes "App 内更新通道清单（自动维护，勿删）：stable.json / beta.json = 手机，win-stable.json / win-beta.json = 电脑。"

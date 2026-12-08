@@ -177,6 +177,8 @@ object DeskLog {
         ZipOutputStream(dst.outputStream().buffered()).use { z ->
             if (report != null) { z.putNextEntry(ZipEntry("report.txt")); z.write(redact(report).toByteArray(Charsets.UTF_8)); z.closeEntry() }
             z.putNextEntry(ZipEntry("system-info.txt")); z.write(systemInfo().toByteArray(Charsets.UTF_8)); z.closeEntry()
+            // A8（12-09 第二批）：最近一次「检查连接」的结果
+            ConnCheck.lastText.takeIf { it.isNotEmpty() }?.let { z.putNextEntry(ZipEntry("check.txt")); z.write(redact(it).toByteArray(Charsets.UTF_8)); z.closeEntry() }
             for (f in logFiles()) {
                 z.putNextEntry(ZipEntry("logs/" + f.name))
                 // 文件里的内容写入时已脱敏；这里再过一遍，防止旧版本写入的配对码
@@ -207,9 +209,22 @@ object DeskLog {
         return t
     }
 
-    /** 桌面上不重名的导出文件：标题.zip / 标题 (2).zip …；标题为空用默认时间戳名 */
-    fun exportTarget(title: String, dir: File = desktopDir()): File {
-        val base = safeFileName(title) ?: defaultExportName().removeSuffix(".zip")
+    /** E3（12-09 第二批）：问题类型（与手机 v2.1.3 同一套）；文件名加【类型】前缀，便于作者分拣。存中文（文件名 / report 不翻译） */
+    val PROBLEM_TYPES = listOf("连不上", "没声音", "延迟", "卡顿", "其它")
+
+    /** 文件名主体（纯函数）：【类型】标题；类型为空只用标题；都为空返回 null（用默认时间戳名） */
+    fun exportBase(type: String, title: String): String? {
+        val t = safeFileName(title)
+        val k = type.takeIf { it in PROBLEM_TYPES }
+        return when { k != null && t != null -> "【$k】$t"; k != null -> "【$k】" + defaultExportName().removeSuffix(".zip"); else -> t }
+    }
+
+    /** D4（12-09 第二批）：导出目录（设置里选过的目录还在就用它，否则真实桌面） */
+    fun exportDir(): File = Settings.get("export_dir").takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isDirectory } ?: desktopDir()
+
+    /** 不重名的导出文件：标题.zip / 标题 (2).zip …；标题为空用默认时间戳名 */
+    fun exportTarget(title: String, dir: File = exportDir(), type: String = ""): File {
+        val base = exportBase(type, title) ?: defaultExportName().removeSuffix(".zip")
         var f = File(dir, "$base.zip"); var n = 2
         while (f.exists()) { f = File(dir, "$base ($n).zip"); n++ }
         return f
@@ -219,11 +234,12 @@ object DeskLog {
      * 带问题描述的导出（导出对话框用，后台线程调用）：在日志里追加一行标记 → 打包（含 report.txt）到桌面 → 在资源管理器里选中该 zip。
      * 返回导出的文件；失败抛异常。
      */
-    fun exportWithReport(title: String, problem: String): File {
+    fun exportWithReport(title: String, problem: String, type: String = ""): File {
         val t = title.trim(); val pr = problem.trim()
-        val dst = exportTarget(t)
-        i("反馈", "==== 用户导出日志：「${t.ifEmpty { "（无标题）" }}」 问题描述 ${pr.length} 字 ====")
+        val dst = exportTarget(t, type = type)
+        i("反馈", "==== 用户导出日志：${if (type.isNotEmpty()) "【$type】" else ""}「${t.ifEmpty { "（无标题）" }}」 问题描述 ${pr.length} 字 ====")
         val report = buildString {
+            appendLine("问题类型：${type.ifEmpty { "（未选）" }}")
             appendLine("标题：${t.ifEmpty { "（未填）" }}")
             appendLine("MicMask 电脑版 ${BuildInfo.VERSION}，导出时间 ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date())}")
             appendLine("系统 ${System.getProperty("os.name")} ${System.getProperty("os.version")}")
@@ -244,7 +260,11 @@ object DeskLog {
 
     fun defaultExportName() = "micmask-desktop-logs-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".zip"
 
-    fun desktopDir(): File = listOfNotNull(System.getenv("USERPROFILE")?.let { File(it, "Desktop") }, File(System.getProperty("user.home"), "Desktop"))
+    /**
+     * 桌面目录。D4（12-09 第二批）：先问 Shell（SHGetKnownFolderPath(FOLDERID_Desktop)）——开了 OneDrive「桌面备份」时真实桌面在 %OneDrive%\Desktop，
+     * 旧写法拼 %USERPROFILE%\Desktop 会落到一个看不见的旧目录；查不到再退回旧写法。
+     */
+    fun desktopDir(): File = KnownFolder.desktop() ?: listOfNotNull(System.getenv("USERPROFILE")?.let { File(it, "Desktop") }, File(System.getProperty("user.home"), "Desktop"))
         .firstOrNull { it.isDirectory } ?: File(System.getProperty("user.home"))
 
     /**

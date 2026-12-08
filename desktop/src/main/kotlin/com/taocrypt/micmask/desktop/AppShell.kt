@@ -154,7 +154,8 @@ object InstanceRescue {
  */
 object AppTray {
     /** 菜单里会出现的文字（字体检查用） */
-    val SAMPLE get() = listOf("显示主窗口", "停止接收（接收中）", "开始接收（手机 → 电脑）", "开始发送（先在窗口里连一次手机）", "导出日志…", "退出 MicMask").joinToString("") { tr(it) }
+    val SAMPLE get() = listOf("显示主窗口", "停止接收（接收中）", "开始接收（手机 → 电脑）", "开始发送（先在窗口里连一次手机）", "导出日志…", "退出 MicMask",
+        "静音接收", "取消接收静音", "静音发送", "取消发送静音", "发送到", "检查连接…", "打开设置").joinToString("") { tr(it) }
     private val CANDIDATES = listOf("Microsoft YaHei UI", "Microsoft YaHei", "微软雅黑", "SimSun", "宋体", "DengXian", "Microsoft JhengHei UI", "Segoe UI")
 
     /** 选出的菜单字体（第一个真实存在且能显示 SAMPLE 全部字符的） */
@@ -181,6 +182,7 @@ object AppTray {
         if (icon != null) return true
         if (!runCatching { SystemTray.isSupported() }.getOrDefault(false)) return false
         val img = runCatching { javax.imageio.ImageIO.read(Thread.currentThread().contextClassLoader.getResourceAsStream("micmask.png")) }.getOrNull() ?: return false
+        baseImg = img
         val ti = TrayIcon(img, "MicMask").apply { isImageAutoSize = true }
         ti.addActionListener { Ui.show() }   // 双击（Windows 的 TrayIcon 动作）
         ti.addMouseListener(object : MouseAdapter() {
@@ -192,9 +194,13 @@ object AppTray {
         return runCatching { SystemTray.getSystemTray().add(ti); icon = ti; true }.getOrDefault(false).also { ok ->
             if (ok) Thread({
                 var last = ""
+                var lastLv = TrayLevel.IDLE
                 while (icon != null) {
                     val t = runCatching { trayTooltip() }.getOrDefault("MicMask")
                     if (t != last) { last = t; runCatching { icon?.toolTip = t } }
+                    // C6（12-09 第二批）：图标右下角圆点：灰（无点）空闲、绿收发中、黄等待 / 连接中、红出错或静音
+                    val lv = runCatching { level() }.getOrDefault(TrayLevel.IDLE)
+                    if (lv != lastLv) { lastLv = lv; runCatching { icon?.image = TrayLevel.icon(img, lv) } }
                     try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
                 }
             }, "mm-tray-tip").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
@@ -202,6 +208,13 @@ object AppTray {
     }
 
     fun remove() { val i = icon ?: return; icon = null; runCatching { SystemTray.getSystemTray().remove(i) } }
+
+    @Volatile private var baseImg: java.awt.image.BufferedImage? = null
+
+    /** 当前托盘状态（C6） */
+    fun level(): Int = TrayLevel.of(DeskLink.rxOn, DeskLink.rxPeer != null, DeskLink.txOn, DeskLink.txPhase == DeskLink.TxPhase.CONNECTING,
+        error = (!DeskLink.rxOn && DeskLink.rxError.isNotEmpty()) || (!DeskLink.txOn && DeskLink.txError.isNotEmpty()),
+        muted = DeskLink.rxMuted || DeskLink.txMuted)
 
     fun notify(title: String, msg: String) { runCatching { icon?.displayMessage(title, msg, TrayIcon.MessageType.INFO) } }
 
@@ -220,7 +233,20 @@ object AppTray {
             q != null -> tr("开始发送 → {0}", q.title)
             else -> tr("开始发送（先在窗口里连一次手机）")
         }, enabled = DeskLink.txOn || q != null) { if (DeskLink.txOn) DeskLink.stopSend() else q?.let { DeskLink.connectSaved(it) } }
+        // C6（12-09 第二批）：发送到 ▸ 已保存设备（有配对码的）
+        val saved = SavedDevices.list.filter { it.code.length == 6 }
+        if (saved.isNotEmpty() && !DeskLink.txOn) {
+            val sub = javax.swing.JMenu(tr("发送到")).apply { font = AppTray.font }
+            saved.take(12).forEach { d -> sub.add(JMenuItem(d.title).apply { font = AppTray.font; addActionListener { DeskLink.connectSaved(d) } }) }
+            m.add(sub)
+        }
         m.addSeparator()
+        val hk = { a: Hotkeys.Action -> Hotkeys.get(a)?.let { "  (" + Hotkeys.format(it) + ")" } ?: "" }
+        item(m, (if (DeskLink.rxMuted) tr("取消接收静音") else tr("静音接收")) + hk(Hotkeys.Action.RX_MUTE)) { DeskLink.toggleRxMute("托盘菜单") }
+        item(m, (if (DeskLink.txMuted) tr("取消发送静音") else tr("静音发送")) + hk(Hotkeys.Action.TX_MUTE)) { DeskLink.toggleTxMute("托盘菜单") }
+        m.addSeparator()
+        item(m, tr("检查连接…")) { ConnCheck.show(); ConnCheck.start() }
+        item(m, tr("打开设置")) { Ui.show(); Ui.page = 1 }
         item(m, tr("导出日志…")) { ExportUi.request() }
         item(m, tr("退出 MicMask")) { AppExit.quit() }
         return m

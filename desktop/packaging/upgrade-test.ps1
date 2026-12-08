@@ -249,6 +249,15 @@ $c = Install $NewMsi 'H1-install-new'
 CheckCds 'H'
 $hDir = InstallLocation
 $h1 = InstalledIid
+# 12-09 第二批 D5：卸载询问脚本已装进 app\resources 且能被 PowerShell 解析（静默卸载 /qn 不会调用它，所以下面 H 照样要求设置保留）
+if ($hDir) {
+  $hPs = Join-Path $hDir 'app\resources\uninstall-ask.ps1'
+  if (-not (Test-Path $hPs)) { Fail "[H] 没装上卸载询问脚本：$hPs" }
+  else {
+    $perr = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile($hPs, [ref]$null, [ref]$perr)
+    if ($perr -and $perr.Count -gt 0) { Fail "[H] 卸载询问脚本语法错误：$($perr[0].Message)" } else { Say "[H] 卸载询问脚本已安装、语法正确（只在有界面的卸载时调用）" }
+  }
+}
 UninstallAll
 if ($hDir) {
   $hJsa = Join-Path $hDir 'app\micmask.jsa'
