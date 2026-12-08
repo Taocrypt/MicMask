@@ -154,8 +154,10 @@ data class UiState(
     val liveVoices: List<String> = emptyList(),
     /** 置顶的本地音色 */
     val voicePins: Set<String> = emptySet(),
-    /** 有单独配置的音色（本地音色列表显示「已配置」标签），见 VoiceCfg */
+    /** 有单独配置的音色（本地音色列表显示「已配置」标签），见 VoiceCfg；总开关关着时为空 */
     val voiceCfgs: Set<String> = emptySet(),
+    /** 音色独立配置总开关（VoiceCfg.KEY_ENABLED，默认关） */
+    val voiceCfgOn: Boolean = false,
     /** 导入的音色包带配置、但本机该音色已有配置：等用户选「覆盖 / 保留本机」的音色 id */
     val vcfgImportAsk: List<String> = emptyList(),
     /** 关闭的音效包（不在悬浮窗显示） */
@@ -2083,10 +2085,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.inject.MicInjector.tuneDnIn = false; com.taocrypt.micmask.inject.MicInjector.tuneDnOut = false
         // 当前音色的音色参数（纯逻辑见 VoiceCfg.resetStore）
         val voice = ModelStore.currentVoice(ctx)
-        val (store, t) = VoiceCfg.resetStore(vcfgAll(), voice, vcfgCurrent(), clearAllVoices)
-        vcfgSaveAll(store)
+        // 总开关关着：只恢复全局这一套音色参数，每音色配置不读不写（不清除、不存回）
+        val on = vcfgEnabled()
+        val (store, t) = VoiceCfg.resetIf(on, if (on) vcfgAll() else emptyMap(), voice, vcfgCurrent(), clearAllVoices && on)
+        if (on) vcfgSaveAll(store)
         vcfgApply(t)
-        L.i("UI 恢复默认：全局高级参数 + 当前音色「${voice ?: "无"}」音色参数（${t.logLine()}）${if (clearAllVoices) "；已清除所有音色的单独配置，当前音色以默认值重新建立" else "；其他音色不动"}")
+        L.i(if (on) "UI 恢复默认：全局高级参数 + 当前音色「${voice ?: "无"}」音色参数（${t.logLine()}）${if (clearAllVoices) "；已清除所有音色的单独配置，当前音色以默认值重新建立" else "；其他音色不动"}"
+            else "UI 恢复默认：全局高级参数 + 音色参数（${t.logLine()}）；音色独立配置关，所有音色共用，已存的每音色配置不动")
         commitAiTune(); aiResetGen.intValue++
     }
 
@@ -2097,6 +2102,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         rms = aiRms(), gain = prefs.getFloat("ai_gain", 0f), f0 = if (aiF0Fcpe()) "fcpe" else "rmvpe", phaseLock = aiPhaseLock()).sane()
     fun vcfgGet(v: String): VoiceTune? = VoiceCfg.decode(prefs.getString(VoiceCfg.key(v), null))
     fun vcfgHas(v: String): Boolean = prefs.contains(VoiceCfg.key(v))
+    /** 音色独立配置总开关（默认关，升级用户也关） */
+    fun vcfgEnabled(): Boolean = prefs.getBoolean(VoiceCfg.KEY_ENABLED, VoiceCfg.ENABLED_DEFAULT)
+    /**
+     * 切换总开关，即时生效。开：当前音色有配置就加载（推给运行中的引擎），没有就以当前全局值为准并存为它的配置；
+     * 关：全局保持此刻这套值（即关之前当前音色的设置），之后所有音色共用；已存的每音色配置保留
+     */
+    fun setVoiceCfgEnabled(on: Boolean) {
+        if (on == vcfgEnabled()) return
+        if (voiceSwitching) { toast(tr("正在切换音色，稍后再试")); return }
+        if (on) {
+            val voice = ModelStore.currentVoice(ctx)
+            val e = VoiceCfg.enable(vcfgAll(), voice, vcfgCurrent())
+            val ed = prefs.edit().putBoolean(VoiceCfg.KEY_ENABLED, true)
+            if (e.active != null) ed.putString(VoiceCfg.KEY_ACTIVE, e.active) else ed.remove(VoiceCfg.KEY_ACTIVE)
+            if (voice != null && !e.loaded) ed.putString(VoiceCfg.key(voice), VoiceCfg.encode(vcfgCurrent()))
+            ed.apply()
+            e.apply?.let { vcfgApply(it); vcfgPushLive(); commitAiTune() }
+            L.i("音色配置：总开关 → 开，当前音色 ${voice ?: "无"}${if (e.loaded) " 加载该音色已存的配置" else " 暂无配置，以当前设置为准并存为它的配置"}：${vcfgCurrent().logLine()}")
+            _state.value = _state.value.copy(voiceCfgOn = true,
+                toast = if (e.loaded) tr("已开启音色独立配置，已加载当前音色的配置") else tr("已开启音色独立配置，当前音色以现在的设置建立配置"))
+        } else {
+            prefs.edit().putBoolean(VoiceCfg.KEY_ENABLED, false).apply()
+            L.i("音色配置：总开关 → 关，所有音色共用此刻这套设置（关之前当前音色 ${prefs.getString(VoiceCfg.KEY_ACTIVE, null) ?: "无"} 的值）：${vcfgCurrent().logLine()}；已存的每音色配置保留")
+            _state.value = _state.value.copy(voiceCfgOn = false, toast = tr("已关闭音色独立配置，所有音色共用当前这套设置"))
+        }
+        vcfgRefreshTags()
+    }
     private fun vcfgAll(): Map<String, VoiceTune> = prefs.all.keys.mapNotNull { k -> VoiceCfg.voiceOfKey(k)?.let { v -> vcfgGet(v)?.let { v to it } } }.toMap()
     /** 用 [store] 整体替换所有音色配置（多的删、少的补），并刷新「已配置」标签 */
     private fun vcfgSaveAll(store: Map<String, VoiceTune>) {
@@ -2107,13 +2139,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         vcfgRefreshTags(store.keys)
     }
     private fun vcfgRefreshTags(keys: Set<String>? = null) {
-        val k = keys ?: prefs.all.keys.mapNotNull { VoiceCfg.voiceOfKey(it) }.toSet()
+        val k: Set<String> = if (!vcfgEnabled()) emptySet<String>() else keys ?: prefs.all.keys.mapNotNull { VoiceCfg.voiceOfKey(it) }.toSet()
         if (k != _state.value.voiceCfgs) _state.value = _state.value.copy(voiceCfgs = k)
     }
     /** 改了某项音色参数：当前音色已有单独配置时同步更新它（「清除所有音色的单独配置」后当前音色已立即重建，照常写入） */
     private fun vcfgTouch() {
-        val v = prefs.getString(VoiceCfg.KEY_ACTIVE, null) ?: return
-        if (vcfgHas(v)) prefs.edit().putString(VoiceCfg.key(v), VoiceCfg.encode(vcfgCurrent())).apply()
+        // 总开关关着：不写每音色配置（VoiceCfg.touchTarget）
+        val v = VoiceCfg.touchTarget(vcfgEnabled(), prefs.getString(VoiceCfg.KEY_ACTIVE, null)) { vcfgHas(it) } ?: return
+        prefs.edit().putString(VoiceCfg.key(v), VoiceCfg.encode(vcfgCurrent())).apply()
     }
     /** 把 [t] 写回全局 ai_* 并套到 App 内引擎与注入进程的待发参数（不负责推给运行中的 shell，见调用方） */
     private fun vcfgApply(t: VoiceTune) {
@@ -2148,6 +2181,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * 当前音色变了但不是经 setLiveVoice（如当前音色被删、退回到另一个音色）：按切换规则静默处理（不弹提示，只记日志）。
      */
     private fun vcfgEnsure() {
+        if (!vcfgEnabled()) { vcfgRefreshTags(); return }   // 总开关关：不读写每音色配置
         val cur = ModelStore.currentVoice(ctx) ?: return
         val active = prefs.getString(VoiceCfg.KEY_ACTIVE, null)
         if (active == null) {
@@ -2164,8 +2198,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         L.i("音色配置：当前音色 ${active} → $cur（${if (from == null) "原音色已不在" else "非切换途径"}）${if (r.loaded) "加载该音色配置" else "无单独配置，沿用上一个音色"}：${r.apply.logLine()}")
         vcfgPushLive(); commitAiTune()
     }
-    /** 切换音色时：存回旧音色、加载 / 沿用新音色；返回是否加载了新音色自己的配置。调用方负责推给运行中的引擎与 toast */
-    private fun vcfgSwitch(from: String, to: String, hot: Boolean): Boolean {
+    /**
+     * 切换音色时：存回旧音色、加载 / 沿用新音色；返回是否加载了新音色自己的配置。调用方负责推给运行中的引擎与 toast。
+     * 总开关关着返回 null：全局值不动、每音色配置不读不写（不提示）
+     */
+    private fun vcfgSwitch(from: String, to: String, hot: Boolean): Boolean? {
+        if (!vcfgEnabled()) return null
         val active = prefs.getString(VoiceCfg.KEY_ACTIVE, null) ?: from.takeIf { it.isNotBlank() }
         val r = VoiceCfg.switch(vcfgAll(), active?.takeIf { it in ModelStore.voices(ctx) }, vcfgCurrent(), to)
         vcfgSaveAll(r.store); vcfgApply(r.apply)
@@ -2176,6 +2214,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun vcfgToast(loaded: Boolean) = if (loaded) tr("已自动加载该音色的配置") else tr("该音色暂无单独配置，已沿用上一个音色的设置")
     /** 导出：当前音色先把全局值存回去再取 */
     private fun vcfgForExport(v: String): VoiceTune? {
+        if (!vcfgEnabled()) return null   // 总开关关：不附带（同 VoiceCfg.exportCfg）
         if (!vcfgHas(v)) return null
         return if (v == prefs.getString(VoiceCfg.KEY_ACTIVE, null)) vcfgCurrent() else vcfgGet(v)
     }
@@ -2183,13 +2222,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun vcfgImportDone() {
         val have = ModelStore.voices(ctx).toSet()
         val ask = ArrayList<String>()
+        val on = vcfgEnabled()
         for ((vid, t) in importCfgs) {
             if (vid !in have) continue
-            val local = if (vid == prefs.getString(VoiceCfg.KEY_ACTIVE, null) && vcfgHas(vid)) vcfgCurrent() else vcfgGet(vid)
-            when (VoiceCfg.importAction(local, t)) {
-                VoiceCfg.Import.SAVE -> { vcfgImportSet(vid, t); L.i("导入：音色 $vid 带单独配置，已存下（${t.logLine()}）") }
+            // 总开关关着时全局值不属于任何音色，本机配置只看已存的
+            val local = if (on && vid == prefs.getString(VoiceCfg.KEY_ACTIVE, null) && vcfgHas(vid)) vcfgCurrent() else vcfgGet(vid)
+            when (VoiceCfg.importAction(local, t, on)) {
+                VoiceCfg.Import.SAVE -> { vcfgImportSet(vid, t); L.i("导入：音色 $vid 带单独配置，已存下${if (on) "" else "（音色独立配置关，未应用）"}（${t.logLine()}）") }
                 VoiceCfg.Import.SAME -> L.i("导入：音色 $vid 带的配置与本机相同")
                 VoiceCfg.Import.ASK -> { importCfgPending[vid] = t; ask += vid }
+                VoiceCfg.Import.KEEP -> L.i("导入：音色 $vid 带的配置与本机已存的不同，音色独立配置关，保留本机（不应用）")
             }
         }
         importCfgs.clear()
@@ -2199,7 +2241,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun vcfgImportSet(vid: String, t: VoiceTune) {
         prefs.edit().putString(VoiceCfg.key(vid), VoiceCfg.encode(t.sane())).apply()
         // 导入的是正在用的音色：全局值也换成导入的配置，并推给运行中的引擎
-        if (vid == prefs.getString(VoiceCfg.KEY_ACTIVE, null)) { vcfgApply(t); vcfgPushLive(); commitAiTune() }
+        // 总开关关着：只存不应用
+        if (VoiceCfg.importApplies(vcfgEnabled(), vid, prefs.getString(VoiceCfg.KEY_ACTIVE, null))) { vcfgApply(t); vcfgPushLive(); commitAiTune() }
     }
     /** 导入配置冲突弹框：[overwrite] = 用导入包的配置覆盖本机 */
     fun vcfgImportAnswer(vid: String, overwrite: Boolean) {
@@ -3106,7 +3149,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return files.size
     }
     /** 导出到用户用系统文件选择器（SAF）选的位置 */
-    fun exportVoiceTo(v: String, uri: Uri, withBase: Boolean, withCfg: Boolean = true) {
+    fun exportVoiceTo(v: String, uri: Uri, withBase: Boolean, withCfg: Boolean = false) {
         _state.value = _state.value.copy(toast = tr("正在导出 {0}…", voiceLabel(v)))
         viewModelScope.launch(Dispatchers.IO) {
             val r = runCatching { ctx.contentResolver.openOutputStream(uri, "w")!!.use { writeVoiceZip(it, v, withBase, withCfg) } }
@@ -3115,7 +3158,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     /** 导出到 cache/voiceshare/ 后交给系统分享（FileProvider）；回调在主线程，失败为 null */
-    fun exportVoiceForShare(v: String, withBase: Boolean, withCfg: Boolean = true, done: (File?) -> Unit) {
+    fun exportVoiceForShare(v: String, withBase: Boolean, withCfg: Boolean = false, done: (File?) -> Unit) {
         _state.value = _state.value.copy(toast = tr("正在打包 {0}…", voiceLabel(v)))
         viewModelScope.launch(Dispatchers.IO) {
             val r = runCatching {
@@ -3241,7 +3284,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!voiceSwitching) vcfgEnsure()
         val v = ModelStore.currentVoice(ctx) ?: ""
         _state.value = _state.value.copy(liveVoices = orderVoices(ModelStore.voices(ctx)), voicePins = voicePins(), packsOff = packsOff(), liveVoice = v,
-            voiceCfgs = prefs.all.keys.mapNotNull { VoiceCfg.voiceOfKey(it) }.toSet(),
+            voiceCfgs = if (vcfgEnabled()) prefs.all.keys.mapNotNull { VoiceCfg.voiceOfKey(it) }.toSet() else emptySet(), voiceCfgOn = vcfgEnabled(),
             liveBench = ctx.getSharedPreferences("live", 0).getString("bench_$v", "") ?: "")
     }
 
@@ -3262,8 +3305,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val oldActive = prefs.getString(VoiceCfg.KEY_ACTIVE, null)
         val cfgLoaded = vcfgSwitch(old, v, hot)
         if (!hot) {
-            refreshVoices(); vcfgPushLive(); commitAiTune()
-            _state.value = _state.value.copy(toast = vcfgToast(cfgLoaded))
+            refreshVoices()
+            if (cfgLoaded != null) { vcfgPushLive(); commitAiTune(); _state.value = _state.value.copy(toast = vcfgToast(cfgLoaded)) }
             return
         }
         // 变声中：把新音色的合成器送给 shell，只重载合成器（HuBERT/RMVPE 不动），麦克风通道不断。
@@ -3317,11 +3360,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _state.value = _state.value.copy(voicePending = "", voiceStage = "")
                     refreshVoices()
                     if (b.isNotEmpty()) _state.value = _state.value.copy(liveBench = b)
-                    vcfgPushLive()
-                    _state.value = _state.value.copy(toast = tr("已切换到 {0}", label) + "；" + vcfgToast(cfgLoaded))
+                    if (cfgLoaded != null) vcfgPushLive()
+                    _state.value = _state.value.copy(toast = tr("已切换到 {0}", label) + (if (cfgLoaded != null) "；" + vcfgToast(cfgLoaded) else ""))
                 } else {
                     // 没切成：音色设置退回旧的；还没开始重载时把旧模型送回去，保持 shell 与界面一致
-                    lp.edit().putString("voice", old).apply(); vcfgRevert(old, oldActive, oldCfg)
+                    lp.edit().putString("voice", old).apply(); if (cfgLoaded != null) vcfgRevert(old, oldActive, oldCfg)
                     if (!loadStarted) runCatching { inj.sendLiveModels(ctx, ModelStore.liveNames(ctx)) }
                     _state.value = _state.value.copy(voicePending = "", voiceStage = "")
                     refreshVoices()
@@ -3329,7 +3372,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (t: Throwable) {
                 L.e("UI 热切换音色异常", t)
-                lp.edit().putString("voice", old).apply(); vcfgRevert(old, oldActive, oldCfg)
+                lp.edit().putString("voice", old).apply(); if (cfgLoaded != null) vcfgRevert(old, oldActive, oldCfg)
                 _state.value = _state.value.copy(voicePending = "", voiceStage = "")
                 refreshVoices()
                 _state.value = _state.value.copy(toast = tr("切换音色失败：{0}", t.message ?: t.javaClass.simpleName))

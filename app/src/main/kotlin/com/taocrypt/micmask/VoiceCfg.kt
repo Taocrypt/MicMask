@@ -45,6 +45,14 @@ data class VoiceTune(
 object VoiceCfg {
     const val KEY_PREFIX = "vcfg:"
     const val KEY_ACTIVE = "vcfg_active"
+    /**
+     * 总开关（2.1.4-alpha.5 草稿）：主配置 prefs "micmask" 里的布尔键，默认 false（升级用户也是关）。
+     * 关：回到音色独立配置之前——所有音色共用全局 ai_* 一套；切换音色不读写每音色配置、不提示；不显示「已配置」；
+     * 导出不附带配置；导入包带的配置本机没有时存下但不应用（本机已有就保留本机、不问）。已存的每音色配置保留不删
+     * （删音色时仍一并删它的配置）。开：行为同 alpha.3/alpha.4。
+     */
+    const val KEY_ENABLED = "voice_cfg_enabled"
+    const val ENABLED_DEFAULT = false
     /** 出厂值 */
     val FACTORY = VoiceTune()
 
@@ -131,15 +139,58 @@ object VoiceCfg {
         return s to t
     }
 
+    // ---------------------------------------------------------------- 总开关（关时一律不读写每音色配置）
+    /** 切换音色：关 → null（全局值不动、配置表不读不写、不提示）；开 → 同 [switch] */
+    fun switchIf(enabled: Boolean, store: Map<String, VoiceTune>, from: String?, cur: VoiceTune, to: String): Switch? =
+        if (enabled) switch(store, from, cur, to) else null
+
+    /** 改了某项音色参数后要同步写回的音色（null = 不写）：关 → 不写；开 → 当前音色已有配置才写 */
+    fun touchTarget(enabled: Boolean, active: String?, has: (String) -> Boolean): String? =
+        if (enabled && active != null && has(active)) active else null
+
+    /** 导出时附带的配置：关 → 不附带 */
+    fun exportCfg(enabled: Boolean, cfg: VoiceTune?): VoiceTune? = if (enabled) cfg else null
+
+    /** 导入包的配置要不要立即套到全局（导入的是正在用的音色）：关 → 不套，只存 */
+    fun importApplies(enabled: Boolean, vid: String, active: String?): Boolean = enabled && vid == active
+
+    /** 恢复默认：关 → 只把全局音色参数按 [reset] 回出厂值，配置表原样（不清除、不存回）；开 → 同 [resetStore] */
+    fun resetIf(enabled: Boolean, store: Map<String, VoiceTune>, voice: String?, cur: VoiceTune, clearAll: Boolean): Pair<Map<String, VoiceTune>, VoiceTune> =
+        if (enabled) resetStore(store, voice, cur, clearAll) else store to reset(cur)
+
+    /** 打开总开关后要做的事 */
+    class Enable(
+        /** 打开后的配置表（当前音色没有配置时补上一份 = 当前全局值） */
+        val store: Map<String, VoiceTune>,
+        /** 要写回全局的值；null = 全局不变（当前音色没有配置，以当前全局值为准） */
+        val apply: VoiceTune?,
+        /** 新的 vcfg_active（全局值属于哪个音色）；null = 没有当前音色 */
+        val active: String?,
+        /** true = 加载了当前音色已存的配置 */
+        val loaded: Boolean,
+    )
+
+    /**
+     * 打开总开关：当前音色 [voice] 有配置 → 加载它；没有 → 以当前全局值 [cur] 为准并存为它的配置。
+     * 关着期间全局值不属于任何音色，所以这里不会把 cur 存回别的音色
+     */
+    fun enable(store: Map<String, VoiceTune>, voice: String?, cur: VoiceTune): Enable {
+        if (voice == null) return Enable(store, null, null, false)
+        val b = store[voice]
+        return if (b != null) Enable(store, b, voice, true) else Enable(store + (voice to cur), null, voice, false)
+    }
+
     /** 删除音色时去掉它的配置 */
     fun remove(store: Map<String, VoiceTune>, voice: String): Map<String, VoiceTune> = store - voice
 
     /** 导入包带配置时：本机没有该音色配置 → 直接存；有且不同 → 需要问用户覆盖还是保留；相同 → 不用问 */
-    enum class Import { SAVE, ASK, SAME }
-    fun importAction(local: VoiceTune?, incoming: VoiceTune): Import = when {
+    /** KEEP = 总开关关着、本机已有不同配置：保留本机，不问 */
+    enum class Import { SAVE, ASK, SAME, KEEP }
+    fun importAction(local: VoiceTune?, incoming: VoiceTune, enabled: Boolean = true): Import = when {
         local == null -> Import.SAVE
         local == incoming.sane() -> Import.SAME
-        else -> Import.ASK
+        enabled -> Import.ASK
+        else -> Import.KEEP
     }
 
     // ---------------------------------------------------------------- 工具
