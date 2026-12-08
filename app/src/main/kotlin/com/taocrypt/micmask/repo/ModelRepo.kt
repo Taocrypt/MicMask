@@ -309,7 +309,7 @@ object ModelRepo {
                 progress(((done + bytes).toFloat() / total).coerceAtMost(1f), f.name)
             }
             done += dst.length()
-            ModelStore.externalDir(ctx).let { File(it, f.name).delete() }
+            ModelStore.dropExternal(ctx, f.name, "仓库下载")
             L.i("仓库下载完成 ${f.name} ${dst.length() / 1048576}MB")
         }
         progress(1f, "")

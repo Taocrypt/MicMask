@@ -11,6 +11,7 @@ internal object PthInstall {
     private val voiceId = Regex("[\\p{L}\\p{N}_-]+")
     private val active = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, java.util.concurrent.FutureTask<String>>()
     private val conversion = Any()
+    private val staleLock = Any()
 
     fun convertOnce(uri: String, name: String, work: () -> String): String {
         val key = uri to name
@@ -29,7 +30,8 @@ internal object PthInstall {
         recover(dir, external)
     }
 
-    @Synchronized fun recover(dir: File, external: File) {
+    @Synchronized fun recover(dir: File, external: File, log: (String) -> Unit = { L.w(it) },
+                             del: (java.nio.file.Path) -> Boolean = Files::deleteIfExists) {
         val ready = File(dir, ".pth-ready")
         if (!ready.isDirectory) return
         val marker = File(ready, "voice")
@@ -43,8 +45,57 @@ internal object PthInstall {
             if (src.isFile) Files.move(src.toPath(), dst.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
             check(dst.isFile && dst.length() > 0) { "缺少已转换的模型 $name" }
         }
-        for (suffix in suffixes) Files.deleteIfExists(File(external, voice + suffix).toPath())
+        // 模型已在内部目录；外部同名旧副本删不掉（外部目录属主错乱等，EACCES）只记一行，不让整个安装失败
+        for (suffix in suffixes) dropExternal(dir, external, voice + suffix, "pth 安装", log, del)
         Files.delete(marker.toPath())
         Files.delete(ready.toPath())
     }
+
+    /** 内部目录下的清单：外部删不掉、但仍看得见的同名旧副本（名\t长度\t修改时间）。查找时这些名字优先用内部文件 */
+    const val STALE = ".ext-stale"
+
+    /**
+     * 新文件已写进内部目录 [internal] 后，删外部目录 [external] 里的同名旧副本。
+     * 删不掉（任何异常）只记一行；旧副本仍看得见就记进 [STALE]，之后 ModelStore 查找时跳过它、用内部的。
+     */
+    fun dropExternal(internal: File, external: File, name: String, what: String, log: (String) -> Unit = { L.w(it) },
+                     del: (java.nio.file.Path) -> Boolean = Files::deleteIfExists) {
+        val f = File(external, name)
+        val err = try { del(f.toPath()); null } catch (e: Exception) { e }
+            ?: return
+        log("$what：外部旧副本删不掉，已忽略（内部目录的新文件为准）：${f.path}（${err.javaClass.simpleName}: ${err.message}）")
+        val seen = try { f.isFile } catch (_: Exception) { false }
+        if (!seen) return
+        try {
+            synchronized(staleLock) {
+                val list = File(internal, STALE)
+                val keep = readStale(list).filterKeys { it != name }
+                val line = "$name\t${f.length()}\t${f.lastModified()}"
+                list.writeText((keep.values + line).joinToString("\n", postfix = "\n"))
+            }
+        } catch (e: Exception) { log("$what：记录外部旧副本失败：${e.javaClass.simpleName}: ${e.message}") }
+    }
+
+    /** 外部里仍是「当时删不掉的那份」（长度、修改时间都没变）的文件名；外部文件没了或被换过的条目顺手清掉 */
+    fun staleExternal(internal: File, external: File): Set<String> {
+        val list = File(internal, STALE)
+        if (!list.isFile) return emptySet()
+        return try {
+            synchronized(staleLock) {
+                val all = readStale(list)
+                val live = all.filter { (n, line) ->
+                    val p = line.split('\t'); val f = File(external, n)
+                    p.size == 3 && f.isFile && f.length().toString() == p[1] && f.lastModified().toString() == p[2]
+                }
+                if (live.size != all.size) {
+                    if (live.isEmpty()) list.delete() else list.writeText(live.values.joinToString("\n", postfix = "\n"))
+                }
+                live.keys
+            }
+        } catch (_: Exception) { emptySet() }
+    }
+
+    private fun readStale(list: File): Map<String, String> =
+        if (!list.isFile) emptyMap()
+        else list.readLines().filter { it.isNotBlank() }.associateBy { it.substringBefore('\t') }
 }

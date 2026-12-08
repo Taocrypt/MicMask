@@ -1,5 +1,5 @@
 # MicMask 使用手册
-<!-- manual-rev: 2026120148 -->
+<!-- manual-rev: 2026120149 -->
 
 > 本手册按 MicMask 2.1.3（正式版）编写。手册随项目更新，App 内「设置 → 其他 → 使用教程」会自动拉取最新版。
 
@@ -770,6 +770,13 @@ MicMask 第一次识别到这种情况时，会提示「检测到第三方 Shizu
 1. 卸载第三方 Shizuku 兼容版。
 2. 安装官方 Shizuku：RikkaApps 出品，从 [GitHub](https://github.com/RikkaApps/Shizuku/releases) 或 Google Play 下载（也可以从 [Shizuku 官网](https://shizuku.rikka.app/) 进入），按[Shizuku 模式](#shizuku-模式推荐)的步骤启动。
 3. 回到 MicMask 重新授权 Shizuku。换装官方版后重新授权、切换运行模式、升级 App 会自动清除上面的记录；也可以点 **设置 → 其他 → 重置换源** 手动清除。
+
+### 提示「App 外部数据目录无法写入」/ 导入音色失败
+
+打开 App 时提示「App 外部数据目录（Android/data/com.taocrypt.micmask）无法写入」，或导入 .pth 音色、QQ 待发录音、TTS 等报「拒绝访问」：这个目录还在，但已经不归 MicMask 所有（常见于清除数据、重装，或被 root / adb 写过），App 写不进去。
+
+- 用文件管理器（或 root）删掉 `Android/data/com.taocrypt.micmask` 整个目录，然后重启 MicMask，系统会重新建好。里面的录音、输出、放在外部的模型会一起删掉，需要的话先拷出来。
+- 2.1.4-alpha.4 起导入 .pth 音色不会再因为这个失败：模型装在 App 内部目录，删不掉的外部旧文件会被忽略。这个提示只弹一次。
 
 ### 啸叫、回声
 
