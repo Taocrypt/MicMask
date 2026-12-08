@@ -1,8 +1,8 @@
 {
  "format": 1,
- "updated": 1796502440,
- "count": 19,
- "total": 110.0,
+ "updated": 1796695093,
+ "count": 20,
+ "total": 115.0,
  "sponsors": [
   {
    "name": "爱发电用户_VmhX",
@@ -170,6 +170,14 @@
    "last": 1796470710,
    "expire": 1799062710,
    "remark": "加油吧 越做越好"
+  },
+  {
+   "name": "爱发电用户_21ee1",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "amount": 5.0,
+   "since": 1796669033,
+   "last": 1796669033,
+   "expire": 1799261033
   }
  ]
 }
