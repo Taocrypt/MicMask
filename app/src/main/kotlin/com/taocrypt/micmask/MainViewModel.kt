@@ -2475,10 +2475,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val n = kotlinx.coroutines.withContext(Dispatchers.IO) { inj.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
             if (n <= 0) { _state.value = _state.value.copy(sfxPlaying = null, toast = tr("播放失败")); return@launch }
             // 送音时同时外放：同一份素材在 App 里用媒体流（USAGE_MEDIA，音量跟随媒体音量、走当前输出）再放一份给自己听。
-            // 与注入路径无关（AudioPolicy 注入、进程内供音模块都一样）；耳返开着时耳返里已经有它，不重复放。
+            // 与注入路径无关（AudioPolicy 注入、进程内供音模块都一样）。耳返自 alpha.58 起只取人声、不含音效，
+            // 所以耳返开着也照常外放（alpha.4 修：以前耳返开时跳过，结果耳返和外放都听不到音效）。
             val mon = if (SoundBoard.isFx(s)) _state.value.sfxMonFx else _state.value.sfxMonLocal
-            if (mon && !(_state.value.liveMonitor && inj.liveOn))
+            val earMon = _state.value.liveMonitor; val injLive = inj.liveOn
+            if (SfxMonitorRule.playLocal(mon, earMon, injLive))
                 kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
+            L.i("送麦 ${s.name}：送麦时外放=${if (mon) "开" else "关"} 耳返=${if (earMon) "开" else "关"}（耳返不含音效）→ 本机听音效：${SfxMonitorRule.localPath(mon, earMon, injLive)}")
             if (!_state.value.sfxLoop) {
                 kotlinx.coroutines.delay(n * 1000L / SoundBoard.SR + 100)
                 if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null)
