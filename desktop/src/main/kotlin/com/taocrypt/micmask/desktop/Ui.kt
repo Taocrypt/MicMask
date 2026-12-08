@@ -317,7 +317,13 @@ private fun SendCard() {
             summary = tr("电脑把「输入通道」的原声发给手机，手机（要在传音「高级」打开「为对方变声」）用它的音色变声后传回，电脑按右边「接收」播放到所选设备（默认 CABLE Input）。会自动打开接收") +
                 if (DeskLink.vcReq && !DeskLink.rxOn) "\n" + tr("⚠ 接收已关：传回的变声声音没地方放，请打开右边「接收」") else "")
         WindowDropdownPreference(items = listOf(tr("跟随手机（默认，手机选什么就用什么）"), tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
-            selectedIndex = DeskLink.codecMode, title = tr("编码"), enabled = !busy, onSelectedIndexChange = { DeskLink.setCodec(it) })
+            selectedIndex = DeskLink.codecMode, title = tr("发送编码（电脑 → 手机）"), enabled = !busy, onSelectedIndexChange = { DeskLink.setCodec(it) })
+        // 12-08：接收编码偏好（手机 → 电脑）。协议「接收方偏好优先」，新版手机发给电脑时按这里；接收开着时不能改（会话里的偏好改不了）
+        WindowDropdownPreference(items = listOf(tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
+            selectedIndex = DeskLink.rxCodecPref, title = tr("接收编码（手机 → 电脑）"), enabled = !DeskLink.rxOn,
+            summary = tr("手机发给电脑时按这里的编码（手机为新版时）。手机上的「编码偏好」只决定别人发给手机用什么") +
+                if (DeskLink.rxOn) "\n" + tr("接收中不能更换，先关闭接收") else "",
+            onSelectedIndexChange = { DeskLink.setRxCodec(it) })
         // 第 6 轮：隧道内不加密（与手机同一协议，双方都开才生效；局域网 / 公网直连始终加密）
         SwitchPreference(checked = DeskLink.plainInTunnel, onCheckedChange = { DeskLink.setPlain(it) }, title = tr("隧道内不加密"),
             summary = tr("只对经 Tailscale / WireGuard / ZeroTier / EasyTier 等 VPN 隧道的连接生效（隧道本身已加密），省去音频加解密；局域网 / 公网直连始终加密。双方都打开才生效，下次连接起作用") +

@@ -119,6 +119,21 @@ object DeskLink {
     var codecMode by mutableIntStateOf(Settings.getInt("tx_codec", 0)); private set
     fun setCodec(m: Int) { codecMode = m; Settings.setInt("tx_codec", m) }
 
+    /**
+     * 接收编码偏好（Settings "rx_codec"）：0 Opus（默认）、1 PCM。12-08 用户反馈「手机选 PCM 发给电脑被切回 Opus」：
+     * 协议是「接收方偏好优先」（MmCaps.pickCodec，新版手机发送 followPeerCodec=true 跟随接收方），而电脑接收端以前写死 CODEC_OPUS，
+     * 手机 → 电脑永远 Opus。现在接收监听的 preferCodec 用这里；「发送编码」= 跟随手机时，电脑主动连出去的连接也用它当接收偏好
+     * （手机在那条连接上回传时按它发；对方是旧版手机时电脑发送也按它）。MmLinkConfig 不可变，会话中改不了 → 接收开着时界面禁用。
+     */
+    var rxCodecPref by mutableIntStateOf(Settings.getInt("rx_codec", 0).coerceIn(0, 1)); private set
+    fun setRxCodec(v: Int) {
+        val n = v.coerceIn(0, 1)
+        if (rxOn || n == rxCodecPref) return
+        rxCodecPref = n; Settings.setInt("rx_codec", n); addLog("接收编码偏好改为 ${rxCodecName()}（下次开启接收 / 下次连接生效）")
+    }
+    fun rxCodecId() = if (rxCodecPref == 1) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS
+    fun rxCodecName() = if (rxCodecPref == 1) "PCM" else "Opus"
+
     var autoConnect by mutableStateOf(Settings.getBool("auto_connect", true)); private set
     fun setAuto(v: Boolean) { autoConnect = v; Settings.setBool("auto_connect", v); if (v) { backoff.clear(); takenOver = emptySet() } }
 
@@ -210,7 +225,7 @@ object DeskLink {
         if (rxOn) return
         val out = resolveOutput()
         // 同一台手机既发又收时，电脑「发送」直接复用这条会话：updateIntent 改成收+发（重发 CAPS，见 duplexCandidate）
-        val srv = MmLinkServer(MmLink.DEFAULT_PORT, cfg(MmLink.CAP_RECV, MmLink.CODEC_OPUS), { code },
+        val srv = MmLinkServer(MmLink.DEFAULT_PORT, cfg(MmLink.CAP_RECV, rxCodecId()), { code },
             listenerFor = { object : MmSessionListener {
                 override fun onPcm(s: MmSession, pcm: ShortArray) = onRxPcm(s, pcm)
                 override fun onClosed(s: MmSession, reason: String) { if (server?.current === s || server?.current == null) { rxPeer = null; rxStatus = tr("手机已断开：{0}", reason) } }
@@ -235,7 +250,7 @@ object DeskLink {
         val gen = ++rxGen
         bg("mdns-reg") { Discovery.register(deviceName, MmLink.DEFAULT_PORT, hex(deviceId.copyOf(4)), ::addLog) }
         DeskBeacon.track("link_rx_start", mapOf("native" to NativeAudio.available))
-        addLog("接收开启：播放到 ${out?.name?.ifEmpty { null } ?: "系统默认播放设备"}，监听 0.0.0.0:${MmLink.DEFAULT_PORT}（本机 ${Discovery.localIps().joinToString { it.hostAddress }}）")
+        addLog("接收开启：播放到 ${out?.name?.ifEmpty { null } ?: "系统默认播放设备"}，监听 0.0.0.0:${MmLink.DEFAULT_PORT}（本机 ${Discovery.localIps().joinToString { it.hostAddress }}），接收编码偏好 ${rxCodecName()}（新版手机按它发）")
         Thread({ rxMonitor(gen) }, "mm-rxmon").apply { isDaemon = true; start() }
     }
 
@@ -389,7 +404,8 @@ object DeskLink {
         var reused = false
         var peerId: String? = null
         try {
-            val prefer = if (mode == 2) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS
+            // 跟随手机（mode 0）：preferCodec 只作电脑的接收偏好（手机在这条连接上回传时按它发；旧版手机时电脑发送也按它）；固定编码时照旧
+            val prefer = when (mode) { 2 -> MmLink.CODEC_PCM16; 1 -> MmLink.CODEC_OPUS; else -> rxCodecId() }
             // 请手机代为变声：手机只在它自己的监听端（电脑当客户端连过去）上为对方变声，所以不复用手机连进来的会话
             val dup = if (vcReq) null else duplexCandidate(host, savedId)
             // USB：127.0.0.1:47310 是电脑自己的接收端口（adb reverse 的电脑端），连过去只会连到自己。
@@ -411,7 +427,7 @@ object DeskLink {
                     override fun onPcm(s: MmSession, pcm: ShortArray) = onRxPcm(s, pcm)
                     override fun onCaps(s: MmSession, peer: MmCaps) {
                         // 跟随手机 = 共享协议的「接收方偏好优先」（MmLinkConfig.followPeerCodec），固定编码 = followPeerCodec=false，电脑端不再改字段
-                        addLog("发送：编码 ${if (mode == 0) (if (peer.prefRx) "跟随手机偏好" else "手机是旧版（未声明接收偏好），按电脑偏好") else "固定"} → ${if (s.txCodec == MmLink.CODEC_OPUS) "Opus" else "PCM"}")
+                        addLog("发送：编码 ${if (mode == 0) (if (peer.prefRx) "跟随手机偏好" else "手机是旧版（未声明接收偏好），按电脑接收编码偏好") else "固定"} → ${if (s.txCodec == MmLink.CODEC_OPUS) "Opus" else "PCM"}")
                     }
                     override fun onClosed(s: MmSession, reason: String) { if (txSession === s) { txStatus = tr("连接已断开：{0}", reason) } }
                 },

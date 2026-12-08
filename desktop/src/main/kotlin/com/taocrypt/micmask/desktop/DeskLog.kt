@@ -157,7 +157,7 @@ object DeskLog {
         appendLine("== 状态")
         appendLine("  接收 ${DeskLink.rxOn} ${DeskLink.rxStatus} ${DeskLink.rxStats}")
         appendLine("  发送 ${DeskLink.txPhase} ${DeskLink.txStatus} ${DeskLink.txStats} ${DeskLink.txError}")
-        appendLine("  输入通道 ${DeskLink.inputKey}，编码模式 ${DeskLink.codecMode}，自动连接 ${DeskLink.autoConnect}")
+        appendLine("  输入通道 ${DeskLink.inputKey}，编码模式 ${DeskLink.codecMode}（发送：0 跟随手机 / 1 Opus / 2 PCM），接收编码偏好 ${DeskLink.rxCodecName()}（rx_codec=${DeskLink.rxCodecPref}），自动连接 ${DeskLink.autoConnect}")
         appendLine("== 设置项（已脱敏）")
         Settings.snapshot().toSortedMap().forEach { (k, v) ->
             val vv = when {

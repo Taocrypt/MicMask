@@ -305,7 +305,7 @@
  "线路": "Line",
  "统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。": "Statistics / announcements / sponsor wall: not enabled in this build (no backend key configured at build time); no statistics requests are sent.",
  "维护期间暂停使用，结束后会自动恢复。": "Unavailable during maintenance; it will resume automatically afterwards.",
- "编码": "Codec",
+ "发送编码（电脑 → 手机）": "Send codec (PC → phone)",
  "缩到托盘时释放窗口": "Release window when minimized to tray",
  "网络不通": "Network unreachable",
  "网络连接失败，请稍后再试。": "Network error. Please try again later.",
@@ -486,5 +486,7 @@
  "（内容较长，完整说明见发布页）": "(Truncated — see the release page for the full notes)",
  "QQ 交流群 {0}": "QQ group {0}",
  "腾讯频道 {0}（QQ 群满了请加频道）": "Group full? Join our QQ Channel {0}",
- "127.0.0.1:{0} 是电脑自己的接收端口。USB 连接时请先在手机「发送」里连 127.0.0.1（手机「接收」开着），再在这里点发送，会走同一条连接传回手机": "127.0.0.1:{0} is this PC's own receive port. Over USB, first connect to 127.0.0.1 in Send on the phone (with Receive on), then send from here; audio goes back over that same connection"
+ "127.0.0.1:{0} 是电脑自己的接收端口。USB 连接时请先在手机「发送」里连 127.0.0.1（手机「接收」开着），再在这里点发送，会走同一条连接传回手机": "127.0.0.1:{0} is this PC's own receive port. Over USB, first connect to 127.0.0.1 in Send on the phone (with Receive on), then send from here; audio goes back over that same connection",
+ "接收编码（手机 → 电脑）": "Receive codec (phone → PC)",
+ "手机发给电脑时按这里的编码（手机为新版时）。手机上的「编码偏好」只决定别人发给手机用什么": "The phone uses this codec when sending to this PC (newer phone versions). The phone's own Codec preference only decides what others send to the phone"
 }
