@@ -465,7 +465,7 @@ private fun TargetsCard() {
             if (cl != null && linkText.isBlank() && !busy) Link(tr("剪贴板里有「{0}」的链接，点这里导入", cl.name.ifEmpty { cl.hosts.first() })) { if (!DeskLink.connectLink(cl)) Dlg.linkCode = cl }
             Spacer(Modifier.height(4.dp))
             Text(tr("手动连接（IP）"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("手机 IP（可带端口，如 192.168.1.5:47310；USB 一键连接后填 127.0.0.1:47311）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("手机 IP（可带端口，如 192.168.1.5:47310；USB：手机先「发送」连 127.0.0.1，这里填 127.0.0.1）"), singleLine = true, modifier = Modifier.fillMaxWidth())
             var usb by remember { mutableStateOf(DeskAdb.status) }
             var usbBusy by remember { mutableStateOf(false) }
             val usbScope = rememberCoroutineScope()
@@ -474,7 +474,8 @@ private fun TargetsCard() {
                     usbBusy = true
                     usbScope.launch {
                         usb = withContext(Dispatchers.IO) { DeskAdb.connectAll() }
-                        if (DeskAdb.lastOk) host = "127.0.0.1:${DeskAdb.FORWARD_PORT}"
+                        // 电脑 → 手机：USB 下复用手机连进来的会话（同一条连接），地址填 127.0.0.1 即可认出它
+                        if (DeskAdb.lastOk) host = "127.0.0.1"
                         usbBusy = false
                     }
                 }

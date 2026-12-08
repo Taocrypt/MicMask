@@ -146,7 +146,7 @@
  "已连接 {0}": "Connected to {0}",
  "已连接 {0}{1}": "Connected to {0}{1}",
  "已连接 {0}（双向：同一条连接）": "Connected to {0} (two-way: one connection)",
- "已通过 USB 映射：{0}。手机发送填 127.0.0.1；电脑发送填 127.0.0.1:{1}": "Forwarded over USB: {0}. On the phone, send to 127.0.0.1; on the PC, send to 127.0.0.1:{1}",
+ "已通过 USB 映射：{0}。手机「发送」连 127.0.0.1 即可双向：手机的声音传到电脑，电脑对这台手机点发送时走同一条连接传回手机": "Forwarded over USB: {0}. On the phone, send to 127.0.0.1 and it works both ways: the phone's audio reaches the PC, and when the PC sends to this phone the audio goes back over the same connection",
  "帮助改进 MicMask": "Help improve MicMask",
  "应用：{0}": "App: {0}",
  "应用：{0}（现在没在出声）": "App: {0} (not playing now)",
@@ -172,7 +172,7 @@
  "所选音源几乎没有信号：可能选到了静音/没在用的设备，或没有程序往这条虚拟线播放。换一个输入通道试试": "Almost no signal from this source: it may be a muted/unused device, or nothing is playing into this virtual cable. Try another input",
  "手动连接（IP）": "Manual connect (IP)",
  "手机": "Phone",
- "手机 IP（可带端口，如 192.168.1.5:47310；USB 一键连接后填 127.0.0.1:47311）": "Phone IP (port optional, e.g. 192.168.1.5:47310; after one-click USB connect use 127.0.0.1:47311)",
+ "手机 IP（可带端口，如 192.168.1.5:47310；USB：手机先「发送」连 127.0.0.1，这里填 127.0.0.1）": "Phone IP (port optional, e.g. 192.168.1.5:47310; USB: first have the phone send to 127.0.0.1, then enter 127.0.0.1 here)",
  "手机 IP（可带端口，如 192.168.1.5:47310；USB：adb reverse 后填 127.0.0.1）": "Phone IP (port optional, e.g. 192.168.1.5:47310; USB: 127.0.0.1 after adb reverse)",
  "手机 MicMask「传音 › 发送」点扫码，扫这个二维码即可连上（含本机所有地址和配对码，不用手输）。二维码含配对码，别发给不认识的人。": "In MicMask on the phone, Link › Send › Scan, then scan this QR code to connect (it contains all addresses of this PC and the pairing code, nothing to type). It includes the pairing code — don't share it with strangers.",
  "手机「传音」页 → 发送 → 选这台电脑 → 输入下面的配对码": "Phone Link page → Send → pick this PC → enter the pairing code below",
@@ -485,5 +485,6 @@
  "（这个版本没有写更新说明）": "(No release notes for this version)",
  "（内容较长，完整说明见发布页）": "(Truncated — see the release page for the full notes)",
  "QQ 交流群 {0}": "QQ group {0}",
- "腾讯频道 {0}（QQ 群满了请加频道）": "Group full? Join our QQ Channel {0}"
+ "腾讯频道 {0}（QQ 群满了请加频道）": "Group full? Join our QQ Channel {0}",
+ "127.0.0.1:{0} 是电脑自己的接收端口。USB 连接时请先在手机「发送」里连 127.0.0.1（手机「接收」开着），再在这里点发送，会走同一条连接传回手机": "127.0.0.1:{0} is this PC's own receive port. Over USB, first connect to 127.0.0.1 in Send on the phone (with Receive on), then send from here; audio goes back over that same connection"
 }

@@ -6,14 +6,15 @@ import java.util.concurrent.TimeUnit
 
 /**
  * USB 一键连接：用电脑上已有的 adb（不随安装包分发）给 USB 连着的手机做端口映射，走 TCP（adb 不转发 UDP，协议自动回退 TCP）。
- *  - adb reverse tcp:47310 tcp:47310：手机访问 127.0.0.1:47310 = 电脑的接收端口（手机 → 电脑：手机「发送」填 127.0.0.1）
- *  - adb forward tcp:47311 tcp:47310：电脑访问 127.0.0.1:47311 = 手机的接收端口（电脑 → 手机：手动连接填 127.0.0.1:47311）
+ *  - adb reverse tcp:47310 tcp:47310：手机访问 127.0.0.1:47310 = 电脑的接收端口（手机「发送」填 127.0.0.1）。
+ *  - 电脑 → 手机也走这一条：reverse 让手机上的 adbd 占住了 47310，手机自己的「接收」监听必然绑不上（EADDRINUSE），
+ *    以前的 adb forward tcp:47311 tcp:47310 连进去的其实是 adbd 的 reverse 监听、又绕回电脑，设计上走不通，已去掉。
+ *    现在手机（2.1.4-alpha.3 起）检测到这种占用会进「USB 接收」：手机发送连接声明 CAP_RECV，电脑「发送」对这台手机时
+ *    复用手机连进来的接收会话（DeskLink.duplexCandidate，按设备 ID 或 127.0.0.1 认），同一条连接双向。
  * 找 adb：设置 adb_path → PATH → ANDROID_HOME / ANDROID_SDK_ROOT / %LOCALAPPDATA%\Android\Sdk 的 platform-tools。
  * 「USB 自动连接」开着时每 3 秒看一次 adb devices，新出现的已授权设备自动做映射（找不到 adb 时什么都不跑）。
  */
 object DeskAdb {
-    const val FORWARD_PORT = 47311
-
     data class Dev(val serial: String, val state: String, val model: String)
 
     @Volatile var status = ""
@@ -48,7 +49,7 @@ object DeskAdb {
             if (p.size < 2) null else Dev(p[0], p[1], p.firstOrNull { it.startsWith("model:") }?.substringAfter(':')?.replace('_', ' ') ?: "")
         }
 
-    /** 对所有已授权设备做 reverse + forward，返回给界面看的一句话；失败原因也写日志 */
+    /** 对所有已授权设备做 reverse，返回给界面看的一句话；失败原因也写日志 */
     @Synchronized fun connectAll(): String {
         lastOk = false
         val adb = find() ?: return tr("没找到 adb：请安装 Android SDK Platform-Tools 并加入 PATH（MicMask 不附带 adb）").also { status = it }
@@ -61,15 +62,14 @@ object DeskAdb {
         val res = ok.map { d ->
             val p = MmLink.DEFAULT_PORT
             val r = run(adb, "-s", d.serial, "reverse", "tcp:$p", "tcp:$p")
-            val f = run(adb, "-s", d.serial, "forward", "tcp:$FORWARD_PORT", "tcp:$p")
             val name = d.model.ifEmpty { d.serial }
-            if (r.first == 0 && f.first == 0) { done += d.serial; DeskLink.addLog("USB：$name 已映射（reverse $p、forward $FORWARD_PORT→$p）"); name }
-            else { DeskLink.addLog("USB：$name 映射失败：${(r.second + f.second).trim().take(200)}"); null }
+            if (r.first == 0) { done += d.serial; DeskLink.addLog("USB：$name 已映射（reverse $p；电脑 → 手机走手机发起的同一条连接）"); name }
+            else { DeskLink.addLog("USB：$name 映射失败：${r.second.trim().take(200)}"); null }
         }
         val names = res.filterNotNull()
         lastOk = names.isNotEmpty()
         status = if (names.isEmpty()) tr("端口映射失败，详见日志")
-            else tr("已通过 USB 映射：{0}。手机发送填 127.0.0.1；电脑发送填 127.0.0.1:{1}", names.joinToString(), FORWARD_PORT)
+            else tr("已通过 USB 映射：{0}。手机「发送」连 127.0.0.1 即可双向：手机的声音传到电脑，电脑对这台手机点发送时走同一条连接传回手机", names.joinToString())
         return status
     }
 

@@ -392,6 +392,14 @@ object DeskLink {
             val prefer = if (mode == 2) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS
             // 请手机代为变声：手机只在它自己的监听端（电脑当客户端连过去）上为对方变声，所以不复用手机连进来的会话
             val dup = if (vcReq) null else duplexCandidate(host, savedId)
+            // USB：127.0.0.1:47310 是电脑自己的接收端口（adb reverse 的电脑端），连过去只会连到自己。
+            // 电脑 → 手机要等手机「发送」先连 127.0.0.1，这里复用那条会话（上面 duplexCandidate）
+            if (dup == null && rxOn && port == MmLink.DEFAULT_PORT && runCatching { java.net.InetAddress.getByName(host).isLoopbackAddress }.getOrDefault(false)) {
+                txError = tr("127.0.0.1:{0} 是电脑自己的接收端口。USB 连接时请先在手机「发送」里连 127.0.0.1（手机「接收」开着），再在这里点发送，会走同一条连接传回手机", MmLink.DEFAULT_PORT)
+                txStatus = ""
+                addLog("发送：$host:$port 是本机接收端口，且没有手机从这里连进来（USB 下请先让手机发送连 127.0.0.1），不连接自己")
+                return
+            }
             val s = if (dup != null) {
                 reused = true
                 addLog("发送：${dup.peerName} 已连着「接收」且声明想收音频，复用这条会话双向收发（不另开连接）")
