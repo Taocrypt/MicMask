@@ -36,8 +36,14 @@ internal object PthInstall {
         if (!ready.isDirectory) return
         val marker = File(ready, "voice")
         if (!marker.exists() && ready.list()?.isEmpty() == true) { Files.delete(ready.toPath()); return }
-        val voice = marker.readText()
-        check(voiceId.matches(voice))
+        // 残留的 .pth-ready 不完整（alpha.3 失败留下、文件已缺等）：记一行、整个丢弃后正常返回，不抛——
+        // 否则 publish 开头的 recover 一直失败，之后导入任何音色都失败，启动时也每次刷警告（alpha.4 实机日志）
+        val voice = if (marker.isFile) runCatching { marker.readText() }.getOrNull() else null
+        if (voice == null || !voiceId.matches(voice)) {
+            discard(ready, "音色标记${if (voice == null) "缺失 / 读不了" else "无效（$voice）"}", log); return
+        }
+        val bad = incomplete(dir, ready, voice)
+        if (bad != null) { discard(ready, "voice=$voice 缺少 $bad", log); return }
         for (suffix in suffixes) {
             val name = voice + suffix
             val src = File(ready, name)
@@ -49,6 +55,34 @@ internal object PthInstall {
         for (suffix in suffixes) dropExternal(dir, external, voice + suffix, "pth 安装", log, del)
         Files.delete(marker.toPath())
         Files.delete(ready.toPath())
+    }
+
+    /**
+     * 残留 ready 是否完整；不完整返回缺的文件名（null = 完整）。合法状态只有：按 [suffixes] 顺序前面几档已搬进 [dir]、
+     * 其余都还在 [ready] 里（recover 中途进程被杀）。某档在 ready 和内部都没有，或后一档已不在 ready 而前一档还在
+     * （只剩一档，这次安装本来就不完整），都算不完整、丢弃
+     */
+    private fun incomplete(dir: File, ready: File, voice: String): String? {
+        var moved = true
+        for (suffix in suffixes) {
+            val name = voice + suffix
+            val inReady = File(ready, name).let { it.isFile && it.length() > 0 }
+            if (inReady) { moved = false; continue }
+            if (!moved) return "$name（ready 里缺这一档，另一档仍在 ready）"
+            if (!File(dir, name).let { it.isFile && it.length() > 0 }) return "$name（ready 与内部目录都没有）"
+        }
+        return null
+    }
+
+    /** 丢弃整个 .pth-ready（含里面残留文件）；删不掉就改名挪开，保证之后的 publish 能用 .pth-ready。都失败才抛 */
+    private fun discard(ready: File, why: String, log: (String) -> Unit) {
+        val left = ready.list()?.joinToString(",").orEmpty()
+        val gone = ready.deleteRecursively()
+        val aside = if (gone) null else File(ready.parentFile, ".pth-stale-${System.nanoTime()}")
+        val moved = aside != null && runCatching { Files.move(ready.toPath(), aside.toPath(), ATOMIC_MOVE); true }.getOrDefault(false)
+        val tail = if (gone) "" else if (moved) "；目录删不掉，已改名为 ${aside?.name}" else "；目录删不掉也改不了名"
+        log("pth 安装：残留的待完成安装不完整，已丢弃（$why；残留文件：${left.ifEmpty { "无" }}）$tail")
+        check(gone || moved) { "残留的待完成安装删不掉：${ready.path}" }
     }
 
     /** 内部目录下的清单：外部删不掉、但仍看得见的同名旧副本（名\t长度\t修改时间）。查找时这些名字优先用内部文件 */
