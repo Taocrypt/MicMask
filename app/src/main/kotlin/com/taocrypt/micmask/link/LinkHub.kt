@@ -142,6 +142,8 @@ internal interface LinkTx {
     val peerLatency: Int?
     val transport: String
     val codec: String
+    /** 实际发送编码的来由（日志用，不翻译）；未定 / 不适用时空 */
+    val codecWhy: String get() = ""
     fun send(s: ShortArray, off: Int = 0, len: Int = s.size)
     fun close(reason: String)
 }
@@ -172,6 +174,8 @@ private class MmTx(val s: MmSession) : LinkTx {
     override val peerLatency get() = s.peerStats?.latencyMs
     override val transport get() = if (s.udpTx) "UDP" else "TCP"
     override val codec get() = when (s.txCodec) { MmLink.CODEC_OPUS -> "Opus"; MmLink.CODEC_PCM16 -> "PCM"; else -> "?" }
+    /** 本机 mmCfg 固定 followPeerCodec=true：对方声明了接收偏好（CAP_PREF_RX）就按它，旧版对方按本机「编码偏好」 */
+    override val codecWhy get() = s.peerCaps?.let { pc -> if (pc.prefRx) "按对方接收偏好用 $codec" else "对方是旧版（未声明接收偏好），按本机编码偏好用 $codec" } ?: ""
     override fun send(s: ShortArray, off: Int, len: Int) = this.s.sendPcm(s, off, len)
     override fun close(reason: String) = s.close(reason)
 }
@@ -465,6 +469,8 @@ object LinkHub {
     /**
      * MicMask 自有协议的编码偏好：0 = Opus（默认，省流量、抗丢包），1 = PCM（USB/热点，少一次编解码）。
      * 2.1.1-alpha.13 起「接收方偏好优先」：本机接收时告诉对方按这个编码发；本机发送时跟随接收方的偏好（对方是旧版才用这里的设置）。
+     * 12-08：手机 → 电脑时按电脑版「接收编码」发（电脑版以前写死 Opus，用户误以为手机选 PCM 被切回 Opus）；协议默认不变，
+     * 只是界面说明写清楚，发送日志写明实际编码的来由（[codecWhy]）。
      */
     fun codecPref(): Int = prefs()?.getInt("link_codec", 0) ?: 0
     fun setCodecPref(v: Int) { prefs()?.edit()?.putInt("link_codec", v)?.apply() }
@@ -844,6 +850,7 @@ object LinkHub {
             var shortReads = 0L
             var txDropped = 0L
             var lastUiTick = 0L
+            var codecLogged = ""
             while (txRun && !cl.closed) {
                 // 音源（2.1.1-alpha.13 明确）：
                 //  - 传音接收正在注入（shell 的输出是对方的声音）→ 取 shell 录到的真麦（tapmic），绝不取注入前输出，否则会把收到的声音发回去形成回环；
@@ -953,7 +960,12 @@ object LinkHub {
                     upd { it.copy(txPackets = cl.sentPackets, txRtt = cl.rttMs, txPeerLoss = cl.peerLoss ?: -1f, txPeerLatency = cl.peerLatency ?: -1, txCodec = cl.codec, txTransport = cl.transport,
                         txKbps = if (it.txKbps == 0) ((cl.sentBytes - lastBytes) * 8 / (now - lastStat)).toInt() else it.txKbps) }
                 }
-                if (now - lastUiTick >= 1000) { lastUiTick = now; txUiTick(mses, now) }
+                if (now - lastUiTick >= 1000) {
+                    lastUiTick = now; txUiTick(mses, now)
+                    // 12-08：编码定下来 / 变了时写一行来由（本机「编码偏好」只管本机接收，发送按接收方偏好）
+                    val why = cl.codecWhy
+                    if (why.isNotEmpty() && why != codecLogged) { codecLogged = why; L.i("传音：发送编码 → $host:$port $why（本机编码偏好 ${if (codecPref() == 1) "PCM" else "Opus"} 只决定别人发给本机用什么）") }
+                }
             }
             if (cl.closed && txRun) {
                 why = cl.closeReason

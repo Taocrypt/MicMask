@@ -1384,7 +1384,7 @@
   "点「扫码」扫接收端页面上的二维码，自动填好地址和配对码并记住设备": "Tap \"Scan\" and scan the QR code on the receiver's page to fill in the address and pairing code and remember the device",
   "同时在发送：接收注入时发送取的是真麦，不会把收到的声音发回去；外放播放时请戴耳机，否则对方会听到回声": "Also sending: while injecting received audio, sending uses the real microphone, so received audio is not sent back. When playing on the speaker, use headphones or the other side will hear an echo",
   "编码偏好": "Codec preference",
-  "。接收方的偏好优先：本机接收时对方按这里发，本机发送时跟随对方": ". The receiver's preference wins: when this device receives, the sender uses this codec; when sending, it follows the receiver",
+  "。本机接收时，对方按这里的编码发给本机；本机发送时，按接收方的设置发（如电脑版「接收编码」），不看这里": ". When this device receives, the sender uses this codec; when this device sends, it uses the receiver's setting (e.g. Receive codec in MicMask for PC), not this one",
   "· 扫码：接收端打开「接收」后页面上有二维码，发送端点「扫码」即可连上，不用手填地址和配对码。": "· Scan: once the receiver turns on \"Receive\", its page shows a QR code. Tap \"Scan\" on the sender to connect without typing the address or pairing code.",
   "· 跨网络很卡：UDP 不通时声音走 TCP，延迟和断流都会多一些，接收缓冲会自动加大；Windows 防火墙放行 UDP 47310 后通常能切到 UDP。": "· Choppy across networks: when UDP can't get through, audio goes over TCP with more delay and dropouts, and the receive buffer grows automatically. Allowing UDP 47310 in the Windows firewall usually lets it switch to UDP.",
   "对准接收端「传音」页上的二维码": "Point at the QR code on the receiver's Link page",

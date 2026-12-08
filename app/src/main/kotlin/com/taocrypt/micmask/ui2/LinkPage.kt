@@ -527,7 +527,7 @@ private fun LinkAdvanced(st: UiState) {
                 summary = if (busy) tr("收发进行中不能切换，先停止") else if (ls.proto == LinkHub.PROTO_MM) tr("与 MicMask 电脑版或另一台 MicMask 互传，加密") else tr("与 MicYou 电脑端互通，明文、只发 PCM"),
                 enabled = !busy, onSelectedIndexChange = { LinkHub.setProto(it) })
             if (ls.proto == LinkHub.PROTO_MM) WindowDropdownPreference(items = listOf(tr("Opus（省流量、抗丢包）"), tr("PCM（USB / 热点直连）")), selectedIndex = codec, title = tr("编码偏好"),
-                summary = if (busy) tr("收发进行中不能切换，先停止") else (if (codec == 0) tr("约 45 kbps，丢包时能补回") else tr("约 800 kbps，无压缩，丢包只能跳过")) + tr("。接收方的偏好优先：本机接收时对方按这里发，本机发送时跟随对方"),
+                summary = if (busy) tr("收发进行中不能切换，先停止") else (if (codec == 0) tr("约 45 kbps，丢包时能补回") else tr("约 800 kbps，无压缩，丢包只能跳过")) + tr("。本机接收时，对方按这里的编码发给本机；本机发送时，按接收方的设置发（如电脑版「接收编码」），不看这里"),
                 enabled = !busy, onSelectedIndexChange = { codec = it; LinkHub.setCodecPref(it) })
             if (ls.proto == LinkHub.PROTO_MM) {
                 WindowDropdownPreference(items = listOf(tr("关"), tr("自动（远端回传优先，没有时听原声）"), tr("只听远端回传")), selectedIndex = ls.monMode, title = tr("传音耳返"),
