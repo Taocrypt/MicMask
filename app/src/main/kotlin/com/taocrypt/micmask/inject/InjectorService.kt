@@ -2036,7 +2036,6 @@ class InjectorService : Binder {
         try {
             runCatching { android.os.Process.setThreadPriority(-16) }
             val e = loadEngine(liveSemis) { my == startSeq.get() && running }
-            e.protectFirstSpeech = CpuPin.qualcomm
             e.io = object : LiveRvc.BufferedIo {
                 private val session = armGen
                 private val adaptiveRvcInput = schedPr3 || profileKey != null
@@ -2095,6 +2094,7 @@ class InjectorService : Binder {
                     "inputBeforeMs=${stale * 1000 / SR} droppedMs=${d * 1000 / SR} blockMs=${e.BLOCK_S * 1000 / SR} 丢弃加载期间录音 ${d * 1000 / SR}ms")
             }
             previewOrigin = PreviewOrigin(armGen, engGen + 1, micRing.stats(), outRing.writtenSamples)
+            e.protectFirstSpeech = CpuPin.qualcomm
             e.start()
             engineState = "运行"
             engGen++
