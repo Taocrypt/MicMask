@@ -1528,13 +1528,10 @@ private fun VoiceItem(vm: MainViewModel, st: UiState, v: String, handle: Modifie
                 Text(label.take(1), fontWeight = FontWeight.Bold, color = if (sel) MiuixTheme.colorScheme.onPrimary else primary)
             }
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, fontWeight = FontWeight.SemiBold, color = if (sel) primary else MiuixTheme.colorScheme.onSurface,
-                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    // 音色独立配置：已有单独配置的音色名称旁显示小标签
-                    if (v in st.voiceCfgs) Text(tr("已配置"), Modifier.padding(start = 6.dp).clip(RoundedCornerShape(6.dp))
-                        .background(primary.copy(alpha = 0.12f)).padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 11.sp, color = primary, maxLines = 1)
-                }
+                // 名称独占整行宽度、最多 3 行（右侧置顶 + 三个图标已占去大半宽度，单行时长名会被省略）；
+                // 「已配置」不再放名称旁（alpha.4 的小标签会把名称挤成省略号），并入下方副信息行
+                Text(label, fontWeight = FontWeight.SemiBold, color = if (sel) primary else MiuixTheme.colorScheme.onSurface,
+                    maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 val compat = remember(v, st.liveVoices) { vm.isCompatVoice(v) }
                 val loading = v == st.voicePending
                 if (loading) {
@@ -1542,7 +1539,7 @@ private fun VoiceItem(vm: MainViewModel, st: UiState, v: String, handle: Modifie
                     Spacer(Modifier.height(6.dp))
                     top.yukonga.miuix.kmp.basic.LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(end = 8.dp))
                 } else
-                Text("${if (compat) tr("兼容模式 · ") else ""}${if (pinned) tr("已置顶 · ") else ""}${if (sel) tr("使用中 · ") else ""}%.1f MB".format(vm.voiceSizeMb(v)), fontSize = 12.sp, color = Summary)
+                Text("${if (compat) tr("兼容模式 · ") else ""}${if (pinned) tr("已置顶 · ") else ""}${if (sel) tr("使用中 · ") else ""}${if (v in st.voiceCfgs) tr("已配置 · ") else ""}%.1f MB".format(vm.voiceSizeMb(v)), fontSize = 12.sp, color = Summary)
             }
             Text(if (pinned) tr("取消置顶") else tr("置顶"), Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.togglePinVoice(v) }
                 .padding(horizontal = 6.dp, vertical = 6.dp), fontSize = 13.sp, color = primary)

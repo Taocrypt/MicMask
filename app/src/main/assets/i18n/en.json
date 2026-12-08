@@ -1991,7 +1991,7 @@
   "高级参数恢复默认；当前音色「{0}」的共振峰、检索、保护、响度、相位锁定、音高算法回到默认值，音高和增益不变。其他音色的单独配置不受影响。": "Advanced settings return to defaults; for the current voice \"{0}\", formant, index, protect, loudness, phase lock and pitch algorithm return to defaults, while pitch and gain stay as they are. Other voices' own settings are not affected.",
   "同时清除所有音色的单独配置": "Also clear the saved settings of all voices",
   "当前音色以默认值重新建立配置，其他音色的「已配置」标记会消失；之后切换到它们时沿用上一个音色的设置": "The current voice gets its own settings again with the defaults; the \"Configured\" tag disappears from all other voices, which keep the previous voice's settings when you switch to them",
-  "已配置": "Configured",
+  "已配置 · ": "Configured · ",
   "附带该音色的配置": "Include this voice's settings",
   "音高、共振峰、检索、保护、响度、增益、音高算法、相位锁定；对方导入后自动用这套设置": "Pitch, formant, index, protect, loudness, gain, pitch algorithm and phase lock; applied automatically when imported",
   "这个音色还没有单独配置": "This voice has no settings of its own yet",
