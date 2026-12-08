@@ -716,7 +716,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val loadStart = System.nanoTime()
         if (!running && pump != null) awaitStoppedWork()
         // after-211：按会话降档记录沿用了大块长、而记录已清掉（停止变声后重新开始）→ 重新加载回测速选的档位
-        if (netG != null && loadComplete && !force && !temporaryTier && !(resumedTier && sessionTier == null)) return
+        if (netG != null && loadComplete && !force && !temporaryTier && !(resumedTier && sessionTier == null)) {
+            if (CpuPin.qualcomm) L.i("RVC_STARTUP path=resident-reuse loadMs=${(System.nanoTime() - loadStart) / 1_000_000}")
+            return
+        }
         check(!running) { "推理运行中不能重载" }
         if (netG != null || temporaryTier || force) {
             runCatching { voc?.close() }; voc = null
@@ -1031,7 +1034,14 @@ class LiveRvc(private val open0: (String) -> Any?) {
         L.i("RVC_CONFIG model=$curName backend=${voc?.kind ?: "ORT"} blockMs=${BLOCK * 10} featThreads=$effF synThreads=$effS serial=$serial fusedNeon=${voc?.decoderPool?.fusedLayout ?: false} affinity=${affinity.report()}")
         onConfig?.invoke(BLOCK * 10)
         loadComplete = true
-        if (fixed == null) L.i("RVC_STARTUP pickCache=${cached != null} resident=$sameSession reusedOrtTrial=$screenedOrt loadMs=${(System.nanoTime() - loadStart) / 1_000_000}")
+        if (CpuPin.qualcomm || fixed == null) {
+            val path = if (!CpuPin.qualcomm) "" else when {
+                fixed != null -> "path=profile "
+                cached != null -> "path=pick-cache "
+                else -> "path=screen "
+            }
+            L.i("RVC_STARTUP ${path}pickCache=${cached != null} resident=$sameSession reusedOrtTrial=$screenedOrt loadMs=${(System.nanoTime() - loadStart) / 1_000_000}")
+        }
         onLog("模型就绪")
     }
 
