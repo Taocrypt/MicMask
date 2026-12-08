@@ -40,6 +40,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile var rmsFollow = 0f
     /** 共振峰偏移（半音，-6..6）：音高不变，只移音色的共振峰 */
     @Volatile var formant = 0f
+    /** 共振峰算法：[FORMANT_PSOLA]（默认，post() 里按基音同步重叠相加，只处理有声帧）/ [FORMANT_ENV]（实验：真包络 warp，
+     *  见 core FormantEnvShifter；含清辅音，更耗 CPU，多 30 ms 算法延迟）。即时生效 */
+    @Volatile var formantAlgo = FORMANT_PSOLA
+    /** 包络算法的流式移相器：在 emit() 里对交叉淡化后的连续输出流处理（合成线程） */
+    private val fenv = micmask.core.FormantEnvShifter(SR)
+    private var fenvBuf = FloatArray(0)
+    /** 包络算法当前带来的额外延迟（ms，旁路 = 0），perf() 报给 App 计入「延迟约」 */
+    @Volatile private var fenvLatMs = 0
+    private var fenvLogged = false
     /** 输入/输出降噪（TorchGate 式谱门限，alpha.7）；即时生效 */
     @Volatile var denoiseIn = false
     @Volatile var denoiseOut = false
@@ -65,6 +74,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         fun queuedInputSamples(): Int
         fun overwrittenInputSamples(): Long
         fun silencePaceCredit(blockSamples: Int): Int = 0
+        fun firstSpeechOutputSamples(): Int? = null
         /** 输入排队上限（[RvcInputCap]）：保留积压最前面 keepHead 个，丢掉其后 drop 个，接缝淡出/淡入 fade 个；返回实际丢掉的样本数 */
         fun dropQueuedInput(keepHead: Int, drop: Int, fade: Int): Int = 0
         /** 输入积压处理（[RvcBacklog]，alpha.31）：保留积压最前面 keepHead 个，在其后压缩低于 thresholdDb 的句间静音，最多 want 个；返回实际去掉的样本数 */
@@ -109,6 +119,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** 上次特征模型测速（HuBERT+RMVPE+抽取），换音色时沿用 */
     @Volatile private var benchFeatMs = 0L
 
+    /** 首句缓冲保护（PR #9，实验开关 ai_first_speech_guard，默认关；只在骁龙由 InjectorService 置 true） */
+    @Volatile internal var protectFirstSpeech = false
+    @Volatile private var firstSpeechBenchMs = 0L
+    @Volatile private var awaitingSpeechAfterQuiet = true
+    internal val firstSpeechReserveMs: Int get() =
+        if (protectFirstSpeech && awaitingSpeechAfterQuiet && (firstSpeechBenchMs > 0 || lastLagMs > 0))
+            (maxOf(firstSpeechBenchMs, lastLagMs) + 70L).coerceAtMost(BLOCK * 10L).toInt()
+        else 0
+
     fun stats(): String = "特征 ${lastFeatMs}ms / 合成 ${lastSynMs}ms（预算 ${BLOCK * 10}ms）· 丢块 $dropped"
 
 
@@ -123,6 +142,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
         const val SYN_THREADS = 4
         /** setVocoder 位域：低 2 位声码器、4 = HuBERT NPU、8 = 音高 FCPE（alpha.27）、16 = NEON 合并计算（PR #3 原为 8，合并时让给 FCPE） */
         const val FCPE_FLAG = 8
+        /** 共振峰算法（formantAlgo）：0 = PSOLA（默认），1 = 真包络 warp（实验） */
+        const val FORMANT_PSOLA = 0
+        const val FORMANT_ENV = 1
+        fun formantAlgoLabel(a: Int) = if (a == FORMANT_ENV) "包络（实验）" else "PSOLA"
         const val FUSED_NEON_FLAG = 16
         val NETG_FILES = ModelStore.LIVE_NETG_ALL
         const val SR = 48000
@@ -582,7 +605,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return "blk:${BLOCK * 10};feat:${pct(wFeat.toList(), .5)};syn:${pct(wSyn.toList(), .5)};lag:${pct(wLag.toList(), .5)};" +
             "fp95:${pct(wFeat.toList(), .95)};sp95:${pct(wSyn.toList(), .95)};lp95:${pct(wLag.toList(), .95)};work:${pct(wWork.toList(), .5)};over:$nOver;n:$nBlocks;drop:$dropped;gated:$gated" +
             // 2.1.4-alpha.2：27 版调度最近 30 次放行中处理 / 在途满丢弃的块数（App 据此修正实时率：丢块说明已饱和）
-            ";wn:${wAdm.count { !it }};wdrop:${wAdm.count { it }}"
+            ";wn:${wAdm.count { !it }};wdrop:${wAdm.count { it }}" +
+            // 共振峰「包络（实验）」的算法延迟（旁路时 0，不报）
+            (if (fenvLatMs > 0) ";fmLat:$fenvLatMs" else "")
     }
     /** 2.1.4-alpha.2：27 版调度最近 [W_ADM] 次放行结果（false = 处理，true = 在途满丢弃）；PR #3 调度只有 false */
     private val wAdm = ArrayDeque<Boolean>()
@@ -627,7 +652,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 "（累计 $capDrops 块/${capDroppedSamples * 1000 / SR}ms，说话段丢弃样本 $capDroppedSamples，上限 ${if (backlogMode == RvcBacklog.OFF) "无" else "${RvcBacklog.limitSamples(backlogMode, BLOCK_S) * 1000 / SR}ms"}）" +
                 (if (!adaptiveCpu) " 在途满丢块累计 $admitDrops" else "") +
                 " | 含输入排队 p50=${pct(stLagIn, .5)} p95=${pct(stLagIn, .95)}ms" +
-                " | 大核MHz(当前/上限) ${CpuFreq.bigLine()} | ADPF 目标 ${RvcAdpf.targetNs(BLOCK * 10, adpfTight) / 1_000_000}ms（${RvcAdpf.label(adpfTight)}）")
+                " | 大核MHz(当前/上限) ${CpuFreq.bigLine()} | ADPF 目标 ${RvcAdpf.targetNs(BLOCK * 10, adpfTight) / 1_000_000}ms（${RvcAdpf.label(adpfTight)}）" +
+                fenvSummary())
             stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; stSilMs = 0
         }
     }
@@ -700,7 +726,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val loadStart = System.nanoTime()
         if (!running && pump != null) awaitStoppedWork()
         // after-211：按会话降档记录沿用了大块长、而记录已清掉（停止变声后重新开始）→ 重新加载回测速选的档位
-        if (netG != null && loadComplete && !force && !temporaryTier && !(resumedTier && sessionTier == null)) return
+        if (netG != null && loadComplete && !force && !temporaryTier && !(resumedTier && sessionTier == null)) {
+            if (CpuPin.qualcomm) L.i("RVC_STARTUP path=resident-reuse loadMs=${(System.nanoTime() - loadStart) / 1_000_000}")
+            return
+        }
         check(!running) { "推理运行中不能重载" }
         if (netG != null || temporaryTier || force) {
             runCatching { voc?.close() }; voc = null
@@ -996,6 +1025,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 tmp.writeText((listOf(listOf(key, pick.name, timing, "$LEN")) + old).take(16).flatten().joinToString("\n"))
             }
         }.onFailure { L.w("live 选档缓存未保存：${it.message}") }
+        firstSpeechBenchMs = if (featMs > 0 && synMs > 0) featMs + synMs else 0L
         val tier = if (BLOCK <= 25) "高级" else if (BLOCK <= 30) "标准" else "省电"
         benchSummary = (if (compatOf(netG!!) != null) "兼容模式·" else "") + "${tier}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote" +
             (if (hubNpuNote.isEmpty()) "" else " · $hubNpuNote") + (if (resume) " · 沿用本次降档" else "")
@@ -1015,7 +1045,14 @@ class LiveRvc(private val open0: (String) -> Any?) {
         L.i("RVC_CONFIG model=$curName backend=${voc?.kind ?: "ORT"} blockMs=${BLOCK * 10} featThreads=$effF synThreads=$effS serial=$serial fusedNeon=${voc?.decoderPool?.fusedLayout ?: false} affinity=${affinity.report()}")
         onConfig?.invoke(BLOCK * 10)
         loadComplete = true
-        if (fixed == null) L.i("RVC_STARTUP pickCache=${cached != null} resident=$sameSession reusedOrtTrial=$screenedOrt loadMs=${(System.nanoTime() - loadStart) / 1_000_000}")
+        if (CpuPin.qualcomm || fixed == null) {
+            val path = if (!CpuPin.qualcomm) "" else when {
+                fixed != null -> "path=profile "
+                cached != null -> "path=pick-cache "
+                else -> "path=screen "
+            }
+            L.i("RVC_STARTUP ${path}pickCache=${cached != null} resident=$sameSession reusedOrtTrial=$screenedOrt loadMs=${(System.nanoTime() - loadStart) / 1_000_000}")
+        }
         onLog("模型就绪")
     }
 
@@ -1277,10 +1314,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
         resetRuntimeSchedule()
         running = true
         health.reset(); noB50Logged = false; speechGate.reset(); phAcc = 0f; lastLagMs = 0
+        awaitingSpeechAfterQuiet = true
         startT = System.nanoTime(); synchronized(trouble) { trouble.clear() }
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if (tier == 3 && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
-        history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
+        history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; fenv.reset(); fenvLatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
             stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
             stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0; wAdm.clear(); twDrop0 = 0; twGated0 = 0 }
         runStartNs = System.nanoTime()
@@ -1900,16 +1938,21 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     /** 跳过推理的块（静音门限 / 声纹门限）：送一块静音，按最近一块真实推理的延迟送出 */
-    private fun emitSilence(block: RvcBlockOrder.Block, tAvail: Long, inEnd: Long = -1L, tStart: Long = tAvail) {
+    private fun emitSilence(block: RvcBlockOrder.Block, tAvail: Long, inEnd: Long = -1L, tStart: Long = tAvail,
+                            gateQuiet: Boolean = false) {
         // 静音块也要按真实推理的延迟送出：否则静音→说话时输出时间轴突然往后跳一个推理延迟（~360ms），
         // shell 侧先断流再积压，积压被裁掉就是「说到一半被吞」（alpha103 真机日志）
         synExec.execute {
             try {
-                val target = lastLagMs
+                if (protectFirstSpeech && gateQuiet) awaitingSpeechAfterQuiet = true
+                val cold = protectFirstSpeech && gateQuiet && lastLagMs == 0L
+                val target = if (cold) firstSpeechBenchMs else lastLagMs
                 val elapsedMs = (System.nanoTime() - tAvail) / 1_000_000
                 val credit = if (adaptiveCpu && target > elapsedMs)
                     (io as? BufferedIo)?.silencePaceCredit(block.samples) ?: 0 else 0
-                val waitMs = minOf(target - elapsedMs, block.samples * 2000L / SR) - credit * 1000L / SR
+                val plannedMs = minOf(target - elapsedMs, block.samples * 2000L / SR) - credit * 1000L / SR
+                val outputSamples = if (cold && plannedMs > 0) (io as? BufferedIo)?.firstSpeechOutputSamples() else null
+                val waitMs = rvcSilenceWaitMs(plannedMs, outputSamples, SR)
                 if (running && waitMs > 0) Thread.sleep(waitMs)
                 if (credit > 0 && L.enabled) L.m("RVC_SILENCE_PACE creditSamples=$credit waitMs=${waitMs.coerceAtLeast(0L)}")
                 outGain = 1f
@@ -1951,7 +1994,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 if (decision == RvcSpeechGate.Decision.QUIET || zeroTail) {
                     gated++
                     if (L.enabled) L.m("live 块#$id 静音（${"%.0f".format(db)}dB < $threshold）跳过推理 gate=QUIET blockMs=$blockMs zeroTail=$zeroTail")
-                    emitSilence(block, tAvail, inEnd, t0)
+                    emitSilence(block, tAvail, inEnd, t0, gateQuiet = true)
                     return@execute
                 }
                 // 声纹门限：静音门限放行的块，与 HuBERT/RMVPE 并行算声纹（约每 2 块算一次），合成前取结果
@@ -2024,6 +2067,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                             else L.w("live 块#$id 延迟偏高：就绪到推送 ${lag}ms（块长 ${blockMs}ms）")
                         }
                         lastLagMs = lag
+                        if (protectFirstSpeech && emitted != null && decision == RvcSpeechGate.Decision.ACTIVE) awaitingSpeechAfterQuiet = false
                         record(featMs, lastSynMs, lag, blockMs, slow, lag + inQueueMs)
                         if (replay != null) {
                             replaySamples += ReplaySample(lag, featMs, lastSynMs, waitFeat, (t1 - tQ) / 1_000_000,
@@ -2055,11 +2099,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     @Volatile private var phAcc = 0f
 
-    /** 合成后处理：共振峰偏移（按 f0 的基音同步重叠相加，PSOLA）→ 响度跟随。y 与 win48 末端对齐 */
+    /**
+     * 合成后处理：共振峰偏移（按 f0 的基音同步重叠相加，PSOLA）→ 响度跟随。y 与 win48 末端对齐。
+     * 共振峰选「包络（实验）」时这里不做 PSOLA，改在 [emit] 里对交叉淡化后的连续输出流做真包络 warp：
+     * y 的头 XF 与上一块尾巴重叠，有状态的流式 STFT 只能接在不重叠的连续流上（仍是变声后位置，在响度跟随 / 输出降噪之后）
+     */
     private fun post(y: FloatArray, win48: FloatArray, pitchf: FloatArray) {
         val fm = formant; val rf = rmsFollow
         val n = y.size; val fr = n / UPP; val o = T - fr
-        if (kotlin.math.abs(fm) >= 0.05f && o >= 0) {
+        if (formantAlgo != FORMANT_ENV && kotlin.math.abs(fm) >= 0.05f && o >= 0) {
             val r = Math.pow(2.0, fm / 12.0)
             val src = y.copyOf(); val acc = FloatArray(n); val ws = FloatArray(n)
             var m = 0.0
@@ -2103,7 +2151,27 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val samples = y.size - XF
         val out = ShortArray(samples)
         val tail = prevTail
-        for (i in out.indices) {
+        val env = formantAlgo == FORMANT_ENV
+        if (env || fenv.active) {
+            // 共振峰「包络（实验）」：交叉淡化后的连续流 → 流式真包络 warp（切回 PSOLA / 0 时移相器自己找安静点退回旁路）
+            if (fenvBuf.size < samples) fenvBuf = FloatArray(samples)
+            val b = fenvBuf
+            for (i in 0 until samples) {
+                var v = y[i]
+                if (i < XF) { val p = tail?.get(i) ?: 0f; v = p * (1f - fadeIn[i]) + v * fadeIn[i] }
+                b[i] = v
+            }
+            fenv.setSemitones(if (env) formant else 0f)
+            val t0 = System.nanoTime()
+            fenv.process(b, 0, samples)
+            val us = (System.nanoTime() - t0) / 1000
+            fenvLatMs = if (fenv.active) Math.round(fenv.latencyMs) else 0
+            if (fenv.active) {
+                synchronized(stFenv) { stFenv.add(us) }
+                if (!fenvLogged) { fenvLogged = true; L.i("live 共振峰算法=包络（实验）启用：${"%+.1f".format(formant)} 半音，n_fft ${fenv.nFft} / 帧移 ${fenv.hop} / lifter ${fenv.lifter} / 真包络 ${fenv.iters} 轮，算法延迟 ${fenvLatMs}ms，首块 ${us / 1000.0}ms") }
+            } else fenvLogged = false
+            for (i in 0 until samples) out[i] = (b[i] * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+        } else for (i in out.indices) {
             var v = y[i]
             if (i < XF) {
                 val p = tail?.get(i) ?: 0f
@@ -2116,6 +2184,14 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return out
     }
 
+    /** 包络算法每块耗时（µs），20 块汇总时清空 */
+    private val stFenv = ArrayList<Long>()
+    private fun fenvSummary(): String = synchronized(stFenv) {
+        if (stFenv.isEmpty()) "" else {
+            val s = " | 共振峰 包络（实验）${"%+.1f".format(formant)} 半音 每块 p50=${"%.1f".format(RvcReplayClock.percentile(stFenv, .5) / 1000.0)} max=${"%.1f".format(stFenv.max() / 1000.0)}ms 延迟 +${fenvLatMs}ms（${stFenv.size} 块）"
+            stFenv.clear(); s
+        }
+    }
     @Volatile private var hubertNpu = false
     private var hubMs = 0L
     /** 最近一次特征模型推理（含测速 / 预热）的时间 */
@@ -2460,4 +2536,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     @Suppress("unused") private fun rms(x: FloatArray) = sqrt(x.sumOf { (it * it).toDouble() } / x.size)
+}
+
+/** Quiet PCM is ready. Leave one mixer tick before the remaining audio runs out. */
+internal fun rvcSilenceWaitMs(plannedMs: Long, outputSamples: Int?, sampleRate: Int): Long {
+    if (plannedMs <= 0 || outputSamples == null) return plannedMs
+    return minOf(plannedMs, (outputSamples * 1000L / sampleRate - 10L).coerceAtLeast(0))
 }

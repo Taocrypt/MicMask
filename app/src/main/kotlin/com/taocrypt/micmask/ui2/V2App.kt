@@ -342,6 +342,15 @@ fun V2App(vm: MainViewModel) {
                     colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
             }
         }
+        // 音色独立配置：导入包带的配置与本机已有的不同，问覆盖还是保留
+        st.vcfgImportAsk.firstOrNull()?.takeIf { !st.importing }?.let { vid ->
+            WindowDialog(show = true, title = tr("导入的音色带有配置"), onDismissRequest = { vm.vcfgImportAnswer(vid, false) }) {
+                Text(tr("「{0}」在本机已有单独配置。用导入包里的配置覆盖本机，还是保留本机的？", vm.voiceLabel(vid)), fontSize = 14.sp)
+                top.yukonga.miuix.kmp.basic.TextButton(tr("覆盖"), onClick = { vm.vcfgImportAnswer(vid, true) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
+                top.yukonga.miuix.kmp.basic.TextButton(tr("保留本机"), onClick = { vm.vcfgImportAnswer(vid, false) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+        }
         if (st.importing && st.importTotal > 0) {
             WindowDialog(show = true, title = tr("正在导入模型"), summary = "${st.importDone}/${st.importTotal}  ${st.importName}") {
                 LinearProgressIndicator(progress = st.importDone.toFloat() / st.importTotal.coerceAtLeast(1))
@@ -994,7 +1003,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     // ④ 实验功能：默认收起（展开状态按 rememberSaveable 保留，不新增设置键）
     var expOpen by rememberSaveable { mutableStateOf(false) }
     val expCustom = remember(vm.aiResetGen.intValue, expOpen) {
-        vm.aiRms() > 0.01f || kotlin.math.abs(vm.aiFormant()) >= 0.05f || vm.aiPhaseLock() || vm.aiFusedNeon() || vm.aiSchedCustom()
+        vm.aiRms() > 0.01f || kotlin.math.abs(vm.aiFormant()) >= 0.05f || vm.aiFormantAlgo() != 0 || vm.aiPhaseLock() || vm.aiFusedNeon() || vm.aiSchedCustom() ||
+            (com.taocrypt.micmask.CpuPin.qualcomm && vm.aiFirstSpeechGuard())
     }
     AdvFoldTitle(tr("实验功能"), tr("效果和稳定性还在验证，一般不需要动；调度诊断几项骁龙和天玑的默认不同"), expOpen, expCustom) { expOpen = !expOpen }
     if (expOpen) {
@@ -1013,6 +1023,11 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         Slider(value = fmt, onValueChange = { setFmt(it) }, valueRange = -6f..6f,
             onValueChangeFinished = { vm.commitAiTune() })
         Text(tr("音高不变，只改声音的厚薄：往右更细更亮，往左更厚更沉。实验功能，默认 0"), fontSize = 12.sp, color = Summary)
+        var fAlgo by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiFormantAlgo()) }
+        Text(tr("共振峰算法"), Modifier.padding(top = 10.dp), fontSize = 14.sp)
+        SchedChips(listOf(0 to tr("PSOLA"), 1 to tr("包络（实验）")), fAlgo) { fAlgo = it; vm.setAiFormantAlgo(it) }
+        Text(if (fAlgo == 1) tr("实验：只挪共振峰不动音高，含清辅音，更耗 CPU，约多 30 ms 延迟") else tr("默认算法：只处理有声的部分，几乎不耗 CPU、不加延迟"),
+            fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
         var pl by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPhaseLock()) }
         SwitchPreference(checked = pl, onCheckedChange = { pl = it; vm.setAiPhaseLock(it) }, title = tr("相位锁定"),
             summary = tr("让每段合成的声音首尾相位接上，减轻块与块之间的轻微「嗒嗒」声。实验功能，切换会重新加载模型"))
@@ -1031,6 +1046,12 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             },
             title = tr("NEON 合并计算（实验）"),
             summary = tr("实验功能，默认关，一般不需要打开。把合成声音的几步计算合成一步，可能少卡一点、延迟低一点。") + " " + status)
+        // 首句缓冲保护（PR #9，实验，默认关）：只在骁龙显示，非骁龙 shell 也不启用
+        if (com.taocrypt.micmask.CpuPin.qualcomm) {
+            var fsg by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFirstSpeechGuard()) }
+            SwitchPreference(checked = fsg, onCheckedChange = { fsg = it; vm.setAiFirstSpeechGuard(it) }, title = tr("首句缓冲保护（实验）"),
+                summary = tr("静音后开口的第一句被吞时可以试试：静音时多留一点输出缓冲给第一句。会让开口延迟略增加，最多约一个块长。默认关，即时生效"))
+        }
         // alpha.31：只有走 PR #3 调度时测速配置才会被用到（27 版调度不读它），所以 27 版路径下不显示
         if (!com.taocrypt.micmask.CpuPin.mediaTek && vm.aiSchedPr3()) {
             Text(tr("实验：CPU／NEON 联合测速（默认不需要）"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
@@ -1045,8 +1066,37 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         }
     }
 
-    Text(tr("恢复默认"), Modifier.padding(top = 12.dp).clip(RoundedCornerShape(8.dp)).clickable { vm.resetAiTune() }.padding(vertical = 4.dp),
+    var resetAsk by remember { mutableStateOf(false) }
+    Text(tr("恢复默认"), Modifier.padding(top = 12.dp).clip(RoundedCornerShape(8.dp)).clickable { resetAsk = true }.padding(vertical = 4.dp),
         fontSize = 14.sp, color = MiuixTheme.colorScheme.primary)
+    if (resetAsk) ResetAiDialog(vm, st) { resetAsk = false }
+}
+
+/** 高级页「恢复默认」确认框：全局项照旧恢复；当前音色的音色参数回出厂值（音高、增益不动），其他音色不动；可勾选同时清除所有音色的单独配置 */
+@Composable
+private fun ResetAiDialog(vm: MainViewModel, st: UiState, onDismiss: () -> Unit) {
+    var clearAll by remember { mutableStateOf(false) }
+    WindowDialog(show = true, title = tr("恢复默认"),
+        summary = tr("高级参数恢复默认；当前音色「{0}」的共振峰、检索、保护、响度、相位锁定、音高算法回到默认值，音高和增益不变。其他音色的单独配置不受影响。", vm.voiceLabel(st.liveVoice)),
+        onDismissRequest = onDismiss) {
+        Column {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { clearAll = !clearAll }.padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(state = ToggleableState(clearAll), onClick = { clearAll = !clearAll })
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(tr("同时清除所有音色的单独配置"), fontSize = 14.sp)
+                    Text(tr("当前音色以默认值重新建立配置，其他音色的「已配置」标记会消失；之后切换到它们时沿用上一个音色的设置"), fontSize = 11.sp, color = Summary)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(tr("取消"), onClick = onDismiss, modifier = Modifier.weight(1f))
+                TextButton(tr("恢复默认"), onClick = { vm.resetAiTune(clearAll); onDismiss() }, modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColorsPrimary())
+            }
+        }
+    }
 }
 
 /**
@@ -1478,7 +1528,13 @@ private fun VoiceItem(vm: MainViewModel, st: UiState, v: String, handle: Modifie
                 Text(label.take(1), fontWeight = FontWeight.Bold, color = if (sel) MiuixTheme.colorScheme.onPrimary else primary)
             }
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(label, fontWeight = FontWeight.SemiBold, color = if (sel) primary else MiuixTheme.colorScheme.onSurface)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, fontWeight = FontWeight.SemiBold, color = if (sel) primary else MiuixTheme.colorScheme.onSurface,
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    // 音色独立配置：已有单独配置的音色名称旁显示小标签
+                    if (v in st.voiceCfgs) Text(tr("已配置"), Modifier.padding(start = 6.dp).clip(RoundedCornerShape(6.dp))
+                        .background(primary.copy(alpha = 0.12f)).padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 11.sp, color = primary, maxLines = 1)
+                }
                 val compat = remember(v, st.liveVoices) { vm.isCompatVoice(v) }
                 val loading = v == st.voicePending
                 if (loading) {
@@ -1530,10 +1586,13 @@ private fun VoiceItem(vm: MainViewModel, st: UiState, v: String, handle: Modifie
 private fun VoiceExportDialog(vm: MainViewModel, v: String, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     var withBase by remember { mutableStateOf(false) }
+    // 音色独立配置：默认带上；该音色没有单独配置时置灰
+    val hasCfg = remember(v) { vm.vcfgHas(v) }
+    var withCfg by remember { mutableStateOf(true) }
     val mb = remember(withBase) { vm.voiceExportBytes(v, withBase) / 1048576f }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         // 先关弹窗再 launch 会让这个 launcher 随弹窗一起注销，选完位置收不到结果：SAF 已建好空文件，导出却从没开始（0 B zip）
-        if (uri != null) vm.exportVoiceTo(v, uri, withBase)
+        if (uri != null) vm.exportVoiceTo(v, uri, withBase, withCfg && hasCfg)
         onDismiss()
     }
     WindowDialog(show = true, title = tr("导出音色"),
@@ -1543,12 +1602,15 @@ private fun VoiceExportDialog(vm: MainViewModel, v: String, onDismiss: () -> Uni
             Text(tr("「{0}」约 {1} MB", vm.voiceLabel(v), "%.1f".format(mb)), fontSize = 14.sp)
             SwitchPreference(checked = withBase, onCheckedChange = { withBase = it }, title = tr("同时打包基础模型"),
                 summary = tr("HuBERT / RMVPE，约 210 MB；对方还没有基础模型时才需要"))
+            SwitchPreference(checked = withCfg && hasCfg, onCheckedChange = { withCfg = it }, enabled = hasCfg, title = tr("附带该音色的配置"),
+                summary = if (hasCfg) tr("音高、共振峰、检索、保护、响度、增益、音高算法、相位锁定；对方导入后自动用这套设置")
+                    else tr("这个音色还没有单独配置"))
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(tr("保存到文件"), onClick = { saver.launch(vm.voiceExportName(v)) }, modifier = Modifier.weight(1f))
                 TextButton(tr("分享"), onClick = {
                     onDismiss()
-                    vm.exportVoiceForShare(v, withBase) { f ->
+                    vm.exportVoiceForShare(v, withBase, withCfg && hasCfg) { f ->
                         if (f != null) runCatching {
                             val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
                             val send = Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, uri)
