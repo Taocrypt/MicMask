@@ -55,6 +55,8 @@ data class LinkState(
     val rxOn: Boolean = false,
     val rxPeer: String? = null,
     val rxStatus: String = "",
+    /** 12-09：接收卡片的网络提示（mDNS 广播没生效 / 本机开着热点）；空 = 不提示 */
+    val rxNetHint: String = "",
     val rxPackets: Long = 0,
     val rxLost: Long = 0,
     val rxBufMs: Int = 0,
@@ -546,16 +548,22 @@ object LinkHub {
     @Volatile private var resolving = false
     @Volatile private var myServiceName: String? = null
 
-    fun startDiscovery() {
+    fun startDiscovery() = startDiscovery(0)
+
+    private fun startDiscovery(attempt: Int) {
         val c = app ?: return
         if (discL != null) return
         val m = c.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         nsd = m
-        upd { it.copy(discovering = true, devices = emptyList(), searchEmpty = false) }
+        if (attempt == 0) upd { it.copy(discovering = true, devices = emptyList(), searchEmpty = false) }
+        val started = java.util.concurrent.atomic.AtomicBoolean(false)
         val l = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(t: String) { L.i("传音：开始发现 $t") }
+            override fun onDiscoveryStarted(t: String) { started.set(true); L.i("传音：开始发现 $t${if (attempt > 0) "（第 ${attempt + 1} 次）" else ""}") }
             override fun onDiscoveryStopped(t: String) {}
-            override fun onStartDiscoveryFailed(t: String, e: Int) { L.w("传音：发现失败 err=$e"); upd { it.copy(discovering = false) }; discL = null }
+            override fun onStartDiscoveryFailed(t: String, e: Int) {
+                started.set(true); L.w("传音：发现失败 err=$e（第 ${attempt + 1} 次）")
+                main.post { if (discL === this) { discL = null; discRetry(attempt, "发现失败 err=$e") } }
+            }
             override fun onStopDiscoveryFailed(t: String, e: Int) {}
             override fun onServiceFound(si: NsdServiceInfo) {
                 if (si.serviceName == myServiceName) return
@@ -569,7 +577,27 @@ object LinkHub {
         discL = l
         val p = proto
         runCatching { m.discoverServices(if (p == PROTO_MM) MmLink.MDNS_TYPE else MicYou.MDNS_TYPE, NsdManager.PROTOCOL_DNS_SD, l) }
-            .onFailure { L.w("传音：discoverServices 失败 ${it.message}"); discL = null; upd { s -> s.copy(discovering = false) } }
+            .onFailure { L.w("传音：discoverServices 失败 ${it.message}"); discL = null; discRetry(attempt, "discoverServices 抛出 ${it.javaClass.simpleName}"); return }
+        // 12-09：系统 NSD 卡住时连「开始发现」都不回调 → 5 s 没回调就停掉、换新 listener 重来
+        main.postDelayed({
+            if (discL !== l || started.get()) return@postDelayed
+            L.w("传音：发现 ${NSD_TIMEOUT_MS / 1000} 秒没有回调（第 ${attempt + 1} 次，系统 NSD 可能卡住），停止后重新发现")
+            discL = null
+            runCatching { m.stopServiceDiscovery(l) }
+            discRetry(attempt, "${NSD_TIMEOUT_MS / 1000} 秒无回调")
+        }, NSD_TIMEOUT_MS)
+    }
+
+    /** 主线程：发现启动失败 / 超时后退避重试；用完次数就结束搜索（界面显示「没有找到…请手填 IP」） */
+    private fun discRetry(attempt: Int, why: String) {
+        if (!_state.value.discovering) return
+        if (attempt >= NSD_RETRY_S.size) {
+            L.w("传音：发现重试 ${NSD_RETRY_S.size} 次仍未启动（$why），请扫二维码或手动输入对方 IP")
+            stopDiscovery(); return
+        }
+        val w = NSD_RETRY_S[attempt]
+        L.i("传音：发现 ${w}s 后重试（第 ${attempt + 2} 次，原因：$why）")
+        main.postDelayed({ if (_state.value.discovering && discL == null) startDiscovery(attempt + 1) }, w * 1000L)
     }
 
     /** 老版本 Android 同时只能解析一个服务，排队逐个解析 */
@@ -844,7 +872,7 @@ object LinkHub {
                         override fun onMonitor(s: MmSession, pcm: ShortArray, originTs: Int) = LinkMonitor.remote(pcm, LinkMonitor.SRC_MON, s.monLatencyMs, s.jitterMs, !s.udpTx)
                         override fun onVoiceReq(s: MmSession, req: MmVoiceReq) = onVoiceReqIn(s, req)
                         override fun onVoiceDenied(s: MmSession, req: MmVoiceReq, result: Int) = onVoiceDeniedIn(s, req, result)
-                    }, { L.i("传音：发送 $it") }, cto, if (remote) 8000 else 5000)
+                    }, { if (MmSession.isWarn(it)) L.w("传音：发送 $it") else L.i("传音：发送 $it") }, cto, if (remote) 8000 else 5000)
                     ses.localBufMs = { _state.value.rxBufMs }
                     onTxConnected(t, ses, p)
                     MmTx(ses)
@@ -1120,6 +1148,9 @@ object LinkHub {
     @Volatile private var rxRetryN = 0
     private val RX_RETRY_S = intArrayOf(5, 10, 30, 60)
     private const val RX_RETRY_MAX = 10
+    /** 12-09：mDNS 广播 / 发现的回调超时，与超时 / 失败后的退避（秒；用完即放弃并提示） */
+    private const val NSD_TIMEOUT_MS = 5000L
+    private val NSD_RETRY_S = intArrayOf(1, 3)
 
     /**
      * USB 接收（2.1.4-alpha.3）：电脑版 USB 一键连接对手机做了 adb reverse tcp:47310，手机上的 adbd 占着 47310，本机「接收」必然绑不上（EADDRINUSE）。
@@ -1154,7 +1185,7 @@ object LinkHub {
                         override fun onVoiceDenied(s: MmSession, req: MmVoiceReq, result: Int) = onVoiceDeniedIn(s, req, result)
                     } },
                     onSession = { ses -> ses.localBufMs = { _state.value.rxBufMs }; if (vcNodeOn()) ses.updateIntent(nodeIntent(ses)); onRxPeer("${rememberSender(ses)}（${ses.peerIp.hostAddress}）", "") },
-                    log = { L.i("传音：接收 $it") })
+                    log = { if (MmSession.isWarn(it)) L.w("传音：接收 $it") else L.i("传音：接收 $it") })
                 ms.start(); upd { it.copy(code = code) }; MmRx(ms)
             } else {
                 val mc = MicYouServer(port, onPcm = ::onRxPcm, onPeer = ::onRxPeer, log = { L.i("传音：接收 $it") }, bufMs = { _state.value.rxBufMs })
@@ -1322,14 +1353,18 @@ object LinkHub {
         server?.stop(); server = null
         stopInject(tr("接收已关闭"))
         stopPlayback()
-        upd { it.copy(rxOn = false, rxUsb = false, rxPeer = null, rxInjecting = false, rxPlayback = false, rxStatus = tr("已关闭")) }
+        upd { it.copy(rxOn = false, rxUsb = false, rxPeer = null, rxInjecting = false, rxPlayback = false, rxStatus = tr("已关闭"), rxNetHint = "") }
         L.i(if (usb) "传音：接收关闭（USB 接收）" else "传音：接收关闭")
         rxSrc = null; rxSpeakerFallback = false
         syncTxIntent()
         serviceSync()
     }
 
-    private fun registerNsd(c: Context) {
+    /** 12-09：mDNS 广播注册的代数（每次注册 / 注销 +1，超时检查据此判断是不是同一次注册）与本轮重试次数 */
+    @Volatile private var nsdRegGen = 0
+    @Volatile private var nsdRegTry = 0
+
+    private fun registerNsd(c: Context, attempt: Int = 0) {
         val m = c.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         val mm = rxProto == PROTO_MM
         val si = NsdServiceInfo().apply {
@@ -1343,17 +1378,93 @@ object LinkHub {
                 setAttribute("caps", ((if (rxInj) MmLink.CAP_RECV else 0) or (if (vcNodeOn()) MmLink.CAP_VC_NODE else 0)).toString())
             }
         }
+        if (attempt == 0) nsdRegTry = 0
+        val g = ++nsdRegGen
+        val answered = java.util.concurrent.atomic.AtomicBoolean(false)
         val l = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(s: NsdServiceInfo) { myServiceName = s.serviceName; L.i("传音：mDNS 已广播「${s.serviceName}」") }
-            override fun onRegistrationFailed(s: NsdServiceInfo, e: Int) { L.w("传音：mDNS 广播失败 err=$e（对方可手动输入 IP）") }
+            override fun onServiceRegistered(s: NsdServiceInfo) {
+                answered.set(true); myServiceName = s.serviceName
+                L.i("传音：mDNS 已广播「${s.serviceName}」${if (attempt > 0) "（第 ${attempt + 1} 次注册）" else ""}")
+                if (g == nsdRegGen) main.post { if (g == nsdRegGen) setNetHint(false) }
+            }
+            override fun onRegistrationFailed(s: NsdServiceInfo, e: Int) {
+                answered.set(true)
+                L.w("传音：mDNS 广播失败 err=$e（第 ${attempt + 1} 次注册；对方可扫码或手动输入 IP）")
+                main.post { if (g == nsdRegGen) { if (nsdRegL === this) nsdRegL = null; nsdRetry(c, attempt, "注册失败 err=$e") } }
+            }
             override fun onServiceUnregistered(s: NsdServiceInfo) {}
             override fun onUnregistrationFailed(s: NsdServiceInfo, e: Int) {}
         }
         nsdRegL = l
-        runCatching { m.registerService(si, NsdManager.PROTOCOL_DNS_SD, l) }.onFailure { L.w("传音：registerService 失败 ${it.message}"); nsdRegL = null }
+        if (attempt == 0) setNetHint(false)
+        runCatching { m.registerService(si, NsdManager.PROTOCOL_DNS_SD, l) }.onFailure {
+            L.w("传音：registerService 失败 ${it.message}"); nsdRegL = null
+            nsdRetry(c, attempt, "registerService 抛出 ${it.javaClass.simpleName}")
+            return
+        }
+        // 12-09 真机：系统 NSD 卡住时既不回调成功也不回调失败（22:18 起 6 次开接收都没有回调）→ 5 s 没回调就注销旧的、换新 listener 重注册
+        main.postDelayed({
+            if (g != nsdRegGen || nsdRegL !== l || answered.get() || !rxRun) return@postDelayed
+            L.w("传音：mDNS 广播 ${NSD_TIMEOUT_MS / 1000} 秒没有回调（第 ${attempt + 1} 次注册，系统 NSD 可能卡住），注销后重新注册")
+            nsdRegL = null
+            runCatching { m.unregisterService(l) }
+            nsdRetry(c, attempt, "${NSD_TIMEOUT_MS / 1000} 秒无回调")
+        }, NSD_TIMEOUT_MS)
+    }
+
+    /** 主线程：广播注册失败 / 超时后，退避 [NSD_RETRY_S] 秒重试，用完次数就在接收卡片提示扫码 / 手填 IP */
+    private fun nsdRetry(c: Context, attempt: Int, why: String) {
+        if (!rxRun) return
+        if (attempt >= NSD_RETRY_S.size) {
+            L.w("传音：mDNS 广播重试 ${NSD_RETRY_S.size} 次仍未生效（$why），电脑端搜不到本机：请扫二维码或手动输入本机 IP")
+            setNetHint(true)
+            return
+        }
+        nsdRegTry = attempt + 1
+        val g = nsdRegGen
+        val w = NSD_RETRY_S[attempt]
+        L.i("传音：mDNS 广播 ${w}s 后重新注册（第 ${attempt + 2} 次，原因：$why）")
+        main.postDelayed({ if (g == nsdRegGen && rxRun && nsdRegL == null) registerNsd(c, attempt + 1) }, w * 1000L)
+    }
+
+    /**
+     * 接收卡片上的网络提示：[nsdBad] = 广播没生效；本机开着热点时也提示（电脑连手机热点时 mDNS 常不稳，12-09 真机）。
+     * 两者都没有时清空。只在接收开着时有意义（关接收时 [stopReceive] 清空）。
+     */
+    private fun setNetHint(nsdBad: Boolean) {
+        val c = app
+        val hs = c != null && hotspotOn(c)
+        val h = when {
+            nsdBad -> tr("局域网广播没生效，电脑可扫二维码或手动输入本机 IP")
+            hs -> tr("本机开着热点：电脑连本机热点时局域网广播可能不生效，电脑可扫二维码或手动输入本机 IP")
+            else -> ""
+        }
+        if (hs && !hotspotLogged) { hotspotLogged = true; L.i("传音：本机开着热点，接收卡片提示电脑可扫码 / 手动输入本机 IP") }
+        if (_state.value.rxNetHint != h) upd { it.copy(rxNetHint = h) }
+    }
+    @Volatile private var hotspotLogged = false
+
+    /** 本机是否开着热点：系统接口（需 ACCESS_WIFI_STATE；不同 ROM 可能拿不到）或网卡名（ap* / swlan* / softap* / wlan1），再或有 Wi-Fi 网卡地址但系统里没有 Wi-Fi 网络（vivo 热点是 wlan2） */
+    private fun hotspotOn(c: Context): Boolean {
+        runCatching {
+            val wm = c.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val r = WifiManager::class.java.getMethod("isWifiApEnabled").invoke(wm) as? Boolean
+            if (r == true) return true
+        }
+        val addrs = MmNet.localAddrs(false)
+        if (addrs.any { it.kind == "hotspot" }) return true
+        val wlan = addrs.filter { it.kind == "wifi" && it.iface.startsWith("wlan") }
+        if (wlan.isEmpty()) return false
+        return runCatching {
+            val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            @Suppress("DEPRECATION")
+            val wifiNets = cm.allNetworks.mapNotNull { n -> cm.getNetworkCapabilities(n)?.takeIf { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) }?.let { cm.getLinkProperties(n)?.interfaceName } }
+            wlan.any { it.iface !in wifiNets }
+        }.getOrDefault(false)
     }
 
     private fun unregisterNsd() {
+        nsdRegGen++
         val c = app ?: return; val l = nsdRegL ?: return
         nsdRegL = null; myServiceName = null
         runCatching { (c.getSystemService(Context.NSD_SERVICE) as NsdManager).unregisterService(l) }

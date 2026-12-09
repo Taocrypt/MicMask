@@ -454,6 +454,8 @@ private fun LinkRecvCard(st: UiState) {
                 else if (ls.rxUsb) StatusLine(1, tr("USB 接收：等待电脑回传声音…"), detail = ls.rxStatus)
                 else StatusLine(1, tr("等待发送端连接…"), detail = ls.rxStatus.takeIf { it.isNotEmpty() && !it.startsWith(tr("等待发送端连接…")) } ?: "")
             } else if (!rxLive && ls.rxStatus.isNotEmpty() && ls.rxStatus != tr("已关闭")) StatusLine(3, ls.rxStatus)
+            // 12-09：mDNS 广播没生效 / 本机开着热点 → 提示电脑扫码或手填本机 IP（已连上时不显示）
+            if (rxLive && ls.rxPeer == null && ls.rxNetHint.isNotEmpty()) Text(ls.rxNetHint, fontSize = 14.sp, color = primary)
             if (rxLive && ls.rxWant && st.liveOn && !ls.rxInjecting) Text(tr("变声正在运行：接收的声音改为外放（停止变声后自动改回注入）"), fontSize = 14.sp, color = primary)
             if (rxLive && ls.rxWant && ls.txOn && ls.biDir) Text(tr("双向会开本机麦，部分 App 可能被系统静音"), fontSize = 14.sp, color = primary)
             if (rxLive && ls.rxWant && ls.txOn) Text(tr("同时在发送：接收注入时发送取的是真麦，不会把收到的声音发回去；外放播放时请戴耳机，否则对方会听到回声"), fontSize = 13.sp, color = summary)
