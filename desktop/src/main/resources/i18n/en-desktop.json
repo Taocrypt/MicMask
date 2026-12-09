@@ -267,7 +267,6 @@
  "确定": "OK",
  "离线": "Offline",
  "空闲": "Idle",
- "端口映射失败，详见日志": "Port forwarding failed, see the log",
  "第三方组件": "Third-party components",
  "等待对方能力": "waiting for peer capabilities",
  "等待手机": "waiting for phone",
@@ -800,5 +799,15 @@
  "音色太多，列表只显示前一部分": "Too many voices; only the first part of the list is shown",
  "音量": "Volume",
  "（主手机：转发给发送目标）": " (main phone: relayed to the send target)",
- "对方接收端已满：{0} 已有足够多的设备在发送。自动连接已暂停，点「连接」可手动重试": "The receiver is full: {0} already has as many devices sending as it allows. Auto-connect paused; click \"Connect\" to try again"
+ "对方接收端已满：{0} 已有足够多的设备在发送。自动连接已暂停，点「连接」可手动重试": "The receiver is full: {0} already has as many devices sending as it allows. Auto-connect paused; click \"Connect\" to try again",
+  "找到的 adb 太旧（版本 {0}，路径 {1}），不支持 USB 映射；请装 Android SDK Platform-Tools 或在设置里指定 adb 路径": "The adb found is too old (version {0}, path {1}) and can't do USB port mapping; install Android SDK Platform-Tools or set the adb path in Settings",
+  "退出码 {0}": "exit code {0}",
+  "端口映射失败：{0}": "Port mapping failed: {0}",
+  "详见日志": "see the log",
+  "{0}；映射失败：{1}（adb：{2}）": "{0}; mapping failed: {1} (adb: {2})",
+  "；还没映射（自动映射每 3 秒检查一次，也可点「USB 一键连接」）": "; not mapped yet (auto mapping checks every 3 seconds, or click \"One-click USB connect\")",
+  " · 已保存 · 直连": " · Saved · direct",
+  "打开 Platform-Tools 官方下载页": "Open the official Platform-Tools download page",
+  "adb 路径（留空 = 自动找；需要 1.0.32 以上）": "adb path (blank = find automatically; needs 1.0.32 or later)",
+  "保存 adb 路径": "Save adb path"
 }

@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
  *    以前的 adb forward tcp:47311 tcp:47310 连进去的其实是 adbd 的 reverse 监听、又绕回电脑，设计上走不通，已去掉。
  *    现在手机（2.1.4-alpha.3 起）检测到这种占用会进「USB 接收」：手机发送连接声明 CAP_RECV，电脑「发送」对这台手机时
  *    复用手机连进来的接收会话（DeskLink.duplexCandidate，按设备 ID 或 127.0.0.1 认），同一条连接双向。
- * 找 adb：设置 adb_path → PATH → ANDROID_HOME / ANDROID_SDK_ROOT / %LOCALAPPDATA%\Android\Sdk 的 platform-tools。
+ * 找 adb：设置 adb_path → PATH → ANDROID_HOME / ANDROID_SDK_ROOT / %LOCALAPPDATA%\Android\Sdk 的 platform-tools；12-09 起跳过版本 < 1.0.32（不支持 reverse）的。
  * 「USB 自动连接」开着时每 3 秒看一次 adb devices，新出现的已授权设备自动做映射（找不到 adb 时什么都不跑）。
  * 12-09（A2）：映射只在电脑「接收」开着时做，并且会撤销 —— reverse 让手机上的 adbd 占住手机自己的 47310，
  * 以前映射默认开、从不撤销：插着充电的手机（开着 USB 调试）一直被占，手机「接收」只能退化成「USB 接收」，MicMask 退出后照样占着。
@@ -79,17 +79,102 @@ object DeskAdb {
     /** reverse --list 的输出里有没有 tcp:<port> 的映射（纯函数，自测覆盖） */
     fun hasReverse(listOut: String, port: Int): Boolean = listOut.lines().any { l -> l.split(Regex("\\s+")).any { it == "tcp:$port" } }
 
-    fun find(): File? {
+    /** adb reverse 从这个版本起才有（更老的 adb 不认 reverse，只打印用法） */
+    val MIN_VER = Triple(1, 0, 32)
+    const val PLATFORM_TOOLS_URL = "https://developer.android.com/tools/releases/platform-tools"
+
+    /** 从 `adb version`（或旧 adb 打印的用法）里取版本号（纯函数，自测覆盖）：「Android Debug Bridge version 1.0.41」→ (1, 0, 41)；取不到 null */
+    fun parseVersion(out: String): Triple<Int, Int, Int>? =
+        Regex("""Android Debug Bridge version (\d+)\.(\d+)\.(\d+)""").find(out)?.destructured?.let { (a, b, c) -> Triple(a.toInt(), b.toInt(), c.toInt()) }
+
+    /** 版本够不够做 reverse（纯函数） */
+    fun versionOk(v: Triple<Int, Int, Int>): Boolean = compareValuesBy(v, MIN_VER, { it.first }, { it.second }, { it.third }) >= 0
+
+    private fun verText(v: Triple<Int, Int, Int>?) = v?.let { "${it.first}.${it.second}.${it.third}" } ?: "?"
+
+    /** 候选 adb：设置 adb_path → PATH 全部条目 → SDK 目录（去重，只留存在的文件） */
+    fun candidates(): List<File> {
         val exe = if (System.getProperty("os.name").startsWith("Windows")) "adb.exe" else "adb"
         val c = ArrayList<File>()
-        Settings.get("adb_path").takeIf { it.isNotBlank() }?.let { c += File(it) }
-        (System.getenv("PATH") ?: "").split(File.pathSeparatorChar).filter { it.isNotBlank() }.forEach { c += File(it.trim('"'), exe) }
+        Settings.get("adb_path").takeIf { it.isNotBlank() }?.let { c += File(it.trim().trim('"')) }
+        (System.getenv("PATH") ?: "").split(File.pathSeparatorChar).filter { it.isNotBlank() }.forEach { c += File(it.trim().trim('"'), exe) }
         listOfNotNull(System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT"),
             System.getenv("LOCALAPPDATA")?.let { "$it\\Android\\Sdk" }).forEach { c += File(it, "platform-tools/$exe") }
-        return c.firstOrNull { it.isFile }
+        return c.filter { it.isFile }.distinctBy { runCatching { it.canonicalPath.lowercase() }.getOrDefault(it.path.lowercase()) }
     }
 
-    private fun run(adb: File, vararg a: String, timeoutS: Long = 8): Pair<Int, String> = execCapture(listOf(adb.path) + a, timeoutS)
+    /** 版本缓存：路径 → (修改时间, 大小, 版本)；文件没变就不再跑 `adb version` */
+    private val verCache = HashMap<String, Triple<Long, Long, Triple<Int, Int, Int>?>>()
+    private val skipLogged = HashSet<String>()
+    /** 候选都太旧时：找到的那个（版本, 路径）；有可用的 adb 或一个都没有时为 null */
+    @Volatile var tooOld: Pair<String, String>? = null; private set
+    @Volatile private var lastPick = ""
+
+    private fun versionOf(f: File): Triple<Int, Int, Int>? = synchronized(verCache) {
+        val k = f.path; val m = f.lastModified(); val n = f.length()
+        verCache[k]?.takeIf { it.first == m && it.second == n }?.let { return it.third }
+        val v = runCatching { parseVersion(execCapture(listOf(f.path, "version"), 5).second) }.getOrNull()
+        verCache[k] = Triple(m, n, v); v
+    }
+
+    /**
+     * 12-09 真机：PATH 里的 C:\WINDOWS\adb.exe 是 1.0.26（某些手机助手装的），不认 reverse，每 3 秒映射失败一次。
+     * 现在逐个候选跑 `adb version`，低于 1.0.32 的跳过（每个只记一次 I 日志）继续找下一个；版本取不到的照用（记日志）。
+     * 全都太旧时返回 null，并在 [tooOld] 里记下第一个，状态 / 检查连接据此提示装 Platform-Tools。
+     */
+    fun find(): File? {
+        var old: Pair<String, String>? = null
+        for (f in candidates()) {
+            val v = versionOf(f)
+            if (v != null && !versionOk(v)) {
+                if (old == null) old = verText(v) to f.path
+                if (synchronized(skipLogged) { skipLogged.add(f.path + "@" + verText(v)) })
+                    DeskLink.addLog("USB：跳过 ${f.path}（adb 版本 ${verText(v)}，低于 ${verText(MIN_VER)} 不支持 reverse 端口映射），继续找下一个")
+                continue
+            }
+            tooOld = null
+            val key = f.path + "@" + verText(v)
+            if (key != lastPick) {
+                if (lastPick.isNotEmpty()) synchronized(this) { failAt.clear() }   // 换了 adb：映射失败的退避重新计
+                lastPick = key
+                if (v == null) DeskLink.addLog("USB：${f.path} 取不到 adb 版本，照常使用")
+            }
+            return f
+        }
+        tooOld = old
+        return null
+    }
+
+    /** 没有可用 adb 时给界面 / 检查连接的一句话 */
+    fun missingText(): String = tooOld?.let { (v, path) -> tr("找到的 adb 太旧（版本 {0}，路径 {1}），不支持 USB 映射；请装 Android SDK Platform-Tools 或在设置里指定 adb 路径", v, path) }
+        ?: tr("没找到 adb：请安装 Android SDK Platform-Tools 并加入 PATH（MicMask 不附带 adb）")
+
+    /** 设置里改了 adb 路径：清缓存，下次重新找 */
+    fun pathChanged() { synchronized(this) { failAt.clear() }; lastPick = ""; tooOld = null; synchronized(skipLogged) { skipLogged.clear() }; kick() }
+
+    private fun run(adb: File, vararg a: String, timeoutS: Long = 8): Pair<Int, String> = execCapture(listOf(adb.path) + a, timeoutS).also { (_, o) -> checkMismatch(adb, o) }
+
+    @Volatile private var mismatchLogged = false
+    /** 旧 adb server（别的程序 / 旧 adb 拉起的）与选中的新 adb 版本不一致时会互相杀掉重启：只提示一次 */
+    private fun checkMismatch(adb: File, out: String) {
+        if (mismatchLogged || !isMismatch(out)) return
+        mismatchLogged = true
+        DeskLink.addLog("USB：adb server 版本不一致（${out.lines().firstOrNull { isMismatch(it) }?.trim()?.take(160) ?: ""}）：电脑上另有旧 adb（如 C:\\WINDOWS\\adb.exe、手机助手自带的）在跑，" +
+            "两边会互相重启 adb server、映射可能时有时无；MicMask 用的是 ${adb.path}，建议关掉手机助手类程序或删除 / 改名旧 adb")
+    }
+
+    /** 纯函数（自测）：adb 输出里是否有 server 版本不一致 */
+    fun isMismatch(out: String) = out.contains("mismatch", true) || Regex("""server version \(\d+\) doesn't match""", RegexOption.IGNORE_CASE).containsMatchIn(out)
+
+    // ---- 12-09：映射失败退避（同一设备同一错误只记一次日志；设备拔掉 / 换 adb 时重置）
+    class Fail(val key: String, val n: Int, val next: Long, val first: String)
+    private val failAt = HashMap<String, Fail>()
+    val FAIL_BACKOFF_S = longArrayOf(3, 10, 30, 60)
+    /** 最近一次映射失败的原因首行（检查连接用）；没失败 null */
+    fun lastFail(serial: String): String? = synchronized(this) { failAt[serial]?.first }
+
+    /** 纯函数（自测）：第 [n] 次失败后等几秒 */
+    fun backoffS(n: Int): Long = FAIL_BACKOFF_S[(n - 1).coerceIn(0, FAIL_BACKOFF_S.size - 1)]
 
     /** 解析 adb devices -l 的输出（纯函数，自测覆盖） */
     fun parseDevices(out: String): List<Dev> = out.lines().map { it.trim() }
@@ -100,7 +185,7 @@ object DeskAdb {
         }
 
     /** 对所有已授权设备做 reverse，返回给界面看的一句话；失败原因也写日志 */
-    @Synchronized fun connectAll(startRx: Boolean = false): String {
+    @Synchronized fun connectAll(startRx: Boolean = false, manual: Boolean = startRx): String {
         lastOk = false
         // 「USB 一键连接」（手动）：映射只有电脑「接收」开着才有用（手机连 127.0.0.1 = 电脑的接收端口），没开就先开
         var rxNote = ""
@@ -109,7 +194,7 @@ object DeskAdb {
             if (!DeskLink.rxOn) return DeskLink.rxError.ifEmpty { tr("电脑「接收」打不开，没有做映射") }.also { status = it }
             rxNote = tr("已开启电脑「接收」。")
         }
-        val adb = find() ?: return tr("没找到 adb：请安装 Android SDK Platform-Tools 并加入 PATH（MicMask 不附带 adb）").also { status = it }
+        val adb = find() ?: return missingText().also { status = it }
         val (code, out) = runCatching { run(adb, "devices", "-l", timeoutS = 15) }.getOrElse { return tr("adb 运行失败：{0}", it.message ?: "").also { s -> status = s } }
         if (code != 0) return tr("adb devices 失败：{0}", out.trim().take(200)).also { status = it; DeskLink.addLog(it) }
         val devs = parseDevices(out)
@@ -117,16 +202,33 @@ object DeskAdb {
         val ok = devs.filter { it.state == "device" }
         if (ok.isEmpty()) return (if (devs.any { it.state == "unauthorized" }) tr("手机上还没允许 USB 调试：解锁手机，在弹窗里点「允许」")
             else tr("没有检测到 USB 连接的手机（需要在开发者选项里打开 USB 调试）")).also { status = it }
-        val res = ok.map { d ->
+        val now = System.currentTimeMillis()
+        // 自动模式：上次失败还在退避期的设备这轮跳过（手动「USB 一键连接」不受限）
+        val todo = ok.filter { manual || (failAt[it.serial]?.next ?: 0L) <= now }
+        if (todo.isEmpty()) return status
+        val res = todo.map { d ->
             val p = MmLink.DEFAULT_PORT
             val r = run(adb, "-s", d.serial, "reverse", "tcp:$p", "tcp:$p")
             val name = label(d)
-            if (r.first == 0) { done += d.serial; mapped += d.serial; DeskLink.addLog("USB：$name 已映射（reverse $p；电脑 → 手机走手机发起的同一条连接）"); name }
-            else { DeskLink.addLog("USB：$name 映射失败：${r.second.trim().take(200)}"); null }
+            if (r.first == 0) {
+                done += d.serial; mapped += d.serial
+                if (failAt.remove(d.serial) != null) DeskLink.addLog("USB：$name 映射恢复正常")
+                DeskLink.addLog("USB：$name 已映射（reverse $p；电脑 → 手机走手机发起的同一条连接）"); name
+            } else {
+                val first = r.second.trim().lines().firstOrNull { it.isNotBlank() }?.trim()?.take(160) ?: tr("退出码 {0}", r.first)
+                val key = adb.path + "|" + first
+                val prev = failAt[d.serial]
+                val n = if (prev?.key == key) prev.n + 1 else 1
+                val wait = backoffS(n)
+                failAt[d.serial] = Fail(key, n, now + wait * 1000, first)
+                // 同一设备同一错误只记一次（以前每 3 秒一条，12-09 真机 42 条）
+                if (prev?.key != key) DeskLink.addLog("USB：$name 映射失败（${adb.path}）：$first${if (r.second.trim().lines().size > 1) " …" else ""}；之后按 ${FAIL_BACKOFF_S.joinToString("→")} 秒退避重试，同样的错误不再重复记录")
+                null
+            }
         }
         val names = res.filterNotNull()
         lastOk = names.isNotEmpty()
-        status = rxNote + (if (names.isEmpty()) tr("端口映射失败，详见日志")
+        status = rxNote + (if (names.isEmpty()) tr("端口映射失败：{0}", todo.mapNotNull { failAt[it.serial]?.first }.distinct().joinToString("；").ifEmpty { tr("详见日志") })
             else tr("已通过 USB 映射：{0}。手机「发送」连 127.0.0.1 即可双向：手机的声音传到电脑，电脑对这台手机点发送时走同一条连接传回手机", names.joinToString()) +
                 tr("（关闭接收或退出 MicMask 时自动撤销映射）")) +
             // A12：adb reverse 对多台设备用同一个电脑端口，手机连进来时都是 127.0.0.1，分不出是哪一台
@@ -137,16 +239,23 @@ object DeskAdb {
     /** 自动模式：电脑「接收」开着时，新插上的已授权设备自动映射；没有 adb 时线程直接结束 */
     fun startWatch() {
         if (watcher?.isAlive == true || !auto) return
-        val adb = find() ?: return
+        val adb0 = find()
+        if (adb0 == null) {
+            if (tooOld != null) { status = missingText(); DeskLink.addLog("USB 自动连接：" + missingText()) }
+            return
+        }
         watcher = Thread({
-            DeskLink.addLog("USB 自动连接：使用 ${adb.path}（只在电脑「接收」开着时映射）")
+            DeskLink.addLog("USB 自动连接：使用 ${adb0.path}（只在电脑「接收」开着时映射）")
             while (auto) {
                 runCatching {
+                    // 每轮重新选（有缓存，文件没变不重跑 adb version）：设置里改了路径 / 装了新 Platform-Tools 后自动换
+                    val adb = find()
+                    if (adb == null) { status = missingText(); return@runCatching }
                     val (code, out) = run(adb, "devices", "-l", timeoutS = 15)
                     if (code == 0) {
                         val all = parseDevices(out); lastDevs = all
                         val now = all.filter { it.state == "device" }.map { it.serial }.toSet()
-                        synchronized(this) { done.retainAll(now); mapped.retainAll(now); staleChecked.retainAll(now) }
+                        synchronized(this) { done.retainAll(now); mapped.retainAll(now); staleChecked.retainAll(now); failAt.keys.retainAll(now) }
                         if (DeskLink.rxOn) { if (now.any { it !in done }) connectAll() }
                         else for (sn in now.filter { synchronized(this) { staleChecked.add(it) } }) {
                             // 接收没开：旧版本（12-09 之前）映射了从不撤销，手机的 47310 可能还被 adbd 占着 → 撤掉

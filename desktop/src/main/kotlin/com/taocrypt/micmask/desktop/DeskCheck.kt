@@ -120,6 +120,36 @@ object FwCheck {
         return c == 0
     }
 
+    /**
+     * 规则是否已覆盖 [profiles]（纯函数）：规则查到了、每个配置文件都有启用的 Allow、且没有启用的 Block。
+     * 12-09 真机：一键处理退出码 0 后 1 s 就复查，规则还没生效，显示「入站规则 无」；重启后实际已有。
+     */
+    fun fixedFor(r: Result, profiles: List<String>): Boolean = r.rulesKnown && profiles.distinct().ifEmpty { listOf("Private") }.all { prof ->
+        r.rules.any { it.enabled && it.action.equals("Allow", true) && covers(it.profiles, prof) } &&
+            r.rules.none { it.enabled && it.action.equals("Block", true) && covers(it.profiles, prof) }
+    }
+
+    /** 处理后复查的轮询（毫秒）：第一次等 [FIX_FIRST_WAIT_MS]，之后每次间隔 [FIX_POLL_MS]，最多 [FIX_POLLS] 次 */
+    const val FIX_FIRST_WAIT_MS = 2000L
+    const val FIX_POLL_MS = 1500L
+    const val FIX_POLLS = 4
+
+    /**
+     * 一键处理 + 等规则生效（后台线程）：[fix] 成功后先等约 2 s 再查，查不到就再等再查（最多 [FIX_POLLS] 次），看到规则就停。
+     * 返回最后一次检测结果（[fix] 失败 = null）。[sleep] 可替换（自测用）。
+     */
+    fun fixAndVerify(profiles: List<String>, sleep: (Long) -> Unit = { Thread.sleep(it) }, check: () -> Result = { run() }, doFix: () -> Boolean = { fix(profiles) }): Result? {
+        if (!doFix()) return null
+        var r: Result? = null
+        for (i in 1..FIX_POLLS) {
+            sleep(if (i == 1) FIX_FIRST_WAIT_MS else FIX_POLL_MS)
+            r = check()
+            if (fixedFor(r, profiles)) { DeskLog.i("网络", "防火墙一键处理后复查：第 $i 次看到放行规则"); return r }
+        }
+        DeskLog.w("网络", "防火墙一键处理后复查 $FIX_POLLS 次仍没看到放行规则（共约 ${(FIX_FIRST_WAIT_MS + FIX_POLL_MS * (FIX_POLLS - 1)) / 1000} 秒 + 检测耗时）")
+        return r
+    }
+
     /** 打开「允许应用通过 Windows 防火墙」 */
     fun openAllowedApps() { runCatching { ProcessBuilder("control.exe", "/name", "Microsoft.WindowsFirewall", "/page", "pageConfigureApps").start() } }
     /** 打开网络设置（改网络类别：Wi-Fi / 以太网属性 → 网络配置文件类型 → 专用） */
@@ -180,7 +210,7 @@ object VcInfo {
 
 object ConnCheck {
     enum class Lv { OK, WARN, FAIL, INFO }
-    /** action：rx-on / fw-fix / fw-apps / net-settings / sound-settings / cable / latency */
+    /** action：rx-on / fw-fix / fw-apps / net-settings / sound-settings / cable / latency / adb-dl（打开 Platform-Tools 官方下载页） */
     data class Item(val title: String, val lv: Lv, val detail: String, val action: String = "")
 
     var running by mutableStateOf(false); private set
@@ -196,6 +226,17 @@ object ConnCheck {
     @Volatile var lastText = ""; private set
 
     fun show(host: String = "") { if (host.isNotBlank()) probeHost = host else if (probeHost.isBlank()) probeHost = Settings.get("tx_host"); Ui.show(); open = true }
+
+    /** 一键处理后已轮询拿到的检测结果：下一次 [start] 直接用它，不再立刻重查（12-09：立刻重查会赶在规则生效前） */
+    @Volatile private var fwPreset: FwCheck.Result? = null
+
+    /** 一键处理（后台线程调用）：处理 → 等规则生效 → 用最后一次结果刷新检查连接与接收卡提示 */
+    fun fixFirewall(profiles: List<String>): Boolean {
+        val r = FwCheck.fixAndVerify(profiles) ?: return false
+        fwPreset = r
+        DeskLink.fwApplyResult(r)
+        return true
+    }
 
     fun start() {
         if (running) return
@@ -222,7 +263,7 @@ object ConnCheck {
         r += if (addrs.isEmpty()) Item(tr("本机地址"), Lv.FAIL, tr("没有可用的网络：请连上 Wi-Fi / 网线"))
             else Item(tr("本机地址"), Lv.OK, addrs.joinToString("；") { it.ip.hostAddress + " · " + it.ifName + (if (it.vpn) tr("（虚拟网卡 / 组网）") else "") })
         // 3 防火墙 / 网络类别
-        val fw = FwCheck.run(); lastFw = fw
+        val fw = fwPreset?.also { fwPreset = null } ?: FwCheck.run(); lastFw = fw
         val issues = FwCheck.assess(fw)
         r += when {
             fw.error.isNotEmpty() && fw.nets.isEmpty() -> Item(tr("防火墙 / 网络类别"), Lv.INFO, tr("没能检测（{0}）", fw.error))
@@ -236,13 +277,23 @@ object ConnCheck {
             else Item(tr("局域网发现（mDNS）"), Lv.OK, tr("{0} 个网卡；发现 {1} 台设备", n, DeskLink.devices.size) + (if (DeskLink.rxOn) tr("；正在广播本机") else ""))
         // 5 USB / adb
         val adb = DeskAdb.find()
-        r += if (adb == null) Item(tr("USB（adb）"), Lv.INFO, tr("没装 adb：只影响 USB 连接"))
+        r += if (adb == null) (if (DeskAdb.tooOld != null) Item(tr("USB（adb）"), Lv.WARN, DeskAdb.missingText(), "adb-dl")
+                else Item(tr("USB（adb）"), Lv.INFO, tr("没装 adb：只影响 USB 连接"), "adb-dl"))
             else {
                 val devs = DeskAdb.listNow()
                 val ok = devs.filter { it.state == "device" }
                 when {
                     ok.size > 1 -> Item(tr("USB（adb）"), Lv.WARN, tr("{0} 台 USB 手机：{1}。USB 同时只支持一台", ok.size, ok.joinToString { DeskAdb.label(it) }))
-                    ok.size == 1 -> Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(ok[0]) + (if (DeskAdb.isMapped(ok[0].serial)) tr("；已映射 {0}", MmLink.DEFAULT_PORT) else tr("；没映射（电脑「接收」开着时才映射）")))
+                    ok.size == 1 -> {
+                        val d = ok[0]; val fail = DeskAdb.lastFail(d.serial)
+                        when {
+                            DeskAdb.isMapped(d.serial) -> Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + tr("；已映射 {0}", MmLink.DEFAULT_PORT))
+                            // 12-09：接收开着但映射失败时不再说「接收开着时才映射」，报 WARN 并给失败原因首行
+                            DeskLink.rxOn && fail != null -> Item(tr("USB（adb）"), Lv.WARN, tr("{0}；映射失败：{1}（adb：{2}）", DeskAdb.label(d), fail, adb.path), "adb-dl")
+                            DeskLink.rxOn -> Item(tr("USB（adb）"), Lv.INFO, DeskAdb.label(d) + tr("；还没映射（自动映射每 3 秒检查一次，也可点「USB 一键连接」）"))
+                            else -> Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + tr("；没映射（电脑「接收」开着时才映射）"))
+                        }
+                    }
                     devs.any { it.state == "unauthorized" } -> Item(tr("USB（adb）"), Lv.WARN, tr("手机上还没允许 USB 调试：解锁手机，在弹窗里点「允许」"))
                     else -> Item(tr("USB（adb）"), Lv.INFO, tr("没有 USB 连接的手机"))
                 }

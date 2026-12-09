@@ -212,6 +212,30 @@ object SelfTest {
             require(ex == listOf(47284..47383, 50000..50059) && ex.any { 47310 in it }) { "保留端口解析不对：$ex" }
             "ok"
         }
+        // ---- 12-09 真机修复（纯函数，不调 tr）：旧 adb 跳过 / 映射失败退避 / 防火墙处理后轮询复查 / 扫描直连项去重 / Opus 编码断言自愈
+        check("realtest-1209") {
+            require(DeskAdb.parseVersion("Android Debug Bridge version 1.0.26.29\n\n -d  - directs command") == Triple(1, 0, 26)) { "旧 adb 版本解析不对" }
+            require(DeskAdb.parseVersion("Android Debug Bridge version 1.0.41\nVersion 35.0.2-12147458\n") == Triple(1, 0, 41) && DeskAdb.parseVersion("garbage") == null) { "adb 版本解析不对" }
+            require(!DeskAdb.versionOk(Triple(1, 0, 26)) && !DeskAdb.versionOk(Triple(1, 0, 31)) && DeskAdb.versionOk(Triple(1, 0, 32)) && DeskAdb.versionOk(Triple(1, 1, 0))) { "adb 版本门槛不对" }
+            require(DeskAdb.isMismatch("adb server version (41) doesn't match this client (39); killing...") && !DeskAdb.isMismatch("List of devices attached")) { "server 版本不一致识别不对" }
+            require((1..6).map { DeskAdb.backoffS(it) } == listOf(3L, 10L, 30L, 60L, 60L, 60L)) { "映射失败退避不对" }
+            val allow = FwCheck.Result(listOf(FwCheck.Net("WLAN", "Public")), mapOf("Public" to true), listOf(FwCheck.Rule(true, "Allow", "Private, Public")), true)
+            val none = allow.copy(rules = emptyList())
+            require(FwCheck.fixedFor(allow, listOf("Public")) && !FwCheck.fixedFor(none, listOf("Public")) && !FwCheck.fixedFor(allow.copy(rulesKnown = false), listOf("Public"))) { "防火墙规则覆盖判断不对" }
+            val sleeps = ArrayList<Long>(); var n = 0
+            val got = FwCheck.fixAndVerify(listOf("Public"), sleep = { sleeps += it }, check = { if (++n < 3) none else allow }, doFix = { true })
+            require(got == allow && n == 3 && sleeps == listOf(2000L, 1500L, 1500L)) { "处理后轮询复查不对：n=$n sleeps=$sleeps" }
+            require(FwCheck.fixAndVerify(listOf("Public"), sleep = {}, check = { none }, doFix = { false }) == null) { "处理失败时不该复查" }
+            val m = PeerDevice("MicMask-V2329A", "192.168.139.150", 47310, "android", "a1b2c3d4")
+            val dSame = PeerDevice("V2329A", "192.168.139.150", 47310, "?", "a1b2c3d4", direct = true)
+            val dOther = PeerDevice("Pad", "192.168.139.20", 47310, "?", "ffff0000", direct = true)
+            require(Discovery.merge(listOf(m), listOf(dSame, dOther)) == listOf(m, dOther)) { "直连项去重不对（mDNS 优先）" }
+            require(Discovery.merge(emptyList(), listOf(dSame)) == listOf(dSame)) { "mDNS 没发现时应列直连项" }
+            var ph = 0.0; val sq = ShortArray(480 * 200) { ph += 1500.0 / 48000; if (ph % 1 < 0.5) 32767 else -32768 }
+            val enc = com.taocrypt.micmask.link.MmOpusEncoder()
+            for (k in 0 until 200) require(enc.encodeSafe(sq, k * 480) != null) { "Opus 编码出错后没有自愈（第 $k 帧）" }
+            "ok；Opus 断言自愈 ${enc.errors} 次"
+        }
         check("adb-reverse-list") {
             require(DeskAdb.hasReverse("UsbFfs tcp:47310 tcp:47310\n", 47310) && !DeskAdb.hasReverse("UsbFfs tcp:47311 tcp:47311\n", 47310) && !DeskAdb.hasReverse("", 47310)) { "reverse --list 解析不对" }
             "ok"

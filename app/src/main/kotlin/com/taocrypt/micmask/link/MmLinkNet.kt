@@ -555,11 +555,22 @@ class MmSession internal constructor(
         }
     }
 
+    /** 12-09：Opus 解码出错（已重建解码器）的累计次数 */
+    @Volatile var rxCodecErrors = 0L; private set
+    private var decWarnMs = 0L
+
     private fun emitPcm(pcm: ShortArray, ch: Int) { if (ch == 1) listener.onPcm(this, pcm) else listener.onPcmCh(this, pcm, ch) }
 
     private fun deliver(a: MmAudio) {
         val ch = rxChOf(a)
-        val pcm = if (a.codec == MmLink.CODEC_OPUS) runCatching { opusDec!!.decode(a.data) }.getOrElse { rxRejected++; return } else MmWire.bytesToPcm(a.data)
+        val pcm = if (a.codec == MmLink.CODEC_OPUS) runCatching { opusDec!!.decode(a.data) }.getOrElse { t ->
+            if (t is VirtualMachineError) throw t
+            // 12-09：解码抛异常（坏包 / Concentus 断言）后解码器状态可能已坏 → 重建；限频记 W，不断开（以前只计 rxRejected、继续用旧解码器）
+            rxRejected++; opusDec?.reset(); rxCodecErrors++
+            val now = nowMs()
+            if (now - decWarnMs >= ENC_WARN_MS) { decWarnMs = now; log("Opus 解码出错（${t.javaClass.simpleName}${t.message?.let { ": $it" } ?: ""}，累计 $rxCodecErrors 次）：已重建解码器，这一帧丢弃，会话继续") }
+            return
+        } else MmWire.bytesToPcm(a.data)
         rxPos = a.ts + MmLink.FRAME
         if (pcm.isNotEmpty()) emitPcm(pcm, if (a.codec == MmLink.CODEC_OPUS) (opusDec?.channels ?: 1) else ch)
     }
@@ -577,7 +588,7 @@ class MmSession internal constructor(
 
     private fun onMonAudio(a: MmAudio) {
         monReorder.push(a.seq, a, { m ->
-            val pcm = if (m.codec == MmLink.CODEC_OPUS) runCatching { (monDec ?: MmOpusDecoder().also { monDec = it }).decode(m.data) }.getOrNull() else MmWire.bytesToPcm(m.data)
+            val pcm = if (m.codec == MmLink.CODEC_OPUS) runCatching { (monDec ?: MmOpusDecoder().also { monDec = it }).decode(m.data) }.onFailure { monDec = null }.getOrNull() else MmWire.bytesToPcm(m.data)
             if (pcm != null && pcm.isNotEmpty()) {
                 val slot = (m.ts / MmLink.FRAME and 0x7fffffff) % txTimes.size
                 if (txTsAt[slot] == m.ts) monLatencyMs = (nowMs() - txTimes[slot]).toInt()
@@ -598,7 +609,7 @@ class MmSession internal constructor(
         if (closed || !peerWantsMonitor || pcm.size != MmLink.FRAME) return
         val a = synchronized(monLock) {
             val opus = peerCaps?.opus == true
-            val data = if (opus) (monEnc ?: MmOpusEncoder(MmLink.MON_BITRATE).also { monEnc = it }).encode(pcm) else MmWire.pcmToBytes(pcm, 0, MmLink.FRAME)
+            val data = (if (opus) (monEnc ?: MmOpusEncoder(MmLink.MON_BITRATE).also { monEnc = it }).encodeSafe(pcm) else MmWire.pcmToBytes(pcm, 0, MmLink.FRAME)) ?: return
             MmAudio(monSeq, originTs, if (opus) MmLink.CODEC_OPUS else MmLink.CODEC_PCM16, MmLink.AF_MON, MmLink.FRAME, data).also { monSeq = if (monSeq == Int.MAX_VALUE) 0 else monSeq + 1 }
         }
         runCatching { sendAudio(a) }
@@ -672,12 +683,55 @@ class MmSession internal constructor(
     }
 
     private var sendErrors = 0
+    /** 12-09：Opus 编码出错（已重建编码器、这帧按静音 / 跳过）的累计次数与最近时刻（窗口判定「连续出错」） */
+    @Volatile var txCodecErrors = 0L; private set
+    private val encErrTimes = java.util.ArrayDeque<Long>()
+    private var encWarnMs = 0L
+    private var encWarnSkipped = 0
+
+    /**
+     * 编码一帧；编码器抛异常（Concentus 内部断言 AssertionError 等）时由 [MmOpusEncoder.encodeSafe] 重建编码器，这帧补静音（静音也编不出 → null，跳过）。
+     * 记 W 日志（第一次立即，之后每 [ENC_WARN_MS] 最多一行，带期间次数）；[ENC_ERR_WINDOW_MS] 内出错达 [ENC_ERR_MAX] 次才结束会话并写明原因。
+     */
+    /** 仅测试用：接下来 N 帧编码强制出错（连静音也编不出，模拟持续故障） */
+    internal var testEncFail = 0
+
+    private fun encodeOpus(e: MmOpusEncoder, f: ShortArray): ByteArray? {
+        if (testEncFail > 0) { testEncFail--; e.testFailNext = 2 }
+        val before = e.errors
+        val d = e.encodeSafe(f)
+        if (e.errors == before) return d
+        txCodecErrors++
+        val t = nowMs()
+        encErrTimes.addLast(t)
+        while (encErrTimes.isNotEmpty() && t - encErrTimes.first() > ENC_ERR_WINDOW_MS) encErrTimes.removeFirst()
+        val err = e.lastError?.let { it.javaClass.simpleName + (it.message?.let { m -> ": $m" } ?: "") } ?: "?"
+        if (encErrTimes.size >= ENC_ERR_MAX) {
+            log("Opus 编码出错：${ENC_ERR_WINDOW_MS / 1000} 秒内 ${encErrTimes.size} 次（$err），结束发送")
+            close("Opus 编码连续出错（${ENC_ERR_WINDOW_MS / 1000} 秒内 ${encErrTimes.size} 次：$err）")
+            return null
+        }
+        if (t - encWarnMs >= ENC_WARN_MS) {
+            log("Opus 编码出错（$err，${if (e.channels == 2) "立体声" else "单声道"}，累计 $txCodecErrors 次${if (encWarnSkipped > 0) "，上次记录后又 $encWarnSkipped 次" else ""}）：已重建编码器，这一帧${if (d != null) "补静音" else "跳过"}，会话继续")
+            encWarnMs = t; encWarnSkipped = 0
+        } else encWarnSkipped++
+        return d
+    }
+
     private fun sendFrame(f: ShortArray, ch: Int = 1) {
+        if (closed) return
         val codec = txCodec.takeIf { it >= 0 } ?: MmLink.CODEC_PCM16
         val data = if (codec == MmLink.CODEC_OPUS) {
-            if (ch == 2) (opusEnc2 ?: MmOpusEncoder(cfg.stereoBitrate, channels = 2).also { opusEnc2 = it }).encode(f)
-            else (opusEnc ?: MmOpusEncoder(cfg.opusBitrate).also { opusEnc = it }).encode(f)
+            if (ch == 2) encodeOpus(opusEnc2 ?: MmOpusEncoder(cfg.stereoBitrate, channels = 2).also { opusEnc2 = it }, f)
+            else encodeOpus(opusEnc ?: MmOpusEncoder(cfg.opusBitrate).also { opusEnc = it }, f)
         } else MmWire.pcmToBytes(f, 0, MmLink.FRAME * ch)
+        if (data == null) {
+            // 这帧没编出来：不发，但 seq / ts 照常前进（接收端按丢包用 PLC / FEC 补，时间轴不乱）
+            if (closed) return
+            seq = if (seq == Int.MAX_VALUE) 0 else seq + 1
+            tsSamples += MmLink.FRAME
+            return
+        }
         if (ch != txChannels) { txChannels = ch; log(if (ch == 2) "发送改为立体声（${codecName(codec)}${if (codec == MmLink.CODEC_OPUS) " ${cfg.stereoBitrate / 1000} kbps" else "，PCM 立体声超过 UDP 上限走 TCP"}）" else "发送改为单声道") }
         val a = MmAudio(seq, tsSamples, codec, if (ch == 2) MmLink.AF_STEREO else 0, MmLink.FRAME, data)
         seq = if (seq == Int.MAX_VALUE) 0 else seq + 1
@@ -731,6 +785,12 @@ class MmSession internal constructor(
         fun intentText(f: Int): String = (if (f and MmLink.CAP_SEND != 0) "发" else "") + (if (f and MmLink.CAP_RECV != 0) "收" else "") +
             (if (f and MmLink.CAP_VC_NODE != 0) "+为对方变声" else "") + (if (f and MmLink.CAP_VC_REQ != 0) "+请对方代为变声" else "")
         const val HEARTBEAT_MS = 5000L
+        /** 12-09：Opus 编码出错的 W 日志最短间隔；[ENC_ERR_WINDOW_MS] 内出错 [ENC_ERR_MAX] 次才结束会话 */
+        const val ENC_WARN_MS = 5000L
+        const val ENC_ERR_WINDOW_MS = 5000L
+        const val ENC_ERR_MAX = 50
+        /** 共享层发出的、应按 W 级记的日志行（各端 log 回调据此选级别；电脑版按「出错」字样本来就记 W） */
+        fun isWarn(msg: String) = msg.startsWith("Opus 编码出错") || msg.startsWith("Opus 解码出错")
         fun codecName(c: Int) = if (c == MmLink.CODEC_OPUS) "Opus" else "PCM"
         /** 对端修订号（日志用）：旧版没有这个字节 */
         fun revText(c: MmCaps) = if (c.rev >= 2) " 修订 ${c.rev}" else ""
@@ -942,7 +1002,8 @@ class MmLinkServer(
             Thread({ while (!ses.closed) try { Thread.sleep(500) } catch (_: InterruptedException) { break }; byConn.remove(cid); synchronized(live) { live.remove(ses) }
                 if (current === ses) current = synchronized(live) { live.lastOrNull { !it.closed } } }, "mml-reap").apply { isDaemon = true }.start()
         } catch (t: Throwable) {
-            log("连接 ${c.inetAddress.hostAddress} 握手失败：${t.message ?: t.javaClass.simpleName}")
+            // 12-09：对方只连 TCP 不发握手就断开（电脑端扫描时探测已保存设备、检查连接的 TCP 探测）→ 单独一句，别当成握手失败
+            log(if (t is java.io.EOFException) "连接 ${c.inetAddress.hostAddress} 未发握手就断开（对方探测端口，正常）" else "连接 ${c.inetAddress.hostAddress} 握手失败：${t.message ?: t.javaClass.simpleName}")
             runCatching { c.close() }
         }
     }

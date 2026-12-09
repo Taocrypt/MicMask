@@ -144,8 +144,58 @@ object DeskLink {
         Discovery.onNetChange = { _ ->
             val n = backoff.size; backoff.clear()
             if (n > 0) addLog("自动连接：网络变化，清掉 $n 台已保存设备的重连等待，马上重试")
+            probeSaved("网络变化")
         }
         bg("mdns-start") { Discovery.start(::addLog); Discovery.startNetWatch(::addLog) }
+        // 12-09：扫描兜底——电脑连手机热点时 mDNS 常不稳（真机：手动填 IP 能连、发现为 0）。启动后、每 30 秒、网络变化、「重新扫描」时
+        // 并行对已保存设备的上次地址做 TCP 探测，通了就作为「已保存 · 直连」列进发现列表（mDNS 已发现的不重复列）
+        Thread({
+            try { Thread.sleep(1500) } catch (_: InterruptedException) { return@Thread }
+            while (running) {
+                runCatching { probeSavedNow("定时") }
+                try { Thread.sleep(PROBE_EVERY_MS) } catch (_: InterruptedException) { break }
+            }
+        }, "mm-saved-probe").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
+    }
+
+    private const val PROBE_EVERY_MS = 30_000L
+    private const val PROBE_TIMEOUT_MS = 1500
+    private val directSeen = HashSet<String>()
+    private val probeLock = Any()
+
+    /** 立即探测一轮（后台；「重新扫描」/ 网络变化时调用） */
+    fun probeSaved(why: String) = bg("saved-probe") { runCatching { probeSavedNow(why) } }
+
+    /**
+     * 一轮单播探测：已保存、有上次地址（不是 127.0.0.1 / USB）、mDNS 没发现的设备，并行 TCP 连上次 IP:端口（1.5 s 超时，连上就断开，不握手）。
+     * 正在给它发送的设备不探测（保留上一轮结果）。只在可达 / 不可达发生变化时记日志。
+     */
+    internal fun probeSavedNow(why: String) = synchronized(probeLock) {
+        val md = Discovery.mdnsOnly()
+        val live = txSession?.takeIf { !it.closed }?.peerId
+        val all = SavedDevices.list.filter { it.host.isNotBlank() && it.host != "127.0.0.1" && it.host != "localhost" && md.none { p -> it.matches(p) } }
+        val keep = all.filter { it.id == live }
+        val cands = all - keep.toSet()
+        val res: List<Pair<SavedDev, Long?>> = if (cands.isEmpty()) emptyList() else {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(cands.size.coerceIn(1, 8)) { r -> Thread(r, "probe").apply { isDaemon = true } }
+            try {
+                val fs = cands.map { d -> pool.submit<Long?> {
+                    val t0 = System.currentTimeMillis()
+                    runCatching { java.net.Socket().use { it.connect(java.net.InetSocketAddress(d.host, d.port), PROBE_TIMEOUT_MS) }; System.currentTimeMillis() - t0 }.getOrNull()
+                } }
+                cands.zip(fs).map { (d, f) -> d to runCatching { f.get(PROBE_TIMEOUT_MS + 1500L, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull() }
+            } finally { pool.shutdownNow() }
+        }
+        val prev = Discovery.current().filter { it.direct }
+        val ok = LinkedHashMap<String, PeerDevice>()
+        keep.forEach { d -> prev.firstOrNull { d.matches(it) }?.let { ok[d.id] = it } }
+        res.forEach { (d, ms) -> if (ms != null) ok[d.id] = PeerDevice(d.name, d.host, d.port, "?", d.id.take(8), direct = true) }
+        val added = ok.keys - directSeen; val gone = directSeen - ok.keys
+        added.forEach { id -> SavedDevices.byId(id)?.let { d -> addLog("扫描（$why）：已保存设备「${d.title}」mDNS 没发现，上次地址 ${d.host}:${d.port} 直连可达（${res.firstOrNull { it.first.id == id }?.second ?: "?"} ms），列为「已保存 · 直连」") } }
+        gone.forEach { id -> addLog("扫描（$why）：已保存设备「${SavedDevices.byId(id)?.title ?: id.take(8)}」上次地址直连不通了（或已被 mDNS 发现），从直连项移除") }
+        directSeen.clear(); directSeen.addAll(ok.keys)
+        Discovery.setDirect(ok)
+        ok.size
     }
 
     // ================================================================ 输入通道 / 编码设置
@@ -557,6 +607,8 @@ object DeskLink {
     @Volatile private var fwProfiles: List<String> = emptyList()
     fun fwFixProfiles(): List<String> = fwProfiles.ifEmpty { ConnCheck.lastFw?.let { r -> r.nets.map { FwCheck.profileOf(it.category) } } ?: emptyList() }
     fun fwRecheck() { fwChecked = true; bg("fw-check") { fwApply(FwCheck.run()) } }
+    /** 一键处理后轮询拿到的结果直接套用（不再另查一次） */
+    fun fwApplyResult(r: FwCheck.Result) { fwChecked = true; fwApply(r) }
     private fun fwApply(r: FwCheck.Result) {
         val iss = FwCheck.assess(r)
         fwProfiles = r.nets.map { FwCheck.profileOf(it.category) }

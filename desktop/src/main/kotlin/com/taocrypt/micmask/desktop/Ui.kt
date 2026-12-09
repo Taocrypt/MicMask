@@ -513,14 +513,14 @@ private fun TargetsCard() {
             if (found.isEmpty() && waited) {
                 Hint(tr("扫了 30 秒还没发现：① 手机「传音」页打开了「接收」吗？② 手机和电脑连的是同一个 Wi-Fi 吗（访客网络 / 路由器「AP 隔离」会挡住发现）？③ 扫不到也能连：手机「接收」页的二维码 / 链接，或下面手动填 IP。"), errC())
                 Row {
-                    Link(tr("重新扫描")) { scanAt = System.currentTimeMillis(); Thread({ Discovery.rescan(DeskLink::addLog) }, "mdns-rescan").apply { isDaemon = true; start() } }
+                    Link(tr("重新扫描")) { scanAt = System.currentTimeMillis(); Thread({ Discovery.rescan(DeskLink::addLog) }, "mdns-rescan").apply { isDaemon = true; start() }; DeskLink.probeSaved("重新扫描") }
                     Link(tr("检查连接")) { ConnCheck.show(); ConnCheck.start() }
                 }
             }
             found.forEach { p ->
                 val sv = SavedDevices.match(p)
                 val cur = busy && (DeskLink.txTarget == (sv?.title ?: p.name))
-                DevRow(sv?.title ?: p.name, "${p.host}:${p.port} · " + (if (p.platform == "windows") tr("另一台电脑") else tr("手机")) + (if (sv != null) tr(" · 已保存") else ""),
+                DevRow(sv?.title ?: p.name, "${p.host}:${p.port} · " + (if (p.platform == "windows") tr("另一台电脑") else tr("手机")) + (if (p.direct) tr(" · 已保存 · 直连") else if (sv != null) tr(" · 已保存") else ""),
                     action = if (cur) tr("发送中") else if (sv?.code?.length == 6) tr("连接") else tr("添加"), enabled = !busy,
                     disabledWhy = tr("正在发送，先停止")) {
                     if (!DeskLink.connectPeer(p)) Dlg.codePeer = p
@@ -585,6 +585,8 @@ private fun TargetsCard() {
                 }
             }
             if (usb.isNotEmpty()) Hint(usb)
+            // 12-09：adb 太旧 / 没装时给官方下载页（只开官方页，不随包分发 adb）
+            if (usb.isNotEmpty() && (DeskAdb.tooOld != null || usb == DeskAdb.missingText())) Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
             CodeField(code) { code = it }
             val why = when { busy -> tr("正在发送，先停止"); host.isBlank() -> tr("先填手机 IP"); code.length != 6 -> tr("先填 6 位配对码"); else -> null }
             TextButton(tr("连接并发送"), enabled = why == null, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
@@ -1225,6 +1227,16 @@ private fun SettingsPage() {
             var usbAuto by remember { mutableStateOf(DeskAdb.auto) }
             SwitchPreference(checked = usbAuto, onCheckedChange = { usbAuto = it; DeskAdb.auto = it }, title = tr("USB 自动连接"),
                 summary = tr("电脑上装了 adb 时：电脑「接收」开着，USB 连着并允许调试的手机自动做端口映射（adb reverse {0}），手机发送填 127.0.0.1 即可；关闭接收、关掉这个开关或退出 MicMask 时撤销映射（不再一直占着手机的 {0} 端口）。MicMask 不附带 adb", MmLink.DEFAULT_PORT))
+            // 12-09：指定 adb 路径（PATH 里只有旧 adb 时用；留空 = 自动找，低于 1.0.32 的跳过）
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                var adbPath by remember { mutableStateOf(Settings.get("adb_path")) }
+                TextField(value = adbPath, onValueChange = { adbPath = it.take(260) }, label = tr("adb 路径（留空 = 自动找；需要 1.0.32 以上）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row {
+                    Link(tr("保存 adb 路径")) { Settings.set("adb_path", adbPath.trim().trim('"')); DeskAdb.pathChanged(); Thread({ DeskAdb.startWatch() }, "mm-adb-start").apply { isDaemon = true; start() } }
+                    Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
+                }
+                if (DeskAdb.tooOld != null) Hint(DeskAdb.missingText(), errC())
+            }
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                 Link(tr("使用说明")) { Ui.openManual() }
                 Link(tr("重新显示使用引导")) { Guide.reopen(); Ui.page = 0 }

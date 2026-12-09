@@ -209,7 +209,7 @@ fun CheckDialog() {
                             "fw-fix" -> Row {
                                 Link(if (fixing) tr("处理中…（请在 Windows 权限确认里点「是」）") else tr("一键处理（需要管理员）"), enabled = !fixing && AutoStart.supported) {
                                     fixing = true
-                                    scope.launch { withContext(Dispatchers.IO) { FwCheck.fix(DeskLink.fwFixProfiles()) }; fixing = false; ConnCheck.start(); DeskLink.fwRecheck() }
+                                    scope.launch { val ok = withContext(Dispatchers.IO) { ConnCheck.fixFirewall(DeskLink.fwFixProfiles()) }; fixing = false; ConnCheck.start(); if (!ok) DeskLink.fwRecheck() }
                                 }
                                 Link(tr("打开「允许应用通过防火墙」")) { FwCheck.openAllowedApps() }
                             }
@@ -217,6 +217,7 @@ fun CheckDialog() {
                             "sound-settings" -> Link(tr("打开声音设置")) { openSoundSettings() }
                             "cable" -> Link(tr("去安装 VB-CABLE")) { ConnCheck.open = false; Ui.page = 0; CardJump.target = "cable" }
                             "latency" -> Link(tr("改延迟模式")) { ConnCheck.open = false; Ui.page = 0; CardJump.target = "rx" }
+                            "adb-dl" -> Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
                         }
                     }
                 }
@@ -250,7 +251,7 @@ fun FwNotice() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (iss.any { it.code != "public" } && AutoStart.supported) Link(if (fixing) tr("处理中…") else tr("一键处理（需要管理员）"), enabled = !fixing) {
                 fixing = true
-                scope.launch { val ok = withContext(Dispatchers.IO) { FwCheck.fix(DeskLink.fwFixProfiles()) }; fixing = false; if (ok) DeskLink.fwRecheck() }
+                scope.launch { withContext(Dispatchers.IO) { ConnCheck.fixFirewall(DeskLink.fwFixProfiles()) }; fixing = false }
             }
             Link(tr("打开「允许应用通过防火墙」")) { FwCheck.openAllowedApps() }
             if (iss.any { it.code == "public" }) Link(tr("改成专用网络")) { FwCheck.openNetworkSettings() }
