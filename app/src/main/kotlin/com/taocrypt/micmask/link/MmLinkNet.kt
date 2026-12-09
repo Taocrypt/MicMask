@@ -27,18 +27,29 @@ class MmLinkConfig(
     val platform: String,
     /** MmLink.CAP_SEND / CAP_RECV 组合；CAP_OPUS、CAP_PCM 自动加上 */
     val intent: Int,
-    /** 本端偏好编码：作接收方时是「接收偏好」（新版发送方照它发），作发送方时在 [followPeerCodec] = false 或对方是旧版时用 */
+    /**
+     * 本端**发送**偏好：[followPeerCodec] = false（固定编码）或对方是 2.1.1-alpha.12 及以前（没有 CAP_PREF_RX）时用。
+     * 修订 2（A11）前它同时兼作接收偏好；现在接收偏好是 [rxPreferCodec]，不传时等于本字段 → 旧调用方行为不变。
+     */
     val preferCodec: Int = MmLink.CODEC_OPUS,
     val opusBitrate: Int = MmOpusEncoder.DEFAULT_BITRATE,
     /** 发送编码跟随接收方偏好（默认，「接收方偏好优先」）；false = 固定用本端 [preferCodec] */
     val followPeerCodec: Boolean = true,
     /** 「隧道内不加密」（第 6 轮）：只有这条连接确实在 VPN / tailnet 隧道里（[MmNet.tunnelOf]）才声明 CAP_PLAIN；双方都声明才走明文 */
     val plainInTunnel: Boolean = false,
-    /** 额外能力位（第 6 轮：CAP_MON = 支持回传监听流） */
+    /** 额外能力位（第 6 轮：CAP_MON = 支持回传监听流；修订 2：CAP_VOICE、CAP_STEREO_RX） */
     val extraCaps: Int = 0,
+    /** 修订 2（A11）：本端**接收**偏好，填进 CAPS 的 preferCodec（对方带 CAP_PREF_RX 时照它发）；会话中可用 [MmSession.setRxPrefer] 改 */
+    val rxPreferCodec: Int = preferCodec,
+    /** 修订 2：会随设置变化的能力位（例：手机「允许已配对设备切换本机音色」→ CAP_VOICE_CTL），每次发 CAPS 时现取；变了由上层调 [MmSession.resendCaps] */
+    val dynCaps: () -> Int = { 0 },
+    /** 修订 2（E8）：现在是否允许对方切换本机音色；false 时共享层直接回「拒绝」，不调用 [MmSessionListener.onVoiceReq] */
+    val voiceCtlAllowed: () -> Boolean = { false },
+    /** 修订 2（B9b）：立体声发送的 Opus 码率 */
+    val stereoBitrate: Int = MmLink.STEREO_BITRATE,
 ) {
     val caps get() = capsFor(intent)
-    fun capsFor(intent: Int) = MmCaps(intent or MmLink.CAP_OPUS or MmLink.CAP_PCM or MmLink.CAP_PREF_RX or extraCaps, preferCodec, opusBitrate)
+    fun capsFor(intent: Int) = MmCaps(intent or MmLink.CAP_OPUS or MmLink.CAP_PCM or MmLink.CAP_PREF_RX or extraCaps or dynCaps(), rxPreferCodec, opusBitrate)
 }
 
 /**
@@ -85,6 +96,20 @@ interface MmSessionListener {
     /** 对方回传的监听流（第 6 轮，AF_MON 帧，已解码 10 ms）：只当耳返，不注入 / 不外放。[originTs] = 本端当初发出时的样本位置 */
     fun onMonitor(s: MmSession, pcm: ShortArray, originTs: Int) {}
     fun onClosed(s: MmSession, reason: String) {}
+    /**
+     * 修订 2（B9b）：多声道 PCM（[ch] = 2 时 L/R 交错，每声道 480 样本）。只在本端声明了 CAP_STEREO_RX、对方真发双声道时出现；
+     * 默认实现 = 混成单声道后调 [onPcm] → 不覆盖它的调用方（手机等）零改动
+     */
+    fun onPcmCh(s: MmSession, pcm: ShortArray, ch: Int) { onPcm(s, if (ch == 1) pcm else MmDsp.downmix(pcm, 0, pcm.size / ch, ch)) }
+    /**
+     * 修订 2（E8，被控方）：对方的音色请求。共享层已检查过：会话已交换 CAPS、本端允许（[MmLinkConfig.voiceCtlAllowed]）、切换不太频繁。
+     * 实现方用 [MmSession.sendVoiceInfo] 回应（reqId 对上）。在网络线程回调，不要阻塞
+     */
+    fun onVoiceReq(s: MmSession, req: MmVoiceReq) {}
+    /** 修订 2（E8，控制方）：对方的音色回应 / 推送 */
+    fun onVoiceInfo(s: MmSession, info: MmVoiceInfo) {}
+    /** 修订 2（E8，被控方）：共享层替本端拒绝了一个请求（[result] = R_DENIED 未允许 / R_TOO_FAST 太频繁），只供日志 / 提示 */
+    fun onVoiceDenied(s: MmSession, req: MmVoiceReq, result: Int) {}
 }
 
 class MmSession internal constructor(
@@ -118,6 +143,16 @@ class MmSession internal constructor(
     @Volatile var udpTx = false; private set
     @Volatile var txCodec = -1; private set
     @Volatile var rxCodec = -1; private set
+    /** 修订 2（A11）：本端当前接收偏好（填进 CAPS）；[setRxPrefer] 改后重发 CAPS */
+    @Volatile var rxPrefer = cfg.rxPreferCodec; private set
+    /** 修订 2（A11）：本端当前发送偏好（固定编码 / 对方是更旧版时用）；[setTxPrefer] 改 */
+    @Volatile var txPrefer = cfg.preferCodec; private set
+    /** 修订 2（A11）：发送编码锁（−1 = 不锁，按规则；0/1 = 固定 PCM / Opus，对方重发 CAPS 不改） */
+    @Volatile var txLock = -1; private set
+    /** 修订 2（B9b）：最近发出的音频帧声道数（1 / 2） */
+    @Volatile var txChannels = 1; private set
+    /** 修订 2（B9b）：最近收到的（非监听流）音频帧声道数 */
+    @Volatile var rxChannels = 1; private set
     /** 本端当前声明的意图（CAP_SEND / CAP_RECV）；可在会话中用 [updateIntent] 改（同一条会话双向） */
     @Volatile var intent = cfg.intent; private set
     /** 最近一帧收到的音频走的是 UDP（true）还是 TCP 内层 AUDIO（false） */
@@ -246,8 +281,86 @@ class MmSession internal constructor(
     fun updateIntent(newIntent: Int) {
         if (closed || newIntent == intent) return
         intent = newIntent
-        runCatching { sendCtrl(myCaps(newIntent).encode()) }
+        resendCaps()
         log("本端意图改为：${intentText(newIntent)}")
+    }
+
+    /**
+     * 修订 2：意图不变也重发 CAPS（接收偏好 / 动态能力位变了时）。旧版对端收到第二个 CAPS 只是更新 peerCaps 并重算发送编码
+     * （2.1.1-alpha.13 起的发送方据此当场换编码，实测探针 T3）
+     */
+    fun resendCaps() { if (!closed) runCatching { sendCtrl(myCaps(intent).encode()) } }
+
+    /** 修订 2（A11）：会话中改本端接收偏好 → 重发 CAPS，对方（2.1.1-alpha.13 起）当场改用它发。返回是否真的变了 */
+    fun setRxPrefer(c: Int): Boolean {
+        val v = if (c == MmLink.CODEC_PCM16) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS
+        if (closed || v == rxPrefer) return false
+        rxPrefer = v
+        resendCaps()
+        log("本端接收偏好改为 ${codecName(v)}，已重发能力${peerCaps?.let { if (it.prefRx) "（对方按它发）" else "（对方是旧版，仍按它自己的偏好发）" } ?: ""}")
+        return true
+    }
+
+    /** 修订 2（A11）：会话中改本端发送偏好（只在固定编码且没锁、或对方是更旧版时起作用），立即重算发送编码 */
+    fun setTxPrefer(c: Int) {
+        val v = if (c == MmLink.CODEC_PCM16) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS
+        if (closed || v == txPrefer) return
+        txPrefer = v
+        recomputeTx("本端发送偏好改为 ${codecName(v)}")
+    }
+
+    /**
+     * 修订 2（A11）：锁住本会话发送编码（[codec] = 0/1），对方之后重发 CAPS 也不改；−1 = 解锁，按规则（跟随接收方 / 发送偏好）重算。
+     * 对方不支持 Opus 时锁 Opus 实际是 PCM。返回实际生效的编码
+     */
+    fun lockTxCodec(codec: Int): Int {
+        if (codec < 0) { txLock = -1; recomputeTx("发送编码解锁"); return txCodec }
+        val want = if (codec == MmLink.CODEC_OPUS) MmLink.CODEC_OPUS else MmLink.CODEC_PCM16
+        txLock = want
+        val c = if (want == MmLink.CODEC_OPUS && peerCaps?.opus != false) MmLink.CODEC_OPUS else MmLink.CODEC_PCM16
+        if (c != txCodec) { txCodec = c; log("发送编码改为 ${codecName(c)}（会话锁定）") }
+        return c
+    }
+
+    private fun recomputeTx(why: String) {
+        val pc = peerCaps ?: return
+        val c = MmCaps.pickCodec(txPrefer, true, pc, cfg.followPeerCodec, txLock)
+        if (c != txCodec) { txCodec = c; log("$why：发送编码改为 ${codecName(c)}") }
+    }
+
+    // ------------------------------------------------------------------ 修订 2（E8）：音色控制
+
+    /** 对方认识音色控制消息 */
+    val peerVoice get() = peerCaps?.voice == true
+    /** 对方允许本端切换它的音色 */
+    val peerVoiceCtl get() = peerCaps?.voiceCtl == true
+    @Volatile private var voiceSwitchMs = 0L
+
+    /** 控制方：发音色请求。对方没声明 CAP_VOICE（旧版）时不发，返回 false */
+    fun sendVoiceReq(req: MmVoiceReq): Boolean {
+        if (closed || !peerVoice) return false
+        return runCatching { sendCtrl(req.encode()) }.isSuccess
+    }
+
+    /** 被控方：发音色回应 / 推送（自动 [MmVoiceInfo.fit] 截断）。对方没声明 CAP_VOICE 时不发，返回 false */
+    fun sendVoiceInfo(info: MmVoiceInfo): Boolean {
+        if (closed || !peerVoice) return false
+        return runCatching { sendCtrl(info.fit().encode()) }.isSuccess
+    }
+
+    private fun onVoiceReqIn(r: MmVoiceReq) {
+        if (peerCaps == null) return   // 还没交换能力：不处理
+        fun deny(code: Int) {
+            runCatching { listener.onVoiceDenied(this, r, code) }   // 先记日志再回，回应到达对方时本端日志已写
+            runCatching { sendCtrl(MmVoiceInfo(MmVoiceInfo.KIND_REPLY, r.reqId, code).encode()) }
+        }
+        if (!runCatching { cfg.voiceCtlAllowed() }.getOrDefault(false)) { deny(MmVoiceInfo.R_DENIED); return }
+        if (r.op == MmVoiceReq.OP_SWITCH) {
+            val now = nowMs()
+            if (now - voiceSwitchMs < MmVoiceInfo.SWITCH_MIN_MS) { deny(MmVoiceInfo.R_TOO_FAST); return }
+            voiceSwitchMs = now
+        }
+        listener.onVoiceReq(this, r)
     }
 
     /** 推理节点（第 5 轮）：给请求方发状态。对方是旧版时它会忽略这条消息 */
@@ -258,14 +371,13 @@ class MmSession internal constructor(
     fun sendVcVp(v: MmVcVp) { if (!closed) runCatching { sendCtrl(v.encode()) } }
 
     /** 本端 CAPS：意图 + 编码能力 + 额外能力 + 允许不加密时 CAP_PLAIN */
-    private fun myCaps(i: Int): MmCaps = cfg.capsFor(i).let { if (plainAllowed) it.copy(flags = it.flags or MmLink.CAP_PLAIN) else it }
+    private fun myCaps(i: Int): MmCaps = cfg.capsFor(i).copy(preferCodec = rxPrefer).let { if (plainAllowed) it.copy(flags = it.flags or MmLink.CAP_PLAIN) else it }
 
-    /** 改发送编码（例：上层要固定 PCM / Opus）；对方不支持 Opus 时只能 PCM。返回实际生效的编码 */
-    fun setTxCodec(codec: Int): Int {
-        val c = if (codec == MmLink.CODEC_OPUS && peerCaps?.opus != false) MmLink.CODEC_OPUS else MmLink.CODEC_PCM16
-        if (c != txCodec) { txCodec = c; log("发送编码改为 ${if (c == MmLink.CODEC_OPUS) "Opus" else "PCM"}") }
-        return c
-    }
+    /**
+     * 改发送编码（例：上层要固定 PCM / Opus）；对方不支持 Opus 时只能 PCM。返回实际生效的编码。
+     * 修订 2（A11）起语义是「锁住」（= [lockTxCodec]）：以前对方之后重发 CAPS 会把它改回去（探针 T4），现在保持
+     */
+    fun setTxCodec(codec: Int): Int = lockTxCodec(if (codec == MmLink.CODEC_OPUS) MmLink.CODEC_OPUS else MmLink.CODEC_PCM16)
 
     private fun readLoop() {
         try {
@@ -287,11 +399,13 @@ class MmSession internal constructor(
         when (i.u8()) {
             MmLink.M_CAPS -> {
                 val c = MmCaps.decode(i); val wasPlain = plain; peerCaps = c
-                txCodec = MmCaps.pickCodec(myCaps(intent), c, cfg.followPeerCodec)
+                val lock = txLock
+                txCodec = MmCaps.pickCodec(txPrefer, true, c, cfg.followPeerCodec, lock)
                 if (plain != wasPlain || (plainAllowed && peerCaps != null && !plain && !plainLogged)) { plainLogged = true
                     log(if (plain) "双方都允许不加密：音频改走明文（隧道 $tunnel；握手与控制消息仍加密）" else "对方不允许不加密（或旧版），音频照常加密") }
-                log("对端能力：${intentText(c.flags)} 偏好=${if (c.preferCodec == MmLink.CODEC_OPUS) "Opus" else "PCM"}${if (c.prefRx) "（接收偏好）" else "（旧版）"}；" +
-                    "本端发送编码=${if (txCodec == MmLink.CODEC_OPUS) "Opus" else "PCM"}${if (cfg.followPeerCodec && c.prefRx) "（跟随接收方）" else ""}")
+                log("对端能力：${intentText(c.flags)} 偏好=${codecName(c.preferCodec)}${if (c.prefRx) "（接收偏好）" else "（旧版）"}${revText(c)}；" +
+                    "本端发送编码=${codecName(txCodec)}${if (lock >= 0) "" else if (cfg.followPeerCodec && c.prefRx) "（跟随接收方）" else ""}")
+                if (lock >= 0) log("发送编码保持固定 ${codecName(txCodec)}（会话锁定，对方重发能力不改）")
                 listener.onCaps(this, c)
             }
             MmLink.M_PING -> sendCtrl(BOut().u8(MmLink.M_PONG).u64(i.u64()).toBytes())
@@ -302,6 +416,8 @@ class MmSession internal constructor(
             MmLink.M_VC -> { val v = MmVcStat.decode(i); peerVc = v; peerVcMs = nowMs(); listener.onVc(this, v) }
             MmLink.M_VC_MARK -> listener.onVcMark(this, MmVcMark.decode(i))
             MmLink.M_VC_VP -> listener.onVcVp(this, MmVcVp.decode(i))
+            MmLink.M_VOICE_REQ -> runCatching { MmVoiceReq.decode(i) }.getOrNull()?.let { onVoiceReqIn(it) }   // 格式不对忽略（不断连）
+            MmLink.M_VOICE_INFO -> runCatching { MmVoiceInfo.decode(i) }.getOrNull()?.let { listener.onVoiceInfo(this, it) }
             MmLink.M_UDP_OK -> { if (!isClient && udpPeer != null && !udpTx) { udpTx = true; probesAfterOk = 0; lastProbeRxMs = nowMs(); log("UDP 双向已通，音频改走 UDP") } }
             else -> {}  // 未知消息忽略（向前兼容）
         }
@@ -414,25 +530,38 @@ class MmSession internal constructor(
 
     // ------------------------------------------------------------------ 收
 
+    /** 修订 2：本端声明了 CAP_STEREO_RX（收双声道时按双声道解、交给 [MmSessionListener.onPcmCh]） */
+    val stereoRxOn get() = (cfg.extraCaps or runCatching { cfg.dynCaps() }.getOrDefault(0)) and MmLink.CAP_STEREO_RX != 0
+
+    /** 这一帧按几声道处理：只有非监听流、带 AF_STEREO、且本端声明了 CAP_STEREO_RX 时是 2；其余 1（旧行为：Opus 双声道包用单声道解码器解成混音） */
+    private fun rxChOf(a: MmAudio) = if (a.flags and MmLink.AF_STEREO != 0 && a.flags and MmLink.AF_MON == 0 && stereoRxOn) 2 else 1
+
     private fun onAudio(a: MmAudio) {
         synchronized(rxLock) {
             if (closed) return
-            if (a.samples != MmLink.FRAME || (a.codec != MmLink.CODEC_PCM16 && a.codec != MmLink.CODEC_OPUS) || (a.codec == MmLink.CODEC_PCM16 && a.data.size != MmLink.FRAME * 2)) { rxRejected++; return }
+            val ch = rxChOf(a)
+            if (a.samples != MmLink.FRAME || (a.codec != MmLink.CODEC_PCM16 && a.codec != MmLink.CODEC_OPUS) || (a.codec == MmLink.CODEC_PCM16 && a.data.size != MmLink.FRAME * 2 * ch)) { rxRejected++; return }
             if (a.flags and MmLink.AF_MON != 0) { onMonAudio(a); return }
             rxPackets++; rxBytes += a.data.size
             val t = nowMs(); lastAudioMs = t
-            if (rxCodec != a.codec) { rxCodec = a.codec; if (a.codec == MmLink.CODEC_OPUS && opusDec == null) opusDec = MmOpusDecoder() }
+            if (rxCodec != a.codec) { rxCodec = a.codec; if (a.codec == MmLink.CODEC_OPUS && opusDec == null) opusDec = MmOpusDecoder(ch) }
+            // 修订 2：声道数变了（对方开 / 关立体声）重建解码器（可能 1 帧 PLC）
+            if (a.codec == MmLink.CODEC_OPUS && opusDec?.channels != ch) opusDec = MmOpusDecoder(ch)
+            if (ch != rxChannels) { rxChannels = ch; log("收到的音频改为${if (ch == 2) "立体声" else "单声道"}") }
             jitter.observe(t, (a.ts.toLong() and 0xffffffffL) / (MmLink.SR / 1000), 10)
             reorder.push(a.seq, a, ::deliver) { lost, next ->
-                if (next.codec == MmLink.CODEC_OPUS) opusDec?.conceal(lost, next.data)?.forEach { rxPos += MmLink.FRAME; listener.onPcm(this, it) }
+                if (next.codec == MmLink.CODEC_OPUS) opusDec?.let { d -> d.conceal(lost, next.data).forEach { rxPos += MmLink.FRAME; emitPcm(it, d.channels) } }
             }
         }
     }
 
+    private fun emitPcm(pcm: ShortArray, ch: Int) { if (ch == 1) listener.onPcm(this, pcm) else listener.onPcmCh(this, pcm, ch) }
+
     private fun deliver(a: MmAudio) {
+        val ch = rxChOf(a)
         val pcm = if (a.codec == MmLink.CODEC_OPUS) runCatching { opusDec!!.decode(a.data) }.getOrElse { rxRejected++; return } else MmWire.bytesToPcm(a.data)
         rxPos = a.ts + MmLink.FRAME
-        if (pcm.isNotEmpty()) listener.onPcm(this, pcm)
+        if (pcm.isNotEmpty()) emitPcm(pcm, if (a.codec == MmLink.CODEC_OPUS) (opusDec?.channels ?: 1) else ch)
     }
 
     // ------------------------------------------------------------------ 监听流（第 6 轮，耳返）
@@ -509,6 +638,7 @@ class MmSession internal constructor(
     /** 追加 48 kHz 单声道 PCM（任意长度），凑满 10 ms 编码发出（本端意图里没有 CAP_SEND 时不发） */
     fun sendPcm(s: ShortArray, off: Int = 0, len: Int = s.size) {
         if (closed || !peerWantsAudio || intent and MmLink.CAP_SEND == 0) return
+        if (pend2N > 0) pend2N = 0   // 从立体声切回单声道：丢掉不满 10 ms 的立体声尾巴
         var i = off; val end = off + len
         while (i < end) {
             val k = minOf(MmLink.FRAME - pendN, end - i)
@@ -517,11 +647,39 @@ class MmSession internal constructor(
         }
     }
 
+    /** 修订 2（B9b）：对方声明了能收双声道 */
+    val peerStereoRx get() = peerCaps?.stereoRx == true
+    private val pend2 = ShortArray(MmLink.FRAME * 2)
+    private var pend2N = 0
+    private var opusEnc2: MmOpusEncoder? = null
+
+    /**
+     * 修订 2（B9b）：追加 [ch] 声道交错 PCM（[len] = 交错样本总数）。[ch] = 2 且对方声明 CAP_STEREO_RX → 按双声道帧（[MmLink.AF_STEREO]）发；
+     * 否则先混成单声道再走 [sendPcm]（与修订 1 完全相同）。同一会话可随时在两种之间切换，ts / seq 连续
+     */
+    fun sendPcmCh(s: ShortArray, off: Int = 0, len: Int = s.size - off, ch: Int = 2) {
+        if (ch == 1) { sendPcm(s, off, len); return }
+        if (closed || !peerWantsAudio || intent and MmLink.CAP_SEND == 0) return
+        val frames = len / ch
+        if (ch != 2 || !peerStereoRx) { sendPcm(MmDsp.downmix(s, off, frames, ch)); return }
+        if (pendN > 0) pendN = 0     // 从单声道切到立体声：丢掉不满 10 ms 的单声道尾巴
+        var i = off; val end = off + frames * 2
+        while (i < end) {
+            val k = minOf(pend2.size - pend2N, end - i)
+            System.arraycopy(s, i, pend2, pend2N, k); pend2N += k; i += k
+            if (pend2N == pend2.size) { sendFrame(pend2, 2); pend2N = 0 }
+        }
+    }
+
     private var sendErrors = 0
-    private fun sendFrame(f: ShortArray) {
+    private fun sendFrame(f: ShortArray, ch: Int = 1) {
         val codec = txCodec.takeIf { it >= 0 } ?: MmLink.CODEC_PCM16
-        val data = if (codec == MmLink.CODEC_OPUS) (opusEnc ?: MmOpusEncoder(cfg.opusBitrate).also { opusEnc = it }).encode(f) else MmWire.pcmToBytes(f, 0, MmLink.FRAME)
-        val a = MmAudio(seq, tsSamples, codec, 0, MmLink.FRAME, data)
+        val data = if (codec == MmLink.CODEC_OPUS) {
+            if (ch == 2) (opusEnc2 ?: MmOpusEncoder(cfg.stereoBitrate, channels = 2).also { opusEnc2 = it }).encode(f)
+            else (opusEnc ?: MmOpusEncoder(cfg.opusBitrate).also { opusEnc = it }).encode(f)
+        } else MmWire.pcmToBytes(f, 0, MmLink.FRAME * ch)
+        if (ch != txChannels) { txChannels = ch; log(if (ch == 2) "发送改为立体声（${codecName(codec)}${if (codec == MmLink.CODEC_OPUS) " ${cfg.stereoBitrate / 1000} kbps" else "，PCM 立体声超过 UDP 上限走 TCP"}）" else "发送改为单声道") }
+        val a = MmAudio(seq, tsSamples, codec, if (ch == 2) MmLink.AF_STEREO else 0, MmLink.FRAME, data)
         seq = if (seq == Int.MAX_VALUE) 0 else seq + 1
         val pos = tsSamples
         tsSamples += MmLink.FRAME
@@ -535,6 +693,20 @@ class MmSession internal constructor(
         } catch (t: Throwable) {
             if (++sendErrors >= 50) close("连续发送失败：${t.message}")
         }
+    }
+
+    /**
+     * 修订 2（B9a）：握手成功但不接入（服务端满员）：同步写一个 SEALED BYE 后关 socket。不启动读写线程、不回调 listener
+     * （上层从没见过这条会话）。对方看到「对方已断开：[reason]」
+     */
+    internal fun reject(reason: String) {
+        if (!closing.compareAndSet(false, true)) return
+        runCatching { synchronized(wLock) { out.write(MmWire.seal(keys.txCtrl, ctrlCtr++, BOut().u8(MmLink.M_BYE).str8(reason).toBytes())); out.flush() } }
+        closeReason = reason; closed = true
+        // 先半关写方向，再把对方已发来的（例如它的 CAPS）读掉直到 EOF / 500 ms：直接 close 有未读数据时会发 RST，对方可能来不及读到 BYE
+        runCatching { sock.shutdownOutput(); sock.soTimeout = 500; val t0 = nowMs(); val b = ByteArray(4096); while (nowMs() - t0 < 500 && inp.read(b) >= 0) {} }
+        runCatching { sock.close() }
+        log("拒绝接入：$reason")
     }
 
     fun close(reason: String = "已停止", sendBye: Boolean = true) {
@@ -559,6 +731,9 @@ class MmSession internal constructor(
         fun intentText(f: Int): String = (if (f and MmLink.CAP_SEND != 0) "发" else "") + (if (f and MmLink.CAP_RECV != 0) "收" else "") +
             (if (f and MmLink.CAP_VC_NODE != 0) "+为对方变声" else "") + (if (f and MmLink.CAP_VC_REQ != 0) "+请对方代为变声" else "")
         const val HEARTBEAT_MS = 5000L
+        fun codecName(c: Int) = if (c == MmLink.CODEC_OPUS) "Opus" else "PCM"
+        /** 对端修订号（日志用）：旧版没有这个字节 */
+        fun revText(c: MmCaps) = if (c.rev >= 2) " 修订 ${c.rev}" else ""
         /** 单测钩子：强制把所有新会话当成在这个隧道里（null = 按地址判断） */
         @Volatile var testTunnel: String? = null
         /** TCP 发送队列里最多积压的音频帧（10 ms/帧）；更多时丢最旧的 */
@@ -673,8 +848,11 @@ object MmLinkClient {
 }
 
 /**
- * 服务端：监听 TCP/UDP 同一端口号，同一时间服务一条会话（新连接接管旧连接）。
- * 配对码连续错 5 次锁 60 秒（限制在线猜码）。
+ * 服务端：监听 TCP/UDP 同一端口号。配对码连续错 5 次锁 60 秒（限制在线猜码）。
+ * 会话数（修订 2，B9a）：[maxSessions] 返回 1（默认）时与以前逐行相同——同一时间一条会话，新连接接管旧连接（原因「被新连接接管」）；
+ * 返回 N > 1 时：同一设备 ID 的旧会话先关（「同一设备重新连接」）再接入；不同设备在 N 台以内并存；满员时新连接握手成功后立即发 BYE
+ * 「接收端已满（最多 N 台）」并断开，**不踢已在用的**（旧手机看到「对方已断开」→ 提示对方已停止接收、不自动重连）。
+ * [maxSessions] 是 lambda：上层改设置不必重开端口，下一条新连接起按新值。
  */
 class MmLinkServer(
     private val port: Int,
@@ -683,9 +861,14 @@ class MmLinkServer(
     private val listenerFor: () -> MmSessionListener,
     private val onSession: (MmSession) -> Unit,
     private val log: (String) -> Unit = {},
+    private val maxSessions: () -> Int = { 1 },
 ) {
     @Volatile var running = false; private set
+    /** 最近接入的那条会话（单会话时就是唯一一条） */
     @Volatile var current: MmSession? = null; private set
+    /** 修订 2（B9a）：所有活着的会话（按接入先后） */
+    fun sessions(): List<MmSession> = synchronized(live) { live.filter { !it.closed } }
+    private val live = ArrayList<MmSession>()
     private var ss: ServerSocket? = null
     private var us: DatagramSocket? = null
     private val byConn = ConcurrentHashMap<Int, MmSession>()
@@ -712,6 +895,7 @@ class MmLinkServer(
         running = false
         runCatching { TsBridge.current.takeIf { it.enabled }?.unexpose(boundPort) }
         current?.close("接收端已关闭"); current = null
+        synchronized(live) { live.toList().also { live.clear() } }.forEach { it.close("接收端已关闭") }
         runCatching { ss?.close() }; runCatching { us?.close() }
         byConn.clear()
     }
@@ -733,13 +917,30 @@ class MmLinkServer(
                 throw e
             }
             synchronized(this) { badCount = 0 }
-            current?.let { log("新连接接管旧连接 ${it.peerName}"); it.close("被新连接接管") }
+            val max = runCatching { maxSessions() }.getOrDefault(1).coerceAtLeast(1)
+            if (max == 1) {
+                current?.let { log("新连接接管旧连接 ${it.peerName}"); it.close("被新连接接管") }
+            } else {
+                val (same, full) = synchronized(live) {
+                    live.removeAll { it.closed }
+                    val same = live.filter { it.peerId == ses.peerId }
+                    same to (live.size - same.size >= max)
+                }
+                if (full) {
+                    log("接收端已满（最多 $max 台），拒绝 ${ses.peerName}（ID ${ses.peerId.take(8)}）")
+                    ses.reject("接收端已满（最多 $max 台）")
+                    return
+                }
+                same.forEach { log("同一设备重新连接，替换旧会话 ${it.peerName}"); it.close("同一设备重新连接") }
+            }
+            synchronized(live) { live.removeAll { it.closed }; live.add(ses) }
             byConn[cid] = ses; current = ses
             ses.udp = us
             ses.start(null, null)
             onSession(ses)
             // 会话结束后清理
-            Thread({ while (!ses.closed) try { Thread.sleep(500) } catch (_: InterruptedException) { break }; byConn.remove(cid); if (current === ses) current = null }, "mml-reap").apply { isDaemon = true }.start()
+            Thread({ while (!ses.closed) try { Thread.sleep(500) } catch (_: InterruptedException) { break }; byConn.remove(cid); synchronized(live) { live.remove(ses) }
+                if (current === ses) current = synchronized(live) { live.lastOrNull { !it.closed } } }, "mml-reap").apply { isDaemon = true }.start()
         } catch (t: Throwable) {
             log("连接 ${c.inetAddress.hostAddress} 握手失败：${t.message ?: t.javaClass.simpleName}")
             runCatching { c.close() }

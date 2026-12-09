@@ -17,8 +17,14 @@ import java.io.IOException
  *   探测（类型 2）/ 探测回应（类型 3）：加密内容 = u64 发送时刻毫秒
  */
 object MmLink {
+    /** 线上版本号保持 1：UDP 头 ver 字节被严格比对（[MmWire.udpPeek]），升号会让旧端丢掉全部 UDP。新功能一律用能力位 + 新内层消息 */
     const val VERSION = 1
     const val MIN_VERSION = 1
+    /**
+     * 协议修订号（2026-12，修订 2：A11 收发编码分离、E8 远程切换音色、B9 多台接收 / 立体声）：写在 CAPS 末尾 1 字节，旧版不读（忽略剩余字节）。
+     * 只用于日志，不用来决定功能——功能一律看能力位。
+     */
+    const val REV = 2
     const val DEFAULT_PORT = 47310
     const val MDNS_TYPE = "_micmask._tcp"
     val MAGIC = "MMLK".toByteArray(Charsets.US_ASCII)
@@ -46,6 +52,10 @@ object MmLink {
     const val M_VC = 0x27            // 推理节点状态（第 5 轮）：u8 状态 | u16 CPU% | u16 温度×10+1000 | u16 推理耗时 ms | u16 节点侧缓冲 ms | str8 音色
     const val M_VC_MARK = 0x28       // 推理节点延迟打点（第 6 轮）：见 [MmVcMark]
     const val M_VC_VP = 0x29         // 请求方的声纹门限参数（第 6 轮）：见 [MmVcVp]
+    /** 修订 2（E8）：控制方 → 被控方（手机）的音色请求，见 [MmVoiceReq]。只在对方声明 [CAP_VOICE] 时发 */
+    const val M_VOICE_REQ = 0x2A
+    /** 修订 2（E8）：被控方 → 控制方的音色回应 / 主动推送，见 [MmVoiceInfo]。只在对方声明 [CAP_VOICE] 时发 */
+    const val M_VOICE_INFO = 0x2B
 
     // 错误码
     const val E_VERSION = 1
@@ -87,9 +97,25 @@ object MmLink {
     const val CAP_MON_REQ = 256
     /** 本端支持回传监听流（收到对方 [CAP_MON_REQ] 时按 [AF_MON] 帧回传） */
     const val CAP_MON = 512
+    /**
+     * 修订 2（B9b）：本端能收并使用双声道帧（[AF_STEREO]）。发送方只在对方声明这一位、本端音源是双声道、用户开了立体声发送时才发双声道，
+     * 否则编码前混成单声道（与修订 1 相同）。旧接收端收到双声道 Opus 会照常解成单声道，PCM 双声道会被拒收（不断连）。
+     */
+    const val CAP_STEREO_RX = 1024
+    /** 修订 2（E8）：本端认识音色控制消息（[M_VOICE_REQ] / [M_VOICE_INFO]）；新版手机、电脑恒置位 */
+    const val CAP_VOICE = 2048
+    /** 修订 2（E8）：本端允许已配对的对方切换本机音色（手机「允许已配对设备切换本机音色」打开时才置位，默认关） */
+    const val CAP_VOICE_CTL = 4096
 
     /** 音频帧 flags：监听流（独立 seq，ts = 原始发送端的样本位置），不进注入 / 外放，只给发送方当耳返 */
     const val AF_MON = 1
+    /**
+     * 音频帧 flags（修订 2，B9b）：双声道。样本数字段仍是 480（每声道），PCM 数据 = 1920 字节 L/R 交错 s16le，Opus = 双声道包。
+     * 只在对方声明 [CAP_STEREO_RX] 时出现；监听流（[AF_MON]）永远单声道。flags 在 UDP 明文头里，属于 GCM 的 AAD，被认证
+     */
+    const val AF_STEREO = 2
+    /** 立体声发送默认 Opus 码率（音乐 / 直播；10 ms 一包约 160–240 字节，加头与 tag 仍 < [MAX_UDP_DATAGRAM]） */
+    const val STEREO_BITRATE = 128_000
     /** 监听流 Opus 码率（低码率，只给自己听） */
     const val MON_BITRATE = 24000
 
@@ -168,8 +194,12 @@ data class MmHello(
     }
 }
 
-/** CAPS：握手后双方各发一次，声明能力与本次会话意图 */
-data class MmCaps(val flags: Int, val preferCodec: Int, val opusBitrate: Int, val frameSamples: Int = MmLink.FRAME) {
+/**
+ * CAPS：握手后双方各发一次，声明能力与本次会话意图；会话中可重发（改意图 / 接收偏好 / 能力时）。
+ * 修订 2：末尾追加 u8 修订号（[MmLink.REV]）；解码时有剩余字节才读，没有 = 1（旧版）。旧版解码只读前 4 个字段、忽略剩余（实测，探针 T1）。
+ * [preferCodec] = 本端「接收偏好」（对方带 [MmLink.CAP_PREF_RX] 时被采用），不再兼作本端发送偏好（A11）。
+ */
+data class MmCaps(val flags: Int, val preferCodec: Int, val opusBitrate: Int, val frameSamples: Int = MmLink.FRAME, val rev: Int = MmLink.REV) {
     val sends get() = flags and MmLink.CAP_SEND != 0
     val wantsRecv get() = flags and MmLink.CAP_RECV != 0
     val opus get() = flags and MmLink.CAP_OPUS != 0
@@ -179,17 +209,38 @@ data class MmCaps(val flags: Int, val preferCodec: Int, val opusBitrate: Int, va
     val vcNode get() = flags and MmLink.CAP_VC_NODE != 0
     /** 对方请求本端代为变声 */
     val vcReq get() = flags and MmLink.CAP_VC_REQ != 0
-    fun encode(): ByteArray = BOut().u8(MmLink.M_CAPS).u32(flags).u8(preferCodec).u32(opusBitrate).u16(frameSamples).toBytes()
+    /** 修订 2：对方能收双声道 */
+    val stereoRx get() = flags and MmLink.CAP_STEREO_RX != 0
+    /** 修订 2：对方认识音色控制消息 */
+    val voice get() = flags and MmLink.CAP_VOICE != 0
+    /** 修订 2：对方允许本端切换它的音色 */
+    val voiceCtl get() = flags and MmLink.CAP_VOICE_CTL != 0
+    /** 编码时末尾总是写本端的修订号 [MmLink.REV]；[rev] 字段：本地构造的 = 本端修订号，解码得到的 = 对方修订号（旧版没有这个字节 = 1） */
+    fun encode(): ByteArray = BOut().u8(MmLink.M_CAPS).u32(flags).u8(preferCodec).u32(opusBitrate).u16(frameSamples).u8(MmLink.REV).toBytes()
     companion object {
-        fun decode(i: BIn) = MmCaps(i.u32(), i.u8(), i.u32(), i.u16())
+        fun decode(i: BIn) = MmCaps(i.u32(), i.u8(), i.u32(), i.u16(), if (i.left() >= 1) i.u8() else 1)
         /**
          * 发送方实际用的编码（双方必支持 PCM；Opus 要双方都支持）：
          *  - [followReceiver] = true（默认，「接收方偏好优先」）且接收方声明了 CAP_PREF_RX → 用接收方的 preferCodec；
          *  - 否则（发送方选了「固定编码」，或接收方是旧版没有这一位）→ 用发送方自己的 preferCodec（v1 原规则）。
          */
-        fun pickCodec(sender: MmCaps, receiver: MmCaps, followReceiver: Boolean = true): Int {
-            if (!(sender.opus && receiver.opus)) return MmLink.CODEC_PCM16
-            val want = if (followReceiver && receiver.prefRx) receiver.preferCodec else sender.preferCodec
+        fun pickCodec(sender: MmCaps, receiver: MmCaps, followReceiver: Boolean = true): Int =
+            pickCodec(sender.preferCodec, sender.opus, receiver, followReceiver)
+
+        /**
+         * 修订 2（A11）发送编码规则，输入显式分开（发送偏好与接收偏好不再共用一个字段）：
+         *  1. 任一方不支持 Opus → PCM；
+         *  2. 本会话有发送编码锁 [lock]（≥ 0，固定 Opus / PCM）→ 锁定值（对方重发 CAPS 不改）；
+         *  3. 跟随（[follow]）且接收方声明了 CAP_PREF_RX → 接收方的 preferCodec；
+         *  4. 其余（固定编码但没锁、或接收方是 2.1.1-alpha.12 及以前）→ 发送方自己的发送偏好 [senderTxPref]。
+         */
+        fun pickCodec(senderTxPref: Int, senderOpus: Boolean, receiver: MmCaps, follow: Boolean, lock: Int = -1): Int {
+            if (!(senderOpus && receiver.opus)) return MmLink.CODEC_PCM16
+            val want = when {
+                lock >= 0 -> lock
+                follow && receiver.prefRx -> receiver.preferCodec
+                else -> senderTxPref
+            }
             return if (want == MmLink.CODEC_OPUS) MmLink.CODEC_OPUS else MmLink.CODEC_PCM16
         }
     }
@@ -248,6 +299,75 @@ class MmVcVp(val on: Boolean, val thr: Float, val emb: FloatArray) {
     fun encode(): ByteArray { val o = BOut().u8(MmLink.M_VC_VP).u8(if (on) 1 else 0).f32(thr).u16(emb.size); for (v in emb) o.f32(v); return o.toBytes() }
     companion object {
         fun decode(i: BIn): MmVcVp { val on = i.u8() != 0; val thr = i.f32(); val n = i.u16(); return MmVcVp(on, thr, FloatArray(n) { i.f32() }) }
+    }
+}
+
+/**
+ * 音色请求（修订 2，E8，[MmLink.M_VOICE_REQ]，控制方 → 被控方）= u8 0x2A | u8 op | u32 reqId | str8 voiceId。
+ * [op]：[OP_LIST] 取列表、[OP_SWITCH] 切换到 [id]、[OP_QUERY] 只查当前；op ≠ 切换时 [id] 为空串。
+ */
+data class MmVoiceReq(val op: Int, val reqId: Int, val id: String = "") {
+    fun encode(): ByteArray = BOut().u8(MmLink.M_VOICE_REQ).u8(op).u32(reqId).str8(if (op == OP_SWITCH) id else "").toBytes()
+    companion object {
+        const val OP_LIST = 0; const val OP_SWITCH = 1; const val OP_QUERY = 2
+        fun decode(i: BIn) = MmVoiceReq(i.u8(), i.u32(), i.str8())
+    }
+}
+
+/** 音色列表的一项：[id] 是切换用的标识（UTF-8 ≤ 255 字节），[label] 显示名，[flags] 见 [MmVoiceInfo.VF_BUILTIN] 等 */
+data class MmVoiceItem(val id: String, val label: String, val flags: Int = 0)
+
+/**
+ * 音色回应 / 推送（修订 2，E8，[MmLink.M_VOICE_INFO]，被控方 → 控制方）=
+ *   u8 0x2B | u8 kind | u32 reqId | u8 result | u8 state | str8 当前 id | str8 当前显示名 | u16 n | n × (str8 id | str8 显示名 | u8 vflags)
+ * [kind]：[KIND_REPLY] 回应请求（reqId 对上）；[KIND_PUSH] 主动推送（reqId = 0，音色变了 / 切换完成）。不是列表回应时 n = 0。
+ * 文案不进协议：只传结果码，由显示的一端按自己的界面语言出文字。
+ */
+data class MmVoiceInfo(val kind: Int, val reqId: Int, val result: Int, val state: Int = 0, val cur: String = "", val curLabel: String = "",
+                       val items: List<MmVoiceItem> = emptyList()) {
+    fun encode(): ByteArray {
+        val o = BOut().u8(MmLink.M_VOICE_INFO).u8(kind).u32(reqId).u8(result).u8(state).str8(cur).str8(curLabel).u16(items.size)
+        for (v in items) o.str8(v.id).str8(v.label).u8(v.flags)
+        return o.toBytes()
+    }
+
+    /**
+     * 让编码后不超过 [maxBytes]（默认 [MAX_BYTES]；内层上限 65510）：id 的 UTF-8 超过 255 字节的项**跳过不截断**（截断后切换会对不上），
+     * 放不下的尾部截掉；两种情况都置 [ST_TRUNCATED]。显示名超 255 字节按 str8 规则截断（只影响显示）。
+     */
+    fun fit(maxBytes: Int = MAX_BYTES): MmVoiceInfo {
+        var cut = false
+        val head = 1 + 1 + 4 + 1 + 1 + 1 + minOf(255, cur.toByteArray(Charsets.UTF_8).size) + 1 + minOf(255, curLabel.toByteArray(Charsets.UTF_8).size) + 2
+        var size = head
+        val keep = ArrayList<MmVoiceItem>(items.size)
+        for (v in items) {
+            val idB = v.id.toByteArray(Charsets.UTF_8).size
+            if (idB > 255) { cut = true; continue }
+            val n = 1 + idB + 1 + minOf(255, v.label.toByteArray(Charsets.UTF_8).size) + 1
+            if (size + n > maxBytes || keep.size >= 65535) { cut = true; break }
+            size += n; keep.add(v)
+        }
+        return if (!cut) this else copy(items = keep, state = state or ST_TRUNCATED)
+    }
+
+    companion object {
+        const val KIND_REPLY = 0; const val KIND_PUSH = 1
+        /** 结果码 */
+        const val R_OK = 0; const val R_STARTED = 1; const val R_DENIED = 2; const val R_NO_SUCH = 3; const val R_BUSY = 4
+        const val R_FAILED = 5; const val R_TOO_FAST = 6; const val R_UNAVAILABLE = 7
+        /** state 位：AI 实时变声在跑（热切换）/「为对方变声」节点在跑（切换会重载模型，几秒无声）/ 列表被截断 */
+        const val ST_LIVE = 1; const val ST_NODE = 2; const val ST_TRUNCATED = 4
+        /** vflags 位：内置音色 / 有独立配置 / 当前音色 */
+        const val VF_BUILTIN = 1; const val VF_CFG = 2; const val VF_CURRENT = 4
+        /** 列表编码上限（内层上限 65510 = SEALED 帧 65535 − 类型 − 计数 8 − tag 16，留余量） */
+        const val MAX_BYTES = 60_000
+        /** 共享层对「切换」的每会话最小间隔 */
+        const val SWITCH_MIN_MS = 1500L
+
+        fun decode(i: BIn): MmVoiceInfo {
+            val k = i.u8(); val id = i.u32(); val r = i.u8(); val st = i.u8(); val cur = i.str8(); val cl = i.str8(); val n = i.u16()
+            return MmVoiceInfo(k, id, r, st, cur, cl, List(n) { MmVoiceItem(i.str8(), i.str8(), i.u8()) })
+        }
     }
 }
 
@@ -573,6 +693,11 @@ object MmDsp {
     fun quiet(s: ShortArray, off: Int = 0, n: Int = s.size - off) = peak(s, off, n) < QUIET_PEAK
     fun fadeIn(s: ShortArray, off: Int, n: Int) { for (i in 0 until n) s[off + i] = (s[off + i] * (i + 1) / (n + 1)).toShort() }
     fun fadeOut(s: ShortArray, off: Int, n: Int) { for (i in 0 until n) s[off + i] = (s[off + i] * (n - i) / (n + 1)).toShort() }
+    /** 修订 2：L/R 交错（[ch] 声道）的 [frames] 个样本帧混成单声道（取平均，不会溢出） */
+    fun downmix(s: ShortArray, off: Int = 0, frames: Int = (s.size - off) / 2, ch: Int = 2): ShortArray {
+        if (ch == 1) return s.copyOfRange(off, off + frames)
+        return ShortArray(frames) { f -> var a = 0; val b = off + f * ch; for (c in 0 until ch) a += s[b + c]; (a / ch).toShort() }
+    }
 }
 
 /**
@@ -883,6 +1008,130 @@ class MmPlayout(@Volatile var targetMs: Int = 80, private val hardMs: Int = 500,
     }
 }
 
+
+/**
+ * 多声道拉取式播放缓冲（修订 2，B9b；给电脑端接收立体声用，**不替换** [MmPlayout]：手机外放 / 注入路径不经过这里）。
+ * 与 [MmPlayout] 同一套规则（目标水位、漂移裁剪、有声段 [MmStretch] 平滑拼接、断流镜像衰减补帧、硬上限），区别：
+ *  - 数据按 L/R（[channels] 声道）交错存储，[write] / [read] 的长度单位是「样本帧」（每帧 [channels] 个样本）；
+ *  - 漂移决策与拼接偏移都按中声道（各声道平均）计算，然后在所有声道上**同一位置、同一偏移**执行 → 各声道样本数始终相等、不会相位错位。
+ * 线程安全（网络线程写、播放线程读）。
+ */
+class MmPlayoutN(val channels: Int = 2, @Volatile var targetMs: Int = 80, private val hardMs: Int = 500, private val sr: Int = MmLink.SR) {
+    private val ch = channels.coerceAtLeast(1)
+    private val cap = sr                       // 1 秒（样本帧）
+    private val buf = ShortArray(cap * ch)
+    private var r = 0; private var n = 0       // 样本帧
+    private var hist = 0
+    private var primed = false
+    private val ms = sr / 1000
+    private val fade = 2 * ms
+    private val frame = MmLink.FRAME
+    private var needFadeIn = false
+    private var clockMs = 0L
+    private var clockRem = 0
+    private val last = ShortArray(frame * ch)
+    private val mid = ShortArray(MmStretch.MAX_SHIFT * 2 + MmStretch.OV)
+    val drift = MmDriftCtl(targetMs)
+    var underruns = 0L; private set
+    var trimmedMs = 0L; private set
+    var insertedMs = 0L; private set
+    var plcFrames = 0L; private set
+    var smoothOps = 0L; private set
+    private var trimRem = 0; private var insRem = 0
+
+    @Synchronized fun size() = n
+    @Synchronized fun sizeMs() = n / ms
+    fun lowWaterMs(): Int = drift.lowWaterMs.takeIf { it >= 0 } ?: sizeMs()
+    @Synchronized fun clear() { r = 0; n = 0; hist = 0; primed = false; drift.reset() }
+
+    private fun at(f: Int, c: Int) = buf[((f % cap + cap) % cap) * ch + c]
+    private fun put(f: Int, c: Int, v: Short) { buf[((f % cap + cap) % cap) * ch + c] = v }
+    private fun midAt(f: Int): Short { var a = 0; for (c in 0 until ch) a += at(f, c); return (a / ch).toShort() }
+
+    /** 写 [frames] 个样本帧（[s] 从 [off] 起交错） */
+    @Synchronized fun write(s: ShortArray, off: Int = 0, frames: Int = (s.size - off) / ch) {
+        for (i in 0 until frames) {
+            val w = (r + n) % cap
+            for (c in 0 until ch) buf[w * ch + c] = s[off + i * ch + c]
+            if (n < cap) n++ else r = (r + 1) % cap
+        }
+        if (n + hist > cap) hist = cap - n
+        if (n > hardMs * ms) { val drop = n - targetMs * ms; r = (r + drop) % cap; n -= drop; trimmedMs += drop / ms; needFadeIn = true; hist = 0 }
+    }
+
+    private fun addTrim(s: Int) { trimRem += s; trimmedMs += trimRem / ms; trimRem %= ms }
+    private fun addIns(s: Int) { insRem += s; insertedMs += insRem / ms; insRem %= ms }
+    private fun peekQuiet(len: Int): Boolean { var p = 0; for (i in 0 until minOf(len, n)) { val a = kotlin.math.abs(midAt(r + i).toInt()); if (a > p) p = a }; return p < MmDsp.QUIET_PEAK }
+
+    /** 总是填满 [frames] 个样本帧（dst 长度 ≥ frames × channels；不够的补 PLC / 静音），返回其中真实音频的样本帧数 */
+    @Synchronized fun read(dst: ShortArray, frames: Int): Int {
+        clockRem += frames; clockMs += clockRem / ms; clockRem %= ms
+        val target = targetMs * ms
+        drift.targetMs = targetMs
+        if (!primed && n >= target) { primed = true; needFadeIn = true; drift.reset() }
+        if (!primed) { java.util.Arrays.fill(dst, 0, frames * ch, 0); return 0 }
+        drift.report(n / ms, clockMs)
+        val ov = MmStretch.OV; val mx = MmStretch.MAX_SHIFT
+        if (n >= frames + mx + ov) {
+            val m = minOf(frame, n)
+            for (i in 0 until m) mid[i] = midAt(r + i)
+            when (drift.decide(mid, 0, m)) {
+                MmDriftCtl.DROP -> if (drift.lastQuiet) {
+                    for (c in 0 until ch) for (i in 0 until fade) {
+                        val a = at(r + i, c).toInt(); val b = at(r + frame + i, c).toInt()
+                        put(r + frame + i, c, ((a * (fade - i) + b * i) / fade).toShort())
+                    }
+                    r = (r + frame) % cap; n -= frame; addTrim(frame); hist = 0
+                } else {
+                    for (i in 0 until mx + ov) mid[i] = midAt(r + i)
+                    val d = MmStretch.bestShift(mid, 0, MmStretch.MIN_SHIFT, mx)
+                    for (c in 0 until ch) for (k in 0 until ov) {
+                        val ww = MmStretch.w(k, ov)
+                        put(r + d + k, c, (at(r + k, c) * (1 - ww) + at(r + d + k, c) * ww).toInt().coerceIn(-32768, 32767).toShort())
+                    }
+                    r = (r + d) % cap; n -= d; addTrim(d); hist = 0; smoothOps++
+                }
+                MmDriftCtl.INSERT -> {
+                    if (!drift.lastQuiet && hist >= mx && n + mx < cap) {
+                        for (i in 0 until mx + ov) mid[i] = midAt(r - mx + i)
+                        val d = MmStretch.bestShift(mid, mx, -mx, -MmStretch.MIN_SHIFT)   // d < 0
+                        // 先取出两段原值再写，写入区间 [r+d, r+d+ov) 与读的 [r, r+ov) 可能重叠
+                        val a = ShortArray(ov * ch); val b = ShortArray(ov * ch)
+                        for (k in 0 until ov) for (c in 0 until ch) { a[k * ch + c] = at(r + k, c); b[k * ch + c] = at(r + d + k, c) }
+                        for (k in 0 until ov) { val ww = MmStretch.w(k, ov); for (c in 0 until ch) put(r + d + k, c, (a[k * ch + c] * (1 - ww) + b[k * ch + c] * ww).toInt().coerceIn(-32768, 32767).toShort()) }
+                        r = ((r + d) % cap + cap) % cap; n -= d; hist += d; addIns(-d); smoothOps++
+                    } else {
+                        plc(dst, 0, frames, if (peekQuiet(frame)) 0 else frames)
+                        addIns(frames)
+                        return frames
+                    }
+                }
+            }
+        }
+        val k = minOf(frames, n)
+        for (i in 0 until k) { for (c in 0 until ch) dst[i * ch + c] = buf[r * ch + c]; r = (r + 1) % cap }
+        n -= k; hist = minOf(hist + k, cap - n)
+        if (needFadeIn && k > 0) { val f = minOf(fade, k); for (c in 0 until ch) for (i in 0 until f) dst[i * ch + c] = (dst[i * ch + c] * (i + 1) / (f + 1)).toShort(); needFadeIn = false }
+        if (k < frames) {
+            plc(dst, k, frames - k, minOf(frames - k, frame))
+            primed = false; underruns++; needFadeIn = true; drift.reset(); hist = 0
+        }
+        if (frames >= frame) System.arraycopy(dst, (frames - frame) * ch, last, 0, frame * ch)
+        return k
+    }
+
+    /** 每个声道各自做 [MmPlayout] 同样的镜像衰减补帧（样本帧单位） */
+    private fun plc(dst: ShortArray, off: Int, count: Int, plcN: Int) {
+        for (c in 0 until ch) for (i in 0 until count) {
+            dst[(off + i) * ch + c] = if (i < plcN) {
+                val j = i + 1
+                val v = if (off > 0) dst[(off - j).coerceAtLeast(0) * ch + c].toInt() else last[(frame - j).coerceAtLeast(0) * ch + c].toInt()
+                (v * (plcN - i) / (plcN + 1)).toShort()
+            } else 0
+        }
+        if (plcN > 0) plcFrames++
+    }
+}
 
 /** 简单分位数（日志汇总用） */
 internal fun mmPct(a: List<Int>, p: Double): Int = if (a.isEmpty()) -1 else a.sorted()[((a.size - 1) * p).toInt()]

@@ -378,6 +378,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 传音：接收端注入沿用实时变声的目标应用与录音源
         com.taocrypt.micmask.link.LinkHub.init(ctx)
         com.taocrypt.micmask.link.LinkHub.vcEngineFactory = { linkVcEngine() }
+        // 协议修订 2（E8）：已配对设备（电脑）查看 / 切换本机音色（手机开关「允许已配对设备切换本机音色」默认关，关时根本到不了这里）
+        com.taocrypt.micmask.link.LinkHub.voiceCtl = linkVoiceCtl()
         // 第 6 轮：节点「降噪跟随本机」；请求方把本机声纹门限交给节点
         com.taocrypt.micmask.link.LinkHub.localDenoise = { aiDnIn() }
         com.taocrypt.micmask.link.LinkHub.vcVoiceprint = {
@@ -959,6 +961,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * App 进程里按当前音色与 AI 设置跑一份流式 RVC（同录播的 clipEngine 做法），输入是对方发来的原声，输出交给 LinkHub 匀速回传。
      * 没有音色时返回 null。每次请求新建一个引擎，结束时释放（不常驻内存）。
      */
+    private fun linkVoiceCtl() = object : com.taocrypt.micmask.link.LinkHub.VoiceCtl {
+        override fun list(): List<com.taocrypt.micmask.link.MmVoiceItem> {
+            val cur = ModelStore.currentVoice(ctx) ?: ""
+            val cfgs = _state.value.voiceCfgs
+            return orderVoices(ModelStore.voices(ctx)).map { v ->
+                com.taocrypt.micmask.link.MmVoiceItem(v, ModelStore.voiceLabel(ctx, v), com.taocrypt.micmask.link.VoiceRemote.itemFlags(v, v == ModelStore.DEFAULT_VOICE, v in cfgs, cur))
+            }
+        }
+        override fun current(): Pair<String, String> = (ModelStore.currentVoice(ctx) ?: "").let { it to (if (it.isEmpty()) "" else ModelStore.voiceLabel(ctx, it)) }
+        // setLiveVoice 在这三种情况下静默不做，必须先判成「忙」
+        override fun busy(): Boolean = _state.value.liveBenching || voiceSwitching || threadTune.isActive || _state.value.voicePending.isNotEmpty()
+        override fun live(): Boolean = com.taocrypt.micmask.inject.MicInjector.liveOn && _state.value.liveAi
+        override fun switch(id: String, done: (Int) -> Unit) {
+            val posted = java.util.concurrent.CountDownLatch(1)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { try { setLiveVoice(id) } finally { posted.countDown() } }
+            Thread({
+                runCatching { posted.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+                // 热切换：等 voiceSwitching / voicePending 清掉（setLiveVoice 失败时自己退回旧音色）；非热切换在主线程里已同步完成
+                val t0 = System.currentTimeMillis()
+                while ((voiceSwitching || _state.value.voicePending.isNotEmpty()) && System.currentTimeMillis() - t0 < 75_000) Thread.sleep(100)
+                done(if ((ModelStore.currentVoice(ctx) ?: "") == id) com.taocrypt.micmask.link.MmVoiceInfo.R_OK else com.taocrypt.micmask.link.MmVoiceInfo.R_FAILED)
+            }, "link-voice-switch").start()
+        }
+    }
+
     private fun linkVcEngine(): com.taocrypt.micmask.link.LinkHub.VcEngine? {
         val voice = ModelStore.currentVoice(ctx) ?: return null
         val tu = _state.value
@@ -3328,6 +3355,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(liveVoices = orderVoices(ModelStore.voices(ctx)), voicePins = voicePins(), packsOff = packsOff(), liveVoice = v,
             voiceCfgs = if (vcfgEnabled()) prefs.all.keys.mapNotNull { VoiceCfg.voiceOfKey(it) }.toSet() else emptySet(), voiceCfgOn = vcfgEnabled(),
             liveBench = ctx.getSharedPreferences("live", 0).getString("bench_$v", "") ?: "")
+        // 协议修订 2（E8）：音色变了推给允许远程切换的已连接设备（当前音色没变不重复推）
+        com.taocrypt.micmask.link.LinkHub.onLocalVoiceChanged()
     }
 
     @Volatile private var voiceSwitching = false

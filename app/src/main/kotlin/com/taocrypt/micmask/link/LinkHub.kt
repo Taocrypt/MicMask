@@ -128,6 +128,10 @@ data class LinkState(
     val rxWant: Boolean = false,
     /** alpha.25：高级「自动请对方变声」（默认开） */
     val vcAuto: Boolean = true,
+    /** 协议修订 2（E8）：允许已配对设备切换本机音色（prefs link_voice_remote，默认关） */
+    val voiceRemote: Boolean = false,
+    /** 协议修订 2（B9b）：立体声发送（实验，prefs link_stereo_tx，默认关；只在发原始麦克风且对方支持立体声时生效） */
+    val stereoTx: Boolean = false,
 )
 
 /** 发送连接的统一外观：MicYou 兼容（MicYouClient）与 MicMask 自有（MmSession）各一个适配器 */
@@ -266,7 +270,8 @@ object LinkHub {
         upd { it.copy(name = deviceName(), proto = proto, code = if (proto == PROTO_MM) pairCode() else "", saved = loadSaved(), auto = autoOn(),
             vcRemote = false, vcNode = prefs()?.getBoolean("link_vc_node", false) ?: false, rxWant = rxInj, vcAuto = vcAutoOn(),
             plainOn = plainOn(), monMode = monMode(), monGain = monGain(), overlay = prefs()?.getBoolean("link_overlay", false) ?: false,
-            vcNodeDn = prefs()?.getInt("link_vc_dn", 0) ?: 0, vcNodeGate = prefs()?.getBoolean("link_vc_gate", true) ?: true, vcNodeVp = prefs()?.getBoolean("link_vc_vp", true) ?: true) }
+            vcNodeDn = prefs()?.getInt("link_vc_dn", 0) ?: 0, vcNodeGate = prefs()?.getBoolean("link_vc_gate", true) ?: true, vcNodeVp = prefs()?.getBoolean("link_vc_vp", true) ?: true,
+            voiceRemote = voiceRemoteOn(), stereoTx = stereoTxOn()) }
         LinkMonitor.mode = monMode()
         LinkMonitor.gainDb = monGain() * 6
         // 远程连接（Tailscale，实验，第 5 轮）：上次开着且插件已下载 → 后台启动节点
@@ -473,10 +478,26 @@ object LinkHub {
      * 只是界面说明写清楚，发送日志写明实际编码的来由（[codecWhy]）。
      */
     fun codecPref(): Int = prefs()?.getInt("link_codec", 0) ?: 0
-    fun setCodecPref(v: Int) { prefs()?.edit()?.putInt("link_codec", v)?.apply() }
+    /**
+     * 协议修订 2（A11）：收发进行中也能改。改后对活着的连接（接收端会话 + 发送会话）重发能力，
+     * 对方（2.1.1-alpha.13 起）当场按新的接收偏好发给本机；更旧的对方按它自己的设置（与以前相同）
+     */
+    fun setCodecPref(v: Int) {
+        prefs()?.edit()?.putInt("link_codec", v)?.apply()
+        val c = if (v == 1) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS
+        val ss = liveMmSessions()
+        var n = 0
+        for (x in ss) { x.setTxPrefer(c); if (x.setRxPrefer(c)) n++ }
+        L.i("传音：编码偏好 → ${if (v == 1) "PCM" else "Opus"}，已通知已连接的 $n 台设备（对方 2.1.1-alpha.13 起立即按它发）")
+    }
+
+    /** 本机所有活着的自有协议会话（发送连接 + 接收端会话，去重） */
+    private fun liveMmSessions(): List<MmSession> = (listOfNotNull((client as? MmTx)?.s) + ((server as? MmRx)?.srv?.sessions() ?: emptyList()) +
+        listOfNotNull((server as? MmRx)?.c)).filter { !it.closed }.distinct()
 
     private fun mmCfg(intent: Int) = MmLinkConfig(deviceId(), deviceName(), "android", intent,
-        if (codecPref() == 1) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS, followPeerCodec = true, plainInTunnel = plainOn(), extraCaps = MmLink.CAP_MON)
+        if (codecPref() == 1) MmLink.CODEC_PCM16 else MmLink.CODEC_OPUS, followPeerCodec = true, plainInTunnel = plainOn(), extraCaps = MmLink.CAP_MON or MmLink.CAP_VOICE,
+        dynCaps = { if (voiceRemoteOn()) MmLink.CAP_VOICE_CTL else 0 }, voiceCtlAllowed = { voiceRemoteOn() })
 
     /** 发送连接的意图：发；「接收」也开着（自有协议）时同时声明收——对端若也在发，可以直接在这条连接上回传（同一条会话双向） */
     private fun txIntent() = MmLink.CAP_SEND or (if ((rxOpen && rxInj && rxProto == PROTO_MM) || vcReqNow) MmLink.CAP_RECV else 0) or (if (vcReqNow) MmLink.CAP_VC_REQ else 0) or
@@ -821,6 +842,8 @@ object LinkHub {
                         }
                         override fun onVcMark(s: MmSession, m: MmVcMark) { if (m.kind == 1) vcTiming.onReply(m, System.currentTimeMillis()) }
                         override fun onMonitor(s: MmSession, pcm: ShortArray, originTs: Int) = LinkMonitor.remote(pcm, LinkMonitor.SRC_MON, s.monLatencyMs, s.jitterMs, !s.udpTx)
+                        override fun onVoiceReq(s: MmSession, req: MmVoiceReq) = onVoiceReqIn(s, req)
+                        override fun onVoiceDenied(s: MmSession, req: MmVoiceReq, result: Int) = onVoiceDeniedIn(s, req, result)
                     }, { L.i("传音：发送 $it") }, cto, if (remote) 8000 else 5000)
                     ses.localBufMs = { _state.value.rxBufMs }
                     onTxConnected(t, ses, p)
@@ -851,6 +874,11 @@ object LinkHub {
             var txDropped = 0L
             var lastUiTick = 0L
             var codecLogged = ""
+            // 协议修订 2（B9b）：立体声采集状态（App 录音的声道数、双声道打不开时本连接不再试、日志去重）
+            var recCh = 1
+            var stFailed = false
+            var stLogged = ""
+            val buf2 = ShortArray(MicYou.FRAME * 2)
             while (txRun && !cl.closed) {
                 // 音源（2.1.1-alpha.13 明确）：
                 //  - 传音接收正在注入（shell 的输出是对方的声音）→ 取 shell 录到的真麦（tapmic），绝不取注入前输出，否则会把收到的声音发回去形成回环；
@@ -936,16 +964,34 @@ object LinkHub {
                     if (!MicInjector.liveOn) { if (++shortReads > 250) { micYield = false; shortReads = 0 } }
                     cl.send(buf, 0, 0)
                 } else {
+                    // 协议修订 2（B9b）：立体声采集（实验）：开了「立体声发送」、对方声明能收立体声（CAP_STEREO_RX）、没在请对方代为变声时，App 录音改双声道
+                    val stOn = mses != null && stereoTxOn() && !vcReq
+                    val stWant = stOn && mses!!.peerStereoRx
+                    val stLine = if (!stOn) "" else if (stWant) "开" else if (mses!!.peerCaps == null) "" else "对方不支持"
+                    if (stLine != stLogged) { stLogged = stLine
+                        if (stLine == "开") L.i("传音：发送 立体声采集 开（原声，对方 ${mses!!.peerName} 支持立体声）")
+                        else if (stLine.isNotEmpty()) L.i("传音：发送 立体声发送开着，但对方 ${mses!!.peerName} 不支持立体声（旧版 / 手机），按单声道发") }
+                    if (rec != null && stWant != (recCh == 2) && !(stWant && stFailed)) {
+                        L.i("传音：发送 立体声采集 ${if (stWant) "单声道 → 双声道" else "双声道 → 单声道"}，重开麦克风")
+                        runCatching { rec!!.stop() }; rec!!.release(); micBtRestore(); rec = null
+                    }
                     if (rec == null) {
                         if (!hasMic()) { return TxEnd(tr("需要录音权限：请在系统设置里允许 MicMask 使用麦克风"), true, false, "no mic permission") }
-                        rec = openMic()
+                        rec = openMic(stWant && !stFailed)
                         if (rec == null) { return TxEnd(tr("打开麦克风失败：可能被其他应用占用"), true, false, "openMic failed") }
+                        recCh = if (rec.channelCount == 2) 2 else 1
+                        if (stWant && recCh == 1) { stFailed = true; L.w("传音：发送 立体声采集 打不开双声道（设备不支持 / 蓝牙耳机麦），按单声道发") }
                         src = "mic"
-                        upd { it.copy(txSource = if (vcReq) tr("原声（请对方代为变声）") else tr("原始麦克风（未开变声）")) }
-                        L.i("传音：音源 → 原始麦克风（App 录音，未开变声）")
+                        upd { it.copy(txSource = if (vcReq) tr("原声（请对方代为变声）") else if (recCh == 2) tr("原始麦克风 · 立体声（未开变声）") else tr("原始麦克风（未开变声）")) }
+                        L.i("传音：音源 → 原始麦克风（App 录音，未开变声${if (recCh == 2) "，立体声" else ""}）")
                     }
-                    val k = rec.read(buf, 0, buf.size)
-                    if (k > 0) { cl.send(buf, 0, k); LinkMonitor.local(buf, 0, k) } else Thread.sleep(5)
+                    if (recCh == 2 && mses != null) {
+                        val k = rec.read(buf2, 0, buf2.size) and 1.inv()
+                        if (k > 0) { mses.sendPcmCh(buf2, 0, k, 2); val mono = MmDsp.downmix(buf2, 0, k / 2, 2); LinkMonitor.local(mono, 0, mono.size) } else Thread.sleep(5)
+                    } else {
+                        val k = rec.read(buf, 0, buf.size)
+                        if (k > 0) { cl.send(buf, 0, k); LinkMonitor.local(buf, 0, k) } else Thread.sleep(5)
+                    }
                 }
                 val now = System.currentTimeMillis()
                 if (now - lastStat >= (if (firstLog) 5000 else 10000)) {
@@ -953,7 +999,7 @@ object LinkHub {
                     val kbps = ((cl.sentBytes - lastBytes) * 8 / dt).toInt()
                     upd { it.copy(txPackets = cl.sentPackets, txKbps = kbps, txRtt = cl.rttMs, txPeerLoss = cl.peerLoss ?: -1f, txPeerLatency = cl.peerLatency ?: -1, txCodec = cl.codec, txTransport = cl.transport) }
                     mses?.let { m -> if (m.plainAllowed || m.plain) L.i("传音：发送 加密状态：${cryptoText(m)}") }
-                    L.i("传音：发送 → $host:$port（${cl.transport}，${if (p == PROTO_MM) "自有协议 ${cl.codec}" else "MicYou PCM"}）音源=${when (src) { "tap" -> "变声输出"; "tapmic" -> "真麦（注入服务取，接收注入中）"; else -> "原始麦克风" }} 包 ${cl.sentPackets}（+${cl.sentPackets - lastPk}）" +
+                    L.i("传音：发送 → $host:$port（${cl.transport}，${if (p == PROTO_MM) "自有协议 ${cl.codec}${if (mses?.txChannels == 2) " 立体声" else ""}" else "MicYou PCM"}）音源=${when (src) { "tap" -> "变声输出"; "tapmic" -> "真麦（注入服务取，接收注入中）"; else -> "原始麦克风" }} 包 ${cl.sentPackets}（+${cl.sentPackets - lastPk}）" +
                         " 码率 $kbps kbps RTT ${cl.rttMs}ms 本端丢弃积压 ${txDropped * 1000 / SR}ms" + (if (cl.peerLoss != null) " | 对端统计 丢包 ${"%.1f".format(cl.peerLoss!! * 100)}% 抖动 ${"%.1f".format(cl.peerJitter ?: 0f)}ms 延迟估计 ${cl.peerLatency}ms" else " | 对端未回统计"))
                     lastStat = now; lastPk = cl.sentPackets; lastBytes = cl.sentBytes; firstLog = false
                 } else if (now - lastStat >= 1000 && cl.sentPackets - lastPk > 0) {
@@ -969,8 +1015,11 @@ object LinkHub {
             }
             if (cl.closed && txRun) {
                 why = cl.closeReason
+                if (why.contains("接收端已满")) L.w("传音：发送 对方接收端已满（$why），不自动重连")
                 endMsg = when {
                     why.startsWith("心跳超时") -> tr("连接已断开：对方超过 5 秒没有回应（网络中断或对方被系统冻结）")
+                    // 协议修订 2（B9a）：电脑开了「多台同时接收」且已满，新来的被拒（不踢已在用的）
+                    why.startsWith("对方已断开") && why.contains("接收端已满") -> tr("电脑已连满，没有接收这台手机")
                     why.startsWith("对方已断开") -> tr("对方已停止接收")
                     why.startsWith("被新连接接管") -> tr("对方被另一台设备连上了")
                     else -> tr("连接已断开")
@@ -995,7 +1044,7 @@ object LinkHub {
     }
 
     @SuppressLint("MissingPermission")
-    private fun openMic(): AudioRecord? = runCatching {
+    private fun openMic(stereo: Boolean = false): AudioRecord? = runCatching {
         val min = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         // round7 N9：按设置「输入麦克风」选设备（0 自动 1 机身麦 2 耳机麦 3 蓝牙耳机），与注入进程 pickMic 同规则
         val sel = prefs()?.getInt("ai_mic", 0)?.coerceIn(0, 3) ?: 0
@@ -1012,11 +1061,16 @@ object LinkHub {
             if (out != null && am.setCommunicationDevice(out)) { micBtComm = true; L.i("传音：已把通信设备切到蓝牙耳机 ${out.productName}") }
         }
         val src = if (bt != null) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.MIC
-        val r = AudioRecord(src, SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, SR / 25 * 2))
+        // 协议修订 2（B9b）：立体声采集（蓝牙耳机麦是单声道，不试）；双声道打不开时退回单声道
+        val r = (if (stereo && bt == null) runCatching {
+            val min2 = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            AudioRecord(src, SR, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min2, SR / 25 * 4)).let { a ->
+                if (a.state == AudioRecord.STATE_INITIALIZED && a.channelCount == 2) a else { a.release(); null } }
+        }.getOrNull() else null) ?: AudioRecord(src, SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, SR / 25 * 2))
         if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); micBtRestore(); null } else {
             if (dev != null) runCatching { r.setPreferredDevice(dev) }
             r.startRecording()
-            L.i("传音：开麦 输入麦克风=${listOf("自动", "机身麦", "耳机麦", "蓝牙耳机")[sel]} 指定=${dev?.let { "${it.type}/${it.productName}" } ?: "无"} 实际=${runCatching { r.routedDevice?.let { "${it.type}/${it.productName}" } }.getOrNull() ?: "?"}")
+            L.i("传音：开麦 ${if (r.channelCount == 2) "双声道 " else ""}输入麦克风=${listOf("自动", "机身麦", "耳机麦", "蓝牙耳机")[sel]} 指定=${dev?.let { "${it.type}/${it.productName}" } ?: "无"} 实际=${runCatching { r.routedDevice?.let { "${it.type}/${it.productName}" } }.getOrNull() ?: "?"}")
             r
         }
     }.getOrNull()
@@ -1096,6 +1150,8 @@ object LinkHub {
                         override fun onClosed(s: MmSession, reason: String) { if (vcNode?.ses === s) stopVcNode(tr("对方已断开")); onRxPeer(null, reason) }
                         override fun onVcMark(s: MmSession, m: MmVcMark) { if (m.kind == 0) vcNode?.takeIf { it.ses === s }?.timing?.onReq(m, System.currentTimeMillis()) }
                         override fun onVcVp(s: MmSession, vp: MmVcVp) { peerVp = vp; vcNode?.takeIf { it.ses === s }?.let { applyNodeCfg(it) } }
+                        override fun onVoiceReq(s: MmSession, req: MmVoiceReq) = onVoiceReqIn(s, req)
+                        override fun onVoiceDenied(s: MmSession, req: MmVoiceReq, result: Int) = onVoiceDeniedIn(s, req, result)
                     } },
                     onSession = { ses -> ses.localBufMs = { _state.value.rxBufMs }; if (vcNodeOn()) ses.updateIntent(nodeIntent(ses)); onRxPeer("${rememberSender(ses)}（${ses.peerIp.hostAddress}）", "") },
                     log = { L.i("传音：接收 $it") })
@@ -1843,6 +1899,128 @@ object LinkHub {
         upd { it.copy(plainOn = on) }
         L.i("传音：隧道内不加密 ${if (on) "开（只对经 VPN / tailnet 隧道的连接生效，双方都开才明文）" else "关"}（下次连接生效）")
     }
+    // ================================================================= 协议修订 2：远程切换音色（E8）、立体声发送（B9b）
+
+    /** 立体声发送（实验，默认关）：只在发原始麦克风（没开变声、没请对方代为变声）且对方声明能收立体声时生效 */
+    fun stereoTxOn() = prefs()?.getBoolean("link_stereo_tx", false) ?: false
+    fun setStereoTx(on: Boolean) {
+        prefs()?.edit()?.putBoolean("link_stereo_tx", on)?.apply()
+        upd { it.copy(stereoTx = on) }
+        L.i("传音：立体声发送（实验）${if (on) "开（只在发原始麦克风、对方支持立体声时生效；不支持时按单声道）" else "关"}")
+    }
+
+    /**
+     * 本机音色的提供者（MainViewModel 设置；LinkHub 不依赖模型代码）。所有方法可在任意线程调用、要快速返回。
+     * 没设置（界面还没建）时远程请求回「暂不可用」。
+     */
+    interface VoiceCtl {
+        /** 本机音色列表（显示顺序） */
+        fun list(): List<MmVoiceItem>
+        /** 当前音色 id 与显示名 */
+        fun current(): Pair<String, String>
+        /** 正在切换 / 测速 / 后台试线程（这三种情况本机切换会静默不做） */
+        fun busy(): Boolean
+        /** AI 实时变声在跑（切换是热切换） */
+        fun live(): Boolean
+        /** 切换到 [id]；结束后在任意线程回调结果码（MmVoiceInfo.R_OK / R_FAILED / R_BUSY） */
+        fun switch(id: String, done: (Int) -> Unit)
+    }
+    @Volatile var voiceCtl: VoiceCtl? = null
+
+    /** 允许已配对设备切换本机音色（prefs link_voice_remote，默认关）：关时共享层直接回「拒绝」，也不给列表 */
+    fun voiceRemoteOn() = prefs()?.getBoolean("link_voice_remote", false) ?: false
+    fun setVoiceRemote(on: Boolean) {
+        prefs()?.edit()?.putBoolean("link_voice_remote", on)?.apply()
+        upd { it.copy(voiceRemote = on) }
+        val ss = liveMmSessions()
+        ss.forEach { it.resendCaps() }
+        L.i("传音：允许已配对设备切换本机音色 ${if (on) "开" else "关"}（已通知 ${ss.size} 条连接）")
+        if (on) onLocalVoiceChanged()
+    }
+
+    @Volatile private var voiceLastSwitchMs = 0L
+    @Volatile private var voiceRemotePending = false
+
+    private fun voiceToast(msg: String) { val c = app ?: return; main.post { runCatching { android.widget.Toast.makeText(c, msg, android.widget.Toast.LENGTH_SHORT).show() } } }
+
+    private fun voiceInfo(kind: Int, reqId: Int, result: Int, withList: Boolean): MmVoiceInfo {
+        val vc = voiceCtl
+        val (cur, curL) = runCatching { vc?.current() }.getOrNull() ?: ("" to "")
+        val st = VoiceRemote.stateBits(runCatching { vc?.live() }.getOrDefault(false) == true, vcNode != null)
+        return MmVoiceInfo(kind, reqId, result, st, cur, curL, if (withList) runCatching { vc?.list() }.getOrNull().orEmpty() else emptyList())
+    }
+
+    /** 共享层已判过「允许 + 每会话限速」；这里在后台线程按整机状态处理（列表读文件，切换要等引擎） */
+    private fun onVoiceReqIn(s: MmSession, req: MmVoiceReq) { Thread({ runCatching { handleVoiceReq(s, req) }.onFailure { L.w("传音：远程音色 处理请求出错：${it.message}") } }, "link-voice").start() }
+
+    private fun onVoiceDeniedIn(s: MmSession, req: MmVoiceReq, result: Int) {
+        if (result == MmVoiceInfo.R_DENIED) L.i("传音：远程音色 拒绝「${s.peerName}」：本机未允许（允许已配对设备切换本机音色 = 关）")
+        else L.i("传音：远程音色 ← 「${s.peerName}」切换到 ${req.id}：结果=${VoiceRemote.resultText(result)}（共享层限速）")
+    }
+
+    private fun handleVoiceReq(s: MmSession, req: MmVoiceReq) {
+        val vc = voiceCtl
+        val peer = s.peerName
+        if (req.op != MmVoiceReq.OP_SWITCH) {
+            val r = if (vc == null) MmVoiceInfo.R_UNAVAILABLE else MmVoiceInfo.R_OK
+            val info = voiceInfo(MmVoiceInfo.KIND_REPLY, req.reqId, r, req.op == MmVoiceReq.OP_LIST && vc != null)
+            s.sendVoiceInfo(info)
+            L.i("传音：远程音色 ← 「$peer」请求${if (req.op == MmVoiceReq.OP_LIST) "列表（${info.items.size} 个，当前 ${info.cur}）" else "当前音色（${info.cur}）"}${if (vc == null) "：界面未就绪，回暂不可用" else ""}")
+            return
+        }
+        val list = runCatching { vc?.list() }.getOrNull().orEmpty()
+        val cur = runCatching { vc?.current()?.first }.getOrNull() ?: ""
+        val busy = voiceRemotePending || runCatching { vc?.busy() }.getOrDefault(false) == true
+        val now = System.currentTimeMillis()
+        val g = VoiceRemote.gateSwitch(req.id, voiceRemoteOn(), vc != null, list.map { it.id }, cur, busy, voiceLastSwitchMs, now)
+        if (g != MmVoiceInfo.R_STARTED) {
+            s.sendVoiceInfo(voiceInfo(MmVoiceInfo.KIND_REPLY, req.reqId, g, false))
+            L.i("传音：远程音色 ← 「$peer」切换到 ${req.id}：结果=${VoiceRemote.resultText(g)}")
+            if (g == MmVoiceInfo.R_NO_SUCH || g == MmVoiceInfo.R_BUSY || g == MmVoiceInfo.R_UNAVAILABLE)
+                voiceToast(tr("「{0}」请求切换音色失败：{1}", peer, when (g) { MmVoiceInfo.R_NO_SUCH -> tr("本机没有这个音色"); MmVoiceInfo.R_BUSY -> tr("正在切换或测速"); else -> tr("请先打开一次 MicMask") }))
+            return
+        }
+        voiceLastSwitchMs = now; voiceRemotePending = true
+        val label = list.firstOrNull { it.id == req.id }?.label ?: req.id
+        val hot = runCatching { vc!!.live() }.getOrDefault(false)
+        s.sendVoiceInfo(voiceInfo(MmVoiceInfo.KIND_REPLY, req.reqId, MmVoiceInfo.R_STARTED, false))
+        L.i("传音：远程音色 ← 「$peer」请求切换到 ${req.id}（当前 $cur，热切换=${if (hot) "是" else "否"}）")
+        val t0 = System.currentTimeMillis()
+        vc!!.switch(req.id) { r ->
+            voiceRemotePending = false
+            val node = vcNode
+            val nodeRestart = r == MmVoiceInfo.R_OK && node != null && !node.ses.closed
+            L.i("传音：远程音色 ← 「$peer」切换到 ${req.id}：结果=${VoiceRemote.resultText(r)}（耗时 ${System.currentTimeMillis() - t0} ms，热切换=${if (hot) "是" else "否"}，为对方变声重启=${if (nodeRestart) "是" else "否"}）")
+            if (r == MmVoiceInfo.R_OK) voiceToast(tr("「{0}」把音色切换为 {1}", peer, label))
+            else voiceToast(tr("「{0}」请求切换音色失败：{1}", peer, if (r == MmVoiceInfo.R_BUSY) tr("正在切换或测速") else tr("已保留原来的音色")))
+            // 「为对方变声」的引擎在创建时固定音色：换了音色就重启节点（重载模型，几秒无声；电脑端切换前会先确认）
+            if (nodeRestart) { val ns = node!!.ses; stopVcNode(tr("换音色")); if (!ns.closed && vcNodeOn() && ns.peerCaps?.vcReq == true) startVcNode(ns) }
+            // 切换结果（kind=1 推送，带结果码）发给所有认识音色消息的连接，包括发请求的这条
+            pushVoiceInfo(force = true, result = r)
+        }
+    }
+
+    /** 本机音色变了（本机手动切换 / 远程切换完成 / 列表刷新）：主动推给声明了 CAP_VOICE 的连接。本机没允许时不推（不泄露音色名） */
+    fun onLocalVoiceChanged() { if (voiceRemoteOn() && voiceCtl != null) Thread({ runCatching { pushVoiceInfo() } }, "link-voice-push").start() }
+
+    private fun pushVoiceInfo(force: Boolean = false, result: Int = MmVoiceInfo.R_OK) {
+        if (!voiceRemoteOn()) return
+        val ss = liveMmSessions().filter { it.peerVoice }
+        if (ss.isEmpty()) return
+        val info = voiceInfo(MmVoiceInfo.KIND_PUSH, 0, result, false)
+        val send = synchronized(pushLock) {
+            // 列表刷新很频繁（refreshVoices）：当前音色没变、这些连接都推过了就不再推
+            val fresh = ss.filter { it !in pushedTo }
+            val l = if (force || info.cur != lastPushedVoice) ss else fresh
+            lastPushedVoice = info.cur; pushedTo.addAll(ss)
+            l
+        }
+        send.forEach { it.sendVoiceInfo(info) }
+    }
+    private val pushLock = Any()
+    private var lastPushedVoice = ""
+    private val pushedTo = java.util.Collections.newSetFromMap(java.util.WeakHashMap<MmSession, Boolean>())
+
     /** 耳返模式（prefs link_mon；没设过时跟随「实时耳返」开关：开 → 自动，关 → 关） */
     fun monMode(): Int = prefs()?.let { p -> if (p.contains("link_mon")) p.getInt("link_mon", 0).coerceIn(0, 2) else if (p.getBoolean("monitor", false)) LinkMonitor.MODE_AUTO else LinkMonitor.MODE_OFF } ?: 0
     /** 耳返音量档（prefs link_mon_gain：0=原样 1=+6 dB 2=+12 dB 3=+18 dB） */
