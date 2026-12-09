@@ -1,8 +1,8 @@
 {
  "format": 1,
- "updated": 1796753995,
- "count": 23,
- "total": 140.0,
+ "updated": 1796814973,
+ "count": 24,
+ "total": 145.0,
  "sponsors": [
   {
    "name": "爱发电用户_VmhX",
@@ -202,6 +202,15 @@
    "since": 1796718265,
    "last": 1796718265,
    "expire": 1799310265
+  },
+  {
+   "name": "爱发电用户_CxeW",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-blue.png",
+   "amount": 5.0,
+   "since": 1796788287,
+   "last": 1796788287,
+   "expire": 1799380287,
+   "remark": "呦呦切克闹煎饼果子来一套我说鸡蛋你说要"
   }
  ]
 }
