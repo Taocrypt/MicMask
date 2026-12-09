@@ -20,6 +20,9 @@ object NativeAudio {
         fun mm_win_build(): Int
         fun mm_open_device(capture: Int, nameUtf8: ByteArray, ringMs: Int, err: ByteArray, errLen: Int): Pointer?
         fun mm_open_process(pid: Int, exclude: Int, ringMs: Int, err: ByteArray, errLen: Int): Pointer?
+        /** v2（协议修订 2，B9b）：ringCh = 2 时环形缓冲 L/R 交错。只在 [version] ≥ 2 时调用（旧 dll 没有这个导出） */
+        fun mm_open_device2(capture: Int, nameUtf8: ByteArray, ringMs: Int, ringCh: Int, err: ByteArray, errLen: Int): Pointer?
+        fun mm_open_process2(pid: Int, exclude: Int, ringMs: Int, ringCh: Int, err: ByteArray, errLen: Int): Pointer?
         fun mm_read(h: Pointer, buf: ShortArray, n: Int, timeoutMs: Int): Int
         fun mm_write(h: Pointer, buf: ShortArray, n: Int, timeoutMs: Int): Int
         fun mm_available(h: Pointer): Int
@@ -92,6 +95,8 @@ object NativeAudio {
 
     /** 界面线程上不阻塞：还没加载完时当作暂不可用（[ready] 变化后界面会重组）；其它线程照常等加载完 */
     val available: Boolean get() = enabledSetting && (if (!done && javax.swing.SwingUtilities.isEventDispatchThread()) false else load() != null)
+    /** 修订 2（B9b）：dll 支持双声道环形缓冲（mm_open_device2 / mm_open_process2，mmaudio v2+） */
+    val stereoSupported: Boolean get() = available && version >= 2
     /** 按进程抓声音要 Windows 10 2004（build 19041）+ */
     val processLoopbackSupported: Boolean get() = available && (winBuild == 0 || winBuild >= 19041)
 
@@ -99,7 +104,7 @@ object NativeAudio {
     private fun str(b: ByteArray): String { val n = b.indexOf(0).let { if (it < 0) b.size else it }; return String(b, 0, n, Charsets.UTF_8) }
 
     /** 一条 native 流。失败时构造函数抛异常（调用方回退 javax.sound） */
-    class Stream private constructor(private val l: Lib, private val h: Pointer) {
+    class Stream private constructor(private val l: Lib, private val h: Pointer, /** 环形缓冲声道数：1，或 2（L/R 交错，读写按整帧） */ val channels: Int = 1) {
         @Volatile private var closed = false
         fun read(buf: ShortArray, n: Int, timeoutMs: Int): Int = if (closed) -1 else l.mm_read(h, buf, n, timeoutMs)
         fun write(buf: ShortArray, n: Int, timeoutMs: Int): Int = if (closed) -1 else l.mm_write(h, buf, n, timeoutMs)
@@ -111,16 +116,26 @@ object NativeAudio {
 
         companion object {
             /** 设备流：name 为 javax.sound/DirectSound 里看到的设备全名（端点友好名），空 = 系统默认 */
-            fun device(capture: Boolean, name: String, ringMs: Int): Stream {
+            fun device(capture: Boolean, name: String, ringMs: Int, ch: Int = 1): Stream {
                 val l = NativeAudio.load() ?: throw IllegalStateException(NativeAudio.loadError)
                 val err = ByteArray(512)
+                if (ch == 2) {
+                    if (NativeAudio.version < 2) throw IllegalStateException("mmaudio v${NativeAudio.version} has no stereo ring (needs v2)")
+                    val h = l.mm_open_device2(if (capture) 1 else 0, cstr(name), ringMs, 2, err, err.size) ?: throw IllegalStateException(NativeAudio.str(err).ifEmpty { "open failed" })
+                    return Stream(l, h, 2)
+                }
                 val h = l.mm_open_device(if (capture) 1 else 0, cstr(name), ringMs, err, err.size) ?: throw IllegalStateException(NativeAudio.str(err).ifEmpty { "open failed" })
                 return Stream(l, h)
             }
             /** 进程回环：exclude=false 只抓该进程树；true 抓除它以外的系统声音 */
-            fun process(pid: Int, exclude: Boolean, ringMs: Int): Stream {
+            fun process(pid: Int, exclude: Boolean, ringMs: Int, ch: Int = 1): Stream {
                 val l = NativeAudio.load() ?: throw IllegalStateException(NativeAudio.loadError)
                 val err = ByteArray(512)
+                if (ch == 2) {
+                    if (NativeAudio.version < 2) throw IllegalStateException("mmaudio v${NativeAudio.version} has no stereo ring (needs v2)")
+                    val h = l.mm_open_process2(pid, if (exclude) 1 else 0, ringMs, 2, err, err.size) ?: throw IllegalStateException(NativeAudio.str(err).ifEmpty { "open failed" })
+                    return Stream(l, h, 2)
+                }
                 val h = l.mm_open_process(pid, if (exclude) 1 else 0, ringMs, err, err.size) ?: throw IllegalStateException(NativeAudio.str(err).ifEmpty { "open failed" })
                 return Stream(l, h)
             }

@@ -213,7 +213,7 @@ internal fun Notice(text: String, onClose: () -> Unit) {
 
 /** 电平条：每 100 ms 读一次音源电平（不在音频线程里写 Compose 状态） */
 @Composable
-private fun LevelBar(src: () -> AudioIO.Level?, silentHint: String, label: String = tr("输入电平")) {
+internal fun LevelBar(src: () -> AudioIO.Level?, silentHint: String, label: String = tr("输入电平")) {
     var lv by remember { mutableFloatStateOf(0f) }
     var db by remember { mutableFloatStateOf(-120f) }
     var silent by remember { mutableStateOf(false) }
@@ -383,6 +383,8 @@ private fun SendCard() {
             }
             if (busy) TextButton(if (DeskLink.txPhase == DeskLink.TxPhase.CONNECTING) tr("取消连接") else tr("停止发送"), onClick = { DeskLink.stopSend() }, modifier = Modifier.fillMaxWidth())
         }
+        // 协议修订 2（E8）：发送目标是手机时，它的音色（手机允许时可在这里切换）
+        if (busy) DeskLink.txPeerKey?.let { PhoneVoiceBlock(listOf(it)) }
         // 0.1.0-alpha.6：请手机代为变声（电脑发原声，手机用它的音色变声后传回，播放到右边所选设备）
         SwitchPreference(checked = DeskLink.vcReq, onCheckedChange = { DeskLink.changeVcReq(it) }, title = tr("请手机代为变声"),
             summary = tr("电脑把「输入通道」的原声发给手机，手机（要在传音「高级」打开「为对方变声」）用它的音色变声后传回，电脑按右边「接收」播放到所选设备（默认 CABLE Input）。会自动打开接收") +
@@ -393,24 +395,29 @@ private fun SendCard() {
             if (key != "phone" && DeskLink.agcOn) tr("自动增益") else null,
             when (DeskLink.codecMode) { 1 -> tr("发送编码 {0}", "Opus"); 2 -> tr("发送编码 {0}", "PCM"); else -> null },
             if (DeskLink.opusKbps != 48) tr("Opus {0} kbps", DeskLink.opusKbps) else null,
+            if (DeskLink.stereoTx) tr("立体声发送") else null,
             if (DeskLink.plainInTunnel) tr("隧道内不加密") else null,
         )
         Row(Modifier.fillMaxWidth().clickable { SendUi.adv = !SendUi.adv }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(tr("高级"), fontSize = S14)
-                Hint(if (changed.isEmpty()) tr("输入增益、自动增益、发送编码、Opus 码率、隧道内不加密") else tr("已改：{0}", changed.joinToString(" · ")))
+                Hint(if (changed.isEmpty()) tr("输入增益、自动增益、发送编码、Opus 码率、立体声发送、隧道内不加密") else tr("已改：{0}", changed.joinToString(" · ")))
             }
             Text(if (SendUi.adv) tr("收起 ▴") else tr("展开 ▾"), fontSize = S13, color = pri())
         }
         if (SendUi.adv) {
             if (key != "phone") Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)) { GainRow() }
             WindowDropdownPreference(items = listOf(tr("跟随手机（默认，手机选什么就用什么）"), tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
-                selectedIndex = DeskLink.codecMode, title = tr("发送编码（电脑 → 手机）"), enabled = !busy, onSelectedIndexChange = { DeskLink.setCodec(it) })
+                selectedIndex = DeskLink.codecMode, title = tr("发送编码（电脑 → 手机）"),
+                summary = tr("电脑 → 手机用的编码。固定 Opus / PCM 只影响这一方向，手机 → 电脑看右边「接收编码」。发送中改也立即生效"),
+                onSelectedIndexChange = { DeskLink.setCodec(it) })
             // B3（12-09 第二批）：电脑发出的 Opus 码率（共享配置已有的 opusBitrate，只影响电脑发出的 Opus，下次连接生效）
             WindowDropdownPreference(items = DeskLink.OPUS_KBPS.map { if (it == 48) tr("{0} kbps（默认）", it) else tr("{0} kbps", it) },
                 selectedIndex = DeskLink.OPUS_KBPS.indexOf(DeskLink.opusKbps).coerceAtLeast(0), title = tr("Opus 码率（电脑发出）"), enabled = !busy,
                 summary = tr("唱歌 / 音乐可选 64–96 kbps；只影响电脑发给手机的 Opus（手机发给电脑的码率由手机决定），PCM 不受影响。下次连接生效"),
                 onSelectedIndexChange = { DeskLink.changeOpusKbps(DeskLink.OPUS_KBPS[it]) })
+            // 协议修订 2（B9b）：立体声发送
+            StereoTxRows(busy)
             // 第 6 轮：隧道内不加密（与手机同一协议，双方都开才生效；局域网 / 公网直连始终加密）
             SwitchPreference(checked = DeskLink.plainInTunnel, onCheckedChange = { DeskLink.setPlain(it) }, title = tr("隧道内不加密"),
                 summary = tr("只对经 Tailscale / WireGuard / ZeroTier / EasyTier 等 VPN 隧道的连接生效（隧道本身已加密），省去音频加解密；局域网 / 公网直连始终加密。双方都打开才生效，下次连接起作用") +
@@ -634,11 +641,17 @@ private fun ReceiveCard() {
             enabled = !DeskLink.rxOn, onSelectedIndexChange = { DeskLink.setOutput(outs[it].name) })
         // 12-08：接收编码偏好（手机 → 电脑）。协议「接收方偏好优先」，新版手机发给电脑时按这里；接收开着时不能改（会话里的偏好改不了）
         // 12-09（C1）：从发送卡移到这里（它管的是手机 → 电脑这一路）
+        // 协议修订 2（A11）：接收中也能改，立即通知已连接的手机
         WindowDropdownPreference(items = listOf(tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
-            selectedIndex = DeskLink.rxCodecPref, title = tr("接收编码（手机 → 电脑）"), enabled = !DeskLink.rxOn,
-            summary = tr("手机发给电脑时按这里的编码（手机为新版时）。手机上的「编码偏好」只决定别人发给手机用什么") +
-                if (DeskLink.rxOn) "\n" + tr("接收中不能更换，先关闭接收") else "",
+            selectedIndex = DeskLink.rxCodecPref, title = tr("接收编码（手机 → 电脑）"),
+            summary = tr("手机发给电脑时用的编码，改了立即通知已连接的手机（手机 2.1.1-alpha.13 及以后版本立即生效，更旧的手机按它自己的设置）。与左边「发送编码」互不影响") +
+                (if (DeskLink.rxCodecNote.isNotEmpty()) "\n" + DeskLink.rxCodecNote else ""),
             onSelectedIndexChange = { DeskLink.setRxCodec(it) })
+        // 协议修订 2（B9b / B9a）：立体声播放、多台手机同时接收
+        StereoRxRow()
+        MultiRxBlock()
+        // 协议修订 2（E8）：连着的手机的音色（多台时每台一行）
+        if (DeskLink.rxOn) PhoneVoiceBlock(DeskLink.rxPeerKeys())
         // B4（12-09 第二批）：延迟模式（接收缓冲），马上生效
         LatencyModeRow()
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -2,6 +2,7 @@ package com.taocrypt.micmask.desktop
 
 import com.taocrypt.micmask.link.MmLink
 import com.taocrypt.micmask.link.MmPlayout
+import com.taocrypt.micmask.link.MmPlayoutN
 
 /**
  * 电脑端接收用的自适应抖动缓冲。第 5 轮起存储 / 漂移 / PLC 交给与手机共用的 [MmPlayout]（app/…/link/MmLinkProto.kt），
@@ -13,9 +14,18 @@ import com.taocrypt.micmask.link.MmPlayout
  *    （第 2 轮评估时共享版只在无声处丢，连续音水位涨到 390 ms；现在同一用例最高约 90 ms，旧 DeskPlayout 104 ms）；
  *  - 断流：PLC 镜像衰减 10 ms 后静音、重新预缓冲；硬上限 400 ms。
  * 所有方法线程安全（网络线程写、播放线程读）。
+ *
+ * 协议修订 2（B9b 立体声，按需）：收到双声道帧时（[writeCh] ch = 2）改用共享的 [MmPlayoutN]（L/R 交错，同一套水位 / 漂移规则），
+ * 单声道时仍是原来的 [MmPlayout]（逐行旧路径）。输入格式变了就清掉另一个缓冲（重新预缓冲一次）。播放器用 [readCh] 按自己的声道数取：
+ * 单声道源读给双声道设备 = 复制到两个声道（与旧版相同），双声道源读给单声道设备 = (L+R)/2。
  */
-class DeskPlayout(private val sr: Int = MmLink.SR) {
+class DeskPlayout(private val sr: Int = MmLink.SR) : PcmSource {
     private val pb = MmPlayout(targetMs = 30, hardMs = 400, sr = sr)
+    @Volatile private var pbN: MmPlayoutN? = null
+    /** 当前写入的是双声道（[writeCh] ch = 2） */
+    @Volatile var stereo = false; private set
+    override val srcChannels get() = if (stereo) 2 else 1
+    private var tmp = ShortArray(0)
 
     @Volatile var jitterMs = 0f
     /** B4（12-09 第二批）：延迟模式 0 延迟优先 / 1 平衡（默认）/ 2 稳定优先，见 [bounds] */
@@ -31,11 +41,11 @@ class DeskPlayout(private val sr: Int = MmLink.SR) {
     private var clock = 0L   // 读过的样本数（不依赖墙钟，自测可快进）
     private var lastUnderrunAt = 0L
 
-    val underruns get() = pb.underruns
-    val trimmedMs get() = pb.trimmedMs
-    val insertedMs get() = pb.insertedMs
-    val smoothOps get() = pb.smoothOps
-    val plcFrames get() = pb.plcFrames
+    val underruns get() = pb.underruns + (pbN?.underruns ?: 0)
+    val trimmedMs get() = pb.trimmedMs + (pbN?.trimmedMs ?: 0)
+    val insertedMs get() = pb.insertedMs + (pbN?.insertedMs ?: 0)
+    val smoothOps get() = pb.smoothOps + (pbN?.smoothOps ?: 0)
+    val plcFrames get() = pb.plcFrames + (pbN?.plcFrames ?: 0)
 
     fun targetMs(): Int {
         val b = bounds(mode, tcp)
@@ -70,29 +80,70 @@ class DeskPlayout(private val sr: Int = MmLink.SR) {
         }
         lastWriteNs = now
     }
-    fun size() = pb.size()
-    fun sizeMs() = pb.sizeMs()
+    fun size() = pbN?.takeIf { stereo }?.size() ?: pb.size()
+    fun sizeMs() = pbN?.takeIf { stereo }?.sizeMs() ?: pb.sizeMs()
     /** 最近 1 秒的最低水位（STATS.bufMs 用） */
-    fun lowWaterMs() = pb.lowWaterMs()
-    fun clear() { synchronized(this) { gapMax.fill(0); lastWriteNs = 0L }; pb.clear() }
+    fun lowWaterMs() = pbN?.takeIf { stereo }?.lowWaterMs() ?: pb.lowWaterMs()
+    fun clear() { synchronized(this) { gapMax.fill(0); lastWriteNs = 0L }; pb.clear(); pbN?.clear(); stereo = false }
 
     fun write(s: ShortArray, off: Int = 0, len: Int = s.size) {
         synchronized(this) { noteArrival() }
+        if (stereo) { stereo = false; pbN?.clear() }   // 双声道 → 单声道：回到旧路径
         pb.targetMs = targetMs()
         pb.write(s, off, len)
     }
 
-    /** 总是填满 [len]（不够的补 PLC / 静音），返回其中真实音频的样本数 */
-    fun read(dst: ShortArray, len: Int): Int {
-        pb.targetMs = targetMs()
-        val k = pb.read(dst, len)
+    /** 修订 2：写 [ch] 声道交错样本（[len] = 交错样本总数）。ch = 1 等于 [write] */
+    fun writeCh(s: ShortArray, ch: Int, off: Int = 0, len: Int = s.size - off) {
+        if (ch != 2) { write(s, off, len); return }
+        synchronized(this) { noteArrival() }
+        val n = pbN ?: MmPlayoutN(2, targetMs = 30, hardMs = 400, sr = sr).also { pbN = it }
+        if (!stereo) { stereo = true; pb.clear() }
+        n.targetMs = targetMs()
+        n.write(s, off, len / 2)
+    }
+
+    /** 总是填满 [len]（不够的补 PLC / 静音），返回其中真实音频的样本数（单声道读法；双声道源时 (L+R)/2） */
+    fun read(dst: ShortArray, len: Int): Int = readCh(dst, len, 1)
+
+    /** [PcmSource]：填满 [frames] 个样本帧、按 [ch] 声道交错写进 [dst]，返回真实音频帧数 */
+    override fun readCh(dst: ShortArray, frames: Int, ch: Int): Int {
+        val tgt = targetMs()
+        val n = pbN
+        val k = if (stereo && n != null) {
+            n.targetMs = tgt
+            if (ch == 2) n.read(dst, frames)
+            else synchronized(this) {
+                if (tmp.size < frames * 2) tmp = ShortArray(frames * 2)
+                val r = n.read(tmp, frames)
+                for (i in 0 until frames) dst[i] = ((tmp[2 * i] + tmp[2 * i + 1]) / 2).toShort()
+                r
+            }
+        } else {
+            pb.targetMs = tgt
+            if (ch == 1) pb.read(dst, frames)
+            else {
+                val r = pb.read(dst, frames)
+                for (i in frames - 1 downTo 0) { val v = dst[i]; dst[2 * i] = v; dst[2 * i + 1] = v }   // 从后往前，原地展开
+                r
+            }
+        }
         synchronized(this) {
-            clock += len
-            val u = pb.underruns
+            clock += frames
+            val u = underruns
             if (u > lastUnderruns) { boostMs = (boostMs + 10 * (u - lastUnderruns).toInt()).coerceAtMost(bounds(mode, tcp).boostMax); lastUnderruns = u; lastUnderrunAt = clock }
             // 30 秒没断流，补偿每 5 秒回落 5 ms
             if (boostMs > 0 && clock - lastUnderrunAt > 30L * sr) { boostMs -= 5; lastUnderrunAt = clock - 25L * sr }
         }
         return k
     }
+}
+
+/**
+ * 播放器的音源（修订 2）：[DeskPlayout]（单台，与旧版同一路径）或 [RxMixer]（多台混音）。
+ * [readCh] 总是填满 [frames] 个样本帧（不够补 PLC / 静音），返回真实音频帧数；[srcChannels] = 音源当前是不是双声道（播放器据此按需改开双声道）。
+ */
+interface PcmSource {
+    fun readCh(dst: ShortArray, frames: Int, ch: Int): Int
+    val srcChannels: Int
 }

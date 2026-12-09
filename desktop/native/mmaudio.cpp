@@ -10,6 +10,10 @@
 //    只平均「有信号」的声道（比最响声道低 20 dB 以内），避免只有一个声道有声时被平均掉 6 dB；float→int16 = ×32767 并限幅。
 //  - 播放：同样 48 kHz float32 设备声道数，单声道复制到所有声道；环形缓冲空了写静音（不阻塞音频引擎）。
 //  - 进程回环 / 回环：目标没出声时系统可能不送包，native 按墙钟补静音，保证 Java 每 10 ms 都能读到一帧。
+//  - v2（协议修订 2，B9b 立体声）：mm_open_device2 / mm_open_process2 多一个 ringCh（1 或 2）。ringCh = 2 时环形缓冲按 L/R 交错：
+//    采集保留前两个声道不下混（单声道设备 L = R）；播放把 L/R 写到设备的前两个声道，设备多于 2 声道时其余声道放 (L+R)/2
+//    （单声道源时 L = R，结果与 v1「复制到所有声道」逐样本相同）；单声道设备放 (L+R)/2。旧导出 mm_open_device / mm_open_process 不变（ringCh = 1）。
+//    mm_read / mm_write / mm_available / mm_skip 的计数单位是 int16 样本（ringCh = 2 时一帧两个），调用方按整帧读写。
 // 只依赖 ole32（其余 API 用 GetProcAddress 取：Mmdevapi!ActivateAudioInterfaceAsync、avrt、ntdll!RtlGetVersion），
 // 老系统上缺什么就返回错误而不是加载失败。
 #define WIN32_LEAN_AND_MEAN
@@ -28,7 +32,7 @@
 #include <math.h>
 
 #define MM_API extern "C" __declspec(dllexport)
-#define MM_LIB_VERSION 1
+#define MM_LIB_VERSION 2
 
 // ------------------------------------------------------------------ GUID（自己定义，避免依赖 uuid.lib / initguid 的差异）
 static const GUID MM_CLSID_MMDeviceEnumerator = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
@@ -123,6 +127,7 @@ struct Stream {
     DWORD pid = 0; int excludeTree = 0;
     wchar_t* devName = NULL;  // NULL = 默认设备
     int ringMs = 200;
+    int ringCh = 1;           // 环形缓冲声道数（1 单声道 / 2 L/R 交错，v2）
     Ring ring;
     HANDLE thread = NULL, ready = NULL, ev = NULL;
     volatile LONG stop = 0, dead = 0, ok = 0;
@@ -234,6 +239,28 @@ static void downmix(const BYTE* data, UINT32 frames, int ch, int isFloat, int bi
     }
 }
 
+// 一个包 → L/R 交错 int16（v2 立体声采集）：取前两个声道，不下混；单声道设备 L = R
+static inline double sampleAt(const BYTE* data, UINT32 i, int ch, int c, int isFloat, int bits) {
+    if (isFloat) return ((const float*)data)[i * ch + c];
+    if (bits == 16) return ((const short*)data)[i * ch + c] / 32768.0;
+    return ((const int*)data)[i * ch + c] / 2147483648.0;
+}
+static inline short toS16(double v) { v *= 32767.0; if (v > 32767) v = 32767; else if (v < -32768) v = -32768; return (short)lrint(v); }
+static void keepStereo(const BYTE* data, UINT32 frames, int ch, int isFloat, int bits, short* out) {
+    for (UINT32 i = 0; i < frames; i++) {
+        double l = sampleAt(data, i, ch, 0, isFloat, bits);
+        double r = ch >= 2 ? sampleAt(data, i, ch, 1, isFloat, bits) : l;
+        out[2 * i] = toS16(l); out[2 * i + 1] = toS16(r);
+    }
+}
+// L/R → 设备一帧（v2 立体声播放）：单声道设备 (L+R)/2；前两个声道 L / R；其余声道 (L+R)/2（单声道源 L = R 时与 v1 逐样本相同）
+static inline void renderStereo(float* o, int ch, float l, float r) {
+    float m = (l + r) * 0.5f;
+    if (ch == 1) { o[0] = m; return; }
+    o[0] = l; o[1] = r;
+    for (int c = 2; c < ch; c++) o[c] = m;
+}
+
 static void fillFormat(WAVEFORMATEXTENSIBLE* f, int ch, DWORD mask, int isFloat, int bits) {
     memset(f, 0, sizeof(*f));
     f->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
@@ -304,8 +331,8 @@ static DWORD WINAPI streamThread(LPVOID arg) {
         else hr = ac->GetService(MM_IID_IAudioRenderClient, (void**)&rc);
         if (FAILED(hr)) { setErr(s->err, sizeof(s->err), "GetService failed: 0x%08lx", (unsigned long)hr); break; }
         REFERENCE_TIME defP = 0, minP = 0; ac->GetDevicePeriod(&defP, &minP);
-        _snprintf(s->info, sizeof(s->info) - 1, "%s %s %dch %s48000Hz buffer %u frames period %.1f ms",
-            s->capture ? "capture" : "render", s->loopback ? "process-loopback" : "wasapi-shared", s->ch, s->isFloat ? "float32 " : "int16 ", bufFrames, defP / 10000.0);
+        _snprintf(s->info, sizeof(s->info) - 1, "%s %s %dch %s48000Hz buffer %u frames period %.1f ms ring %dch",
+            s->capture ? "capture" : "render", s->loopback ? "process-loopback" : "wasapi-shared", s->ch, s->isFloat ? "float32 " : "int16 ", bufFrames, defP / 10000.0, s->ringCh);
         if (rc) {   // 先填一段静音再启动，避免启动瞬间欠载
             BYTE* p = NULL;
             if (SUCCEEDED(rc->GetBuffer(bufFrames, &p))) rc->ReleaseBuffer(bufFrames, AUDCLNT_BUFFERFLAGS_SILENT);
@@ -333,11 +360,12 @@ static DWORD WINAPI streamThread(LPVOID arg) {
                 BYTE* data = NULL; UINT32 fr = 0; DWORD fl = 0;
                 hr = cc->GetBuffer(&data, &fr, &fl, NULL, NULL);
                 if (FAILED(hr)) { InterlockedExchange(&s->dead, 1); break; }
-                if ((int)fr > tmpCap) { free(tmp); tmpCap = (int)fr; tmp = (short*)calloc((size_t)tmpCap, sizeof(short)); }
-                if (fl & AUDCLNT_BUFFERFLAGS_SILENT) memset(tmp, 0, fr * sizeof(short));
+                if ((int)fr * s->ringCh > tmpCap) { free(tmp); tmpCap = (int)fr * s->ringCh; tmp = (short*)calloc((size_t)tmpCap, sizeof(short)); }
+                if (fl & AUDCLNT_BUFFERFLAGS_SILENT) memset(tmp, 0, (size_t)fr * s->ringCh * sizeof(short));
+                else if (s->ringCh == 2) keepStereo(data, fr, s->ch, s->isFloat, s->bits, tmp);
                 else downmix(data, fr, s->ch, s->isFloat, s->bits, tmp);
                 cc->ReleaseBuffer(fr);
-                s->ring.pushOverwrite(tmp, (int)fr);
+                s->ring.pushOverwrite(tmp, (int)fr * s->ringCh);
                 InterlockedExchangeAdd64(&s->frames, fr);
             }
             if (s->dead) break;
@@ -347,9 +375,9 @@ static DWORD WINAPI streamThread(LPVOID arg) {
                 LONG64 want = (LONG64)((now.QuadPart - t0.QuadPart) * 48000.0 / qf.QuadPart);
                 LONG64 lag = want - s->frames;
                 if (lag > 1440) {
-                    int k = (int)(lag - 480); if (k > tmpCap) k = tmpCap;
-                    memset(tmp, 0, (size_t)k * sizeof(short));
-                    s->ring.pushOverwrite(tmp, k);
+                    int k = (int)(lag - 480); if (k * s->ringCh > tmpCap) k = tmpCap / s->ringCh;
+                    memset(tmp, 0, (size_t)k * s->ringCh * sizeof(short));
+                    s->ring.pushOverwrite(tmp, k * s->ringCh);
                     InterlockedExchangeAdd64(&s->frames, k);
                 }
             }
@@ -364,13 +392,24 @@ static DWORD WINAPI streamThread(LPVOID arg) {
             if (FAILED(hr)) { setErr(s->err, sizeof(s->err), "render GetBuffer failed: 0x%08lx", (unsigned long)hr); InterlockedExchange(&s->dead, 1); break; }
             float* o = (float*)p;
             EnterCriticalSection(&s->ring.cs);
-            UINT32 k = (UINT32)s->ring.n < avail ? (UINT32)s->ring.n : avail;
-            for (UINT32 i = 0; i < k; i++) {
-                float v = s->ring.d[s->ring.r] / 32768.0f;
-                s->ring.r = (s->ring.r + 1) % s->ring.cap;
-                for (int c = 0; c < s->ch; c++) o[i * s->ch + c] = v;
+            UINT32 have = (UINT32)(s->ring.n / s->ringCh);
+            UINT32 k = have < avail ? have : avail;
+            if (s->ringCh == 2) {
+                for (UINT32 i = 0; i < k; i++) {
+                    float l = s->ring.d[s->ring.r] / 32768.0f;
+                    float r = s->ring.d[(s->ring.r + 1) % s->ring.cap] / 32768.0f;
+                    s->ring.r = (s->ring.r + 2) % s->ring.cap;
+                    renderStereo(o + (size_t)i * s->ch, s->ch, l, r);
+                }
+                s->ring.n -= (int)k * 2;
+            } else {
+                for (UINT32 i = 0; i < k; i++) {
+                    float v = s->ring.d[s->ring.r] / 32768.0f;
+                    s->ring.r = (s->ring.r + 1) % s->ring.cap;
+                    for (int c = 0; c < s->ch; c++) o[i * s->ch + c] = v;
+                }
+                s->ring.n -= (int)k;
             }
-            s->ring.n -= (int)k;
             LeaveCriticalSection(&s->ring.cs);
             WakeAllConditionVariable(&s->ring.cv);
             for (UINT32 i = k; i < avail; i++) for (int c = 0; c < s->ch; c++) o[i * s->ch + c] = 0.0f;
@@ -399,7 +438,8 @@ cleanup:
 
 static Stream* openStream(Stream* s, int ringMs, char* err, int errLen) {
     s->ringMs = ringMs < 10 ? 10 : ringMs > 2000 ? 2000 : ringMs;
-    s->ring.init(48 * s->ringMs);
+    if (s->ringCh != 2) s->ringCh = 1;
+    s->ring.init(48 * s->ringMs * s->ringCh);
     s->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     s->thread = CreateThread(NULL, 0, streamThread, s, 0, NULL);
     if (!s->thread) { setErr(err, errLen, "CreateThread failed"); s->ring.destroy(); CloseHandle(s->ready); free(s->devName); delete s; return NULL; }
@@ -435,7 +475,24 @@ MM_API void* mm_open_process(int pid, int exclude, int ringMs, char* err, int er
     return openStream(s, ringMs, err, errLen);
 }
 
-/** 读 n 个样本（48 kHz 单声道 int16），最多等 timeoutMs；返回读到的个数，流已失效且没数据时返回 -1 */
+/** v2：同 mm_open_device，ringCh = 2 时环形缓冲为 L/R 交错（见文件头）；ringCh 其它值按 1 */
+MM_API void* mm_open_device2(int capture, const char* nameUtf8, int ringMs, int ringCh, char* err, int errLen) {
+    Stream* s = new Stream();
+    s->capture = capture ? 1 : 0;
+    s->ringCh = ringCh == 2 ? 2 : 1;
+    s->devName = (nameUtf8 && nameUtf8[0]) ? utf8ToW(nameUtf8) : NULL;
+    return openStream(s, ringMs, err, errLen);
+}
+
+/** v2：同 mm_open_process，ringCh = 2 时输出 L/R 交错（进程回环本身就是双声道） */
+MM_API void* mm_open_process2(int pid, int exclude, int ringMs, int ringCh, char* err, int errLen) {
+    Stream* s = new Stream();
+    s->capture = 1; s->loopback = 1; s->pid = (DWORD)pid; s->excludeTree = exclude ? 1 : 0;
+    s->ringCh = ringCh == 2 ? 2 : 1;
+    return openStream(s, ringMs, err, errLen);
+}
+
+/** 读 n 个样本（48 kHz int16；ringCh = 2 时为交错样本数，按整帧读），最多等 timeoutMs；返回读到的个数，流已失效且没数据时返回 -1 */
 MM_API int mm_read(void* h, short* buf, int n, int timeoutMs) {
     Stream* s = (Stream*)h; if (!s || n <= 0) return 0;
     ULONGLONG end = GetTickCount64() + (ULONGLONG)(timeoutMs < 0 ? 0 : timeoutMs);

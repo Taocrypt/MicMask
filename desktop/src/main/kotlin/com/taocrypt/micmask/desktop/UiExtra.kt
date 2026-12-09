@@ -431,3 +431,88 @@ fun RebootDialog() {
         }
     }
 }
+
+// ================================================================ 协议修订 2（12-09，电脑端，未真机）：手机音色（E8）、多台同时接收（B9a）、立体声（B9b）
+
+/** E8：已连接手机的音色（每台一行）。[keys] = 设备 ID；只显示 android 会话（DeskLink.onPeerCaps 只为它们建状态） */
+@Composable
+fun PhoneVoiceBlock(keys: List<String>) {
+    val all = DeskLink.phoneVoices
+    for (k in keys.distinct()) {
+        val p = all[k] ?: continue
+        when (p.level) {
+            0 -> Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { Hint(tr("手机音色 · {0}：这台手机的 MicMask 版本较旧，不支持在电脑上切换音色", p.name)) }
+            1 -> Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { Hint(tr("手机音色 · {0}：手机没有允许电脑切换音色：在手机「传音」→ 高级 打开「允许已配对设备切换本机音色」", p.name)) }
+            else -> {
+                val items = p.items
+                val names = items.map { (if (it.flags and com.taocrypt.micmask.link.MmVoiceInfo.VF_BUILTIN != 0) "★ " else "") + it.label.ifEmpty { it.id } }
+                val sum = listOfNotNull(
+                    p.msg.ifEmpty { null } ?: (if (p.curLabel.isNotEmpty()) tr("当前：{0}", p.curLabel) else null),
+                    if (p.state and com.taocrypt.micmask.link.MmVoiceInfo.ST_NODE != 0) tr("手机正在为你变声：换音色会重新加载模型，约几秒没有声音") else null,
+                    if (p.state and com.taocrypt.micmask.link.MmVoiceInfo.ST_TRUNCATED != 0) tr("音色太多，列表只显示前一部分") else null,
+                ).joinToString("\n")
+                WindowDropdownPreference(items = names.ifEmpty { listOf(tr("正在取音色列表…")) }, selectedIndex = items.indexOfFirst { it.id == (p.pending.ifEmpty { p.cur }) }.coerceAtLeast(0),
+                    title = tr("手机音色 · {0}", p.name), summary = sum, enabled = items.isNotEmpty() && p.pending.isEmpty() && p.confirm.isEmpty(),
+                    onSelectedIndexChange = { i -> items.getOrNull(i)?.let { DeskLink.pickVoice(k, it.id) } })
+                if (p.msgErr && p.msg.isNotEmpty()) Column(Modifier.padding(horizontal = 16.dp)) { Hint(p.msg, errC()) }
+                if (p.confirm.isNotEmpty()) Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Hint(tr("手机正在为你变声，换音色会重新加载模型，约几秒没有声音。要切换到 {0} 吗？", items.firstOrNull { it.id == p.confirm }?.label ?: p.confirm), errC())
+                    Row { Link(tr("继续切换")) { DeskLink.pickVoice(k, p.confirm, confirmed = true) }; Link(tr("取消")) { DeskLink.cancelVoiceConfirm(k) } }
+                }
+            }
+        }
+    }
+}
+
+/** B9a：「多台手机同时接收（混音）」开关 + 上限 + 已连手机列表（电平 · 静音 · 音量 · 断开 · 主手机） */
+@Composable
+fun MultiRxBlock() {
+    SwitchPreference(checked = DeskLink.rxMulti, onCheckedChange = { DeskLink.changeRxMulti(it) }, title = tr("多台手机同时接收（混音）"),
+        summary = tr("关：新连上的手机会接管旧的（原来的行为）。开：最多 {0} 台手机同时接收，声音混在一起送到「播放到」", DeskLink.rxMax))
+    if (!DeskLink.rxMulti) return
+    val maxes = (2..8).toList()
+    WindowDropdownPreference(items = maxes.map { tr("{0} 台", it) }, selectedIndex = maxes.indexOf(DeskLink.rxMax).coerceAtLeast(0), title = tr("最多同时接收"),
+        summary = tr("满了以后新来的手机会被拒绝（不踢已在用的），对方提示电脑已连满；下一条新连接起生效"), onSelectedIndexChange = { DeskLink.changeRxMax(maxes[it]) })
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (DeskLink.rxFullNote.isNotEmpty()) Hint(DeskLink.rxFullNote, errC())
+        val rows = DeskLink.rxRows
+        if (DeskLink.rxOn && rows.isEmpty()) Hint(tr("等待手机连接…"))
+        for (r in rows) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MiuixTheme.colorScheme.secondaryContainer).padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(r.name + (if (r.primary && DeskLink.inputKey == "phone") tr("（主手机：转发给发送目标）") else ""), fontSize = S13, modifier = Modifier.weight(1f))
+                    Link(if (r.muted) tr("取消静音") else tr("静音")) { DeskLink.stripMute(r.key) }
+                    Link(tr("断开")) { DeskLink.stripKick(r.key) }
+                }
+                LevelBar({ r.level }, tr("这台手机没有声音"), tr("电平"))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("音量"), fontSize = S12, color = sub())
+                    Slider(value = r.gainDb, onValueChange = { DeskLink.stripGain(r.key, it) }, valueRange = -12f..12f, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                    Text("%+.1f dB".format(r.gainDb), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace)
+                }
+                Hint(r.line)
+                if (DeskLink.inputKey == "phone" && !r.primary) Link(tr("设为主手机")) { DeskLink.setPrimary(r.key) }
+            }
+        }
+    }
+}
+
+/** B9b：接收「立体声播放」 */
+@Composable
+fun StereoRxRow() {
+    SwitchPreference(checked = DeskLink.stereoRx, onCheckedChange = { DeskLink.changeStereoRx(it) }, title = tr("立体声播放"),
+        summary = tr("对方真发立体声时（另一台电脑放音乐 / 直播，或手机打开了「立体声发送（实验）」）按左右声道播放；对方是旧版或单声道时没有差别"))
+}
+
+/** B9b：发送「立体声发送（音乐 / 直播）」与码率 */
+@Composable
+fun StereoTxRows(busy: Boolean) {
+    SwitchPreference(checked = DeskLink.stereoTx, onCheckedChange = { DeskLink.changeStereoTx(it) }, title = tr("立体声发送（音乐 / 直播）"),
+        summary = tr("立体声发送：只在输入是应用 / 系统声音这类双声道音源、且对方支持时生效；对方是旧版或手机时自动按单声道发。下次开始发送生效") +
+            (if (DeskLink.stereoTx && !DeskLink.stereoCapable()) "\n" + tr("当前输入通道不是双声道音源（应用的声音 / 电脑播放的所有声音 / 虚拟声卡），会按单声道发") else "") +
+            (if (DeskLink.stereoTx && DeskLink.codecMode == 2) "\n" + tr("PCM 立体声走 TCP，建议用 Opus") else ""))
+    if (DeskLink.stereoTx) WindowDropdownPreference(items = DeskLink.STEREO_KBPS.map { if (it == 128) tr("{0} kbps（默认）", it) else tr("{0} kbps", it) },
+        selectedIndex = DeskLink.STEREO_KBPS.indexOf(DeskLink.stereoKbps).coerceAtLeast(0), title = tr("立体声 Opus 码率"), enabled = !busy,
+        summary = tr("下次连接生效"), onSelectedIndexChange = { DeskLink.changeStereoKbps(DeskLink.STEREO_KBPS[it]) })
+}

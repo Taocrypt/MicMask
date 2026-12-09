@@ -132,8 +132,8 @@ object AudioIO {
         }, "mm-devwatch").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     }
 
-    private fun <T : DataLine> open(dev: Dev?, cls: Class<T>): Pair<T, Int> {
-        for (f in listOf(MONO, STEREO)) {
+    private fun <T : DataLine> open(dev: Dev?, cls: Class<T>, preferStereo: Boolean = false): Pair<T, Int> {
+        for (f in if (preferStereo) listOf(STEREO, MONO) else listOf(MONO, STEREO)) {
             val info = DataLine.Info(cls, f)
             val line = runCatching {
                 @Suppress("UNCHECKED_CAST")
@@ -172,8 +172,15 @@ object AudioIO {
 
     // ---------------------------------------------------------------- 播放
 
-    /** 播放线程：从自适应抖动缓冲按 10 ms 取，写到选定设备。设备缓冲约 50 ms */
-    class Player(private val dev: Dev?, private val buf: DeskPlayout) {
+    /**
+     * 播放线程：从音源（自适应抖动缓冲 / 多台混音）按 10 ms 取，写到选定设备。设备缓冲约 50 ms。
+     * 修订 2（B9b，按需）：先按单声道打开（与旧版同一路径）；音源出现双声道（对方真发立体声）时改开双声道一次
+     * （WASAPI 用 mmaudio v2 的双声道环形缓冲；DirectSound 改开 STEREO 线），之后单声道源也按 L = R 写，听感相同。
+     */
+    class Player(private val dev: Dev?, private val buf: PcmSource) {
+        /** 当前写给设备的声道数（1 / 2，日志与界面） */
+        @Volatile var channels = 1; private set
+        @Volatile private var stereoTried = false
         @Volatile private var run = true
         @Volatile var error: String? = null; private set
         @Volatile var lost = false; private set
@@ -194,16 +201,27 @@ object AudioIO {
         }
 
         /** WASAPI：环形缓冲 20 ms，写满就等（音频引擎按设备时钟取，自然限速） */
-        private fun nativeLoop(ns: NativeAudio.Stream) {
+        private fun nativeLoop(ns0: NativeAudio.Stream) {
             backend = "WASAPI"
+            var ns = ns0
             DeskLog.log('I', "音频", "播放（WASAPI）：${dev?.name?.ifEmpty { null } ?: "系统默认"} · ${ns.info()}")
             try {
-                val s = ShortArray(FRAME)
+                val s = ShortArray(FRAME * 2)
                 while (run) {
-                    buf.read(s, s.size)
+                    if (ns.channels == 1 && !stereoTried && buf.srcChannels == 2) {
+                        stereoTried = true
+                        if (NativeAudio.stereoSupported) {
+                            val n2 = runCatching { NativeAudio.Stream.device(false, dev?.name ?: "", 20, 2) }
+                                .onFailure { DeskLog.log('W', "音频", "收到立体声，但双声道播放打不开（${it.message}），按单声道 (L+R)/2 播放") }.getOrNull()
+                            if (n2 != null) { ns.close(); ns = n2; channels = 2; DeskLog.log('I', "音频", "播放改为立体声（WASAPI）：${dev?.name?.ifEmpty { null } ?: "系统默认"} · ${ns.info()}") }
+                        } else DeskLog.log('W', "音频", "收到立体声，但 mmaudio v${NativeAudio.version} 没有双声道播放，按单声道 (L+R)/2 播放")
+                    }
+                    val ch = ns.channels
+                    val total = FRAME * ch
+                    buf.readCh(s, FRAME, ch)
                     var off = 0
-                    while (off < s.size && run) {
-                        val k = ns.write(if (off == 0) s else s.copyOfRange(off, s.size), s.size - off, 200)
+                    while (off < total && run) {
+                        val k = ns.write(if (off == 0) s else s.copyOfRange(off, total), total - off, 200)
                         if (k < 0 || !ns.alive) { error = ns.info().substringAfter("error: ", tr("播放设备已断开")); lost = true; return }
                         off += k
                     }
@@ -213,20 +231,29 @@ object AudioIO {
 
         private fun javaLoop() {
             backend = "DirectSound"
-            val (line, ch) = try { open(dev, SourceDataLine::class.java) } catch (e: Throwable) { error = e.message; lost = true; return }
-            try {
-                line.open(if (ch == 1) MONO else STEREO, SR / 20 * 2 * ch)
-                line.start()
-                val s = ShortArray(FRAME)
-                val b = ByteArray(FRAME * 2 * ch)
-                while (run) {
-                    buf.read(s, s.size)
-                    var o = 0
-                    for (v in s) { repeat(ch) { b[o++] = v.toByte(); b[o++] = (v.toInt() shr 8).toByte() } }
-                    if (line.write(b, 0, b.size) <= 0 && !line.isOpen) { error = tr("播放设备已断开"); lost = true; break }
-                }
-                runCatching { line.stop(); line.flush() }
-            } catch (e: Throwable) { error = e.message; lost = true } finally { runCatching { line.close() } }
+            var preferStereo = false
+            while (run) {
+                val (line, ch) = try { open(dev, SourceDataLine::class.java, preferStereo) } catch (e: Throwable) { error = e.message; lost = true; return }
+                channels = ch
+                var reopen = false
+                try {
+                    line.open(if (ch == 1) MONO else STEREO, SR / 20 * 2 * ch)
+                    line.start()
+                    val s = ShortArray(FRAME * 2)
+                    val b = ByteArray(FRAME * 2 * ch)
+                    while (run) {
+                        // 修订 2：音源变成双声道而当前是单声道线 → 改开 STEREO 线一次（打不开就继续单声道）
+                        if (ch == 1 && !stereoTried && buf.srcChannels == 2) { stereoTried = true; preferStereo = true; reopen = true; DeskLog.log('I', "音频", "收到立体声，DirectSound 改开双声道"); break }
+                        buf.readCh(s, FRAME, ch)
+                        // 双声道线读单声道源时 readCh 已复制到两个声道（与旧版相同）
+                        var o = 0
+                        for (i in 0 until FRAME * ch) { val v = s[i]; b[o++] = v.toByte(); b[o++] = (v.toInt() shr 8).toByte() }
+                        if (line.write(b, 0, b.size) <= 0 && !line.isOpen) { error = tr("播放设备已断开"); lost = true; break }
+                    }
+                    runCatching { line.stop(); line.flush() }
+                } catch (e: Throwable) { error = e.message; lost = true } finally { runCatching { line.close() } }
+                if (!reopen) return
+            }
         }
     }
 
@@ -240,6 +267,8 @@ object AudioIO {
         val levelIn: Level
         val error: String?; val lost: Boolean; val dropped: Long
         val backend: String
+        /** 修订 2（B9b）：onFrame 给出的声道数（1 = 480 样本；2 = 960 个 L/R 交错样本） */
+        val channels: Int get() = 1
         fun stop()
     }
 
@@ -247,7 +276,10 @@ object AudioIO {
      * 采集线程：每 10 ms 回调一帧 480 样本（双声道设备取平均），帧缓冲复用、不每帧分配。
      * 积压上限：设备缓冲里攒了超过 [capMs] 的数据（程序卡顿、设备时钟比网络快）就丢掉旧数据只留最近 [keepMs]，保证发出去的是「现在」的声音。
      */
-    class Capturer(private val dev: Dev?, private val capMs: Int = 60, private val keepMs: Int = 20, private val gain: Gain? = null, private val onFrame: (ShortArray) -> Unit) : Source {
+    class Capturer(private val dev: Dev?, private val capMs: Int = 60, private val keepMs: Int = 20, private val gain: Gain? = null,
+                   /** 修订 2：2 = 要双声道（立体声发送；打不开双声道时退回单声道，见 [channels]） */ private val wantCh: Int = 1,
+                   private val onFrame: (ShortArray) -> Unit) : Source {
+        @Volatile override var channels = 1; internal set
         @Volatile private var run = true
         @Volatile override var error: String? = null; private set
         @Volatile override var lost = false; private set
@@ -268,7 +300,9 @@ object AudioIO {
 
         private fun loop() {
             if (NativeAudio.available) {
-                val ns = runCatching { NativeAudio.Stream.device(true, dev?.name ?: "", 200) }
+                val ns = (if (wantCh == 2 && NativeAudio.stereoSupported) runCatching { NativeAudio.Stream.device(true, dev?.name ?: "", 200, 2) }
+                        .onFailure { DeskLog.log('W', "音频", "双声道录音打不开（${it.message}），按单声道：${dev?.name?.ifEmpty { null } ?: "系统默认"}") }.getOrNull() else null)
+                    ?: runCatching { NativeAudio.Stream.device(true, dev?.name ?: "", 200) }
                     .onFailure { DeskLog.log('W', "音频", "WASAPI 录音打不开（${it.message}），回退 DirectSound：${dev?.name?.ifEmpty { null } ?: "系统默认"}") }.getOrNull()
                 if (ns != null) { backend = "WASAPI"; DeskLog.log('I', "音频", "录音（WASAPI）：${dev?.name?.ifEmpty { null } ?: "系统默认"} · ${ns.info()}"); nativeLoop(ns, capMs, keepMs, true); return }
             }
@@ -278,14 +312,16 @@ object AudioIO {
         /** native 流（设备或进程回环）通用读循环：积压控制 + 10 ms 一帧 */
         internal fun nativeLoop(ns: NativeAudio.Stream, capMs: Int, keepMs: Int, idleIsLost: Boolean) {
             try {
-                val s = ShortArray(FRAME)
+                val c = ns.channels
+                channels = c
+                val s = ShortArray(FRAME * c)
                 var idle = 0
                 while (run) {
                     val av = ns.available()
-                    if (av > capMs * SR / 1000) { val k = ns.skip(av - keepMs * SR / 1000); dropped += k }
-                    val n = ns.read(s, FRAME, 200)
+                    if (av > capMs * SR / 1000 * c) { val k = ns.skip((av - keepMs * SR / 1000 * c).let { it - it % c }); dropped += k / c }
+                    val n = ns.read(s, FRAME * c, 200)
                     if (n < 0 || !ns.alive) { error = ns.info().substringAfter("error: ", tr("录音设备已断开")); lost = true; break }
-                    if (n < FRAME) {
+                    if (n < FRAME * c) {
                         if (idleIsLost && ++idle > 15) { error = tr("录音设备已断开"); lost = true; break }   // 约 3 秒读不到
                         continue
                     }
@@ -297,13 +333,15 @@ object AudioIO {
 
         private fun javaLoop() {
             backend = "DirectSound"
-            val (line, ch) = try { open(dev, TargetDataLine::class.java) } catch (e: Throwable) { error = e.message; lost = true; return }
+            val (line, ch) = try { open(dev, TargetDataLine::class.java, wantCh == 2) } catch (e: Throwable) { error = e.message; lost = true; return }
+            val keep2 = wantCh == 2 && ch == 2
+            channels = if (keep2) 2 else 1
             try {
                 val fb = FRAME * 2 * ch
                 line.open(if (ch == 1) MONO else STEREO, SR / 10 * 2 * ch)   // 100 ms 设备缓冲，读的时候再限制积压
                 line.start()
                 val b = ByteArray(fb)
-                val s = ShortArray(FRAME)
+                val s = ShortArray(FRAME * channels)
                 var idle = 0
                 while (run) {
                     val skip = backlogSkip(line.available(), fb, capMs * SR / 1000 * 2 * ch, keepMs * SR / 1000 * 2 * ch)
@@ -318,7 +356,8 @@ object AudioIO {
                         Thread.sleep(10); continue
                     }
                     idle = 0
-                    downmix(b, ch, s, FRAME)
+                    if (keep2) { for (i in 0 until FRAME * 2) s[i] = ((b[2 * i].toInt() and 0xff) or (b[2 * i + 1].toInt() shl 8)).toShort() }
+                    else downmix(b, ch, s, FRAME)
                     emit(s)
                 }
                 runCatching { line.stop(); line.flush() }
@@ -330,8 +369,11 @@ object AudioIO {
      * 按进程抓声音（某个应用的声音，Windows 10 2004+，只走 native）。[exclude]=true 时抓「除这个程序以外」的所有声音。
      * 目标没出声时 native 会补静音，所以不会因为读不到数据判定断开；目标进程退出时流失效 → lost。
      */
-    class AppCapturer(private val pid: Int, private val exclude: Boolean, private val label: String, private val gain: Gain? = null, private val onFrame: (ShortArray) -> Unit) : Source {
-        private val inner = Capturer(null, 60, 20, gain, onFrame)
+    class AppCapturer(private val pid: Int, private val exclude: Boolean, private val label: String, private val gain: Gain? = null,
+                      /** 修订 2：2 = 保留双声道（立体声发送；mmaudio v2 才有，打不开退回单声道） */ private val wantCh: Int = 1,
+                      private val onFrame: (ShortArray) -> Unit) : Source {
+        private val inner = Capturer(null, 60, 20, gain, 1, onFrame)
+        override val channels get() = inner.channels
         override val level get() = inner.level
         override val levelIn get() = inner.levelIn
         @Volatile private var err: String? = null
@@ -342,7 +384,9 @@ object AudioIO {
         override val backend = "WASAPI process loopback"
         fun start() = apply {
             Thread({
-                val ns = runCatching { NativeAudio.Stream.process(pid, exclude, 200) }.getOrElse {
+                val ns = (if (wantCh == 2 && NativeAudio.stereoSupported) runCatching { NativeAudio.Stream.process(pid, exclude, 200, 2) }
+                        .onFailure { DeskLog.log('W', "音频", "按应用抓双声道失败（${it.message}），按单声道") }.getOrNull() else null)
+                    ?: runCatching { NativeAudio.Stream.process(pid, exclude, 200) }.getOrElse {
                     err = tr("抓不到「{0}」的声音：{1}", label, it.message ?: ""); lostF = true
                     DeskLog.log('W', "音频", "按应用抓声音失败（pid $pid ${if (exclude) "排除" else "包含"}进程树）：${it.message}")
                     return@Thread
@@ -379,8 +423,9 @@ object AudioIO {
         return drop - drop % frameBytes
     }
 
-    /** 合成音源（自测 / 内存测量用）：440 Hz 正弦，10 ms 节拍 */
-    class SineSource(private val gain: Gain? = null, private val amp: Int = 6000, private val onFrame: (ShortArray) -> Unit) : Source {
+    /** 合成音源（自测 / 内存测量用）：440 Hz 正弦，10 ms 节拍；[stereo] = true 时左 440 Hz / 右 880 Hz（修订 2 立体声自测） */
+    class SineSource(private val gain: Gain? = null, private val amp: Int = 6000, private val stereo: Boolean = false, private val onFrame: (ShortArray) -> Unit) : Source {
+        override val channels get() = if (stereo) 2 else 1
         @Volatile private var run = true
         override val level = Level()
         override val levelIn = Level()
@@ -390,9 +435,10 @@ object AudioIO {
         override val dropped = 0L
         fun start() = apply {
             Thread({
-                val s = ShortArray(FRAME); var ph = 0.0; var next = System.nanoTime()
+                val s = ShortArray(if (stereo) FRAME * 2 else FRAME); var ph = 0.0; var next = System.nanoTime()
                 while (run) {
-                    for (i in s.indices) { s[i] = (amp * Math.sin(ph)).toInt().toShort(); ph += 2 * Math.PI * 440 / SR }
+                    if (stereo) for (i in 0 until FRAME) { s[2 * i] = (amp * Math.sin(ph)).toInt().toShort(); s[2 * i + 1] = (amp * Math.sin(2 * ph)).toInt().toShort(); ph += 2 * Math.PI * 440 / SR }
+                    else for (i in s.indices) { s[i] = (amp * Math.sin(ph)).toInt().toShort(); ph += 2 * Math.PI * 440 / SR }
                     levelIn.observe(s); gain?.process(s); level.observe(s); onFrame(s)
                     next += 10_000_000L
                     val w = next - System.nanoTime(); if (w > 0) Thread.sleep(w / 1_000_000, (w % 1_000_000).toInt())

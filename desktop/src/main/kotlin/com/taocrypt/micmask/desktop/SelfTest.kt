@@ -17,6 +17,7 @@ import com.taocrypt.micmask.link.MmLinkConfig
 import com.taocrypt.micmask.link.MmLinkServer
 import com.taocrypt.micmask.link.MmSession
 import com.taocrypt.micmask.link.MmSessionListener
+import com.taocrypt.micmask.link.MmVoiceInfo as VI
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
@@ -376,6 +377,15 @@ object SelfTest {
         }
         check("local-addrs") { Discovery.addrs().joinToString { "${it.ip.hostAddress}(${it.ifName}${if (it.vpn) ",虚拟" else ""})" }.ifEmpty { "无" } }
         check("codec-follow") { codecFollow() }
+        // 协议修订 2（12-09，电脑端）：A11 / E8 / B9a / B9b
+        check("mix-math") { mixMath() }
+        check("playout-stereo") { playoutStereo() }
+        check("codec-split") { codecSplit() }
+        check("voice-ctl") { voiceCtl() }
+        check("voice-ctl-old") { voiceCtlOld() }
+        check("multi-rx") { multiRx() }
+        check("stereo-loop") { stereoLoop() }
+        check("stereo-old-peer") { stereoOldPeer() }
         check("opus-bench") {
             val enc = com.taocrypt.micmask.link.MmOpusEncoder(); val dec = com.taocrypt.micmask.link.MmOpusDecoder()
             val f = ShortArray(MmLink.FRAME) { (6000 * Math.sin(it / 7.0)).toInt().toShort() }
@@ -528,6 +538,7 @@ object SelfTest {
         }
         check("compose-miuix-render") { render() }
         check("render-qr-export") { renderExtras(File(outFile).absoluteFile.parentFile ?: File(".")) }
+        check("render-proto2") { renderProto2(File(outFile).absoluteFile.parentFile ?: File(".")) }
         check("https") {
             // TLS 握手确认 jdk.crypto.ec 等在；纯网络不通（无网、DNS）只记警告，不算失败
             try {
@@ -764,8 +775,12 @@ object SelfTest {
         val sess = NativeAudio.sessions()
         val cap = runCatching { NativeAudio.Stream.device(true, "", 200).let { s -> Thread.sleep(300); val i = s.info(); s.close(); i } }.getOrElse { "打不开（${it.message}）" }
         val ren = runCatching { NativeAudio.Stream.device(false, "", 20).let { s -> val n = s.write(ShortArray(480), 480, 200); val i = s.info(); s.close(); "写入 $n · $i" } }.getOrElse { "打不开（${it.message}）" }
+        // 协议修订 2（B9b）：CI 构建的 dll 必须是 v2（有双声道环形缓冲）；试开双声道录音 / 播放（runner 没声卡时只记录）
+        require(NativeAudio.version >= 2) { "mmaudio v${NativeAudio.version}，应为 v2+（mm_open_device2 / mm_open_process2）" }
+        val cap2 = runCatching { NativeAudio.Stream.device(true, "", 200, 2).let { s -> Thread.sleep(300); val n = s.read(ShortArray(960), 960, 200); val i = s.info(); s.close(); require(s.channels == 2); "读到 $n · $i" } }.getOrElse { "打不开（${it.message}）" }
+        val ren2 = runCatching { NativeAudio.Stream.device(false, "", 20, 2).let { s -> val n = s.write(ShortArray(960), 960, 200); val i = s.info(); s.close(); require(n % 2 == 0) { "写入 $n 不是整帧" }; "写入 $n · $i" } }.getOrElse { "打不开（${it.message}）" }
         return "mmaudio v${NativeAudio.version} · Windows build ${NativeAudio.winBuild} · 录音端点 $ep / 播放端点 $rp · 出声程序 ${sess.size} 个" +
-            (if (sess.isNotEmpty()) "（" + sess.take(5).joinToString { it.exe } + "）" else "") + " · 默认录音：$cap · 默认播放：$ren"
+            (if (sess.isNotEmpty()) "（" + sess.take(5).joinToString { it.exe } + "）" else "") + " · 默认录音：$cap · 默认播放：$ren · 双声道录音：$cap2 · 双声道播放：$ren2"
     }
 
     /** 回退：native 加载失败（模拟 dll 缺失）时 Capturer / Player 走 DirectSound */
@@ -1234,6 +1249,336 @@ HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Cap
 HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\{0.0.1.00000000}.{dddd}
     DeviceState    REG_DWORD    0x4
 """.trimIndent()
+
+    // ================================================================ 协议修订 2（12-09）电脑端自测（不调 tr()）
+
+    /** 协议修订 2 界面离屏渲染（中 / 英）：手机音色三种状态 + 确认、多台接收列表、立体声开关；存 smoke-proto2-{zh,en}.png */
+    private fun renderProto2(dir: File): String {
+        val oldMulti = DeskLink.rxMulti; val oldTx = DeskLink.stereoTx; val oldLang = I18n.lang
+        val items = listOf(com.taocrypt.micmask.link.MmVoiceItem("a", "Atri", 1), com.taocrypt.micmask.link.MmVoiceItem("b", "Hutao"), com.taocrypt.micmask.link.MmVoiceItem("c", "Nahida"))
+        val res = ArrayList<String>()
+        dir.mkdirs()
+        try {
+            DeskLink.changeRxMulti(true); DeskLink.changeStereoTx(true)
+            val lv = AudioIO.Level().apply { observe(ShortArray(480) { (8000 * Math.sin(it / 5.0)).toInt().toShort() }) }
+            DeskLink.setTestUi(mapOf(
+                "k1" to PhoneVoice("k1", "Pixel 8", 2, items, "a", "Atri", VI.ST_LIVE, msg = ""),
+                "k2" to PhoneVoice("k2", "Xiaomi 14", 2, items, "b", "Hutao", VI.ST_NODE, confirm = "c"),
+                "k3" to PhoneVoice("k3", "Galaxy S21", 1),
+                "k4" to PhoneVoice("k4", "Redmi Note", 0)),
+                listOf(DeskLink.RxRow("k1", "Pixel 8", "Loss 0.0% · jitter 2.1 ms · buffer 40/40 ms · Opus", 0f, false, true, lv),
+                    DeskLink.RxRow("k2", "Xiaomi 14", "Loss 0.3% · jitter 5.0 ms · buffer 60/60 ms · PCM stereo", -3f, true, false, lv)))
+            for (lang in listOf(1, 2)) {
+                I18n.set(lang)
+                val scene = ImageComposeScene(560, 1500, Density(1f)) {
+                    MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) {
+                        androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
+                            PhoneVoiceBlock(listOf("k1", "k2", "k3", "k4")); MultiRxBlock(); StereoRxRow(); StereoTxRows(false)
+                        }
+                    }
+                }
+                try {
+                    var img = scene.render(0); for (i in 1..5) img = scene.render(i * 16_000_000L)
+                    val bmp = org.jetbrains.skia.Bitmap.makeFromImage(img)
+                    var dark = 0
+                    for (y in 0 until bmp.height step 4) for (x in 0 until bmp.width step 4) { val c = bmp.getColor(x, y); if (((c shr 16) and 0xFF) + ((c shr 8) and 0xFF) + (c and 0xFF) < 300) dark++ }
+                    val name = if (lang == 1) "zh" else "en"
+                    img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes?.let { File(dir, "smoke-proto2-$name.png").writeBytes(it) }
+                    require(dark > 50) { "协议修订 2 界面（lang=$lang）几乎没画出东西：$dark" }
+                    res += "$name 深色点 $dark"
+                } finally { scene.close() }
+            }
+        } finally { DeskLink.setTestUi(null, null); DeskLink.changeRxMulti(oldMulti); DeskLink.changeStereoTx(oldTx); I18n.set(oldLang) }
+        return res.joinToString("；") + "；PNG smoke-proto2-{zh,en}.png"
+    }
+
+    /** Goertzel：[x] 中 [f] Hz 的能量（[ch] 声道交错时取第 [c] 声道） */
+    private fun tone(x: ShortArray, f: Double, ch: Int = 1, c: Int = 0): Double {
+        val n = x.size / ch; val w = 2 * Math.PI * f / MmLink.SR; val k = 2 * Math.cos(w)
+        var s1 = 0.0; var s2 = 0.0
+        for (i in 0 until n) { val s0 = x[i * ch + c] + k * s1 - s2; s2 = s1; s1 = s0 }
+        return s1 * s1 + s2 * s2 - k * s1 * s2
+    }
+    private fun waitUntil(ms: Long, c: () -> Boolean): Boolean { val end = System.currentTimeMillis() + ms; while (!c() && System.currentTimeMillis() < end) Thread.sleep(30); return c() }
+
+    /** B9a 混音纯函数：软限幅（≤ −1 dBFS 原样、单调、不超 32767）、三路正弦混音频谱三个峰、淡出、两路满幅限幅不回绕 */
+    private fun mixMath(): String {
+        val t = MixMath.THRESH
+        require(MixMath.softLimit(t) == t && MixMath.softLimit(-1000) == -1000) { "−1 dBFS 以内应原样" }
+        var prev = -1
+        for (x in t..200_000 step 97) { val y = MixMath.softLimit(x); require(y >= prev && y <= 32767) { "softLimit($x)=$y 不单调或超限" }; prev = y; require(MixMath.softLimit(-x) == -y) { "不对称" } }
+        val n = 4800
+        fun sine(f: Double, a: Int) = ShortArray(n) { (a * Math.sin(2 * Math.PI * f * it / MmLink.SR)).toInt().toShort() }
+        val a = sine(300.0, 6000); val b = sine(700.0, 6000); val c = sine(1500.0, 6000)
+        val out = ShortArray(n)
+        val lim = MixMath.mix(listOf(a, b, c), floatArrayOf(1f, 1f, 1f), BooleanArray(3), out, n, 1)
+        require(lim == 0) { "正常音量不该限幅（$lim）" }
+        val e = listOf(300.0, 700.0, 1500.0).map { tone(out, it) }; val off = tone(out, 1100.0)
+        require(e.all { it > off * 1000 }) { "混音后三个峰不明显：$e vs $off" }
+        // 静音一路（增益 0）
+        MixMath.mix(listOf(a, b), floatArrayOf(1f, 0f), BooleanArray(2), out.also { }, n, 1)
+        require(tone(out, 700.0) < tone(out, 300.0) / 1e6) { "增益 0 的一路没静音" }
+        // 淡出：最后一个样本接近 0
+        val dc = ShortArray(480) { 20000 }; val o2 = ShortArray(480)
+        MixMath.mix(listOf(dc), floatArrayOf(1f), booleanArrayOf(true), o2, 480, 1)
+        require(o2[0] > 19000 && o2[479] < 200) { "淡出不对：首 ${o2[0]} 尾 ${o2[479]}" }
+        // 两路满幅相加：限幅、不回绕
+        val big = ShortArray(480) { 30000 }; val o3 = ShortArray(480)
+        val l3 = MixMath.mix(listOf(big, big), floatArrayOf(1f, 1f), BooleanArray(2), o3, 480, 1)
+        require(l3 == 480 && o3.all { it in t..32767 }) { "满幅相加限幅不对：$l3 ${o3[0]}" }
+        return "softLimit 单调对称、三峰混音 0 限幅、静音 / 淡出 / 满幅限幅（${o3[0]}）正确"
+    }
+
+    /** B9b：DeskPlayout 单声道 / 立体声切换、readCh 复制与 (L+R)/2，漂移裁剪后左右不错位（共享 MmPlayoutN） */
+    private fun playoutStereo(): String {
+        val pb = DeskPlayout(); pb.jitterMs = 5f
+        val st = ShortArray(960) { if (it % 2 == 0) 1000 else -3000 }
+        val o = ShortArray(960)
+        repeat(20) { pb.writeCh(st, 2) }
+        require(pb.stereo && pb.srcChannels == 2) { "写立体声后没进双声道" }
+        var ok = 0
+        // 起播 2 ms 淡入：左右按同一比例，右 = −3 × 左
+        repeat(10) { if (pb.readCh(o, 480, 2) == 480) { ok++; for (i in 0 until 480) require(kotlin.math.abs(o[2 * i + 1] + 3 * o[2 * i]) <= 3) { "L/R 错位 i=$i ${o[2 * i]}/${o[2 * i + 1]}" } } }
+        require(ok > 0 && o[400] == 1000.toShort() && o[401] == (-3000).toShort()) { "立体声读出不对：${o[400]}/${o[401]}" }
+        pb.readCh(o, 480, 1)
+        require(o[200] == ((1000 - 3000) / 2).toShort()) { "立体声读成单声道应为 (L+R)/2，实际 ${o[200]}" }
+        // 回到单声道：旧路径；双声道读法复制到两个声道
+        val mono = ShortArray(480) { 1234 }
+        repeat(20) { pb.write(mono) }
+        require(!pb.stereo) { "写单声道后没回到单声道" }
+        var dup = false
+        repeat(10) { if (pb.readCh(o, 480, 2) == 480) dup = o[100] == 1234.toShort() && o[101] == 1234.toShort() }
+        require(dup) { "单声道读成双声道应复制到两个声道" }
+        // 漂移：对方时钟快 1%，120 秒，左右始终不错位
+        val p2 = DeskPlayout(); p2.jitterMs = 10f
+        var frames = 0L; var bad = 0
+        val f = ShortArray(960); var ph = 0L
+        for (i in 0 until 12_000) {
+            repeat(if (i % 100 == 0) 2 else 1) { for (k in 0 until 480) { val v = (3000 * Math.sin(ph * 0.05)).toInt().toShort(); f[2 * k] = v; f[2 * k + 1] = (-v).toShort(); ph++ }; p2.writeCh(f, 2) }
+            if (p2.readCh(o, 480, 2) == 480) { frames++; for (k in 0 until 480) if (o[2 * k] + o[2 * k + 1] !in -2..2) bad++ }
+        }
+        require(bad == 0) { "漂移裁剪后左右错位 $bad 个样本" }
+        require(p2.trimmedMs in 600..2400) { "立体声漂移裁剪 ${p2.trimmedMs} ms（期望约 1200）" }
+        return "单↔立体声切换、复制 / (L+R)/2 正确；1% 漂移 120 秒：裁剪 ${p2.trimmedMs} ms、左右错位 0、水位 ${p2.sizeMs()} ms"
+    }
+
+    /** 模拟手机（接收 + 发送，可选音色控制）的服务端 */
+    private class FakePhone(val name: String, extra: Int, val rxPref: Int = MmLink.CODEC_OPUS, var allowVoice: Boolean = false, val stereoRx: Boolean = false, platform: String = "android") {
+        val id = MmCrypto.random(16)
+        val got = AtomicInteger(); val gotCh2 = AtomicInteger()
+        @Volatile var lastCodec = -1
+        @Volatile var ses: MmSession? = null
+        val voiceReqs = AtomicInteger()
+        @Volatile var state = 0
+        @Volatile var cur = "v1"
+        val items = listOf(com.taocrypt.micmask.link.MmVoiceItem("v1", "音色一", 1), com.taocrypt.micmask.link.MmVoiceItem("v2", "音色二"), com.taocrypt.micmask.link.MmVoiceItem("v3", "音色三"))
+        val lastStereo = java.util.concurrent.atomic.AtomicReference<ShortArray?>()
+        val code = "975310"
+        val srv: MmLinkServer
+        init {
+            srv = MmLinkServer(0, MmLinkConfig(id, name, platform, MmLink.CAP_RECV or MmLink.CAP_SEND, rxPref, extraCaps = extra or (if (stereoRx) MmLink.CAP_STEREO_RX else 0),
+                dynCaps = { if (allowVoice) MmLink.CAP_VOICE_CTL else 0 }, voiceCtlAllowed = { allowVoice }), { code },
+                { object : MmSessionListener {
+                    override fun onPcm(s: MmSession, pcm: ShortArray) { got.incrementAndGet(); lastCodec = s.rxCodec }
+                    override fun onPcmCh(s: MmSession, pcm: ShortArray, ch: Int) { gotCh2.incrementAndGet(); lastCodec = s.rxCodec; lastStereo.set(pcm.copyOf()) }
+                    override fun onVoiceReq(s: MmSession, req: com.taocrypt.micmask.link.MmVoiceReq) {
+                        voiceReqs.incrementAndGet()
+                        when (req.op) {
+                            com.taocrypt.micmask.link.MmVoiceReq.OP_SWITCH -> {
+                                if (items.none { it.id == req.id }) { s.sendVoiceInfo(VI(VI.KIND_REPLY, req.reqId, VI.R_NO_SUCH, state)); return }
+                                s.sendVoiceInfo(VI(VI.KIND_REPLY, req.reqId, VI.R_STARTED, state))
+                                Thread({ Thread.sleep(120); cur = req.id; s.sendVoiceInfo(VI(VI.KIND_PUSH, 0, VI.R_OK, state, cur, items.first { it.id == cur }.label)) }, "fake-switch").apply { isDaemon = true }.start()
+                            }
+                            else -> s.sendVoiceInfo(VI(VI.KIND_REPLY, req.reqId, VI.R_OK, state, cur, items.first { it.id == cur }.label, items))
+                        }
+                    }
+                } }, { s -> ses = s })
+            srv.start()
+        }
+        val port get() = srv.boundPort
+        val key get() = DeskLink.hex(id)
+        fun stop() { srv.stop(); SavedDevices.remove(key) }
+    }
+
+    /** A11：电脑发送固定 Opus（会话锁）、接收偏好 PCM；模拟手机跟随 → 手机发 PCM、电脑发 Opus；手机重发 CAPS 后电脑仍 Opus；接收中改接收编码 → 手机当场换 */
+    private fun codecSplit(): String {
+        val oldKey = DeskLink.inputKey; val oldMode = DeskLink.codecMode; val oldRx = DeskLink.rxCodecPref
+        val ph = FakePhone("selftest-split", 0, rxPref = MmLink.CODEC_PCM16)
+        var feeder: Thread? = null
+        try {
+            DeskLink.setRxCodec(1)            // 接收 PCM
+            DeskLink.setCodec(1)              // 发送固定 Opus
+            DeskLink.startReceive()
+            DeskLink.setInput("test:sine")
+            DeskLink.startSend("127.0.0.1", ph.port, "selftest-split", ph.code)
+            require(waitUntil(5000) { ph.ses?.peerCaps != null && ph.got.get() > 20 }) { "模拟手机没收到电脑的声音：${DeskLink.txError}" }
+            val s = ph.ses!!
+            feeder = Thread({ val f = ShortArray(MmLink.FRAME) { (4000 * Math.sin(it / 7.0)).toInt().toShort() }; try { while (!s.closed) { s.sendPcm(f); Thread.sleep(10) } } catch (_: InterruptedException) {} }, "split-feed").apply { isDaemon = true; start() }
+            require(waitUntil(3000) { ph.lastCodec == MmLink.CODEC_OPUS }) { "电脑固定 Opus，手机收到编码 ${ph.lastCodec}" }
+            require(waitUntil(3000) { s.txCodec == MmLink.CODEC_PCM16 }) { "电脑接收偏好 PCM，手机发送编码 ${s.txCodec}" }
+            // 手机改自己的接收偏好（重发 CAPS，偏好 Opus → PCM 以外的值）：电脑发送仍是锁定的 Opus（12-08 遗留 / 探针 T4 的反面）
+            s.setRxPrefer(MmLink.CODEC_OPUS); Thread.sleep(400); s.setRxPrefer(MmLink.CODEC_PCM16); Thread.sleep(600)
+            val before = ph.lastCodec
+            require(before == MmLink.CODEC_OPUS) { "手机重发能力后电脑发送被改成 $before（会话锁没生效）" }
+            // 接收中改接收编码 → Opus：手机当场改
+            DeskLink.setRxCodec(0)
+            require(waitUntil(3000) { s.txCodec == MmLink.CODEC_OPUS }) { "接收中改接收编码为 Opus，手机仍发 ${s.txCodec}" }
+            // 发送中改发送编码 → 固定 PCM：立即生效
+            DeskLink.setCodec(2)
+            require(waitUntil(3000) { ph.lastCodec == MmLink.CODEC_PCM16 }) { "发送中改固定 PCM，手机收到 ${ph.lastCodec}" }
+            // 改回跟随：跟手机的接收偏好（PCM）
+            DeskLink.setCodec(0)
+            require(waitUntil(2000) { ph.lastCodec == MmLink.CODEC_PCM16 }) { "跟随手机（偏好 PCM），收到 ${ph.lastCodec}" }
+            return "电脑→手机 Opus（锁定）/ 手机→电脑 PCM（跟随电脑接收偏好）；手机重发能力后仍 Opus；接收中改 Opus 手机当场换；发送中改固定 PCM 立即生效；手机拒收 ${s.rxRejected}"
+        } finally {
+            feeder?.interrupt(); DeskLink.stopSend(); ph.stop(); DeskLink.stopReceive(remember = false)
+            DeskLink.setInput(oldKey); DeskLink.setCodec(oldMode); DeskLink.setRxCodec(oldRx)
+            Thread.sleep(400)
+        }
+    }
+
+    /** E8：手机没允许 → 「未允许」、拿不到列表；打开（重发 CAPS）→ 取到列表；切换成功（回应 1 + 推送）；未知音色 → 3；1.5 秒内再切 → 太频繁；「为对方变声」在跑 → 先确认 */
+    private fun voiceCtl(): String {
+        val oldKey = DeskLink.inputKey
+        val ph = FakePhone("selftest-voice", MmLink.CAP_VOICE, allowVoice = false)
+        try {
+            DeskLink.setInput("test:sine")
+            DeskLink.startSend("127.0.0.1", ph.port, "selftest-voice", ph.code)
+            require(waitUntil(5000) { DeskLink.phoneVoices[ph.key] != null }) { "连上后没有手机音色状态：${DeskLink.txError}" }
+            val k = ph.key
+            require(waitUntil(1000) { DeskLink.phoneVoices[k]?.level == 1 }) { "手机没允许时应是「未允许」，实际 ${DeskLink.phoneVoices[k]}" }
+            Thread.sleep(300)
+            require(ph.voiceReqs.get() == 0 && DeskLink.phoneVoices[k]!!.items.isEmpty()) { "未允许时不应发请求 / 拿到列表" }
+            ph.allowVoice = true; ph.ses!!.resendCaps()
+            require(waitUntil(3000) { DeskLink.phoneVoices[k]?.items?.size == 3 }) { "允许后没取到列表：${DeskLink.phoneVoices[k]}" }
+            require(DeskLink.phoneVoices[k]!!.cur == "v1") { "当前音色不对" }
+            require(DeskLink.pickVoice(k, "v2")) { "切换没发出" }
+            require(waitUntil(3000) { DeskLink.phoneVoices[k]?.let { it.cur == "v2" && it.pending.isEmpty() } == true }) { "切换没完成：${DeskLink.phoneVoices[k]}" }
+            Thread.sleep(1600)
+            DeskLink.pickVoice(k, "no-such")
+            require(waitUntil(2000) { DeskLink.phoneVoices[k]?.let { it.msgErr && it.pending.isEmpty() } == true }) { "未知音色没报错" }
+            DeskLink.pickVoice(k, "v3")   // 1.5 秒内第二次：共享层回「太频繁」
+            require(waitUntil(2000) { DeskLink.phoneVoices[k]?.let { it.msgErr && it.pending.isEmpty() && it.cur == "v2" } == true }) { "太频繁没拒绝：${DeskLink.phoneVoices[k]}" }
+            // 为对方变声在跑：先确认
+            Thread.sleep(1600)
+            ph.state = com.taocrypt.micmask.link.MmVoiceInfo.ST_NODE; ph.ses!!.sendVoiceInfo(com.taocrypt.micmask.link.MmVoiceInfo(1, 0, 0, ph.state, ph.cur, "音色二"))
+            require(waitUntil(2000) { (DeskLink.phoneVoices[k]?.state ?: 0) and com.taocrypt.micmask.link.MmVoiceInfo.ST_NODE != 0 }) { "没收到节点状态" }
+            val n0 = ph.voiceReqs.get()
+            require(!DeskLink.pickVoice(k, "v3") && DeskLink.phoneVoices[k]!!.confirm == "v3" && ph.voiceReqs.get() == n0) { "节点在跑时没先要确认" }
+            require(DeskLink.pickVoice(k, "v3", confirmed = true)) { "确认后没发出" }
+            require(waitUntil(3000) { DeskLink.phoneVoices[k]?.cur == "v3" }) { "确认后没切换" }
+            // 手机再关掉开关：回到「未允许」
+            ph.allowVoice = false; ph.ses!!.resendCaps()
+            require(waitUntil(2000) { DeskLink.phoneVoices[k]?.level == 1 && DeskLink.phoneVoices[k]!!.items.isEmpty() }) { "关掉开关后没回到未允许" }
+            return "未允许→不发请求；允许后取到 3 个音色；切换 v2 成功；未知音色报错；1.5 s 内再切被拒；节点在跑先确认再切 v3；关掉开关回到未允许；手机共收到请求 ${ph.voiceReqs.get()} 个"
+        } finally { DeskLink.stopSend(); ph.stop(); DeskLink.setInput(oldKey); Thread.sleep(300) }
+    }
+
+    /** E8：旧版手机（不声明 CAP_VOICE）→ 「版本较旧」，0 条音色请求；非 android 对端不显示 */
+    private fun voiceCtlOld(): String {
+        val oldKey = DeskLink.inputKey
+        val ph = FakePhone("selftest-voice-old", 0, allowVoice = true)
+        val pc = FakePhone("selftest-voice-pc", MmLink.CAP_VOICE, allowVoice = true, platform = "windows")
+        try {
+            DeskLink.setInput("test:sine")
+            DeskLink.startSend("127.0.0.1", ph.port, "selftest-voice-old", ph.code)
+            require(waitUntil(5000) { DeskLink.phoneVoices[ph.key]?.level == 0 }) { "旧版手机应显示版本较旧：${DeskLink.phoneVoices[ph.key]} ${DeskLink.txError}" }
+            require(!DeskLink.pickVoice(ph.key, "v2")) { "旧版手机不应能切换" }
+            Thread.sleep(500)
+            require(ph.voiceReqs.get() == 0) { "向旧版手机发了 ${ph.voiceReqs.get()} 条音色请求" }
+            DeskLink.stopSend(); Thread.sleep(300)
+            require(DeskLink.phoneVoices[ph.key] == null) { "断开后状态没清掉" }
+            DeskLink.startSend("127.0.0.1", pc.port, "selftest-voice-pc", pc.code)
+            require(waitUntil(4000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "连不上模拟电脑" }
+            Thread.sleep(600)
+            require(DeskLink.phoneVoices[pc.key] == null && pc.voiceReqs.get() == 0) { "对端是电脑时不应显示 / 请求手机音色" }
+            return "旧版手机：版本较旧、0 条请求、断开后清掉；对端是电脑：不显示、0 条请求"
+        } finally { DeskLink.stopSend(); ph.stop(); pc.stop(); DeskLink.setInput(oldKey); Thread.sleep(300) }
+    }
+
+    /** B9a：多台同时接收（上限 3）：3 台同时在混音、各自有声；第 4 台被拒（「接收端已满」）且不踢旧的；同一设备重连替换不占名额；关掉后回到单台接管 */
+    private fun multiRx(): String {
+        val oldMulti = DeskLink.rxMulti; val oldMax = DeskLink.rxMax
+        val phones = ArrayList<MmSession>(); val feeders = ArrayList<Thread>()
+        fun phone(id: ByteArray, name: String, f: Double): MmSession {
+            val s = MmLinkClient.connect("127.0.0.1", MmLink.DEFAULT_PORT, MmLinkConfig(id, name, "android", MmLink.CAP_SEND), DeskLink.code, true, object : MmSessionListener {})
+            phones += s
+            feeders += Thread({ var ph = 0.0; val fr = ShortArray(MmLink.FRAME); try { while (!s.closed) { for (i in fr.indices) { fr[i] = (5000 * Math.sin(ph)).toInt().toShort(); ph += 2 * Math.PI * f / MmLink.SR }; s.sendPcm(fr); Thread.sleep(10) } } catch (_: InterruptedException) {} }, "multi-feed").apply { isDaemon = true; start() }
+            return s
+        }
+        try {
+            DeskLink.changeRxMax(3); DeskLink.changeRxMulti(true)
+            DeskLink.startReceive()
+            require(DeskLink.rxOn && DeskLink.rxMultiActive) { "多台接收没开起来：${DeskLink.rxStatus}" }
+            val ids = List(4) { MmCrypto.random(16) }
+            val a = phone(ids[0], "selftest-mA", 300.0); val b = phone(ids[1], "selftest-mB", 700.0); val c = phone(ids[2], "selftest-mC", 1500.0)
+            require(waitUntil(4000) { DeskLink.mixer.list().size == 3 }) { "3 台没都进混音：${DeskLink.mixer.list().map { it.ses.peerName }}" }
+            require(waitUntil(3000) { DeskLink.mixer.list().all { it.buf.size() > 0 || it.buf.underruns > 0 || it.level.peakDb > -60f } }) { "有手机的声音没进它的通道" }
+            // 第 4 台：被拒，旧的不受影响
+            val d = runCatching { phone(ids[3], "selftest-mD", 2500.0) }.getOrNull()
+            require(d == null || waitUntil(3000) { d.closed }) { "第 4 台没被拒" }
+            require(d == null || d.closeReason.contains("接收端已满")) { "第 4 台的原因不对：${d?.closeReason}" }
+            require(!a.closed && !b.closed && !c.closed) { "满员时踢了已在用的" }
+            require(waitUntil(2000) { DeskLink.rxFullNote.isNotEmpty() }) { "界面没提示满员" }
+            // 同一设备重连：替换旧会话，不占两个名额
+            val a2 = phone(ids[0], "selftest-mA", 300.0)
+            require(waitUntil(3000) { a.closed && !a2.closed }) { "同一设备重连没替换旧会话（a.closed=${a.closed} a2.closed=${a2.closed} ${a2.closeReason}）" }
+            require(waitUntil(2000) { DeskLink.mixer.list().size == 3 }) { "同一设备重连后混音里有 ${DeskLink.mixer.list().size} 台" }
+            // 每台一行
+            require(waitUntil(2500) { DeskLink.rxRows.size == 3 }) { "界面列表 ${DeskLink.rxRows.size} 行" }
+            // 关掉多台：只留最近接入的那台
+            DeskLink.changeRxMulti(false)
+            require(waitUntil(3000) { phones.count { !it.closed } == 1 && !a2.closed }) { "关掉多台后应只留最近的一台，实际活着 ${phones.count { !it.closed }}" }
+            return "3 台同时混音（各自缓冲有声）；第 4 台被拒「${d?.closeReason ?: "连接阶段被断开"}」、旧的不受影响；同一设备重连替换（仍 3 台）；关掉多台只留最近一台；混音限幅 ${DeskLink.mixer.limited}"
+        } finally {
+            feeders.forEach { it.interrupt() }; phones.forEach { runCatching { it.close("自测结束") } }
+            DeskLink.stopReceive(remember = false); DeskLink.changeRxMulti(oldMulti); DeskLink.changeRxMax(oldMax)
+            Thread.sleep(500)
+        }
+    }
+
+    /** B9b：电脑立体声发送（左 440 / 右 880）→ 声明 CAP_STEREO_RX 的对端左右分离；对端发立体声给电脑接收 → 电脑按双声道收 */
+    private fun stereoLoop(): String {
+        val oldKey = DeskLink.inputKey; val oldTx = DeskLink.stereoTx
+        val peer = FakePhone("selftest-stereo-pc", 0, stereoRx = true, platform = "windows")
+        try {
+            DeskLink.changeStereoTx(true)
+            DeskLink.setInput("test:sine-stereo")
+            DeskLink.startSend("127.0.0.1", peer.port, "selftest-stereo-pc", peer.code)
+            require(waitUntil(5000) { peer.gotCh2.get() > 50 }) { "对端没收到立体声帧（单声道 ${peer.got.get()}，立体声 ${peer.gotCh2.get()}）：${DeskLink.txError}" }
+            val st = peer.lastStereo.get()!!
+            val l440 = tone(st, 440.0, 2, 0); val l880 = tone(st, 880.0, 2, 0); val r440 = tone(st, 440.0, 2, 1); val r880 = tone(st, 880.0, 2, 1)
+            val sepL = 10 * Math.log10(l440 / l880.coerceAtLeast(1e-9)); val sepR = 10 * Math.log10(r880 / r440.coerceAtLeast(1e-9))
+            require(sepL > 10 && sepR > 10) { "左右没分开：左 440/880 = ${"%.1f".format(sepL)} dB，右 880/440 = ${"%.1f".format(sepR)} dB" }
+            DeskLink.stopSend(); Thread.sleep(300)
+            // 反方向：对端（新版电脑）发立体声给本机接收
+            DeskLink.startReceive()
+            val tx = MmLinkClient.connect("127.0.0.1", MmLink.DEFAULT_PORT, MmLinkConfig(MmCrypto.random(16), "selftest-stereo-tx", "windows", MmLink.CAP_SEND), DeskLink.code, true, object : MmSessionListener {})
+            try {
+                require(waitUntil(2000) { tx.peerStereoRx }) { "本机接收没声明 CAP_STEREO_RX" }
+                val f = ShortArray(960) { if (it % 2 == 0) 3000 else -3000 }
+                repeat(60) { tx.sendPcmCh(f, 0, f.size, 2); Thread.sleep(10) }
+                require(waitUntil(2000) { DeskLink.playBuf.stereo }) { "本机接收没按立体声写缓冲" }
+            } finally { tx.close("自测结束") }
+            return "电脑→对端 立体声 ${peer.gotCh2.get()} 帧（Opus ${DeskLink.stereoKbps} kbps），左 440/880 ${"%.1f".format(sepL)} dB、右 880/440 ${"%.1f".format(sepR)} dB；对端→电脑 立体声进双声道缓冲"
+        } finally { DeskLink.stopSend(); peer.stop(); DeskLink.stopReceive(remember = false); DeskLink.changeStereoTx(oldTx); DeskLink.setInput(oldKey); Thread.sleep(300) }
+    }
+
+    /** B9b：对端不声明 CAP_STEREO_RX（旧版 / 手机）→ 电脑立体声发送自动按单声道发，对端 0 拒收 */
+    private fun stereoOldPeer(): String {
+        val oldKey = DeskLink.inputKey; val oldTx = DeskLink.stereoTx
+        val peer = FakePhone("selftest-stereo-old", 0, stereoRx = false)
+        try {
+            DeskLink.changeStereoTx(true)
+            DeskLink.setInput("test:sine-stereo")
+            DeskLink.startSend("127.0.0.1", peer.port, "selftest-stereo-old", peer.code)
+            require(waitUntil(5000) { peer.got.get() > 50 }) { "对端没收到声音：${DeskLink.txError}" }
+            require(peer.gotCh2.get() == 0) { "对端没声明立体声却收到 ${peer.gotCh2.get()} 帧立体声" }
+            require(peer.ses!!.rxRejected == 0L) { "对端拒收 ${peer.ses!!.rxRejected}" }
+            return "对端不声明立体声：收到单声道 ${peer.got.get()} 帧、立体声 0、拒收 0"
+        } finally { DeskLink.stopSend(); peer.stop(); DeskLink.changeStereoTx(oldTx); DeskLink.setInput(oldKey); Thread.sleep(300) }
+    }
+
 }
 
 /** 内存测量：工作集 / 私有字节（Windows 用 PowerShell Get-Process，Linux 读 /proc），以及 JVM 堆 / 非堆 / Metaspace / 线程数 */
@@ -1308,4 +1653,5 @@ object SmokeTraffic {
             SavedDevices.list.filter { it.name.startsWith("selftest-") }.forEach { SavedDevices.remove(it.id) }
         }
     }
+
 }

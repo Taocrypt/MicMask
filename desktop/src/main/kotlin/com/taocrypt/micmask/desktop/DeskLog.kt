@@ -157,7 +157,13 @@ object DeskLog {
         appendLine("== 状态")
         appendLine("  接收 ${DeskLink.rxOn} ${DeskLink.rxStatus} ${DeskLink.rxStats}")
         appendLine("  发送 ${DeskLink.txPhase} ${DeskLink.txStatus} ${DeskLink.txStats} ${DeskLink.txError}")
-        appendLine("  输入通道 ${DeskLink.inputKey}，编码模式 ${DeskLink.codecMode}（发送：0 跟随手机 / 1 Opus / 2 PCM），接收编码偏好 ${DeskLink.rxCodecName()}（rx_codec=${DeskLink.rxCodecPref}），自动连接 ${DeskLink.autoConnect}")
+        appendLine("  输入通道 ${DeskLink.inputKey}，自动连接 ${DeskLink.autoConnect}")
+        // 协议修订 2（A11）：接收编码偏好与发送编码分两行写
+        appendLine("  接收编码偏好 ${DeskLink.rxCodecName()}（rx_codec=${DeskLink.rxCodecPref}，会话中改了立即通知对方）")
+        appendLine("  发送编码 ${when (DeskLink.codecMode) { 1 -> "固定 Opus（会话锁定）"; 2 -> "固定 PCM（会话锁定）"; else -> "跟随手机" }}（tx_codec=${DeskLink.codecMode}）")
+        // 协议修订 2（B9a / B9b / E8）
+        appendLine("  多台同时接收 ${DeskLink.rxMulti}（上限 ${DeskLink.rxMax}，当前 ${DeskLink.rxRows.size} 台），立体声播放 ${DeskLink.stereoRx}，立体声发送 ${DeskLink.stereoTx}（${DeskLink.stereoKbps} kbps）")
+        DeskLink.phoneVoices.values.forEach { appendLine("  手机音色：${it.name} ${it.curLabel.ifEmpty { it.cur }.ifEmpty { "?" }}（${when (it.level) { 2 -> "可切换，${it.items.size} 个"; 1 -> "手机未允许"; else -> "手机版本较旧" }}）") }
         appendLine("== 设置项（已脱敏）")
         Settings.snapshot().toSortedMap().forEach { (k, v) ->
             val vv = when {
