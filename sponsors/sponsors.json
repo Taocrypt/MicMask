@@ -1,8 +1,8 @@
 {
  "format": 1,
- "updated": 1796871526,
- "count": 26,
- "total": 155.0,
+ "updated": 1796942251,
+ "count": 30,
+ "total": 185.0,
  "sponsors": [
   {
    "name": "爱发电用户_VmhX",
@@ -20,6 +20,14 @@
    "since": 1796730717,
    "last": 1796730717,
    "expire": 1804506717
+  },
+  {
+   "name": "爱发电用户_c0643",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "amount": 15.0,
+   "since": 1796926329,
+   "last": 1796926329,
+   "expire": 1804702329
   },
   {
    "name": "天域",
@@ -229,6 +237,32 @@
    "last": 1796867557,
    "expire": 1799459557,
    "remark": "希望能一直开发下去"
+  },
+  {
+   "name": "爱发电用户_qKkJ",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-orange.png",
+   "amount": 5.0,
+   "since": 1796913009,
+   "last": 1796913009,
+   "expire": 1799505009
+  },
+  {
+   "name": "爱发电用户_aWUS",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
+   "amount": 5.0,
+   "since": 1796918039,
+   "last": 1796918039,
+   "expire": 1799510039,
+   "remark": "加油"
+  },
+  {
+   "name": "爱发电用户_85NP",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
+   "amount": 5.0,
+   "since": 1796922412,
+   "last": 1796922412,
+   "expire": 1799514412,
+   "remark": "发票"
   }
  ]
 }
