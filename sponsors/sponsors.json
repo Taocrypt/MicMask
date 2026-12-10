@@ -1,8 +1,8 @@
 {
  "format": 1,
- "updated": 1796814973,
- "count": 24,
- "total": 145.0,
+ "updated": 1796871526,
+ "count": 26,
+ "total": 155.0,
  "sponsors": [
   {
    "name": "爱发电用户_VmhX",
@@ -211,6 +211,24 @@
    "last": 1796788287,
    "expire": 1799380287,
    "remark": "呦呦切克闹煎饼果子来一套我说鸡蛋你说要"
+  },
+  {
+   "name": "苍穹同学",
+   "avatar": "https://pic1.afdiancdn.com/user/e51f86ae3ed211efbf1252540025c377/avatar/b3d0a79e482048fad53d51c2054dac30_w822_h823_s158.jpeg",
+   "amount": 5.0,
+   "since": 1796819830,
+   "last": 1796819830,
+   "expire": 1799411830,
+   "remark": "喜欢泥"
+  },
+  {
+   "name": "余",
+   "avatar": "https://pic1.afdiancdn.com/user/5ffa09faf43c11f181dc52540083324c/avatar/607a28fb439c00129a6ef9ecb65fa8fc_w2400_h1080_s766.jpeg",
+   "amount": 5.0,
+   "since": 1796867557,
+   "last": 1796867557,
+   "expire": 1799459557,
+   "remark": "希望能一直开发下去"
   }
  ]
 }
