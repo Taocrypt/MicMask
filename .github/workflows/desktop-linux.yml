@@ -1,0 +1,226 @@
+name: Desktop (Linux)
+
+# Linux 专属移植检查：不复用、不改写 Windows workflow；不创建 GitHub Release、不使用 secrets。
+on:
+  push:
+    branches: [port/linux-desktop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MICMASK_APP_VERSION: 0.1.0-dev.${{ github.run_number }}.${{ github.run_attempt }}
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }} (Debug + Release)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            deb_arch: amd64
+            rpm_arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            deb_arch: arm64
+            rpm_arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install packaging and software-audio tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils fakeroot file libegl1 libgl1 pulseaudio pulseaudio-utils rpm squashfs-tools xvfb
+          command -v pactl
+          command -v pulseaudio
+          command -v parec
+          command -v paplay
+          command -v rpmbuild
+
+      - name: Start software audio service and inspect endpoints
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/micmask-audio"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/micmask-audio/xdg-runtime"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          # Hosted runners may expose a PipeWire Pulse server without module-null-sink support.
+          # Use a private standard PulseAudio daemon so the packaged-app test has a real software endpoint.
+          export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
+          echo "PULSE_SERVER=$PULSE_SERVER" >> "$GITHUB_ENV"
+          mkdir -p "$XDG_RUNTIME_DIR/pulse"
+          chmod 700 "$XDG_RUNTIME_DIR/pulse"
+          (pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --realtime=no --high-priority=no \
+            --log-target="file:$RUNNER_TEMP/micmask-audio/pulseaudio.log" \
+            --load="module-native-protocol-unix socket=$XDG_RUNTIME_DIR/pulse/native auth-anonymous=1" \
+            >"$RUNNER_TEMP/micmask-audio/pulseaudio-launcher.log" 2>&1 & echo $! >"$RUNNER_TEMP/micmask-audio/pulseaudio.pid")
+          for _ in $(seq 1 30); do
+            if pactl info >"$RUNNER_TEMP/micmask-audio/pactl-before.log" 2>&1; then break; fi
+            sleep 1
+          done
+          if ! pactl info >"$RUNNER_TEMP/micmask-audio/pactl-before.log" 2>&1; then
+            cat "$RUNNER_TEMP/micmask-audio/pulseaudio-launcher.log" "$RUNNER_TEMP/micmask-audio/pulseaudio.log" "$RUNNER_TEMP/micmask-audio/pactl-before.log" || true
+            exit 1
+          fi
+          # Create a software sink and monitor source so default-device preservation is tested.
+          pactl load-module module-null-sink sink_name=micmask_ci_default rate=48000 channels=2 sink_properties=device.description=MicMask-CI-Default >"$RUNNER_TEMP/micmask-audio/default-sink-module-id"
+          pactl set-default-sink micmask_ci_default
+          pactl set-default-source micmask_ci_default.monitor
+          pactl info
+          test "$(pactl get-default-sink)" = micmask_ci_default
+          test "$(pactl get-default-source)" = micmask_ci_default.monitor
+          # MicMask endpoints remain absent until the packaged-app smoke test explicitly creates them.
+          pactl list short sinks
+          pactl list short sources
+          pactl get-default-sink
+          pactl get-default-source
+
+      - name: Compile and run JVM tests
+        working-directory: desktop
+        run: ./gradlew --no-daemon --stacktrace -PappVersion="$MICMASK_APP_VERSION" :compileKotlin :test
+
+      - name: Build Release DEB, RPM, and AppImage
+        working-directory: desktop
+        run: ./gradlew --no-daemon --stacktrace -PappVersion="$MICMASK_APP_VERSION" packageReleaseDeb packageReleaseRpm packageReleaseAppImageFile
+
+      - name: Build diagnostic Debug DEB, RPM, and AppImage
+        working-directory: desktop
+        run: ./gradlew --no-daemon --stacktrace -PappVersion="$MICMASK_APP_VERSION" -PdiagnosticBuild=true packageDeb packageRpm packageAppImageFile
+
+      - name: Verify packages and stage artifacts
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          EXPECTED_DEB_ARCH: ${{ matrix.deb_arch }}
+          EXPECTED_RPM_ARCH: ${{ matrix.rpm_arch }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/micmask-linux-artifacts"
+          mkdir -p "$stage/debug" "$stage/release"
+          for variant in main main-release; do
+            if [[ "$variant" == main ]]; then label=debug; else label=release; fi
+            root="desktop/build/compose/binaries/$variant"
+            mapfile -t debs < <(find "$root" -type f -name '*.deb' -print)
+            mapfile -t rpms < <(find "$root" -type f -name '*.rpm' -print)
+            mapfile -t images < <(find "$root" -type f -name "MicMask-$MICMASK_APP_VERSION-$TARGET_ARCH.AppImage" -print)
+            test "${#debs[@]}" -eq 1 || { echo "Expected one $label DEB, found ${#debs[@]}"; exit 1; }
+            test "${#rpms[@]}" -eq 1 || { echo "Expected one $label RPM, found ${#rpms[@]}"; exit 1; }
+            test "${#images[@]}" -eq 1 || { echo "Expected one $label AppImage, found ${#images[@]}"; exit 1; }
+            deb_arch=$(dpkg-deb --field "${debs[0]}" Architecture)
+            rpm_arch=$(rpm -qp --qf '%{ARCH}' "${rpms[0]}")
+            test "$deb_arch" = "$EXPECTED_DEB_ARCH" || { echo "Wrong DEB architecture: $deb_arch"; exit 1; }
+            test "$rpm_arch" = "$EXPECTED_RPM_ARCH" || { echo "Wrong RPM architecture: $rpm_arch"; exit 1; }
+            cp "${debs[0]}" "${rpms[0]}" "${images[0]}" "$stage/$label/"
+            desktop/packaging/test-appimage.sh "${images[0]}" "$MICMASK_APP_VERSION" "$TARGET_ARCH"
+          done
+          find "$stage" -type f -maxdepth 2 -print -exec sha256sum {} \;
+
+      - name: Smoke both packaged AppImages with virtual audio endpoints
+        env:
+          MICMASK_REQUIRE_VIRTUAL_MIC: '1'
+          MICMASK_TEST_VIRTUAL_MIC_LIFECYCLE: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/micmask-linux-smoke"
+          for variant in debug release; do
+            app=$(find "$RUNNER_TEMP/micmask-linux-artifacts/$variant" -maxdepth 1 -type f -name '*.AppImage' -print -quit)
+            test -n "$app" && test -x "$app"
+            log="$RUNNER_TEMP/micmask-linux-smoke/$variant-smoke.txt"
+            echo "Launching $variant $app"
+            set +e
+            APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a --server-args='-screen 0 1280x800x24' "$app" --smoke --no-window --smoke-out="$log" >"$RUNNER_TEMP/micmask-linux-smoke/$variant-stdout.log" 2>&1
+            code=$?
+            set -e
+            cat "$RUNNER_TEMP/micmask-linux-smoke/$variant-stdout.log"
+            test -f "$log" && cat "$log" || true
+            test "$code" -eq 0
+            grep -F 'SMOKE OK' "$log"
+          done
+
+      - name: Upload Linux Debug DEB
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.arch }}-debug-deb-${{ github.run_id }}
+          path: ${{ runner.temp }}/micmask-linux-artifacts/debug/*.deb
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload Linux Debug RPM
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.arch }}-debug-rpm-${{ github.run_id }}
+          path: ${{ runner.temp }}/micmask-linux-artifacts/debug/*.rpm
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload Linux Debug AppImage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.arch }}-debug-appimage-${{ github.run_id }}
+          path: ${{ runner.temp }}/micmask-linux-artifacts/debug/*.AppImage
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload Linux Release DEB
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.arch }}-release-deb-${{ github.run_id }}
+          path: ${{ runner.temp }}/micmask-linux-artifacts/release/*.deb
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload Linux Release RPM
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.arch }}-release-rpm-${{ github.run_id }}
+          path: ${{ runner.temp }}/micmask-linux-artifacts/release/*.rpm
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload Linux Release AppImage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.arch }}-release-appimage-${{ github.run_id }}
+          path: ${{ runner.temp }}/micmask-linux-artifacts/release/*.AppImage
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload Linux build and smoke logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.arch }}-logs-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/micmask-audio/
+            ${{ runner.temp }}/micmask-linux-smoke/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -25,7 +25,7 @@ object AutoUpdate {
     var prompt by mutableStateOf<Updater.Release?>(null); private set
     var promptManual by mutableStateOf(false); private set
     /** 关于页版本行的文字（空 = 还没检查） */
-    var status by mutableStateOf(""); private set
+    var status by mutableStateOf(if (Updater.supported) "" else Updater.unsupportedMessage); private set
     var checking by mutableStateOf(false); private set
     /** 下载 / 安装进行中（弹窗不可关、按钮禁用） */
     var installing by mutableStateOf(false); private set
@@ -41,15 +41,24 @@ object AutoUpdate {
     @Volatile var busyProbe: () -> Boolean = { DeskLink.rxPeer != null || DeskLink.txOn }
     fun busy() = runCatching { busyProbe() }.getOrDefault(false)
 
-    /** 左侧「关于」红点：有新版本且不是被跳过的那个 */
-    val badge: Boolean get() = found?.let { Updater.shouldPrompt(it.version, skipped) } == true
+    /** 左侧「关于」红点：只对当前平台确实可用的更新显示 */
+    val badge: Boolean get() = Updater.supported && found?.let { Updater.canPresentUpdate(DesktopPlatform.osName, it) && Updater.shouldPrompt(it.version, skipped) } == true
 
     @Volatile private var started = false
     @Volatile private var lastAuto = 0L
     @Volatile var lastCheckAt = 0L; private set
 
+    /** 非 Windows 平台清空任何旧的 Windows 更新状态，避免红点、关于页链接或弹窗残留。 */
+    internal fun enforcePlatformSupport(osName: String = DesktopPlatform.osName): Boolean {
+        if (Updater.supportedOn(osName)) return true
+        found = null; prompt = null; promptManual = false
+        status = Updater.unsupportedMessage
+        return false
+    }
+
     /** 启动后台定时检查（只调一次；--startup-probe / 自测不调） */
     fun start() {
+        if (!enforcePlatformSupport()) return
         if (started) return
         started = true
         Thread({
@@ -69,6 +78,10 @@ object AutoUpdate {
     /** 检查一次（阻塞，在后台线程调）。manual：关于页手动检查——显示失败原因、忽略「跳过此版本」、直接弹窗 */
     fun check(manual: Boolean) {
         if (installing) return
+        if (!enforcePlatformSupport()) {
+            if (manual) DeskLog.i("更新", "Linux/macOS 版不请求 Windows win-v 更新源")
+            return
+        }
         if (checking) { if (manual) status = tr("正在检查更新…"); return }
         checking = true
         if (manual || status.isEmpty()) status = tr("正在检查更新…")
@@ -93,7 +106,7 @@ object AutoUpdate {
     }
 
     /** 关于页「查看」：把已发现的版本再弹出来（等同手动） */
-    fun reopen() { found?.let { promptManual = true; prompt = it } }
+    fun reopen() { if (Updater.supported) found?.takeIf { Updater.canPresentUpdate(DesktopPlatform.osName, it) }?.let { promptManual = true; prompt = it } }
 
     /** 「稍后」：关掉弹窗，红点保留；下次定时检查（约 12 小时后）或重启后再提示 */
     fun later() { if (installing) return; prompt?.let { DeskLog.i("更新", "稍后再说 ${it.version}") }; prompt = null; if (installError) { progress = ""; installError = false } }
@@ -109,6 +122,7 @@ object AutoUpdate {
 
     /** 「下载并安装」：走 Updater.downloadAndInstall（测速选源 → 下载 → SHA-256 校验 → 启动带界面的安装 → 退出） */
     fun install(rel: Updater.Release) {
+        if (!Updater.canPresentUpdate(DesktopPlatform.osName, rel)) { enforcePlatformSupport(); return }
         if (installing) return
         installing = true; installError = false; fraction = -1f; progress = tr("准备下载…")
         promptManual = true; prompt = rel   // 关于页点的也用弹窗显示进度
@@ -128,6 +142,9 @@ object AutoUpdate {
 
     /** 自测用：直接设置待弹窗的版本 / 清空 */
     internal fun testPrompt(r: Updater.Release?, manual: Boolean = false) { promptManual = manual; prompt = r; found = r }
+    internal fun testState(foundValue: Updater.Release?, promptValue: Updater.Release?, manual: Boolean, statusValue: String) {
+        found = foundValue; prompt = promptValue; promptManual = manual; status = statusValue
+    }
     /** 自测用：恢复「跳过此版本」原值（空则删掉设置项的值） */
     internal fun testSkip(v: String) { Settings.set("upd_skip", v); skipped = v }
 }

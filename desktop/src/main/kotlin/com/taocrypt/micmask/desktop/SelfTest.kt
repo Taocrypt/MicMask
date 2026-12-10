@@ -348,7 +348,7 @@ object SelfTest {
             "桌面：${KnownFolder.desktop()?.path ?: "（Shell 没给，用旧写法）"} → 导出目录 ${DeskLog.exportDir().path}"
         }
         check("beacon-slot") {
-            val c = org.json.JSONObject("""{"slots":[{"id":1,"position":"about","title":"A","weight":1,"priority":0},{"id":2,"position":"about","title":"B","weight":3,"priority":5},{"id":3,"position":"about","title":"C","weight":1,"priority":5},{"id":4,"position":"home_bottom","title":"D","platforms":["android"]},{"id":5,"position":"home_bottom","title":"E","plat":"windows,android"}]}""")
+            val c = org.json.JSONObject("""{"slots":[{"id":1,"position":"about","title":"A","weight":1,"priority":0},{"id":2,"position":"about","title":"B","weight":3,"priority":5},{"id":3,"position":"about","title":"C","weight":1,"priority":5},{"id":4,"position":"home_bottom","title":"D","platforms":["android"]},{"id":5,"position":"home_bottom","title":"E","plat":"${DesktopPlatform.id},android"}]}""")
             val ss = DeskBeacon.slots(c)
             require(ss.map { it.id } == listOf(1L, 2L, 3L, 5L)) { "平台过滤不对：${ss.map { it.id }}" }
             val ab = ss.filter { it.position == "about" }
@@ -420,6 +420,7 @@ object SelfTest {
         }
         check("native-audio") { nativeAudio() }
         check("native-fallback") { nativeFallback() }
+        check("linux-audio") { linuxAudio() }
         check("app-capture") { appCapture() }
         check("downmix") {
             // 立体声只有左声道有声：旧做法平均成一半（−6 dB），新做法取有信号的声道
@@ -807,13 +808,18 @@ object SelfTest {
             (if (sess.isNotEmpty()) "（" + sess.take(5).joinToString { it.exe } + "）" else "") + " · 默认录音：$cap · 默认播放：$ren · 双声道录音：$cap2 · 双声道播放：$ren2"
     }
 
-    /** 回退：native 加载失败（模拟 dll 缺失）时 Capturer / Player 走 DirectSound */
+    /** 回退：Windows 模拟 native 缺失；Linux 使用独立 PipeWire/PulseAudio 后端。 */
     private fun nativeFallback(): String {
+        if (DesktopPlatform.isLinux) {
+            NativeAudio.resetForTest()
+            require(NativeAudio.load() == null) { "Linux 不应加载 Windows native audio" }
+            return "Linux 使用独立 PipeWire/PulseAudio 后端（WASAPI/DirectSound 回退仅适用于 Windows）"
+        }
         NativeAudio.overridePath = File(System.getProperty("java.io.tmpdir"), "no-such-mmaudio.dll").path
         NativeAudio.resetForTest()
         try {
             require(!NativeAudio.available) { "dll 不存在时仍报告可用" }
-            val c = AudioIO.Capturer(null) { }.start()
+            val c = AudioIO.Capturer(null, onFrame = {}).start()
             val p = AudioIO.Player(null, DeskPlayout()).start()
             Thread.sleep(600)
             val r = "录音 ${c.backend}${c.error?.let { "（$it）" } ?: ""} · 播放 ${p.backend}${p.error?.let { "（$it）" } ?: ""}"
@@ -823,8 +829,103 @@ object SelfTest {
         } finally { NativeAudio.overridePath = null; NativeAudio.resetForTest(); NativeAudio.load() }
     }
 
-    /** 按应用抓声音：抓「除本进程以外的所有声音」1 秒（runner 上没人出声，应读到 native 补的静音帧）。环境不支持只记录，不算失败 */
+    /** Exercises PipeWire endpoints and, in CI, MicMask-owned virtual-module and child-process lifecycles. */
+    private fun linuxAudio(): String {
+        if (!DesktopPlatform.isLinux) return "非 Linux：跳过"
+        if (!LinuxAudio.available) return "PipeWire/PulseAudio 当前不可用；跳过端点 I/O 检查"
+        LinuxAudio.refreshDevices()
+        val required = System.getenv("MICMASK_REQUIRE_VIRTUAL_MIC") == "1"
+        val lifecycle = System.getenv("MICMASK_TEST_VIRTUAL_MIC_LIFECYCLE") == "1"
+        val initialSinks = LinuxAudio.outputs().mapNotNull { it.pulseName }.toSet()
+        val initialSources = LinuxAudio.inputs().mapNotNull { it.pulseName }.toSet()
+        val beforeSink = LinuxAudio.defaultSinkName()
+        val beforeSource = LinuxAudio.defaultSourceName()
+
+        if (required && !LinuxAudio.virtualMicReady() && lifecycle) {
+            val message = LinuxAudio.ensureVirtualMic()
+            LinuxAudio.refreshDevices()
+            require(LinuxAudio.virtualMicReady()) { "MicMask 手动创建虚拟麦克风失败：$message" }
+        }
+        val ready = LinuxAudio.virtualMicReady()
+        if (required) require(ready) { "CI 虚拟麦克风 sink/source 缺失" }
+        val sinks = LinuxAudio.outputs(); val sources = LinuxAudio.inputs()
+        require(sinks.isNotEmpty() && sources.isNotEmpty()) { "Pulse 兼容服务在线但未枚举到音频端点" }
+
+        if (ready) {
+            val sink = sinks.first { it.pulseName == LinuxAudio.VIRTUAL_SINK_NAME }
+            val source = sources.first { it.pulseName == LinuxAudio.VIRTUAL_SOURCE_NAME }
+            var playback: LinuxAudio.Playback? = null
+            var capture: LinuxAudio.Capture? = null
+            var playbackPid = -1L
+            var capturePid = -1L
+            try {
+                playback = LinuxAudio.Playback.open(sink.pulseName, 1)
+                capture = LinuxAudio.Capture.open(source.pulseName, 1)
+                playbackPid = playback.processId; capturePid = capture.processId
+                playback.write(ByteArray(960), 960)
+                val frame = ByteArray(960)
+                require(capture.readFully(frame) == frame.size) { "虚拟麦克风未能读取完整 PCM 帧" }
+                require(playback.alive && capture.alive()) { "PipeWire/PulseAudio PCM 子进程意外退出" }
+            } finally {
+                capture?.close(); playback?.close()
+            }
+            require(childProcessExited(capturePid) && childProcessExited(playbackPid)) {
+                "关闭 PCM 流后 parec/paplay 子进程仍存活：parec=$capturePid paplay=$playbackPid"
+            }
+            val missingSourceFails = runCatching { LinuxAudio.Capture.open("__micmask_missing_source_test__", 1) }.isFailure
+            val missingSinkFails = runCatching { LinuxAudio.Playback.open("__micmask_missing_sink_test__", 1) }.isFailure
+            require(missingSourceFails && missingSinkFails) { "明确指定的不存在端点不应静默回退到系统默认设备" }
+        }
+
+        if (lifecycle && LinuxAudio.virtualMicOwnedByThisProcess()) {
+            val stopMessage = LinuxAudio.stopVirtualMic()
+            LinuxAudio.refreshDevices()
+            require(!LinuxAudio.virtualMicOwnedByThisProcess()) { "停止后仍有本进程拥有的虚拟模块：$stopMessage" }
+            val afterSinks = LinuxAudio.outputs().mapNotNull { it.pulseName }.toSet()
+            val afterSources = LinuxAudio.inputs().mapNotNull { it.pulseName }.toSet()
+            require(afterSinks == initialSinks && afterSources == initialSources) {
+                "卸载后音频端点与测试前不一致：sinks=${afterSinks - initialSinks}/${initialSinks - afterSinks} sources=${afterSources - initialSources}/${initialSources - afterSources}"
+            }
+        }
+        require(beforeSink == LinuxAudio.defaultSinkName() && beforeSource == LinuxAudio.defaultSourceName()) {
+            "虚拟端点测试修改了系统默认设备：sink $beforeSink → ${LinuxAudio.defaultSinkName()}，source $beforeSource → ${LinuxAudio.defaultSourceName()}"
+        }
+        return "PipeWire/PulseAudio：${sinks.size} 个播放端、${sources.size} 个录音端；${if (ready) "虚拟麦克风 PCM 读写通过、parec/paplay 已退出" else "无 MicMask 虚拟麦克风"}；系统默认设备保持不变"
+    }
+
+    private fun childProcessExited(pid: Long): Boolean {
+        if (pid <= 0) return true
+        val until = System.currentTimeMillis() + 1500
+        while (System.currentTimeMillis() < until) {
+            if (java.lang.ProcessHandle.of(pid).map { !it.isAlive }.orElse(true)) return true
+            Thread.sleep(25)
+        }
+        return java.lang.ProcessHandle.of(pid).map { !it.isAlive }.orElse(true)
+    }
+
+    /** 按应用抓声音：Linux 自测只抓当前自测进程，避免重路由其他应用；环境不支持只记录，不算失败。 */
     private fun appCapture(): String {
+        if (DesktopPlatform.isLinux) {
+            if (!LinuxAudio.available) return "WARN Linux 按应用捕获未测：PipeWire/PulseAudio 兼容服务不可用"
+            val pid = ProcessHandle.current().pid().toInt()
+            val frames = AtomicInteger()
+            val capture = AudioIO.AppCapturer(pid, false, "selftest-app") { frames.incrementAndGet() }.start()
+            val stopped = try {
+                Thread.sleep(1200)
+                capture.stopAndWait(3000)
+            } finally {
+                capture.stop()
+            }
+            if (!stopped) return "WARN Linux 按应用捕获线程未能在 3 秒内退出（PID $pid）"
+            val listed = LinuxAudio.routingCommand(listOf("pactl", "list", "short", "modules"))
+            if (listed.code != 0) return "WARN Linux 按应用捕获已停止，但无法核验临时模块清理"
+            val prefix = "sink_name=micmask_appcap_${pid}_"
+            val leftovers = LinuxAudio.parsePulseModules(listed.output).filter { it.arguments.contains(prefix) }
+            if (leftovers.isNotEmpty()) return "WARN Linux 按应用捕获结束后仍有临时模块 ${leftovers.joinToString { it.id }}"
+            if (capture.error != null) return "WARN Linux 按应用捕获打开失败：${capture.error}"
+            if (frames.get() == 0) return "WARN Linux 按应用捕获未收到 PCM 帧"
+            return "PipeWire/PulseAudio 按应用捕获已运行 1.2 秒：仅目标为当前自测进程 PID $pid，收到 ${frames.get()} 帧 PCM，临时模块已清理；本测试未验证真实桌面中其他应用的可听路由"
+        }
         if (!NativeAudio.processLoopbackSupported) return "不支持：${if (!NativeAudio.available) NativeAudio.loadError else "Windows build ${NativeAudio.winBuild} < 19041"}"
         val n = AtomicInteger()
         val c = AudioIO.AppCapturer(ProcessHandle.current().pid().toInt(), true, "selftest") { n.incrementAndGet() }.start()
@@ -850,17 +951,18 @@ object SelfTest {
         return "AGC：−33 → ${"%.1f".format(agcOut)} dBFS（AGC ${"%+.1f".format(g.agcDb)} dB）；+12 dB 满幅正弦限幅后峰值 $pk（≤ −1 dBFS）；+6 dB：$before → $after"
     }
 
-    /** Beacon：未启用时一个请求都不发；用本机模拟后台验证公告平台过滤、赞赏墙空表、统计上报 ch=windows / plat=windows */
+    /** Beacon：未启用时一个请求都不发；用本机模拟后台验证当前桌面平台的公告过滤、空赞赏墙和统计上报 */
     private fun beaconTest(): String {
         val r0 = DeskBeacon.requests
         val builtIn = DeskBeacon.enabled
+        val platform = DesktopPlatform.id
         if (!builtIn) {
             DeskBeacon.fetchConfig(); DeskBeacon.track("x"); DeskBeacon.flush()
             require(DeskBeacon.sponsors() == null && DeskBeacon.requests == r0) { "未启用时发了请求" }
         }
         val ss = java.net.ServerSocket(0, 10, java.net.InetAddress.getLoopbackAddress())
         val got = java.util.concurrent.CopyOnWriteArrayList<String>()
-        val notices = """{"notices":[{"id":1,"title":"all","body":"b","rev":1,"style":"dialog","frequency":"once"},{"id":2,"title":"android","body":"b","rev":1,"platforms":["android"]},{"id":3,"title":"win","body":"b","rev":1,"plat":"windows,macos","style":"banner"},{"id":4,"title":"old","body":"b","rev":1,"end":1000}]}"""
+        val notices = """{"notices":[{"id":1,"title":"all","body":"b","rev":1,"style":"dialog","frequency":"once"},{"id":2,"title":"android","body":"b","rev":1,"platforms":["android"]},{"id":3,"title":"desktop","body":"b","rev":1,"plat":"$platform,macos","style":"banner"},{"id":4,"title":"old","body":"b","rev":1,"end":1000}]}"""
         val th = Thread({
             runCatching {
                 while (true) {
@@ -889,10 +991,10 @@ object SelfTest {
             require(w.sponsors.isEmpty() && w.contributors.isEmpty()) { "空赞赏墙解析出了名字" }
             DeskBeacon.enableAnalytics(true); DeskBeacon.track("selftest_event", mapOf("k" to 1)); DeskBeacon.flush()
             val ev = got.firstOrNull { it.startsWith("POST") } ?: error("没有上报：$got")
-            require(ev.contains("\"ch\":\"windows\"") && ev.contains("\"plat\":\"windows\"") && ev.contains("selftest_event")) { "上报内容不对：$ev" }
+            require(ev.contains("\"ch\":\"$platform\"") && ev.contains("\"plat\":\"$platform\"") && ev.contains("selftest_event")) { "上报内容不对：$ev" }
             val cfgReq = got.first { it.contains("/config") }
-            require(cfgReq.contains("ch=windows") && !cfgReq.contains("ver=")) { "config 请求参数不对：$cfgReq" }
-            return (if (builtIn) "本构建已启用后台（跳过 0 请求检查）" else "未启用时 0 请求") + "；模拟后台：公告 4→${ids.size} 条（平台/过期过滤）、空赞赏墙 0 个名字、统计 ch=windows plat=windows"
+            require(cfgReq.contains("ch=$platform") && !cfgReq.contains("ver=")) { "config 请求参数不对：$cfgReq" }
+            return (if (builtIn) "本构建已启用后台（跳过 0 请求检查）" else "未启用时 0 请求") + "；模拟后台：公告 4→${ids.size} 条（平台/过期过滤）、空赞赏墙 0 个名字、统计 ch=$platform plat=$platform"
         } finally {
             DeskBeacon.enableAnalytics(oldA); DeskBeacon.testOverride = null; runCatching { ss.close() }
             runCatching { File(Settings.dir, "beacon_config.json").delete(); File(Settings.dir, "beacon_queue.json").delete() }
@@ -1015,11 +1117,12 @@ object SelfTest {
         }
     }
 
-    /** 基础统计：同意过说明、统计开关关 → 只报手机 ESSENTIAL 的 5 种事件（os 只报 Windows、dev 空、不带 osv/arch）；ack/mute 等非基础事件不报；没同意 → 什么都不报 */
+    /** 基础统计：同意过说明、统计开关关 → 只报手机 ESSENTIAL 的 5 种事件（os 只报平台名、dev 空、不带 osv/arch）；ack/mute 等非基础事件不报；没同意 → 什么都不报 */
     private fun essentialTest(): String {
         val got = java.util.concurrent.CopyOnWriteArrayList<String>()
         val (port, close) = mockBeacon { first, body, _ -> if (first.contains("/events")) got += body; 200 to "{}" }
         val oldA = DeskBeacon.analytics; val oldC = DeskBeacon.consentVer
+        val baseOs = DeskBeacon.osLabel(false); val fullOs = DeskBeacon.osLabel(true)
         DeskBeacon.testOverride = Triple("http://127.0.0.1:$port", "selftest", "k")
         val ess = listOf("\$launch", "\$notice_view", "\$notice_click", "\$slot_view", "\$slot_click")
         val nonEss = listOf("\$notice_ack", "\$notice_mute", "link_rx_start", "\$crash")
@@ -1046,15 +1149,15 @@ object SelfTest {
             val n = names(); val all = got.joinToString("\n")
             for (e in ess) require(e in n) { "统计关时基础事件 $e 没上报：$n" }
             for (e in nonEss) require(e !in n) { "统计关时上报了非基础事件 $e：$n" }
-            require(got.all { org.json.JSONObject(it).let { o -> o.optString("os") == "Windows" && o.optString("dev") == "" } }) { "只有基础统计时不应带系统版本/机型：$all" }
+            require(got.all { org.json.JSONObject(it).let { o -> o.optString("os") == baseOs && o.optString("dev") == "" } }) { "只有基础统计时不应带系统版本/机型：$all" }
             require(!all.contains("\"osv\"") && !all.contains("\"arch\"")) { "只有基础统计时事件里不应带 osv/arch：$all" }
-            // 4) 统计开：非基础事件也报，且带 Windows 版本
+            // 4) 统计开：非基础事件也报，且带当前桌面平台的系统名称
             got.clear(); DeskBeacon.enableAnalytics(true)
             trackAll(); DeskBeacon.flush()
             val n2 = names()
             for (e in ess + nonEss) require(e in n2) { "统计开时 $e 没上报：$n2" }
-            require(got.all { org.json.JSONObject(it).optString("os").startsWith("Windows") }) { "统计开时应带 Windows 版本：$got" }
-            return "未同意：0 条；已同意 + 统计关：报 ${ess.joinToString("/")}（os 只报 Windows、dev 空、无 osv/arch），不报 ${nonEss.joinToString("/")}；统计开：全部上报"
+            require(got.all { org.json.JSONObject(it).optString("os") == fullOs }) { "统计开时系统标签不匹配：$got，预期 $fullOs" }
+            return "未同意：0 条；已同意 + 统计关：报 ${ess.joinToString("/")}（os=$baseOs、dev 空、无 osv/arch），不报 ${nonEss.joinToString("/")}；统计开：全部上报（os=$fullOs）"
         } finally {
             close(); DeskBeacon.testSetConsent(oldC); DeskBeacon.enableAnalytics(oldA); DeskBeacon.testOverride = null; DeskBeacon.testResetConfig(); cleanBeaconFiles()
         }
@@ -1093,6 +1196,22 @@ object SelfTest {
 
     /** 新版本弹窗：空闲时显示；传音中（自动检查发现的）不显示、手动的照常显示；有别的弹框时排队；「跳过此版本」后关闭并记住。截图 smoke-update-dialog-{zh,en}[-dark].png */
     private fun updateDialogTest(dir: File): String {
+        if (!Updater.supported) {
+            val oldFound = AutoUpdate.found; val oldPrompt = AutoUpdate.prompt
+            val oldManual = AutoUpdate.promptManual; val oldStatus = AutoUpdate.status
+            val windowsRelease = Updater.Release("win-v9.9.9", "9.9.9", false, "", "", listOf(
+                Updater.Asset("MicMask-9.9.9-windows-x64.msi", "https://example.invalid/app.msi", 1),
+            ))
+            try {
+                AutoUpdate.testState(windowsRelease, windowsRelease, manual = true, statusValue = "stale Windows update")
+                require(!Updater.canPresentUpdate(DesktopPlatform.osName, windowsRelease)) { "非Windows平台把 Windows-only 发行版标成可用更新" }
+                require(!AutoUpdate.enforcePlatformSupport()) { "非Windows平台错误地启用了应用内更新" }
+                require(AutoUpdate.found == null && AutoUpdate.prompt == null && !AutoUpdate.promptManual) { "不支持的平台没有清除遗留更新提示" }
+                return "非Windows平台：Windows-only win-v 更新不显示，遗留提示已清除"
+            } finally {
+                AutoUpdate.testState(oldFound, oldPrompt, oldManual, oldStatus)
+            }
+        }
         val busy = androidx.compose.runtime.mutableStateOf(false)
         val blocked = androidx.compose.runtime.mutableStateOf(false)
         val oldProbe = AutoUpdate.busyProbe; val oldSkip = Settings.get("upd_skip")

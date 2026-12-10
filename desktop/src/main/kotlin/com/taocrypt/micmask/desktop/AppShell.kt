@@ -32,7 +32,7 @@ import javax.swing.event.PopupMenuListener
  */
 class SingleInstance(private val dir: File = defaultDir) {
     companion object {
-        val defaultDir: File get() = (System.getenv("LOCALAPPDATA")?.let { File(it, "MicMask") } ?: File(System.getProperty("user.home"), ".micmask"))
+        val defaultDir: File get() = DesktopPlatform.stateDir
         private const val SEP = "\u0001"
     }
 
@@ -45,7 +45,7 @@ class SingleInstance(private val dir: File = defaultDir) {
 
     /** true = 本进程是唯一实例（已开始监听）；false = 已有实例，请求已转交（或转交失败），调用方应立即退出 */
     fun acquire(args: List<String>, onActivate: (List<String>) -> Unit): Boolean {
-        dir.mkdirs()
+        DesktopPlatform.ensurePrivateDirectory(dir)
         val lf = File(dir, "instance.lock"); val pf = File(dir, "instance.port")
         val ch = runCatching { RandomAccessFile(lf, "rw").channel }.getOrElse { return true }   // 锁文件都开不了：不做单实例，照常启动
         val l = try { ch.tryLock() } catch (_: OverlappingFileLockException) { null } catch (_: Exception) { ch.close(); return true }
@@ -63,7 +63,9 @@ class SingleInstance(private val dir: File = defaultDir) {
         server = ss
         val tmp = File(dir, "instance.port.tmp")
         tmp.writeText("${ss.localPort} $tok ${ProcessHandle.current().pid()}")
+        DesktopPlatform.restrictFile(lf); DesktopPlatform.restrictFile(tmp)
         if (!tmp.renameTo(pf)) { pf.delete(); tmp.renameTo(pf) }
+        DesktopPlatform.restrictFile(pf)
         Thread({
             while (!ss.isClosed) {
                 val s = runCatching { ss.accept() }.getOrNull() ?: break

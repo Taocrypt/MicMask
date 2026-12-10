@@ -7,7 +7,7 @@ import java.net.URL
 import java.security.MessageDigest
 
 /**
- * 电脑版检查更新：读 GitHub Releases，只看 win-v 开头的标签（电脑版独立标签，Release 一律 make_latest=false，不影响安卓的 Latest）。
+ * Windows 版检查更新：读 GitHub Releases，只看 win-v 开头的标签（电脑版独立标签，Release 一律 make_latest=false，不影响安卓的 Latest）。
  * 资产：MicMask-<版本>-windows-x64.msi / .exe。比较规则同手机端 Updater（数字段 + alpha<beta<rc<正式）。
  * 镜像加速与手机端 app/.../update/Updater.kt 同一套逻辑：
  *  - 检查：GitHub API 直连 → 不通时读滚动发布 update-feed 里的 win-beta.json / win-stable.json（用户镜像 → 直连 → 候选镜像并发）
@@ -21,6 +21,14 @@ object Updater {
     const val API = "https://api.github.com/repos/Taocrypt/MicMask/releases?per_page=30"
     const val TAG_PREFIX = "win-v"
     const val RELEASES = "https://github.com/Taocrypt/MicMask/releases"
+    /** The existing signed feed/API is Windows-only; Linux must use this official page manually. */
+    const val OFFICIAL_RELEASE_PAGE = RELEASES
+    fun supportedOn(osName: String): Boolean = osName.startsWith("Windows", ignoreCase = true)
+    val supported: Boolean get() = supportedOn(DesktopPlatform.osName)
+    val unsupportedMessage: String get() = tr("Linux/macOS 暂无安全的应用内更新；当前官方清单只有 Windows 安装包。请手动打开官方发布页：{0}", OFFICIAL_RELEASE_PAGE)
+    /** Linux/macOS 目前没有应用内更新器；Windows 也必须有可用安装包才可作为更新候选。 */
+    fun isReleaseSupportedOn(osName: String, release: Release): Boolean = supportedOn(osName) && release.installer() != null
+    fun canPresentUpdate(osName: String, release: Release): Boolean = isReleaseSupportedOn(osName, release)
     /** 滚动发布 update-feed（与手机端共用这个 Release）里的电脑版通道清单 */
     const val FEED_TAG = "update-feed"
     fun feedJson(beta: Boolean) = "$RELEASES/download/$FEED_TAG/${if (beta) "win-beta" else "win-stable"}.json"
@@ -144,11 +152,12 @@ object Updater {
 
     /** 返回比当前新的最新 Release；没有返回 null；GitHub 与镜像都失败抛异常。includePre 默认按设置里的更新通道 */
     fun check(current: String = BuildInfo.VERSION, includePre: Boolean = beta): Release? {
+        if (!supported) return null
         val best = try { checkApi(includePre) } catch (e: Exception) {
             DeskLog.i("更新", "GitHub API 不通（${e.message}），改走通道清单（${if (includePre) "测试版" else "正式版"}）")
             fetchFeed(includePre)
         }
-        return best?.takeIf { isNewer(it.version, current) && (includePre || !it.pre) }
+        return best?.takeIf { isReleaseSupportedOn(DesktopPlatform.osName, it) && isNewer(it.version, current) && (includePre || !it.pre) }
     }
 
     private fun checkApi(includePre: Boolean): Release? {
@@ -160,8 +169,12 @@ object Updater {
                 Release(j.optString("tag_name"), j.optString("tag_name").removePrefix(TAG_PREFIX), j.optBoolean("prerelease"), j.optString("body"), j.optString("html_url"),
                     (0 until a.length()).map { a.getJSONObject(it) }.map { Asset(it.optString("name"), it.optString("browser_download_url"), it.optLong("size")) })
             }
-        return pickBest(rels, includePre)
+        return pickBestForPlatform(DesktopPlatform.osName, rels, includePre)
     }
+
+    /** 平台过滤纯函数（自测覆盖）：Linux/macOS 绝不把 Windows win-v Release 当成可用更新。 */
+    fun pickBestForPlatform(osName: String, rels: List<Release>, includePre: Boolean): Release? =
+        pickBest(rels.filter { isReleaseSupportedOn(osName, it) }, includePre)
 
     /** 纯函数（自测覆盖）：正式版通道只取 pre=false（GitHub prerelease 标记），测试版通道取全部，返回版本最高的 */
     fun pickBest(rels: List<Release>, includePre: Boolean): Release? = rels.filter { includePre || !it.pre }
@@ -256,6 +269,7 @@ object Updater {
 
     /** 下载安装包并校验，返回本地文件；onProgress(已下载, 总大小, 来源名)。按 [plan] 逐个来源尝试，失败换下一个 */
     fun download(rel: Release, onProgress: (Long, Long, String) -> Unit = { _, _, _ -> }): File {
+        check(supported) { unsupportedMessage }
         val a = rel.installer() ?: throw IllegalStateException(tr("这个版本没有 Windows 安装包"))
         onProgress(0, a.size, tr("测速中…"))
         var err: Throwable = IllegalStateException(tr("下载失败"))
@@ -302,6 +316,7 @@ object Updater {
      * Windows 上用 [WinProc] 原样拼命令行启动（属性参数要写成 INSTALLDIR="…"，ProcessBuilder 的整体加引号 msiexec 不认）。
      */
     fun launchInstaller(f: File, extra: List<String> = emptyList()): File {
+        check(supported) { unsupportedMessage }
         val log = File(DeskLog.dir, "install-${f.nameWithoutExtension}-${System.currentTimeMillis() / 1000}.log")
         // 记住用户自选的安装目录：新版 MSI 是「先卸旧版再装新版」（MajorUpgrade），jpackage 只把目录记在带版本号的注册表键下，
         // 不传 INSTALLDIR 会装回默认的 C:\Program Files\MicMask（CI 升级测试 G 实测）。这里把当前安装位置传给 msiexec（EXE 外壳也会转给它）。

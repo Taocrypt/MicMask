@@ -15,13 +15,12 @@ import java.util.Locale
 
 /**
  * 电脑版 Beacon（统计 / 公告 / 赞赏墙），与手机端同一后台、同一 App（读同一个公告源），接口照手机端 beacon/Beacon.kt：
- *   GET  {base}/v1/{appId}/config?lang=&ch=windows&track=&iid=   公告（不带 ver：电脑版版本号与手机 versionCode 不可比，版本条件对电脑版不生效）
+ *   GET  {base}/v1/{appId}/config?lang=&ch={platform}&track=&iid=   公告（不带 ver：电脑版版本号与手机 versionCode 不可比，版本条件对电脑版不生效）
  *   GET  {base}/v1/{appId}/sponsors                              赞赏墙
  *   POST {base}/v1/{appId}/events  {iid,sid,ver,vn,ch,os,dev,lang,plat,ev:[…]}
  *   请求头 X-Client-Key。
- * 平台维度：后台目前没有「平台」字段，电脑版用渠道 ch=windows 区分（统计按渠道分组；公告在后台条件里选渠道
- * 「windows」= 只给电脑版，选「github」= 只给手机版，不选 = 都显示）；另外每条事件带 plat=windows，请求体带 plat 字段，后台以后加平台维度可直接用。
- * 客户端还会过滤公告里的 platforms / plat 字段（数组或逗号分隔，后台以后加了就生效）：写了且不含 windows 的不显示。
+ * 平台维度：后台目前没有「平台」字段，电脑版用渠道 ch={platform} 区分（统计按渠道分组）；另外每条事件带同样的 plat 字段，后台以后加平台维度可直接用。
+ * 客户端还会过滤公告里的 platforms / plat 字段（数组或逗号分隔，后台以后加了就生效）：当前平台、desktop 或 all 才显示。
  *
  * 开关：BEACON_URL / BEACON_APP_ID / BEACON_KEY 构建时注入（CI：secrets.BEACON_URL、secrets.BEACON_APP_ID、secrets.DESKTOP_BEACON_KEY）。
  * 任何一个为空 → [enabled]=false：不发任何请求，界面只显示「未启用」，不显示任何占位数据。
@@ -45,8 +44,9 @@ object DeskBeacon {
     private val key get() = testOverride?.third ?: BuildInfo.BEACON_KEY
     val enabled get() = url.isNotBlank() && appId.isNotBlank() && key.isNotBlank()
     private val base get() = url.trimEnd('/') + "/v1/" + appId
-    const val CHANNEL = "windows"
-    const val PLATFORM = "windows"
+    /** Windows 继续使用原有 windows 渠道；Linux/macOS 不再冒充 Windows。 */
+    val CHANNEL: String get() = DesktopPlatform.id
+    val PLATFORM: String get() = DesktopPlatform.id
     /** 同意框版本：2 = 加基础统计（启动、公告/推荐位曝光与点击，同意即开启）的说明，v1 同意过的用户重新确认一次（同手机 alpha94 做法） */
     const val CONSENT_VERSION = 2
 
@@ -146,7 +146,7 @@ object DeskBeacon {
     fun notices(c: JSONObject? = config): List<Notice> {
         val arr = c?.optJSONArray("notices") ?: return emptyList()
         val now = System.currentTimeMillis()
-        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.filter { forWindows(it) }.map { o ->
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.filter { forCurrentPlatform(it) }.map { o ->
             val bs = o.optJSONArray("buttons") ?: JSONArray()
             Notice(o.optLong("id"), o.optString("title"), o.optString("body"),
                 (0 until bs.length()).mapNotNull { bs.optJSONObject(it) }.map { Button(it.optString("text"), it.optString("url").ifEmpty { null }) },
@@ -156,15 +156,19 @@ object DeskBeacon {
         }.filter { it.end == null || it.end > now }.sortedByDescending { it.priority }
     }
 
-    /** 公告的平台字段（platforms / plat，数组或逗号分隔）：没写 = 所有平台；写了就必须含 windows / desktop */
-    fun forWindows(o: JSONObject): Boolean {
+    /** 公告/推荐位的平台字段：没写 = 所有平台；写了须含当前平台、desktop 或 all。 */
+    fun forCurrentPlatform(o: JSONObject): Boolean {
         val raw = o.opt("platforms") ?: o.opt("plat") ?: return true
         val list = when (raw) {
             is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
             else -> raw.toString().split(',')
         }.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-        return list.isEmpty() || "windows" in list || "desktop" in list || "all" in list
+        return list.isEmpty() || DesktopPlatform.id in list || "desktop" in list || "all" in list
     }
+
+    /** 旧 Windows 自测/调用方入口：名称保留，实际按当前桌面平台过滤。 */
+    @Deprecated("Use forCurrentPlatform")
+    fun forWindows(o: JSONObject): Boolean = forCurrentPlatform(o)
 
     /** 本次启动要弹的公告（频率规则同手机：once 同版本只一次、daily 每天一次、every_launch 每次启动；阻断 > 强制阅读 > 普通） */
     private val shownThisLaunch = HashSet<Long>()
@@ -206,7 +210,7 @@ object DeskBeacon {
 
     fun slots(c: JSONObject? = config): List<Slot> {
         val arr = c?.optJSONArray("slots") ?: return emptyList()
-        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.filter { forWindows(it) }.map { o ->
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.filter { forCurrentPlatform(it) }.map { o ->
             Slot(o.optLong("id"), o.optString("position"), o.optString("title"), o.optString("subtitle"),
                 o.optString("image").ifBlank { null }?.takeIf { it != "null" }, o.optString("url").ifBlank { null }?.takeIf { it != "null" },
                 o.optInt("weight", 1), o.optInt("priority"))
@@ -357,7 +361,7 @@ object DeskBeacon {
     private val queueFile get() = File(Settings.dir, "beacon_queue.json")
     @Volatile private var loaded = false
 
-    /** 统计开时带 Windows 版本 / 架构；只有基础统计时只带 plat（track 会自动加） */
+    /** 统计开时带当前系统版本 / 架构；只有基础统计时只带 plat（track 会自动加） */
     private fun launchProps(): Map<String, Any?> = if (analytics) mapOf("osv" to (System.getProperty("os.version") ?: ""), "arch" to (System.getProperty("os.arch") ?: "")) else emptyMap()
 
     /** 启动：拉公告、记 $launch、每 60 秒上报一次。未启用时什么都不做 */
@@ -406,7 +410,7 @@ object DeskBeacon {
                 val p = e.optJSONObject("p"); if (p == null || FULL_ONLY_PROPS.none { p.has(it) }) e
                 else JSONObject(e.toString()).also { c -> FULL_ONLY_PROPS.forEach { c.getJSONObject("p").remove(it) } }
             })
-            // 只有基础统计时 os 只报「Windows」不带版本，dev 留空
+            // 只有基础统计时 os 只报平台名不带版本，dev 留空
             val body = JSONObject().put("iid", installId).put("sid", sessionId).put("ver", 0).put("vn", BuildInfo.VERSION).put("ch", CHANNEL)
                 .put("os", osLabel(full)).put("dev", "").put("lang", Locale.getDefault().toLanguageTag())
                 .put("plat", PLATFORM).put("ev", ev)
@@ -416,12 +420,17 @@ object DeskBeacon {
         }
     }
 
-    /** 系统版本：统计开时报 os.name（JDK 21 能分出「Windows 10」「Windows 11」；os.version 两者都是 10.0）；
-     *  只有基础统计时只报「Windows」，不带版本（同意框写明基础统计不含 Windows 版本，平台本来就随 plat 上报） */
+    /** 系统版本：统计开时报 os.name（Windows 还可区分 Windows 10/11）；只有基础统计时只报平台名。 */
     internal fun osLabel(full: Boolean): String {
-        if (!full) return "Windows"
+        val platform = when (DesktopPlatform.id) {
+            "windows" -> "Windows"
+            "linux" -> "Linux"
+            "macos" -> "macOS"
+            else -> "Desktop"
+        }
+        if (!full) return platform
         val n = System.getProperty("os.name").orEmpty().trim()
-        return (if (n.startsWith("Windows")) n else "Windows " + System.getProperty("os.version").orEmpty()).take(20)
+        return (n.ifEmpty { platform }).take(20)
     }
 
     private fun loadQueue() {

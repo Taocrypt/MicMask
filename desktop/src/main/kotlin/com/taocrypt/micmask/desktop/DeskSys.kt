@@ -1,6 +1,9 @@
 package com.taocrypt.micmask.desktop
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 
 /*
  * 12-09 电脑端优化（未真机）里和 Windows 系统打交道的几块小功能：
@@ -78,18 +81,62 @@ object PortDiag {
 object AutoStart {
     const val KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
     const val NAME = "MicMask"
+    private const val LINUX_FILE = "micmask.desktop"
+    private const val LINUX_MARKER = "X-MicMask-AutoStart=true"
 
-    /** 当前进程的 MicMask.exe（安装版的启动器）；开发 / 自测（java 直接跑）时为 null，不提供开机启动 */
+    /** 当前进程的 MicMask 启动器（Windows 安装版或 Linux AppImage/jpackage）；开发 / 自测（java 直接跑）时为 null */
     val exe: String? by lazy {
-        if (!isWin) null else ProcessHandle.current().info().command().orElse(null)?.takeIf { it.endsWith("\\MicMask.exe", true) && File(it).isFile }
+        when {
+            isWin -> ProcessHandle.current().info().command().orElse(null)?.takeIf { it.endsWith("\\MicMask.exe", true) && File(it).isFile }
+            DesktopPlatform.isLinux -> linuxExecutable(System.getenv("APPIMAGE"), ProcessHandle.current().info().command().orElse(null))
+            else -> null
+        }
     }
     val supported get() = exe != null
 
     /** Run 键里写的命令（纯函数） */
     fun command(exe: String) = "\"$exe\" --tray"
 
+    /** XDG Exec 字段：单独引用可执行路径，不经过 shell。 */
+    internal fun desktopExecArgument(value: String): String = "\"${value.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\""
+    internal fun linuxExec(exe: String) = "Exec=${desktopExecArgument(exe)} --tray"
+    internal fun linuxConfigHome(home: File, xdg: String?): File = xdg?.takeIf { it.isNotBlank() && File(it).isAbsolute }?.let(::File) ?: File(home, ".config")
+    internal fun linuxAutostartFile(home: File, xdg: String?): File = File(File(linuxConfigHome(home, xdg), "autostart"), LINUX_FILE)
+    internal fun linuxDesktop(exe: String) = "[Desktop Entry]\nType=Application\nName=MicMask\n$LINUX_MARKER\nX-GNOME-Autostart-enabled=true\n${linuxExec(exe)}\n"
+    private fun linuxExecutable(appImage: String?, processCommand: String?): String? {
+        val path = appImage?.takeIf { File(it).isAbsolute } ?: processCommand
+        if (path.isNullOrBlank()) return null
+        val file = File(path)
+        if (!file.isAbsolute || !file.isFile || file.name.equals("java", true) || file.name.equals("javaw", true)) return null
+        return file.absolutePath
+    }
+    private fun linuxFile() = linuxAutostartFile(File(System.getProperty("user.home")), System.getenv("XDG_CONFIG_HOME"))
+    private fun linuxManaged(file: File) = runCatching { !Files.isSymbolicLink(file.toPath()) && file.isFile && file.readText(Charsets.UTF_8).lineSequence().any { it == LINUX_MARKER } }.getOrDefault(false)
+    private fun linuxRead() = linuxFile().takeIf(::linuxManaged)?.readText(Charsets.UTF_8)
+    private fun linuxWrite(text: String): Boolean {
+        val file = linuxFile(); val parent = file.parentFile
+        if (!parent.exists()) parent.mkdirs()
+        if (!parent.isDirectory || Files.isSymbolicLink(file.toPath())) return false
+        return runCatching {
+            val tmp = Files.createTempFile(parent.toPath(), ".micmask-autostart-", ".tmp")
+            try {
+                Files.writeString(tmp, text, Charsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING)
+                DesktopPlatform.restrictFile(tmp.toFile())
+                if (file.exists()) {
+                    runCatching { Files.move(tmp, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
+                        .getOrElse { Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+                } else {
+                    runCatching { Files.move(tmp, file.toPath(), StandardCopyOption.ATOMIC_MOVE) }
+                        .getOrElse { Files.move(tmp, file.toPath()) }
+                }
+            } finally { Files.deleteIfExists(tmp) }
+            true
+        }.getOrDefault(false)
+    }
+
     /** 读 Run 键里 MicMask 的值；没有返回 null */
     fun read(): String? {
+        if (DesktopPlatform.isLinux) return linuxRead()
         if (!isWin) return null
         val (c, o) = runCatching { execCapture(listOf("reg", "query", KEY, "/v", NAME), 5, nativeCs()) }.getOrDefault(-1 to "")
         return if (c == 0) Updater.parseRegValue(o, NAME) else null
@@ -99,6 +146,15 @@ object AutoStart {
 
     /** 打开 / 关闭；成功返回 true。reg.exe 用原样命令行启动（值里带引号，ProcessBuilder 会把它整体再加一层引号） */
     fun set(on: Boolean): Boolean {
+        if (DesktopPlatform.isLinux) {
+            val file = linuxFile()
+            val ok = if (on) {
+                val e = exe ?: return false
+                if (file.exists() && !linuxManaged(file)) false else linuxWrite(linuxDesktop(e))
+            } else if (!file.exists()) true else if (!linuxManaged(file)) false else runCatching { Files.delete(file.toPath()); true }.getOrDefault(false)
+            DeskLog.i("系统", "开机时在托盘启动：${if (on) "打开" else "关闭"}${if (ok) "" else "失败（Linux XDG autostart 文件不可安全修改）"}")
+            return ok
+        }
         if (!isWin) return false
         val line = if (on) {
             val e = exe ?: return false
@@ -112,6 +168,12 @@ object AutoStart {
 
     /** 启动时：已开启但路径不是当前安装位置（换了安装目录）就改成当前的 */
     fun repairOnStartup() {
+        if (DesktopPlatform.isLinux) {
+            val cur = linuxRead() ?: return
+            val e = exe ?: return
+            if (cur != linuxDesktop(e)) { DeskLog.i("系统", "Linux 开机启动项路径已过时，改为当前安装位置"); linuxWrite(linuxDesktop(e)) }
+            return
+        }
         val cur = read() ?: return
         val e = exe ?: return
         if (cur != command(e)) { DeskLog.i("系统", "开机启动项路径已过时（$cur），改为当前安装位置"); set(true) }
@@ -157,7 +219,8 @@ object Relaunch {
 
 /**
  * mmaudio.dll 经 JNA 调用，native 崩溃会直接带走进程，日志里什么都没有；JVM 会写 hs_err_pid*.log。
- * 本想用 -XX:ErrorFile 直接写到日志目录，但 jpackage（JDK 21）的 cfg 只展开 $APPDIR / $BINDIR / $ROOTDIR，
+ * Linux 的设置、日志和崩溃报告归集目录统一为 ~/.local/share/micmask（尊重 XDG_DATA_HOME）；HotSpot 原始报告位置仍由 JVM/启动器决定，
+ * 下次启动时仅收集明确属于 MicMask 的报告，并归档到统一 logs/ 子目录。Windows 侧本想用 -XX:ErrorFile 直接写到日志目录，但 jpackage（JDK 21）的 cfg 只展开 $APPDIR / $BINDIR / $ROOTDIR，
  * 不展开 %LOCALAPPDATA%（JDK 25 才支持，JDK-8341641），而安装目录不可写。没指定 ErrorFile 时 JVM 写到当前目录，
  * 不可写（Program Files、System32）就写到 %TEMP%。所以每次启动在这几个地方找属于 MicMask 的 hs_err（内容含本程序包名），
  * 移到日志目录（最多留 3 个），导出日志时一起打包，并在日志里记一行「上次运行崩溃」。
@@ -170,19 +233,27 @@ object CrashFiles {
     fun isOurs(text: String) = text.contains("com.taocrypt.micmask") || text.contains("MicMask.exe", ignoreCase = true)
 
     fun collect() {
+        val moved = collectFrom(candidates(), DeskLog.dir)
+        if (moved.isNotEmpty()) DeskLog.w("崩溃", "上次运行 JVM 崩溃，崩溃报告已收进日志目录：${moved.joinToString()}（导出日志会一起打包）")
+        files().drop(3).forEach { it.delete() }
+    }
+
+    internal fun collectFrom(directories: List<File>, destination: File): List<String> {
+        DesktopPlatform.ensurePrivateDirectory(destination)
         val moved = ArrayList<String>()
-        for (d in candidates()) {
+        for (d in directories) {
+            if (runCatching { d.canonicalFile == destination.canonicalFile }.getOrDefault(false)) continue
             val fs = d.listFiles { f -> f.isFile && f.name.startsWith("hs_err_pid") && f.name.endsWith(".log") } ?: continue
             for (f in fs) runCatching {
                 if (f.length() > 8L shl 20) return@runCatching
                 if (!isOurs(f.readText(Charsets.ISO_8859_1))) return@runCatching
-                val dst = File(DeskLog.dir, f.name)
+                val dst = File(destination, f.name)
                 if (!f.renameTo(dst)) { f.copyTo(dst, true); f.delete() }
+                DesktopPlatform.restrictFile(dst)
                 moved += "${f.name}（${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(dst.lastModified()))}，来自 ${d.path}）"
             }
         }
-        if (moved.isNotEmpty()) DeskLog.w("崩溃", "上次运行 JVM 崩溃，崩溃报告已收进日志目录：${moved.joinToString()}（导出日志会一起打包）")
-        files().drop(3).forEach { it.delete() }
+        return moved
     }
 
     fun files(): List<File> = (DeskLog.dir.listFiles { f -> f.name.startsWith("hs_err_pid") && f.name.endsWith(".log") } ?: emptyArray()).sortedByDescending { it.lastModified() }
@@ -215,8 +286,10 @@ object WinGeom {
         val scr = home ?: prim
         val w = (saved?.w ?: minOf(DEF_W, scr.w * 9 / 10)).coerceAtMost(scr.w).coerceAtLeast(minOf(MIN_W, scr.w))
         val h = (saved?.h ?: minOf(DEF_H, scr.h * 9 / 10)).coerceAtMost(scr.h).coerceAtLeast(minOf(MIN_H, scr.h))
-        return if (home != null && saved != null) R(saved.x.coerceIn(scr.x, scr.x + scr.w - w), saved.y.coerceIn(scr.y, scr.y + scr.h - h), w, h)
-        else R(scr.x + (scr.w - w) / 2, scr.y + (scr.h - h) / 2, w, h)
+        val centered = R(scr.x + (scr.w - w) / 2, scr.y + (scr.h - h) / 2, w, h)
+        if (home == null) return centered
+        val position = saved
+        return R(position.x.coerceIn(scr.x, scr.x + scr.w - w), position.y.coerceIn(scr.y, scr.y + scr.h - h), w, h)
     }
 
     /** 各显示器可用区（主显示器在前）；无界面环境返回空 */

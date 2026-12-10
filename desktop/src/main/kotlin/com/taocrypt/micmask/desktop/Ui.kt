@@ -284,13 +284,16 @@ private fun inputChoices(ins: List<AudioIO.Dev>, apps: List<NativeAudio.AppSessi
     r += "default" to AudioIO.label(null, ins, true)
     r += "pcmic" to (DeskLink.resolveInput("pcmic", ins)?.let { tr("电脑麦克风 · {0}", it.name) } ?: tr("电脑麦克风（未检测到）"))
     r += "headset" to (DeskLink.resolveInput("headset", ins)?.let { tr("耳机麦克风 · {0}", it.name) } ?: tr("耳机麦克风（未检测到）"))
-    for (d in ins.filter { it.mixer != null }) r += ("dev:" + d.name) to AudioIO.label(d, ins, true)
-    if (NativeAudio.ready && NativeAudio.processLoopbackSupported) {
+    for (d in ins.filter { AudioIO.isConcrete(it) }) r += AudioIO.inputSelectionKey(d) to AudioIO.label(d, ins, true)
+    val processCaptureSupported = if (DesktopPlatform.isLinux) LinuxAudio.processCaptureAvailable else NativeAudio.ready && NativeAudio.processLoopbackSupported
+    if (processCaptureSupported) {
         r += "sysmix" to tr("电脑播放的所有声音（除 MicMask，不用 VB-CABLE）")
         for (a in apps.distinctBy { it.exe.lowercase() }) r += ("app:" + a.exe) to tr("应用：{0}", a.title) + (if (a.active) tr("（正在出声）") else "")
     }
     val k = DeskLink.inputKey
-    if (k.startsWith("dev:") && r.none { it.first == k }) r += k to tr("{0}（已拔出）", k.removePrefix("dev:"))
+    if (DesktopPlatform.isLinux && (k == "sysmix" || k.startsWith("app:")) && r.none { it.first == k })
+        r += k to if (LinuxAudio.processCaptureAvailable) tr("应用当前没有 Pulse 播放流；让它开始播放后刷新选择") else tr("按应用捕获不可用：{0}", LinuxAudio.processCaptureStatusMessage)
+    if (AudioIO.isDeviceSelectionKey(k) && r.none { it.first == k }) r += k to tr("{0}（已拔出）", DeskLink.inputLabel(k))
     if (k.startsWith("app:") && r.none { it.first == k }) r += k to tr("应用：{0}（现在没在出声）", NativeAudio.friendly(k.removePrefix("app:")))
     return r
 }
@@ -311,10 +314,19 @@ private fun SendCard() {
     val ins = AudioIO.inList
     var apps by remember { mutableStateOf(emptyList<NativeAudio.AppSession>()) }
     // 正在用声音的程序：3 秒刷新一次（只在页面开着时）
-    LaunchedEffect(Unit) { while (true) { awaitWindowShown(); apps = withContext(Dispatchers.IO) { runCatching { NativeAudio.sessions() }.getOrDefault(emptyList()) }; delay(3000) } }
+    LaunchedEffect(Unit) { while (true) { awaitWindowShown(); apps = withContext(Dispatchers.IO) { runCatching { if (DesktopPlatform.isLinux) LinuxProcessAudio.sessions() else NativeAudio.sessions() }.getOrDefault(emptyList()) }; delay(3000) } }
     val choices = inputChoices(ins, apps)
     val key = DeskLink.inputKey
     val busy = DeskLink.txOn
+    var captureRecovery by remember { mutableStateOf<String?>(null) }
+    var captureError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(key, busy) {
+        while (true) {
+            captureRecovery = DeskLink.captureRecoveryStatus()
+            captureError = if (busy) null else DeskLink.previewError()
+            delay(100)
+        }
+    }
     // 没在发送时也开着所选设备看电平（窗口关掉 / 切页时停）
     DisposableEffect(key, busy) {
         if (!busy) DeskLink.startPreview(key)
@@ -328,7 +340,8 @@ private fun SendCard() {
             if (key == "phone") {
                 if (busy && DeskLink.relaySame) Hint(tr("正在把手机原声回传给同一台手机（手机接收注入时发送用真麦，不会回环）。回传的是原声，没经过电脑上的变声软件。"))
                 // 正在出声的其它程序（多半就是变声软件）：一键改成按应用抓它的输出
-                if (!busy && NativeAudio.ready && NativeAudio.processLoopbackSupported) {
+                val processCaptureSupported = if (DesktopPlatform.isLinux) LinuxAudio.processCaptureAvailable else NativeAudio.ready && NativeAudio.processLoopbackSupported
+                if (!busy && processCaptureSupported) {
                     val me = ProcessHandle.current().pid()
                     val act = apps.filter { it.active && it.pid.toLong() != me && !it.exe.equals("MicMask.exe", ignoreCase = true) }.distinctBy { it.exe.lowercase() }.take(3)
                     for (a in act) TextButton(tr("改为抓「{0}」的输出", a.title), onClick = { DeskLink.setInput("app:" + a.exe) }, modifier = Modifier.fillMaxWidth())
@@ -338,22 +351,30 @@ private fun SendCard() {
             DeskLink.cableClash()?.let { cap ->
                 Hint(tr("「输入通道」{0} 正是右边「播放到」那根虚拟线的录音端：收到的手机原声会被直接录回来发出去；若变声软件也输出到这根线，原声和变声会混在一起（变声软件还会录到自己的输出）。只有一根 VB-CABLE 时：变声软件输出改到扬声器 / 耳机，输入通道选「应用：变声软件」。", cap), errC())
             }
+            if (DesktopPlatform.isLinux && ins.any { it.pulseName == "${LinuxAudio.VIRTUAL_SINK_NAME}.monitor" && AudioIO.inputSelectionKey(it) == key }) {
+                Hint(tr("当前选中的是 MicMask 虚拟播放端的原始 monitor，不是变声后的回传。要把处理结果发回手机，请启动下方 Linux 虚拟麦克风端点组，在变声软件中输入选 MicMask Virtual Microphone、输出选 MicMask Voice Changer Return Playback，并将此处输入改选 MicMask Processed Voice Return。"), errC())
+            }
             if (key.startsWith("app:")) WindowDropdownPreference(items = listOf(tr("只抓这个程序（含它启动的子进程）"), tr("抓除这个程序以外的所有声音")), selectedIndex = if (DeskLink.appExclude) 1 else 0,
                 title = tr("抓取范围"), enabled = !busy, onSelectedIndexChange = { DeskLink.changeAppExclude(it == 1) })
-            if (NativeAudio.ready && !NativeAudio.available) Hint(tr("音频引擎：DirectSound（兼容模式）。{0}", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") }))
+            if (DesktopPlatform.isLinux && (key == "sysmix" || key.startsWith("app:"))) Hint(tr("Linux 通过 PipeWire/PulseAudio 临时路由应用播放流到专用 monitor，再回放到原输出；停止捕获会恢复仍由 MicMask 管理的流，不改系统默认设备。仅支持经 Pulse 兼容接口播放的应用；独占 ALSA 流可能不可见。"), pri())
+            else if (NativeAudio.ready && !NativeAudio.available) Hint(tr("音频引擎：DirectSound（兼容模式）。{0}", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") }))
             // 长说明收起来（只在和当前输入通道有关时出现入口）
             val helpOn = key == "phone" || key.startsWith("app:") || key == "sysmix"
             if (helpOn) {
                 Link(if (SendUi.help) tr("收起说明 ▴") else if (key == "phone") tr("「手机麦克风」是什么？怎么接变声软件 ▾") else tr("按应用抓声音说明 ▾")) { SendUi.help = !SendUi.help }
                 if (SendUi.help) {
                     if (key == "phone") {
-                        Hint(tr("「手机麦克风」= 用右边「接收」收到的手机原声（解码后直接转发，不经过电脑上的任何软件）：它同时播放到右边所选输出（默认 CABLE Input，系统里多出麦克风「CABLE Output」），这就是「手机当电脑麦克风」。可以发给另一台手机，也可以回传给同一台手机。"))
-                        Hint(tr("要用电脑上的第三方变声软件处理后再发回手机：变声软件输入选 CABLE Output、输出选扬声器 / 耳机（不要选 CABLE Input），这里的输入通道改选「应用：变声软件」（按进程只抓它的输出，不会混进原声）。"), pri())
-                    } else Hint(tr("按应用抓声音（Windows 10 2004 及以上）：直接把这个程序播放的声音发给手机，不占用 VB-CABLE。RVC / w-okada 里把输出设备选成任意扬声器即可；这个程序要先开始出声才会出现在列表里。"))
+                        Hint(tr(if (DesktopPlatform.isLinux) "「手机麦克风」= 用右边「接收」收到的手机原声（解码后直接转发）。若要作为电脑麦克风使用，在 Linux 虚拟麦克风卡片创建端点，接收输出选择 MicMask Virtual Mic Playback，再在聊天/录音软件里选 MicMask Virtual Microphone。"
+                            else "「手机麦克风」= 用右边「接收」收到的手机原声（解码后直接转发，不经过电脑上的任何软件）：它同时播放到右边所选输出（默认 CABLE Input，系统里多出麦克风「CABLE Output」），这就是「手机当电脑麦克风」。可以发给另一台手机，也可以回传给同一台手机。"))
+                        if (!DesktopPlatform.isLinux) Hint(tr("要用电脑上的第三方变声软件处理后再发回手机：变声软件输入选 CABLE Output、输出选扬声器 / 耳机（不要选 CABLE Input），这里的输入通道改选「应用：变声软件」（按进程只抓它的输出，不会混进原声）。"), pri())
+                    } else if (DesktopPlatform.isLinux && key == "sysmix") Hint(tr("系统混音会捕获所有可见的 Pulse 播放流（排除 MicMask 自身）；每个应用流会经临时 null sink 捕获并回放到原输出。暂停或退出系统混音时会恢复仍由 MicMask 管理的流。"))
+                    else if (DesktopPlatform.isLinux) Hint(tr("按应用捕获：选中应用经 Pulse 播放流被临时路由到专用 monitor，再回放到原输出并发送给手机，不占用虚拟麦克风。应用要先开始出声才会出现在列表；仅支持 PipeWire/PulseAudio 兼容客户端，独占 ALSA 输出不在列表。"))
+                    else Hint(tr("按应用抓声音（Windows 10 2004 及以上）：直接把这个程序播放的声音发给手机，不占用 VB-CABLE。RVC / w-okada 里把输出设备选成任意扬声器即可；这个程序要先开始出声才会出现在列表里。"))
                 }
             }
             LevelBar({ DeskLink.meter() }, if (key == "phone") tr("没有收到手机的声音：确认手机已连上右边的「接收」并在说话") else tr("所选音源几乎没有信号：可能选到了静音/没在用的设备，或没有程序往这条虚拟线播放。换一个输入通道试试"))
-            DeskLink.previewError()?.let { if (!busy) Hint(tr("打不开这个录音设备：{0}", it), errC()) }
+            captureRecovery?.let { Hint(it, Color(0xFFE08A00)) }
+            captureError?.let { if (!busy) Hint(tr("录音输入已停止：{0}", it), errC()) }
             if (DeskLink.srcError.isNotEmpty()) Hint(DeskLink.srcError, errC())
             // 状态 + 停止按钮紧跟电平（窄窗口单栏时不用滚很久才看到）
             when (DeskLink.txPhase) {
@@ -633,14 +654,15 @@ fun copyText(s: String) { runCatching { java.awt.Toolkit.getDefaultToolkit().sys
 @Composable
 private fun ReceiveCard() {
     val outs = AudioIO.outList
-    val sel = DeskLink.resolveOutput(outs.ifEmpty { listOf(AudioIO.Dev("", null, isDefault = true)) })
-    val labels = outs.map { AudioIO.label(it, outs, false) }
+    val shownOuts = outs.ifEmpty { listOf(AudioIO.Dev("", null, isDefault = true)) }
+    val sel = DeskLink.resolveOutput(shownOuts)
+    val labels = shownOuts.map { AudioIO.label(it, shownOuts, false) }
     Section(tr("接收：手机 → 电脑（当电脑麦克风）")) {
         SwitchPreference(checked = DeskLink.rxOn, onCheckedChange = { if (it) DeskLink.startReceive() else DeskLink.stopReceive() }, title = tr("接收手机的声音"),
             summary = if (DeskLink.rxOn) DeskLink.rxStatus else tr("手机「传音」页 → 发送 → 选这台电脑 → 输入下面的配对码"))
-        WindowDropdownPreference(items = labels.ifEmpty { listOf(tr("系统默认播放设备")) }, selectedIndex = outs.indexOf(sel).coerceAtLeast(0), title = tr("播放到"),
-            summary = if (DeskLink.rxOn) tr("接收中不能更换，先关闭接收") else if (sel?.let { AudioIO.isCableInput(it.name) } == true) tr("VB-CABLE：系统里多出麦克风「CABLE Output」，聊天/游戏里选它") else tr("选「CABLE Input」才能当麦克风用；选扬声器/耳机 = 直接听"),
-            enabled = !DeskLink.rxOn, onSelectedIndexChange = { DeskLink.setOutput(outs[it].name) })
+        WindowDropdownPreference(items = labels, selectedIndex = shownOuts.indexOf(sel).coerceAtLeast(0), title = tr("播放到"),
+            summary = if (DeskLink.rxOn) tr("接收中不能更换，先关闭接收") else if (sel?.let { AudioIO.isCableInput(it.name) } == true) tr(if (DesktopPlatform.isLinux) "Linux 虚拟麦克风：在聊天软件里选择 MicMask Virtual Microphone" else "VB-CABLE：系统里多出麦克风「CABLE Output」，聊天/游戏里选它") else tr("选虚拟麦克风端点才能当麦克风用；选扬声器/耳机 = 直接听"),
+            enabled = !DeskLink.rxOn, onSelectedIndexChange = { DeskLink.setOutput(AudioIO.outputSelectionKey(shownOuts[it])) })
         // 12-08：接收编码偏好（手机 → 电脑）。协议「接收方偏好优先」，新版手机发给电脑时按这里；接收开着时不能改（会话里的偏好改不了）
         // 12-09（C1）：从发送卡移到这里（它管的是手机 → 电脑这一路）
         // 协议修订 2（A11）：接收中也能改，立即通知已连接的手机
@@ -699,13 +721,13 @@ private fun ReceiveCard() {
             SelectionContainer {
                 Column {
                     addrs.forEach { a -> Text("${a.ip.hostAddress}  ·  ${a.ifName}" + (if (a.vpn) tr("（虚拟网卡 / 组网）") else ""), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
-                    if (DeskTailscale.phase == DeskTailscale.Phase.RUNNING) DeskTailscale.ips.forEach { Text("$it  ·  " + tr("Tailscale（插件）"), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
+                    if (DeskTailscale.phase == DeskTailscale.Phase.RUNNING) DeskTailscale.ips.forEach { Text("$it  ·  " + tr(if (DesktopPlatform.isLinux) "Tailscale（系统客户端）" else "Tailscale（插件）"), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
                 }
             }
             Row { Link(tr("刷新本机地址")) { Discovery.bump() }; Hint(tr("换了网络后地址和二维码会在 10 秒内自动更新")) }
             if (DeskLink.rxOn) LevelBar({ if (DeskLink.rxPeer != null) DeskLink.rxLevel else null }, tr("连上了但没有声音：手机那边可能静音或没在说话"), tr("接收电平"))
             if (DeskLink.rxPeer != null) Hint(tr("来自 {0}", DeskLink.rxPeer ?: "") + (if (DeskLink.duplex) tr("（双向：同一条连接）") else "") + "\n" + DeskLink.rxStats)
-            Hint(tr("首次接收时 Windows 防火墙会询问是否允许 MicMask 访问网络，请勾选「专用网络」并允许。手机扫得到却连不上时点上面的「检查连接」。"))
+            Hint(tr(if (DesktopPlatform.isLinux) "首次接收需让发行版防火墙允许 MicMask 端口 47310 的 TCP/UDP 入站；MicMask 只做只读诊断，不会自动修改规则。手机扫得到却连不上时点上面的「检查连接」。" else "首次接收时 Windows 防火墙会询问是否允许 MicMask 访问网络，请勾选「专用网络」并允许。手机扫得到却连不上时点上面的「检查连接」。"))
         }
     }
 }
@@ -714,8 +736,8 @@ private fun ReceiveCard() {
 @Composable
 private fun MonitorCard() {
     val outs = AudioIO.outList
-    val names = listOf("") + outs.filter { it.mixer != null }.map { it.name }
-    val labels = listOf(tr("系统默认播放设备")) + outs.filter { it.mixer != null }.map { AudioIO.label(it, outs, false) }
+    val names = listOf("") + outs.filter { AudioIO.isConcrete(it) }.map { it.name }
+    val labels = listOf(tr("系统默认播放设备")) + outs.filter { AudioIO.isConcrete(it) }.map { AudioIO.label(it, outs, false) }
     Section(tr("耳返")) {
         SwitchPreference(checked = DeskLink.monOn, onCheckedChange = { DeskLink.changeMon(it) }, title = tr("耳返"),
             summary = tr("放最终送出去 / 送进目标应用的那一路：请手机代为变声或只接收时放收到的声音；只发送时放发出去的声音（例如变声软件的输出）。请戴耳机"))
@@ -764,8 +786,8 @@ private fun GraphArrow(text: String = "") {
 
 @Composable
 private fun DeviceGraph() {
-    val ins = AudioIO.inList.filter { it.mixer != null }
-    val outs = AudioIO.outList.filter { it.mixer != null }
+    val ins = AudioIO.inList.filter { AudioIO.isConcrete(it) }
+    val outs = AudioIO.outList.filter { AudioIO.isConcrete(it) }
     val play = DeskLink.resolveOutput(AudioIO.outList.ifEmpty { listOf(AudioIO.Dev("", null, isDefault = true)) })
     val playName = play?.name ?: ""
     val playLabel = if (playName.isEmpty()) tr("系统默认播放设备") else playName
@@ -807,7 +829,7 @@ private fun DeviceGraph() {
         Text(tr("本机录音设备（{0}）", ins.size), fontSize = S13, fontWeight = FontWeight.SemiBold)
         ins.forEach { d ->
             val mark = when {
-                DeskLink.inputKey == "dev:" + d.name -> tr(" ← 输入通道")
+                DeskLink.inputKey == AudioIO.inputSelectionKey(d) -> tr(" ← 输入通道")
                 d.name == m.playToCapture -> tr(" ← 「播放到」的录音侧对应端")
                 else -> ""
             }
@@ -827,6 +849,10 @@ private fun DeviceGraph() {
 
 @Composable
 private fun CableCard() {
+    if (DesktopPlatform.isLinux) {
+        LinuxVirtualMicCard()
+        return
+    }
     // 是否装了 VB-CABLE：看后台刷新的播放设备列表（以前在界面线程里同步枚举声卡）；列表还没出来时先不显示安装按钮
     val outs = AudioIO.outList
     var hasOverride by remember { mutableStateOf<Boolean?>(null) }
@@ -856,6 +882,49 @@ private fun CableCard() {
             if (has) CableDefaultWarn()
             Hint(tr("VB-CABLE 由 VB-Audio Software 提供，是捐赠软件（donationware），欢迎到 vb-cable.com 支持作者。MicMask 只原样附带其官方安装包，不修改。"))
             Link(tr("访问 vb-cable.com 支持作者")) { openUrl(VbCable.SITE) }
+        }
+    }
+}
+
+@Composable
+private fun LinuxVirtualMicCard() {
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val ready = AudioIO.outList.any { it.pulseName == LinuxAudio.VIRTUAL_SINK_NAME } && AudioIO.inList.any { it.pulseName == LinuxAudio.VIRTUAL_SOURCE_NAME } &&
+        AudioIO.outList.any { it.pulseName == LinuxAudio.VC_RETURN_SINK_NAME } && AudioIO.inList.any { it.pulseName == LinuxAudio.VC_RETURN_SOURCE_NAME }
+    val owned = LinuxAudio.virtualMicOwnedByThisProcess()
+    Section(tr("Linux 虚拟麦克风（PipeWire/PulseAudio）")) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(if (ready) tr("虚拟音频端点组已就绪。手机 → 电脑：MicMask 接收输出选 MicMask Virtual Mic Playback，变声软件输入选 MicMask Virtual Microphone；电脑 → 手机：变声软件输出选 MicMask Voice Changer Return Playback，MicMask 发送输入选 MicMask Processed Voice Return。MicMask 只传输音频，不会自动连接或配置第三方变声软件。正常退出时自动卸载本次创建的模块；若默认设备仍指向这些端点，会先恢复启动前的设备；你后来改到其他默认设备时会保留。")
+                else tr("点击后才会创建四个专用 PipeWire/PulseAudio 端点：手机接收用播放端和麦克风输入端，以及电脑变声软件回传用播放端和处理后录音端。按上方说明在第三方变声软件中分别选择输入和输出；MicMask 不内置变声处理，不会安装 Windows VB-CABLE，也不会自动启动虚拟设备。"), fontSize = S13, color = sub())
+            val action = LinuxAudio.virtualMicButtonAction(ready, owned, busy)
+            val buttonText = when {
+                busy && owned -> tr("正在关闭…")
+                busy && ready && !owned -> tr("正在检查/清理遗留模块…")
+                busy -> tr("正在启动…")
+                action == LinuxAudio.VirtualMicButtonAction.STOP -> tr("停止并卸载本次启动的虚拟音频端点组")
+                action == LinuxAudio.VirtualMicButtonAction.CLEANUP_LEFTOVER -> tr("检查并清理遗留 MicMask 虚拟麦克风")
+                action == LinuxAudio.VirtualMicButtonAction.START -> tr("手动启动/创建 Linux 虚拟麦克风与变声回传端点")
+                else -> tr("虚拟麦克风已就绪（非本程序创建）")
+            }
+            TextButton(buttonText, modifier = Modifier.fillMaxWidth(),
+                enabled = action != LinuxAudio.VirtualMicButtonAction.NONE, colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
+                    val stop = action == LinuxAudio.VirtualMicButtonAction.STOP
+                    busy = true
+                    scope.launch {
+                        msg = withContext(Dispatchers.IO) {
+                            runCatching {
+                                if (stop || action == LinuxAudio.VirtualMicButtonAction.CLEANUP_LEFTOVER) LinuxAudio.stopVirtualMic()
+                                else LinuxAudio.ensureVirtualMic()
+                            }
+                                .getOrElse { tr("操作失败：{0}", it.message ?: it.javaClass.simpleName) }
+                        }
+                        LinuxAudio.refreshDevices(); AudioIO.refresh(); busy = false
+                    }
+                })
+            if (msg.isNotEmpty()) Text(msg, fontSize = S12, color = pri())
+            Hint(tr("音频后端状态：{0}。micmask_virtual_sink.monitor 是原始手机音频；电脑变声处理后的回传必须从 MicMask Voice Changer Return Playback 写入，并由 MicMask Processed Voice Return 采集。按应用/系统混音捕获仅适用于经 Pulse 兼容接口且可见进程信息的播放流；全局热键目前仅 X11 支持，Wayland 不支持。防火墙规则由发行版工具管理，MicMask 不会自动修改。", LinuxAudio.backendStatusMessage))
         }
     }
 }
@@ -980,7 +1049,7 @@ internal object UpdateProbe {
 @Composable
 internal fun UpdateOverlay(blocked: Boolean) {
     val r = AutoUpdate.prompt
-    val show = r != null && (AutoUpdate.installing || (!blocked && (AutoUpdate.promptManual || !AutoUpdate.busy())))
+    val show = r != null && Updater.canPresentUpdate(DesktopPlatform.osName, r) && (AutoUpdate.installing || (!blocked && (AutoUpdate.promptManual || !AutoUpdate.busy())))
     SideEffect { UpdateProbe.shown = show }
     if (show) UpdateDialog(r)
 }
@@ -1072,8 +1141,8 @@ private fun ConsentDialog() {
     var stats by remember { mutableStateOf(true) }
     Overlay({}) {
         Text(tr("帮助改进 MicMask"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        Hint(tr("电脑版和手机版用同一个后台：读取公告、赞赏墙。点「确定」后会上报基础统计：启动次数、公告和推荐位的曝光与点击，以及版本号、系统语言和随机安装 ID（不含 Windows 版本）。"))
-        Hint(tr("勾选后还会上报匿名使用统计：Windows 版本、功能使用次数（开始接收/发送、用的输入类型）和崩溃类名。不含声音、设备名、IP、配对码或任何个人信息。随时可在「设置」里关闭。"))
+        Hint(tr("电脑版和手机版用同一个后台：读取公告、赞赏墙。点「确定」后会上报基础统计：启动次数、公告和推荐位的曝光与点击，以及版本号、系统语言和随机安装 ID（不含系统版本）。"))
+        Hint(tr("勾选后还会上报匿名使用统计：系统版本、功能使用次数（开始接收/发送、用的输入类型）和崩溃类名。不含声音、设备名、IP、配对码或任何个人信息。随时可在「设置」里关闭。"))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { stats = !stats }.padding(vertical = 4.dp)) {
             top.yukonga.miuix.kmp.basic.Checkbox(state = androidx.compose.ui.state.ToggleableState(stats), onClick = { stats = !stats })
             Text(tr("同意匿名使用统计"), Modifier.padding(start = 8.dp), fontSize = S14)
@@ -1210,20 +1279,22 @@ private fun SettingsPage() {
             var restore by remember { mutableStateOf(Settings.getBool("rx_restore", true)) }
             SwitchPreference(checked = restore, onCheckedChange = { restore = it; Settings.setBool("rx_restore", it) }, title = tr("启动时恢复接收"),
                 summary = tr("上次退出时开着「接收」，下次启动自动打开"))
-            SwitchPreference(checked = Ui.releaseOnTray, onCheckedChange = { Ui.releaseOnTray = it; Settings.setBool("tray_release", it) }, title = tr("缩到托盘时释放窗口"),
+            if (Ui.trayOk) SwitchPreference(checked = Ui.releaseOnTray, onCheckedChange = { Ui.releaseOnTray = it; Settings.setBool("tray_release", it) }, title = tr("缩到托盘时释放窗口"),
                 summary = tr("开：关到托盘时销毁窗口，更省内存，从托盘恢复稍慢；关（默认）：只隐藏窗口，恢复即时，隐藏期间暂停界面刷新"))
             var render by remember { mutableStateOf(if (Settings.get("render_api") == "SOFTWARE") 1 else 0) }
             WindowDropdownPreference(items = listOf(tr("自动（显卡加速，默认）"), tr("软件渲染（更省内存）")), selectedIndex = render, title = tr("界面渲染"),
                 summary = tr("软件渲染约少占 30 MB 内存，界面动画时 CPU 略高；重启 MicMask 后生效。当前：{0}", Ui.renderApi),
                 onSelectedIndexChange = { render = it; Settings.set("render_api", if (it == 1) "SOFTWARE" else "") })
             var upd by remember { mutableStateOf(Settings.getBool("upd_auto", true)) }
-            SwitchPreference(checked = upd, onCheckedChange = { upd = it; Settings.setBool("upd_auto", it) }, title = tr("自动检查更新"),
-                summary = tr("启动几秒后在后台检查一次，之后每 12 小时检查一次；发现新版本弹窗提示（正在传音时等空闲再弹），不会自动下载。关掉后只在「关于」页手动检查"))
-            var chan by remember { mutableStateOf(if (Updater.beta) 1 else 0) }
-            WindowDropdownPreference(items = listOf(tr("正式版"), tr("测试版")), selectedIndex = chan, title = tr("更新通道"),
-                summary = if (chan == 1) tr("测试版：提示所有电脑版新版本（含 alpha / beta 测试版）") else tr("正式版：只提示正式发布的版本，不提示测试版"),
-                onSelectedIndexChange = { chan = it; Updater.beta = it == 1 })
-            UpdateMirrorSettings()
+            if (Updater.supported) {
+                SwitchPreference(checked = upd, onCheckedChange = { upd = it; Settings.setBool("upd_auto", it) }, title = tr("自动检查更新"),
+                    summary = tr("启动几秒后在后台检查一次，之后每 12 小时检查一次；发现新版本弹窗提示（正在传音时等空闲再弹），不会自动下载。关掉后只在「关于」页手动检查"))
+                var chan by remember { mutableStateOf(if (Updater.beta) 1 else 0) }
+                WindowDropdownPreference(items = listOf(tr("正式版"), tr("测试版")), selectedIndex = chan, title = tr("更新通道"),
+                    summary = if (chan == 1) tr("测试版：提示所有电脑版新版本（含 alpha / beta 测试版）") else tr("正式版：只提示正式发布的版本，不提示测试版"),
+                    onSelectedIndexChange = { chan = it; Updater.beta = it == 1 })
+                UpdateMirrorSettings()
+            } else Hint(Updater.unsupportedMessage)
             var usbAuto by remember { mutableStateOf(DeskAdb.auto) }
             SwitchPreference(checked = usbAuto, onCheckedChange = { usbAuto = it; DeskAdb.auto = it }, title = tr("USB 自动连接"),
                 summary = tr("电脑上装了 adb 时：电脑「接收」开着，USB 连着并允许调试的手机自动做端口映射（adb reverse {0}），手机发送填 127.0.0.1 即可；关闭接收、关掉这个开关或退出 MicMask 时撤销映射（不再一直占着手机的 {0} 端口）。MicMask 不附带 adb", MmLink.DEFAULT_PORT))
@@ -1253,15 +1324,15 @@ private fun SettingsPage() {
                 }
             }
         }
-        Section(tr("传音")) {
+            Section(tr("传音")) {
             // C9（12-09）：「自动连接」开关只留传音页「手机」卡里那一个（两处是同一个设置）
             var nat by remember { mutableStateOf(NativeAudio.enabledSetting) }
-            SwitchPreference(checked = nat, onCheckedChange = { nat = it; NativeAudio.enabledSetting = it }, title = tr("低延迟音频引擎（WASAPI）"),
+            if (!DesktopPlatform.isLinux) SwitchPreference(checked = nat, onCheckedChange = { nat = it; NativeAudio.enabledSetting = it }, title = tr("低延迟音频引擎（WASAPI）"),
                 summary = if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.load() == null) tr("不可用：{0}。正在用 DirectSound（兼容模式）", NativeAudio.loadError)
                     else tr("开：WASAPI 共享模式，延迟更低，并支持按应用抓声音；关：DirectSound（兼容模式）。打不开的设备会自动回退。下次开始收发时生效"))
             if (DeskBeacon.enabled) {
                 SwitchPreference(checked = DeskBeacon.analytics, onCheckedChange = { DeskBeacon.enableAnalytics(it) }, title = tr("匿名使用统计"),
-                    summary = if (DeskBeacon.analytics) tr("只上报随机安装 ID、版本、Windows 版本、功能使用次数和崩溃类名，不含声音、设备名、IP、配对码和个人信息")
+                    summary = if (DeskBeacon.analytics) tr("只上报随机安装 ID、版本、系统版本、功能使用次数和崩溃类名，不含声音、设备名、IP、配对码和个人信息")
                         else tr("已关：只上报基础统计（启动次数、公告和推荐的曝光点击）"))
             } else Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。")) }
         }
@@ -1276,8 +1347,8 @@ private fun SettingsPage() {
                     Link(tr("打开日志文件夹")) { runCatching { java.awt.Desktop.getDesktop().open(DeskLog.dir) } }
                     ExportLink()
                 }
-                Hint(tr("导出为 zip：日志 + 系统信息（Windows / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、设置项）。配对码和密钥不会写入。"))
-                Hint(tr("配对码（本机的和已保存设备的）在设置文件里加密保存（Windows DPAPI，只有当前 Windows 用户能解开）。卸载时可以选择同时删除设置和日志（默认保留，升级 / 重装后赞助绑定和已保存设备都还在）。"))
+                Hint(tr("导出为 zip：日志 + 系统信息（操作系统 / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、脱敏设置项）。配对码和密钥不会写入。"))
+                Hint(tr(if (DesktopPlatform.isLinux) "配对码存入当前用户的 Secret Service/keyring；缺少可用 keyring 时不会明文写入设置文件。" else "配对码（本机的和已保存设备的）在设置文件里加密保存（Windows DPAPI，只有当前 Windows 用户能解开）。卸载时可以选择同时删除设置和日志（默认保留，升级 / 重装后赞助绑定和已保存设备都还在）。"))
                 // E4（12-09 第二批）：设置备份与恢复
                 BackupRow()
             }
@@ -1285,7 +1356,7 @@ private fun SettingsPage() {
     }
 }
 
-/** C7（12-09）：开机时在托盘启动（写当前用户的 Run 启动项，带 --tray；默认关）。状态以注册表为准，后台读 */
+/** C7：登录时在托盘启动（Windows Run 或当前用户 XDG autostart；Linux 仅 AppImage / jpackage 可执行入口；默认关）。 */
 @Composable
 private fun AutoStartRow() {
     var on by remember { mutableStateOf<Boolean?>(null) }
@@ -1294,7 +1365,9 @@ private fun AutoStartRow() {
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { on = withContext(Dispatchers.IO) { AutoStart.enabled() } }
     SwitchPreference(checked = on == true, enabled = AutoStart.supported && on != null && !busy, title = tr("开机时在托盘启动"),
-        summary = (if (!AutoStart.supported) tr("只有安装版可用") else tr("登录 Windows 后自动在托盘里启动 MicMask（不弹窗口）；配合「启动时恢复接收」可常驻当电脑麦克风。写在当前用户的启动项里，卸载时清除")) +
+        summary = (if (!AutoStart.supported) tr(if (DesktopPlatform.isLinux) "仅从可执行 AppImage 或 jpackage 安装目录启动时可用；IDE / Gradle 开发运行不支持" else "只有安装版可用")
+            else tr(if (DesktopPlatform.isLinux) "登录当前 Linux 桌面后自动以托盘模式启动 MicMask（AppImage / jpackage）；在当前用户 XDG autostart 中保存，可随时关闭。不会自动启动虚拟麦克风。"
+                else "登录 Windows 后自动在托盘里启动 MicMask（不弹窗口）；配合「启动时恢复接收」可常驻当电脑麦克风。写在当前用户的启动项里，卸载时清除")) +
             if (err.isNotEmpty()) "\n" + err else "",
         onCheckedChange = { v ->
             busy = true; err = ""
@@ -1364,7 +1437,7 @@ private fun AboutPage() {
     var wallState by remember { mutableStateOf(0) }   // 0 加载中 1 成功 2 失败
     LaunchedEffect(Unit) {
         // 打开关于页：开着自动检查且 10 分钟内没查过时补查一次（按自动检查处理：失败不提示、跳过的版本不弹窗）
-        if (Settings.getBool("upd_auto", true) && !AutoUpdate.checking && System.currentTimeMillis() - AutoUpdate.lastCheckAt > 10 * 60_000L)
+        if (Updater.supported && Settings.getBool("upd_auto", true) && !AutoUpdate.checking && System.currentTimeMillis() - AutoUpdate.lastCheckAt > 10 * 60_000L)
             launch(Dispatchers.IO) { AutoUpdate.check(manual = false) }
         if (DeskBeacon.enabled) {
             // 打开关于页时配置超过 10 分钟就重拉：网页付款后不用重启就能看到赞助生效、推广隐藏
@@ -1381,12 +1454,13 @@ private fun AboutPage() {
                 Text(tr("MicMask 电脑版 {0}", BuildInfo.VERSION), fontWeight = FontWeight.SemiBold)
                 Hint(tr("测试版，未在真机上完整验证。开源（GPL-3.0）：github.com/Taocrypt/MicMask"))
                 // D3（12-09 第二批）：不做代码签名（作者决定），说明 SmartScreen 与杀软拦截
-                Hint(tr("安装包没有代码签名：Windows 弹「Windows 已保护你的电脑」（SmartScreen）时，点「更多信息」→「仍要运行」。杀毒软件拦了 mmaudio.dll 时 MicMask 会自动改用 DirectSound（兼容模式），也可以把安装目录加入杀软白名单。"))
+                if (DesktopPlatform.isWindows) Hint(tr("安装包没有代码签名：Windows 弹「Windows 已保护你的电脑」（SmartScreen）时，点「更多信息」→「仍要运行」。杀毒软件拦了 mmaudio.dll 时 MicMask 会自动改用 DirectSound（兼容模式），也可以把安装目录加入杀软白名单。"))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val rel = AutoUpdate.found
-                    Text(AutoUpdate.status.ifEmpty { tr("检查更新（GitHub Release，电脑版标签 win-v…）") }, Modifier.weight(1f), fontSize = S13,
+                    Text(AutoUpdate.status.ifEmpty { if (Updater.supported) tr("检查更新（GitHub Release，电脑版标签 win-v…）") else Updater.unsupportedMessage }, Modifier.weight(1f), fontSize = S13,
                         color = if (rel != null && !AutoUpdate.installing) errC() else sub())
-                    if (AutoUpdate.installing || AutoUpdate.checking) Unit
+                    if (!Updater.supported && DesktopPlatform.isLinux) Link(tr("打开官方发布页")) { openUrl(Updater.OFFICIAL_RELEASE_PAGE) }
+                    if (!Updater.supported || AutoUpdate.installing || AutoUpdate.checking) Unit
                     else if (rel != null) {
                         if (rel.installer() != null) Link(tr("下载并安装")) { AutoUpdate.install(rel) }
                         Link(tr("查看")) { AutoUpdate.reopen() }
@@ -1395,7 +1469,7 @@ private fun AboutPage() {
                     }
                     else Link(tr("检查")) { Thread({ AutoUpdate.check(manual = true) }, "mm-upd-check").apply { isDaemon = true; start() } }
                 }
-                Hint(tr("更新通道：{0}（在「设置」里切换）", if (Updater.beta) tr("测试版") else tr("正式版")))
+                if (Updater.supported) Hint(tr("更新通道：{0}（在「设置」里切换）", if (Updater.beta) tr("测试版") else tr("正式版")))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Link(tr("QQ 交流群 {0}", "780988679")) { openUrl("https://qm.qq.com/q/WHDZb3bXws") }
                     Link(tr("腾讯频道 {0}（QQ 群满了请加频道）", "MicMask001")) { openUrl("https://pd.qq.com/s/0u1o5c1sow?b=9") }
@@ -1404,7 +1478,7 @@ private fun AboutPage() {
                     Link(tr("使用说明")) { Ui.openManual() }
                     Link(tr("问题反馈（GitHub Issues）")) { openUrl("https://github.com/Taocrypt/MicMask/issues") }
                 }
-                Hint(tr("音频引擎：{0}", if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })))
+                Hint(tr("音频引擎：{0}", if (DesktopPlatform.isLinux) LinuxAudio.backendStatusMessage else if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })))
             }
         }
         SlotCard("about")
@@ -1642,18 +1716,27 @@ fun openUrl(u: String) { runCatching { java.awt.Desktop.getDesktop().browse(java
 @Composable
 private fun TailscaleSection() {
     val ts = DeskTailscale
+    val linuxClientAvailable = !DesktopPlatform.isLinux || LinuxTailscaleCli.available
     var asking by remember { mutableStateOf(false) }
     Section(tr("远程连接（Tailscale，实验）")) {
         SwitchPreference(checked = ts.enabled || asking, onCheckedChange = { on ->
             if (on) { if (ts.consented) ts.enable() else asking = true } else { asking = false; ts.disable() }
         }, title = tr("通过 Tailscale 远程连接"),
-            summary = tr("手机和电脑不在同一网络（4G ↔ 家里 Wi-Fi）时也能传音。需要下载插件（不随安装包附带）并登录 Tailscale 账号或自建 Headscale；同一 Wi-Fi 下仍走直连。"))
+            summary = if (DesktopPlatform.isLinux)
+                tr("复用已安装并登录的系统 Tailscale 客户端，读取本机和在线设备；不会安装插件、启动服务或更改网络配置。")
+            else tr("手机和电脑不在同一网络（4G ↔ 家里 Wi-Fi）时也能传音。需要下载插件（不随安装包附带）并登录 Tailscale 账号或自建 Headscale；同一 Wi-Fi 下仍走直连。"))
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (DesktopPlatform.isLinux && !linuxClientAvailable) Hint(tr("未找到系统 tailscale 命令；请先安装并登录 Tailscale 客户端"), Color(0xFFE08A00))
             if (asking) {
                 Text(tr("开启前请了解"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-                Hint(tr("· 插件从 GitHub 发布页在线下载（大小以清单为准，下载时显示；国内会自动测速选镜像），按清单里的 SHA-256 校验后加载；不开就不下载、不联网。"))
-                Hint(tr("· 控制服务器（Tailscale 公司或你的 Headscale）会知道账号、设备名、系统、tailnet 地址、公网地址和在线状态；声音内容端到端加密（WireGuard + MicMask 自身加密），中继也看不到。"))
-                Hint(tr("· 遥测默认关闭：不向 log.tailscale.com 上传日志。"))
+                if (DesktopPlatform.isLinux) {
+                    Hint(tr("MicMask 只调用本地 tailscale status --json 读取本机地址、设备名和对端地址；不会登录、启动/停止系统服务、下载插件或修改防火墙。声音仍走 MicMask 配对码认证与加密协议。"))
+                    Hint(tr("接收端使用系统 Tailscale 地址直接连接；是否允许端口通过防火墙由发行版和你管理。"))
+                } else {
+                    Hint(tr("· 插件从 GitHub 发布页在线下载（大小以清单为准，下载时显示；国内会自动测速选镜像），按清单里的 SHA-256 校验后加载；不开就不下载、不联网。"))
+                    Hint(tr("· 控制服务器（Tailscale 公司或你的 Headscale）会知道账号、设备名、系统、tailnet 地址、公网地址和在线状态；声音内容端到端加密（WireGuard + MicMask 自身加密），中继也看不到。"))
+                    Hint(tr("· 遥测默认关闭：不向 log.tailscale.com 上传日志。"))
+                }
                 Hint(tr("· 使用 Tailscale 托管服务即表示同意其服务条款与隐私政策。Tailscale 是 Tailscale Inc. 的商标，本功能不是 Tailscale 官方产品。"))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Link(tr("服务条款")) { openUrl(DeskTailscale.TERMS) }; Link(tr("隐私政策")) { openUrl(DeskTailscale.PRIVACY) } }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1675,7 +1758,7 @@ private fun TailscaleSection() {
                 }
                 if (ts.phase == DeskTailscale.Phase.RUNNING) {
                     SelectionContainer { Column {
-                        ts.ips.forEach { Text("$it  ·  Tailscale", fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
+                        ts.ips.forEach { Text("$it  ·  " + tr(if (DesktopPlatform.isLinux) "Tailscale（系统客户端）" else "Tailscale（插件）"), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
                         if (ts.selfName.isNotEmpty()) Text(ts.selfName, fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace)
                     } }
                     Hint(if (DeskLink.rxOn) tr("接收已在 tailnet 地址上监听（端口 {0}，TCP + UDP）。手机在同一 tailnet 里即可用这些地址连电脑。", MmLink.DEFAULT_PORT)
@@ -1684,13 +1767,18 @@ private fun TailscaleSection() {
                 }
                 if (ts.phase == DeskTailscale.Phase.ERROR || ts.phase == DeskTailscale.Phase.NOT_PUBLISHED) Link(tr("重试")) { ts.enable() }
             }
-            var ctl by remember { mutableStateOf(ts.controlUrl) }
-            TextField(value = ctl, onValueChange = { ctl = it.trim().take(200) }, label = tr("控制服务器（留空 = Tailscale；自建 Headscale 填 https://…，改后重新打开开关生效）"), singleLine = true, modifier = Modifier.fillMaxWidth())
-            if (ctl != ts.controlUrl) Link(tr("保存")) { ts.controlUrl = ctl }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (ts.pluginVersion.isNotEmpty()) Hint(tr("插件 {0} · 遥测上传：关", ts.pluginVersion))
-                Spacer(Modifier.weight(1f))
-                Link(tr("登出并删除插件")) { ts.logoutAndRemove(); asking = false }
+            if (DesktopPlatform.isLinux) {
+                Hint(tr("系统 Tailscale 客户端的登录、退出与 Headscale 配置由系统工具管理；MicMask 不会更改这些设置。"))
+                if (ts.pluginVersion.isNotEmpty()) Hint(tr("系统客户端；MicMask 仅读取状态"))
+            } else {
+                var ctl by remember { mutableStateOf(ts.controlUrl) }
+                TextField(value = ctl, onValueChange = { ctl = it.trim().take(200) }, label = tr("控制服务器（留空 = Tailscale；自建 Headscale 填 https://…，改后重新打开开关生效）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (ctl != ts.controlUrl) Link(tr("保存")) { ts.controlUrl = ctl }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (ts.pluginVersion.isNotEmpty()) Hint(tr("插件 {0} · 遥测上传：关", ts.pluginVersion))
+                    Spacer(Modifier.weight(1f))
+                    Link(tr("登出并删除插件")) { ts.logoutAndRemove(); asking = false }
+                }
             }
         }
     }

@@ -58,7 +58,7 @@ object DeskLink {
             ?: MmCrypto.random(16).also { id -> Settings.set("link_dev_id", hex(id)) }
     }
     fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
-    fun defaultName(): String = "MicMask-PC-" + (System.getenv("COMPUTERNAME") ?: runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull() ?: "Windows").take(24)
+    fun defaultName(): String = "MicMask-${if (DesktopPlatform.isLinux) "Linux" else "PC"}-" + (System.getenv("COMPUTERNAME") ?: runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull() ?: "Computer").take(24)
     var deviceName by mutableStateOf(Settings.get("dev_name").ifBlank { defaultName() }); private set
     fun setName(n: String) {
         val v = n.trim().take(40).ifBlank { defaultName() }
@@ -72,19 +72,19 @@ object DeskLink {
     var code by mutableStateOf(loadCode()); private set
     private fun loadCode(): String {
         val st = Settings.get("link_code")
-        val c = CodeStore.decode(st).takeIf { it.length == 6 && it.all(Char::isDigit) }
-        if (c != null) { if (CodeStore.isPlain(st)) { Settings.set("link_code", CodeStore.encode(c)); DeskLog.i("传音", "本机配对码改为加密保存（DPAPI）") }; return c }
+        val c = CodeStore.decodeForSystem(st, "host").takeIf { it.length == 6 && it.all(Char::isDigit) }
+        if (c != null) { if (CodeStore.isPlain(st)) { Settings.set("link_code", CodeStore.encodeForSystem(c, "host")); DeskLog.i("传音", "本机配对码已迁移到安全存储") }; return c }
         if (st.isNotEmpty()) DeskLog.w("传音", "本机配对码解不开（设置文件可能来自别的电脑 / 别的用户），重新生成")
-        return MmCrypto.newPairingCode().also { Settings.set("link_code", CodeStore.encode(it)) }
+        return MmCrypto.newPairingCode().also { Settings.set("link_code", CodeStore.encodeForSystem(it, "host")) }
     }
-    fun regenCode() { code = MmCrypto.newPairingCode(); Settings.set("link_code", CodeStore.encode(code)); addLog("已更换配对码") }
+    fun regenCode() { code = MmCrypto.newPairingCode(); Settings.set("link_code", CodeStore.encodeForSystem(code, "host")); addLog("已更换配对码") }
 
     /**
      * 协议修订 2（A11）：[txPref] = 发送偏好（对方是 2.1.1-alpha.12 及以前、没有接收偏好时用），[rxPref] = 接收偏好（填进 CAPS）。
      * 发送一律 followPeerCodec = true；「发送编码」固定时由会话锁 [MmSession.lockTxCodec] 实现。
      * extraCaps：CAP_MON（回传监听流）+ CAP_VOICE（E8，本端会发音色请求）；dynCaps：「立体声播放」开着时 CAP_STEREO_RX（B9b）
      */
-    private fun cfg(intent: Int, txPref: Int, rxPref: Int = rxCodecId()) = MmLinkConfig(deviceId, deviceName, "windows", intent, txPref, opusBitrate = opusKbps * 1000,
+    private fun cfg(intent: Int, txPref: Int, rxPref: Int = rxCodecId()) = MmLinkConfig(deviceId, deviceName, DesktopPlatform.id, intent, txPref, opusBitrate = opusKbps * 1000,
         followPeerCodec = true, plainInTunnel = plainInTunnel, extraCaps = MmLink.CAP_MON or MmLink.CAP_VOICE, rxPreferCodec = rxPref,
         dynCaps = { if (stereoRx) MmLink.CAP_STEREO_RX else 0 }, stereoBitrate = stereoKbps * 1000)
 
@@ -288,9 +288,10 @@ object DeskLink {
 
     /** 把输入通道解析成具体设备；找不到返回 null（调用方回退系统默认并提示） */
     fun resolveInput(key: String, list: List<AudioIO.Dev> = AudioIO.inList): AudioIO.Dev? = when {
-        key == "default" -> list.firstOrNull { it.mixer == null } ?: AudioIO.Dev("", null, isDefault = true)
-        key == "pcmic" -> list.firstOrNull { it.mixer != null && it.kind == AudioIO.Kind.BUILTIN }
-        key == "headset" -> list.firstOrNull { it.mixer != null && it.kind in HEADSET_KINDS }
+        key == "default" -> list.firstOrNull { AudioIO.isDefaultDevice(it) } ?: AudioIO.Dev("", null, isDefault = true)
+        key == "pcmic" -> list.firstOrNull { AudioIO.isConcrete(it) && it.kind == AudioIO.Kind.BUILTIN }
+        key == "headset" -> list.firstOrNull { AudioIO.isConcrete(it) && it.kind in HEADSET_KINDS }
+        key.startsWith("pulse:") -> list.firstOrNull { it.pulseName == key.removePrefix("pulse:") }
         key.startsWith("dev:") -> list.firstOrNull { it.name == key.removePrefix("dev:") }
         else -> null
     }
@@ -310,7 +311,8 @@ object DeskLink {
     /** 按程序文件名找当前正在用声音的进程（优先正在出声的）；找不到返回 null */
     fun resolveApp(key: String): NativeAudio.AppSession? {
         val exe = key.removePrefix("app:")
-        return NativeAudio.sessions().filter { it.exe.equals(exe, true) }.maxWithOrNull(compareBy<NativeAudio.AppSession> { it.active }.thenBy { it.peak })
+        val sessions = if (DesktopPlatform.isLinux) LinuxProcessAudio.sessions() else NativeAudio.sessions()
+        return sessions.filter { it.exe.equals(exe, true) }.maxWithOrNull(compareBy<NativeAudio.AppSession> { it.active }.thenBy { it.peak })
     }
 
     /**
@@ -328,7 +330,10 @@ object DeskLink {
             else AudioIO.AppCapturer(a.pid, appExclude, a.title, gain, ch, sink).start()
         }
         else -> {
-            val dev = resolveInput(key) ?: run {
+            val dev = resolveInput(key) ?: if (DesktopPlatform.isLinux && key != "default") {
+                devNotice = tr("输入通道「{0}」没有找到对应设备，已暂停使用；设备恢复后重试，不会改用其他麦克风", inputLabel(key))
+                AudioIO.Dev(inputLabel(key), null, pulseName = "__micmask_missing_endpoint__")
+            } else {
                 devNotice = tr("输入通道「{0}」没有找到对应设备，已改用系统默认录音设备", inputLabel(key))
                 AudioIO.Dev("", null, isDefault = true)
             }
@@ -353,7 +358,7 @@ object DeskLink {
     fun changeStereoKbps(v: Int) { if (v !in STEREO_KBPS) return; stereoKbps = v; Settings.setInt("stereo_kbps", v); addLog("发送：立体声 Opus 码率改为 $v kbps（下次连接生效）") }
     /** 这个输入通道能不能按双声道发（应用的声音、电脑播放的所有声音、虚拟声卡；自测正弦） */
     fun stereoCapable(key: String = inputKey): Boolean = key.startsWith("app:") || key == "sysmix" || key == "test:sine-stereo" ||
-        (key.startsWith("dev:") && resolveInput(key)?.let { isVirtualName(it.name, it.kind) } == true)
+        (AudioIO.isDeviceSelectionKey(key) && resolveInput(key)?.let { isVirtualName(it.name, it.kind) } == true)
 
     /** 多台手机同时接收（混音）：默认关 = 新连接接管旧的（原来的行为）。上限 2–8，默认 4 */
     var rxMulti by mutableStateOf(Settings.getBool("rx_multi", false)); private set
@@ -375,6 +380,8 @@ object DeskLink {
     var rxPeer by mutableStateOf<String?>(null); private set
     var rxStats by mutableStateOf(""); private set
     val rxLevel = AudioIO.Level()
+    /** Distinguishes an explicit system-default choice from the legacy empty value (auto/prefer virtual sink). */
+    const val SYSTEM_DEFAULT_OUTPUT = "@system-default"
     var outName by mutableStateOf(Settings.get("out_dev")); private set
     fun setOutput(name: String) { outName = name; Settings.set("out_dev", name) }
 
@@ -411,11 +418,14 @@ object DeskLink {
     @Volatile private var rxTemp = false
     @Volatile private var rxPlayerSince = 0L
 
-    /** 默认输出：上次选的；没选过用 VB-CABLE「CABLE Input」；都没有用系统默认 */
-    fun resolveOutput(list: List<AudioIO.Dev> = AudioIO.outList.ifEmpty { AudioIO.outputs() }): AudioIO.Dev? =
-        (if (outName.isNotEmpty()) list.firstOrNull { it.name == outName } else null)
-            ?: (if (outName.isEmpty()) list.firstOrNull { AudioIO.isCableInput(it.name) } else null)
-            ?: list.firstOrNull { it.mixer == null }
+    /** Explicit endpoint IDs resolve exactly; an unset legacy choice prefers the virtual sink, while explicit default follows the system. */
+    fun resolveOutput(list: List<AudioIO.Dev> = AudioIO.outList.ifEmpty { AudioIO.outputs() }, selection: String = outName): AudioIO.Dev? = when {
+        selection == SYSTEM_DEFAULT_OUTPUT -> list.firstOrNull { AudioIO.isDefaultDevice(it) } ?: AudioIO.Dev("", null, isDefault = true)
+        selection.startsWith("pulse:") -> list.firstOrNull { it.pulseName == selection.removePrefix("pulse:") && AudioIO.isConcrete(it) }
+        selection.isNotEmpty() -> list.firstOrNull { AudioIO.isConcrete(it) && (it.name == selection || it.pulseName == selection) }
+        else -> list.firstOrNull { AudioIO.isConcrete(it) && AudioIO.isCableInput(it.name) }
+            ?: list.firstOrNull { AudioIO.isDefaultDevice(it) }
+    }
 
     fun startReceive() {
         if (rxOn) return
@@ -480,7 +490,11 @@ object DeskLink {
         playBuf.mode = latMode
         rxStartAt = System.currentTimeMillis(); rxConnAt = 0L; fwChecked = false; fwIssues = emptyList()
         // A1：记住用户要的播放设备；它现在找不到（拔出 / 驱动还没起来）时不改用系统默认（避免手机声音从扬声器外放），先暂停播放、出现后自动开始
-        val wantName = if (outName.isNotEmpty()) outName else out?.takeIf { it.mixer != null && AudioIO.isCableInput(it.name) }?.name ?: ""
+        val wantName = when {
+            outName == SYSTEM_DEFAULT_OUTPUT -> ""
+            outName.isNotEmpty() -> out?.name ?: AudioIO.pulseNameFromSelectionKey(outName) ?: outName
+            else -> out?.takeIf { AudioIO.isConcrete(it) && AudioIO.isCableInput(it.name) }?.name ?: ""
+        }
         rxWantName = wantName; rxFails = 0; rxRetryAt = 0L; rxTemp = false
         if (wantName.isNotEmpty() && (out == null || out.name != wantName)) {
             player = null; rxFails = DevRetry.QUICK + 1; rxRetryAt = System.currentTimeMillis() + DevRetry.delayMs(rxFails)
@@ -518,7 +532,8 @@ object DeskLink {
     }
     private fun stopReceiveSync() {
         rxOn = false; rxGen++
-        player?.stop(); player = null
+        val pl = player; player = null
+        if (pl != null && !pl.stopAndWait(500)) DeskLog.w("音频", "退出等待播放流关闭超时")
         server?.stop(); server = null
     }
 
@@ -723,6 +738,12 @@ object DeskLink {
         val wantLabel = rxWantName.ifEmpty { tr("系统默认播放设备") }
         if (pl != null && pl.lost) {
             player = null; pl.stop()
+            if (!pl.retryable) {
+                rxRetryAt = Long.MAX_VALUE
+                devNotice = pl.error ?: tr("Linux 音频依赖缺失；请安装 pulseaudio-utils 后重新开启接收")
+                addLog("接收：${devNotice}；已停止自动重试，安装依赖后请重新开启接收")
+                return
+            }
             if (rxTemp) {
                 rxTemp = false
                 addLog("接收：临时改用的系统默认播放设备也出错（${pl.error}），暂停播放，继续等「$wantLabel」恢复")
@@ -770,10 +791,10 @@ object DeskLink {
 
     /** 快速重试用完：能临时改用系统默认就改，否则暂停播放 */
     private fun rxGiveUpQuick(wantLabel: String, gen: Int) {
-        val defVirtual = AudioIO.outList.firstOrNull { it.mixer != null && it.isDefault }?.let { isVirtualName(it.name, it.kind) } ?: false
+        val defVirtual = AudioIO.outList.firstOrNull { AudioIO.isConcrete(it) && it.isDefault }?.let { isVirtualName(it.name, it.kind) } ?: false
         val wantDev = AudioIO.outList.firstOrNull { it.name == rxWantName }
         val wantVirtual = rxWantName.isNotEmpty() && (AudioIO.isCableInput(rxWantName) || isVirtualName(rxWantName, wantDev?.kind ?: AudioIO.guessKind(rxWantName)))
-        if (DevRetry.fallbackAllowed(rxFails, rxWantName.isEmpty(), wantVirtual, defVirtual)) {
+        if (!DesktopPlatform.isLinux && DevRetry.fallbackAllowed(rxFails, rxWantName.isEmpty(), wantVirtual, defVirtual)) {
             rxTemp = true
             rxSetPlayer(AudioIO.Player(AudioIO.Dev("", null, isDefault = true), rxSrc()).start(), gen)
             devNotice = tr("播放设备「{0}」一直打不开，已临时改用系统默认播放设备；「{0}」恢复后自动切回", wantLabel)
@@ -791,7 +812,7 @@ object DeskLink {
 
     /** 要打开的播放设备：系统默认，或列表里同名的设备；不在列表里返回 null（不用 mixer=null 去开，那会落到系统默认） */
     private fun rxWantDev(): AudioIO.Dev? = if (rxWantName.isEmpty()) AudioIO.Dev("", null, isDefault = true)
-        else AudioIO.outList.ifEmpty { AudioIO.outputs() }.firstOrNull { it.name == rxWantName && it.mixer != null }
+        else AudioIO.outList.ifEmpty { AudioIO.outputs() }.firstOrNull { it.name == rxWantName && AudioIO.isConcrete(it) }
 
     /** 虚拟声卡（VB-CABLE / Voicemeeter 等）：按名字或注册表类型认 */
     fun isVirtualName(name: String, kind: AudioIO.Kind): Boolean = kind == AudioIO.Kind.VIRTUAL || AudioIO.isCableInput(name) || AudioIO.isCableOutput(name) ||
@@ -1050,7 +1071,8 @@ object DeskLink {
         srcError = ""
         txSink = sink; txKey = key; txFails = 0; txTemp = false; txRetryAt = 0L
         txCh = if (stereoTx && stereoCapable(key)) 2 else 1
-        txWantName = if (key.startsWith("app:") || key == "sysmix" || key.startsWith("test:") || key == "default") "" else resolveInput(key)?.name ?: key.removePrefix("dev:").takeIf { key.startsWith("dev:") } ?: ""
+        txWantName = if (key.startsWith("app:") || key == "sysmix" || key.startsWith("test:") || key == "default") "" else
+            resolveInput(key)?.name ?: AudioIO.pulseNameFromSelectionKey(key) ?: key.removePrefix("dev:").takeIf { key.startsWith("dev:") } ?: ""
         val src = if (key.startsWith("app:") || key == "sysmix" || key.startsWith("test:")) makeSource(key, txCh, sink) else {
             // A1：所选设备现在找不到时不再直接改用系统默认（以前一直用下去）：按快速重试用完的规则决定临时用默认还是暂停
             val dev = resolveInput(key)
@@ -1076,6 +1098,13 @@ object DeskLink {
         val label = inputLabel(txKey)
         if (cur != null && cur.lost) {
             txSource = null; cur.stop()
+            if (!cur.retryable) {
+                txRetryAt = Long.MAX_VALUE
+                srcError = cur.error ?: tr("Linux 音频依赖缺失；请安装 pulseaudio-utils 后重新开启发送")
+                devNotice = srcError
+                addLog("发送：${srcError}；已停止自动重试，安装依赖后请重新开启发送")
+                return
+            }
             if (txTemp) {
                 txTemp = false
                 addLog("发送：临时改用的系统默认录音设备也出错（${cur.error}），暂停发送声音，继续等「$label」恢复")
@@ -1102,9 +1131,9 @@ object DeskLink {
             if (src == null) txFails++
             return
         }
-        val dev = resolveInput(key)?.takeIf { key == "default" || it.mixer != null } ?: run { txRetryAt = now + DevRetry.delayMs(maxOf(txFails, DevRetry.QUICK + 1)); return }
+        val dev = resolveInput(key)?.takeIf { key == "default" || AudioIO.isConcrete(it) } ?: run { txRetryAt = now + DevRetry.delayMs(maxOf(txFails, DevRetry.QUICK + 1)); return }
         if (txTemp) {
-            val trial = AudioIO.Capturer(dev) { }.start()
+            val trial = AudioIO.Capturer(dev, onFrame = {}).start()
             Thread.sleep(700); val ok = !trial.lost; trial.stop()
             if (!ok || gen != txGen) { txRetryAt = System.currentTimeMillis() + DevRetry.delayMs(maxOf(txFails, DevRetry.QUICK + 1)); return }
             val old = txSource
@@ -1146,10 +1175,10 @@ object DeskLink {
         val key = txKey; val label = inputLabel(key)
         val dev = resolveInput(key)
         val wantVirtual = key.startsWith("app:") || key == "sysmix" || inputIsProcessed(key) || (dev != null && isVirtualName(dev.name, dev.kind))
-        val defVirtual = AudioIO.inList.firstOrNull { it.mixer != null && it.isDefault }?.let { isVirtualName(it.name, it.kind) } ?: false
+        val defVirtual = AudioIO.inList.firstOrNull { AudioIO.isConcrete(it) && it.isDefault }?.let { isVirtualName(it.name, it.kind) } ?: false
         txRetryAt = System.currentTimeMillis() + DevRetry.delayMs(DevRetry.QUICK + 1)
         if (txFails < DevRetry.QUICK + 1) txFails = DevRetry.QUICK + 1
-        if (DevRetry.fallbackAllowed(txFails, key == "default", wantVirtual, defVirtual)) {
+        if (!DesktopPlatform.isLinux && DevRetry.fallbackAllowed(txFails, key == "default", wantVirtual, defVirtual)) {
             val sink = txSink ?: return
             txTemp = true
             txSetSource(AudioIO.Capturer(AudioIO.Dev("", null, isDefault = true), gain = gain, onFrame = sink).start(), gen); txSrcSince = System.currentTimeMillis()
@@ -1190,7 +1219,8 @@ object DeskLink {
         key == "default" -> tr("系统默认录音设备")
         key == "pcmic" -> tr("电脑麦克风")
         key == "headset" -> tr("耳机麦克风")
-        key.startsWith("dev:") -> key.removePrefix("dev:")
+        key.startsWith("pulse:") -> resolveInput(key)?.name ?: key.removePrefix("pulse:")
+        key.startsWith("dev:") -> resolveInput(key)?.name ?: key.removePrefix("dev:")
         key.startsWith("app:") -> tr("应用：{0}", NativeAudio.friendly(key.removePrefix("app:")))
         key == "sysmix" -> tr("电脑播放的所有声音（除 MicMask）")
         else -> key
@@ -1199,8 +1229,10 @@ object DeskLink {
     /** 用户点「停止发送」 */
     fun stopSend() { userStopped = true; txGen++; stopSendInternal(); txStatus = tr("已停止"); txError = ""; txErrAction = "" }
 
-    private fun stopSendInternal() {
-        txSource?.stop(); txSource = null
+    private fun stopSendInternal(waitForAudio: Boolean = false) {
+        val source = txSource; txSource = null
+        if (source != null && !(if (waitForAudio) source.stopAndWait(500) else { source.stop(); true }))
+            DeskLog.w("音频", "退出等待录音流关闭超时")
         txSink = null; txFails = 0; txTemp = false; txWantName = ""
         txRelay = false; relaySame = false
         val s = txSession; txSession = null
@@ -1449,7 +1481,7 @@ object DeskLink {
 
     /** 输入通道是不是变声软件 / 处理链的输出（按应用抓、系统混音、虚拟声卡），而不是麦克风 */
     fun inputIsProcessed(key: String = inputKey): Boolean = key.startsWith("app:") || key == "sysmix" ||
-        (key.startsWith("dev:") && (resolveInput(key)?.kind == AudioIO.Kind.VIRTUAL || Regex("cable|voicemeeter|vb-audio|virtual|虚拟", RegexOption.IGNORE_CASE).containsMatchIn(key)))
+        (AudioIO.isDeviceSelectionKey(key) && (resolveInput(key)?.kind == AudioIO.Kind.VIRTUAL || Regex("cable|voicemeeter|vb-audio|virtual|虚拟", RegexOption.IGNORE_CASE).containsMatchIn(inputLabel(key))))
 
     /**
      * alpha.6 之后：「播放到」和「输入通道」是同一根虚拟线的两端（如 CABLE Input ↔ CABLE Output）时返回该录音端名字，否则 null。
@@ -1457,9 +1489,10 @@ object DeskLink {
      * 一根 CABLE 的正确接法：接收播放到 CABLE Input → 变声软件输入 CABLE Output、输出到扬声器 / 耳机 → 输入通道选「应用：变声软件」。
      */
     fun cableClash(key: String = inputKey, playTo: String = if (rxOn) resolveOutput()?.name ?: "" else "", ins: List<String> = AudioIO.inList.map { it.name }): String? {
-        if (!key.startsWith("dev:") || playTo.isEmpty()) return null
+        if (!AudioIO.isDeviceSelectionKey(key) || playTo.isEmpty()) return null
         val cap = DeskGraph.captureSideOf(playTo, ins) ?: return null
-        return cap.takeIf { it.equals(key.removePrefix("dev:"), ignoreCase = true) }
+        val selectedName = resolveInput(key)?.name ?: key.removePrefix("dev:").removePrefix("pulse:")
+        return cap.takeIf { it.equals(selectedName, ignoreCase = true) }
     }
 
     /** 按规则选耳返放哪一路：返回 "rx" / "tx" / ""（自测可传入状态） */
@@ -1544,8 +1577,14 @@ object DeskLink {
         srcError = ""
         preview = makeSource(key) { }
     }
-    @Synchronized fun stopPreview() { preview?.stop(); preview = null; previewKey = "" }
+    @Synchronized fun stopPreview(waitForAudio: Boolean = false) {
+        val source = preview; preview = null; previewKey = ""
+        if (source != null && !(if (waitForAudio) source.stopAndWait(500) else { source.stop(); true }))
+            DeskLog.w("音频", "退出等待预览流关闭超时")
+    }
     fun previewError(): String? = preview?.error
+    /** Compose-observable capture recovery state for either the preview meter or an active send. */
+    fun captureRecoveryStatus(): String? = (txSource ?: preview)?.recoveryStatus
 
     // ---------------------------------------------------------------- 退出
 
@@ -1558,14 +1597,14 @@ object DeskLink {
         val t0 = System.currentTimeMillis()
         val res = ConcurrentHashMap<String, Long>()
         val parts = listOf<Pair<String, () -> Unit>>(
-            "send" to { txGen++; stopSendInternal(); txSession?.close() },
+            "send" to { txGen++; stopSendInternal(waitForAudio = true); txSession?.close() },
             "recv" to { stopReceiveSync() },
             // JmDNS 关闭要发告别包、等内部任务，CI 实测单个实例 >1.5 秒；只给 300 ms，没关完就随进程结束（对方记录按 TTL 过期）
             "mdns" to { Discovery.stop(300) },
-            "preview" to { stopPreview() },
+            "preview" to { stopPreview(waitForAudio = true) },
             // A2（12-09）：退出时撤销本次做的 adb reverse 映射（只撤销自己映射过的设备，最多等总超时）
             "adb" to { DeskAdb.removeAll("退出 MicMask") },
-            "monitor" to { monPlayer?.stop(); monPlayer = null },
+            "monitor" to { val p = monPlayer; monPlayer = null; if (p != null && !p.stopAndWait(500)) DeskLog.w("音频", "退出等待耳返播放流关闭超时") },
             "beacon" to { DeskBeacon.flush() },
         )
         val ts = parts.map { (n, f) -> Thread({ val a = System.currentTimeMillis(); runCatching(f); res[n] = System.currentTimeMillis() - a }, "exit-$n").apply { isDaemon = true; start() } }

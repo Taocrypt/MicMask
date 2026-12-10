@@ -1,5 +1,5 @@
-// MicMask 电脑版（Windows）：Compose Desktop + Kotlin/JVM，界面用 miuix（官方支持 Desktop，与手机版同一套视觉）。
-// 打包：./gradlew packageReleaseMsi packageReleaseExe（ProGuard + 精简 JDK；jpackage 需在 Windows 上跑；CI 见 .github/workflows/desktop.yml）。
+// MicMask 电脑版（Windows / Linux）：Compose Desktop + Kotlin/JVM，界面用 miuix（官方支持 Desktop，与手机版同一套视觉）。
+// Windows：packageReleaseMsi / packageReleaseExe；Linux：packageReleaseAppImageFile（单文件）、packageReleaseDeb / packageReleaseRpm。
 // 自测：装好后 MicMask.exe --smoke（或 ./gradlew runReleaseDistributable --args=--smoke）。
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import java.util.concurrent.TimeUnit
@@ -15,7 +15,14 @@ plugins {
     id("org.jetbrains.compose") version "1.12.2"
 }
 
-val appVersion = (findProperty("appVersion") as String?)?.removePrefix("win-v")?.removePrefix("v") ?: "0.1.0-dev"
+// Explicit -PappVersion wins, then MICMASK_APP_VERSION, then the repository's appVersionDefault.
+val requestedAppVersion = (findProperty("appVersion") as? String)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("MICMASK_APP_VERSION")?.takeIf { it.isNotBlank() }
+    ?: (findProperty("appVersionDefault") as? String)?.takeIf { it.isNotBlank() }
+val appVersion = (requestedAppVersion ?: "0.1.0-dev").removePrefix("win-v").removePrefix("v")
+val diagnosticBuild = (findProperty("diagnosticBuild") as? String)?.toBoolean() ?: false
+// Allows one-off diagnostic builds to keep all Gradle outputs away from the normal build tree.
+(findProperty("isolatedBuildDir") as? String)?.takeIf { it.isNotBlank() }?.let { layout.buildDirectory.set(file(it)) }
 /**
  * MSI/EXE 的数字版本（Windows Installer 只认 MAJOR.MINOR.BUILD：0–255 / 0–255 / 0–65535，且只比前三段）。
  * 旧做法只取「0.1.0」：alpha.1、alpha.2、所有 dev 构建都是 0.1.0，jpackage 的 ProductCode 又由名称 + 版本算出，
@@ -68,7 +75,7 @@ val genBuildInfo = tasks.register("genBuildInfo") {
     val prop = { k: String -> (findProperty(k) as String?) ?: "" }
     val env = { k: String -> (System.getenv(k)?.takeIf { it.isNotBlank() } ?: prop(mapOf("BEACON_URL" to "beaconUrl", "BEACON_APP_ID" to "beaconAppId", "BEACON_KEY" to "beaconKey")[k] ?: "")).replace("\"", "").replace("$", "").trim() }
     val bUrl = env("BEACON_URL"); val bApp = env("BEACON_APP_ID"); val bKey = env("BEACON_KEY")
-    inputs.property("v", v); inputs.property("b", "$bUrl|$bApp|${bKey.length}")
+    inputs.property("v", v); inputs.property("b", "$bUrl|$bApp|${bKey.length}"); inputs.property("diagnosticBuild", diagnosticBuild)
     outputs.dir(out)
     doLast {
         val f = out.get().asFile.resolve("com/taocrypt/micmask/desktop/BuildInfo.kt")
@@ -79,6 +86,7 @@ val genBuildInfo = tasks.register("genBuildInfo") {
             |/** 构建时生成，勿手改 */
             |object BuildInfo {
             |    const val VERSION = "$v"
+            |    const val DIAGNOSTIC_BUILD = $diagnosticBuild
             |    const val BEACON_URL = "$bUrl"
             |    const val BEACON_APP_ID = "$bApp"
             |    const val BEACON_KEY = "$bKey"
@@ -97,7 +105,9 @@ val jnaDispatch = tasks.register<Copy>("jnaDispatch") {
     includeEmptyDirs = false
     into(layout.projectDirectory.dir("resources/windows"))
 }
-tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(jnaDispatch) }
+if (System.getProperty("os.name").startsWith("Windows")) {
+    tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(jnaDispatch) }
+}
 
 // ---------------------------------------------------------------- MSI：沿用上次自选安装目录
 // packaging/wix/main.wxs = jpackage（JDK 21）默认模板 + 读写安装目录的一段（说明见文件头）。Compose 没有暴露 --resource-dir 配置：
@@ -176,6 +186,12 @@ val appCds = (findProperty("appCds") as String?)?.toBoolean() ?: true
 /** alpha.6 之后：存档不打进安装包，安装时生成（见下方「启用 AppCDS」分支与 main.wxs 的 MmGenCds） */
 val appCdsAtInstall = (findProperty("appCdsAtInstall") as String?)?.toBoolean() ?: true
 val isWindowsHost = System.getProperty("os.name").startsWith("Windows")
+val linuxAppResources = layout.buildDirectory.dir("linux-app-resources")
+val prepareLinuxAppResources = tasks.register("prepareLinuxAppResources") {
+    outputs.dir(linuxAppResources)
+    doLast { linuxAppResources.get().asFile.mkdirs() }
+}
+if (!isWindowsHost) tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(prepareLinuxAppResources) }
 tasks.matching { it.name == "createReleaseDistributable" }.configureEach {
     doLast {
         if (slimImage && isWindowsHost) {
@@ -296,6 +312,7 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.15.0")
     // 二维码生成（Nayuki QR Code generator，MIT，单文件无依赖）
     implementation("io.nayuki:qrcodegen:1.8.0")
+    testImplementation(kotlin("test-junit"))
 }
 
 compose.desktop {
@@ -322,16 +339,17 @@ compose.desktop {
             configurationFiles.from(project.file("proguard-rules.pro"))
         }
         nativeDistributions {
-            targetFormats(TargetFormat.Msi, TargetFormat.Exe)
+            targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.AppImage, TargetFormat.Deb, TargetFormat.Rpm)
             packageName = "MicMask"
             packageVersion = pkgVersion   // MSI/EXE 数字版本，见 msiVersionOf；显示版本是 appVersion
             // MSI 元数据只用 ASCII：JDK 21 的 jpackage 用 en-us（代码页 1252）跑 WiX light，中文会报 LGHT0311 打包失败
-            description = "MicMask for Windows - send and receive audio with the MicMask phone app"
+            description = "MicMask desktop audio companion for the MicMask phone app"
             vendor = "Taocrypt"
             copyright = "Copyright (C) 2026 Taocrypt. GPL-3.0"
             licenseFile.set(rootDir.resolve("../LICENSE"))
             // 打进安装目录的附带文件：windows/vbcable/VBCABLE_Driver_Pack46.zip（CI 从 vb-audio.com 官方下载、校验 sha256 后原样放入）
-            appResourcesRootDir.set(layout.projectDirectory.dir("resources"))
+            if (isWindowsHost) appResourcesRootDir.set(layout.projectDirectory.dir("resources"))
+            else appResourcesRootDir.set(linuxAppResources)
             // jlink 只带需要的 JDK 模块（jdeps 结果 + 反射/服务加载/TLS 需要的）。改依赖或用到新 JDK API 时，
             // 先跑 ./gradlew suggestRuntimeModules，再在装好的程序上跑 MicMask.exe --smoke（CI 每次都跑）确认。
             //   java.desktop     AWT/Swing（Compose 窗口）、javax.sound（声卡）、ImageIO（图标）
@@ -359,6 +377,56 @@ compose.desktop {
                 msiPackageVersion = pkgVersion
                 exePackageVersion = pkgVersion
             }
+            linux {
+                packageName = "micmask"
+                shortcut = true
+                menuGroup = "Utility"
+                appCategory = "AudioVideo"
+                rpmLicenseType = "GPL-3.0-only"
+                iconFile.set(layout.projectDirectory.file("src/main/resources/micmask.png"))
+            }
         }
     }
 }
+
+// Compose supplies packageAppImage / packageReleaseAppImage app-image inputs; wrap each as a single-file AppImage.
+val linuxAppImageArch = when (System.getProperty("os.arch").lowercase()) {
+    "amd64", "x86_64" -> "x86_64"
+    "aarch64", "arm64" -> "aarch64"
+    else -> throw GradleException("Unsupported Linux AppImage architecture: ${System.getProperty("os.arch")}")
+}
+fun registerSingleFileAppImage(taskName: String, dependency: String, buildTypeDir: String) {
+    tasks.register(taskName) {
+        group = "distribution"
+        description = "Build a single-file $linuxAppImageArch AppImage from the Compose Desktop app image"
+        dependsOn(dependency)
+        val sourceImage = layout.buildDirectory.dir("compose/binaries/$buildTypeDir/app/MicMask")
+        val outputFile = layout.buildDirectory.file("compose/binaries/$buildTypeDir/app/MicMask-$appVersion-$linuxAppImageArch.AppImage")
+        val toolCache = layout.buildDirectory.file("appimage-tools/appimagetool-$linuxAppImageArch.AppImage")
+        val packagingScript = layout.projectDirectory.file("packaging/build-appimage.sh")
+        inputs.dir(sourceImage)
+        inputs.file(packagingScript)
+        inputs.property("appVersion", appVersion)
+        inputs.property("appImageArch", linuxAppImageArch)
+        inputs.property("appImageTool", System.getenv("APPIMAGETOOL") ?: "official-continuous")
+        outputs.file(outputFile)
+        doLast {
+            val process = ProcessBuilder(
+                "bash",
+                packagingScript.asFile.absolutePath,
+                sourceImage.get().asFile.absolutePath,
+                outputFile.get().asFile.absolutePath,
+                toolCache.get().asFile.absolutePath,
+            ).directory(project.projectDir).apply {
+                environment()["APPIMAGE_ARCH"] = linuxAppImageArch
+            }.redirectErrorStream(true).start()
+            process.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { println("[AppImage] $it") }
+            }
+            val exitCode = process.waitFor()
+            check(exitCode == 0) { "Single-file AppImage packaging failed for $linuxAppImageArch (exit=$exitCode)" }
+        }
+    }
+}
+registerSingleFileAppImage("packageAppImageFile", "packageAppImage", "main")
+registerSingleFileAppImage("packageReleaseAppImageFile", "packageReleaseAppImage", "main-release")

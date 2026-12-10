@@ -14,18 +14,11 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 远程连接（Tailscale，实验）：插件 plugins/tailscale（用户态 tsnet 节点，不建虚拟网卡、不要管理员权限）。
- *  - 插件**在线下载、不内置**：用户在设置里首次打开时，按 [MANIFEST_GH]（GitHub Release「[PLUGIN_TAG]」的 manifest.json）下载 windows-x64 的 dll，
- *    下载顺序与应用内更新相同（[Updater.plan]：用户镜像 / 直连与候选镜像测速），按清单里的 SHA-256 与大小校验，加载前再校验一次。
- *    清单本身优先直连 GitHub；直连不通时用镜像，但要求至少两个不同镜像返回**完全相同**的清单（防止单个镜像篡改 sha256）。
- *    这个 Release 还没发布时（清单 404），界面提示「插件尚未发布」，不报错。发插件需单独授权（打 ts-plugin-v* 标签）。
- *  - 登录：节点返回 login.tailscale.com 的网址，用系统浏览器打开；也支持自建 Headscale（控制服务器地址）。
- *  - 遥测默认关：插件以 uploadLogs=false 启动（TS_NO_LOGS_NO_SUPPORT，不向 log.tailscale.com 上传日志）。
- *  - 接收端：节点在线后把 47310（TCP + UDP）暴露到 tailnet（expose → 127.0.0.1:47310），本机 tailnet 地址并入「本机地址」和二维码；
- *    tailnet 里没有组播，不做 mDNS 广播——发送端改从节点的 peers 列表选设备。
- *  - 发送端：连 tailnet 地址（100.64.0.0/10、fd7a:115c:a1e0::/48、*.ts.net、peer 名）时经共享协议的 TsBridge.route 走插件 dial 出来的本机端口。
- * 与共享协议的衔接：第 5 轮起用插件侧共用的适配层 com.taocrypt.micmask.ts.TsLinkAdapter（plugins/tailscale/kotlin/…/ts/TsBridge.kt，手机端同一份），
- * 插件节点接口改名 ts.TsNode（不再与协议的 link.TsBridge 同名）；本文件只管下载 / 登录 / 界面状态。
+ * Tailscale 的平台分支：
+ * - Linux 只轮询系统 `tailscale status --json`，不调用 up/down/logout、不会启停 tailscaled、安装插件或配置网络/防火墙。
+ *   接收端和发送端都走系统已配置的 tailnet 路由；常规 Link TCP/UDP 连接不需要 MicMask 插件代理。
+ * - 其他桌面平台可按 [MANIFEST_GH] 下载并校验独立 tsnet 插件，使用 [TsLinkAdapter] 暴露端口和代理 tailnet 连接。
+ * 插件节点接口 [TsNode] 与共享协议适配层均仅用于这一插件路径。此对象维护开关、平台状态轮询和 UI 状态。
  */
 object DeskTailscale {
     /** 插件 Release 标签（发插件时改这里；暂无该 Release 时界面显示「插件尚未发布」） */
@@ -77,16 +70,17 @@ object DeskTailscale {
 
     // ------------------------------------------------------------ 开关
 
-    /** 用户打开开关（已同意说明）：没装插件就下载，然后启动节点 */
+    /** 用户打开开关（已同意说明）：Linux 只读轮询系统客户端；其他平台加载或下载插件并启动节点。 */
     fun enable() {
         enabled = true; Settings.setBool("ts_on", true)
         val g = ++gen
         Thread({ runCatching { bringUp(g, allowDownload = true) }.onFailure { fail(g, it) } }, "mm-ts").apply { isDaemon = true; start() }
     }
 
-    /** 启动时：上次开着且插件已下载过 → 后台启动（不联网下载） */
+    /** 启动时恢复：Linux 轮询系统客户端；其他平台只启动已缓存插件（不联网下载）。 */
     fun restoreOnStartup() {
-        if (!enabled || TsPlugin.installed(dir) == null) return
+        if (!enabled) return
+        if (!DesktopPlatform.isLinux && TsPlugin.installed(dir) == null) return
         val g = ++gen
         Thread({ runCatching { bringUp(g, allowDownload = false) }.onFailure { fail(g, it) } }, "mm-ts").apply { isDaemon = true; start() }
     }
@@ -96,7 +90,7 @@ object DeskTailscale {
         enabled = false; Settings.setBool("ts_on", false); gen++
         val b = bridge
         dropAdapter()
-        phase = Phase.OFF; message = ""; loginUrl = null; ips = emptyList(); peers = emptyList(); progress = -1f
+        phase = Phase.OFF; message = ""; loginUrl = null; ips = emptyList(); peers = emptyList(); health = emptyList(); selfName = ""; tailnet = ""; progress = -1f
         if (b != null) Thread({ runCatching { b.stop() }.onFailure { log("停止出错：${it.message}") }; log("已停止（登录状态保留）") }, "mm-ts-stop").apply { isDaemon = true; start() }
     }
 
@@ -120,6 +114,10 @@ object DeskTailscale {
     }
 
     private fun bringUp(g: Int, allowDownload: Boolean) {
+        if (DesktopPlatform.isLinux) {
+            pollLinuxSystemClient(g)
+            return
+        }
         var b = TsPlugin.loadedOrNull()
         if (b == null) {
             val have = TsPlugin.installed(dir)
@@ -174,6 +172,49 @@ object DeskTailscale {
             }
             if (wasRunning && !st.running) { wasRunning = false; dropAdapter() }
             try { Thread.sleep(if (!st.running) 2000 else if (Ui.windowShown) 5000 else 15000) } catch (_: InterruptedException) { return }
+        }
+    }
+
+    /** Linux uses the user's already-authenticated system daemon and only reads its local JSON status. */
+    private fun pollLinuxSystemClient(g: Int) {
+        phase = Phase.CHECKING; progress = -1f; message = tr("正在检查系统 Tailscale…")
+        var last = ""
+        while (g == gen) {
+            val result = runCatching { LinuxTailscaleCli.status() }
+            if (g != gen) return
+            val stateKey = result.fold(
+                onSuccess = { st ->
+                    ips = st.ips
+                    selfName = st.selfName
+                    tailnet = st.tailnet
+                    health = st.health
+                    peers = st.peers.sortedWith(compareByDescending<TsPeer> { it.online }.thenBy { it.name })
+                    loginUrl = null
+                    pluginVersion = tr("系统客户端")
+                    if (st.running) {
+                        phase = Phase.RUNNING; message = ""
+                        "running:${st.ips.joinToString(",")}:${st.peers.size}"
+                    } else {
+                        phase = Phase.ERROR
+                        message = if (st.backendState.equals("NeedsLogin", true) || st.loginUrl != null)
+                            tr("系统 Tailscale 尚未登录；请在系统客户端完成登录后重试")
+                        else tr("系统 Tailscale 未在线（状态：{0}）；请检查系统客户端", st.backendState.ifBlank { "unknown" })
+                        "offline:${st.backendState}"
+                    }
+                },
+                onFailure = { e ->
+                    ips = emptyList(); peers = emptyList(); health = emptyList(); loginUrl = null; selfName = ""; tailnet = ""
+                    phase = Phase.ERROR
+                    message = e.message ?: e.javaClass.simpleName
+                    "error:$message"
+                },
+            )
+            if (stateKey != last) {
+                if (stateKey.startsWith("running:")) log("已连接系统 Tailscale（只读状态）；本机 ${ips.joinToString()}，peers ${peers.size}")
+                else log(message)
+                last = stateKey
+            }
+            try { Thread.sleep(if (Ui.windowShown) 5000 else 15000) } catch (_: InterruptedException) { return }
         }
     }
 

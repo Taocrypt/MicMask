@@ -4,18 +4,27 @@ import java.io.File
 import java.util.Properties
 
 /**
- * 电脑版设置：%APPDATA%\MicMask\desktop.properties（非 Windows 开发机用 ~/.micmask/）。
- * 卸载 / 升级不动这个目录（MSI 只装 Program Files 下的程序；CI 升级测试 B–F 与「卸载后重装」H 实测保留，含 beacon_iid）。
- * 写入用「临时文件 + 原子替换」：旧写法直接截断原文件再写，进程在写到一半时被结束（退出时 halt、应用内更新拉起安装后退出、
- * 关机）会留下空/半截文件，下次启动读不出来 → 安装 ID（赞助绑定用）重新生成、已保存设备丢失。
+ * Desktop settings. Linux stores settings in XDG_DATA_HOME/micmask (default ~/.local/share/micmask)
+ * with 0700 directory and 0600 file permissions. Old XDG and ~/.micmask settings are imported without deletion.
  */
 object Settings {
-    val dir: File = (System.getenv("APPDATA")?.let { File(it, "MicMask") } ?: File(System.getProperty("user.home"), ".micmask")).apply { mkdirs() }
+    val dir: File = DesktopPlatform.configDir.also(DesktopPlatform::ensurePrivateDirectory)
     private val file = File(dir, "desktop.properties")
+    private val previousXdgFile = File(DesktopPlatform.previousLinuxConfigDir, "desktop.properties")
+    private val legacyFile = File(System.getProperty("user.home"), ".micmask/desktop.properties")
     private val p = Properties().apply {
-        // 原子替换前被打断时正式文件还在；只有正式文件不存在时才退回临时文件
-        val src = if (file.isFile) file else File(dir, "desktop.properties.tmp").takeIf { it.isFile }
+        val src = listOf(file, previousXdgFile, legacyFile).firstOrNull { it.isFile }
         src?.let { f -> runCatching { f.inputStream().use { load(it) } } }
+    }
+
+    init {
+        if (DesktopPlatform.isLinux) {
+            val changed = sanitizeLinuxSecrets(p)
+            if (changed || !file.isFile && p.isNotEmpty()) saveProperties(file, p)
+            // Do not leave pairing-code plaintext in imported settings; retain each source file.
+            if (changed) listOf(previousXdgFile, legacyFile).filter { it.isFile && it != file }
+                .forEach { old -> runCatching { saveProperties(old, p) } }
+        }
     }
 
     @Synchronized fun get(k: String, def: String = ""): String = p.getProperty(k, def)
@@ -27,13 +36,47 @@ object Settings {
 
     @Synchronized fun snapshot(): Map<String, String> = p.stringPropertyNames().associateWith { p.getProperty(it) }
 
-    @Synchronized private fun save() {
-        runCatching {
-            val tmp = File(dir, "desktop.properties.tmp")
-            java.io.FileOutputStream(tmp).use { o -> p.store(o, "MicMask desktop") }
-            runCatching { java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE) }
-                .recoverCatching { java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
-                .getOrThrow()
+    /** Re-key legacy plaintext codes into Secret Service. If unavailable, clear them rather than save them in properties. */
+    private fun sanitizeLinuxSecrets(props: Properties): Boolean {
+        var changed = false
+        val host = props.getProperty("link_code", "")
+        if (host.isNotEmpty() && !host.startsWith(CodeStore.SECRET_PREFIX)) {
+            val code = CodeStore.decodeForSystem(host, "host")
+            val safe = if (code.matches(Regex("\\d{6}"))) CodeStore.encodeForSystem(code, "host") else ""
+            props.setProperty("link_code", safe); changed = true
         }
+        val saved = props.getProperty("saved_devs", "")
+        if (saved.isNotBlank()) {
+            val sanitized = runCatching {
+                val a = org.json.JSONArray(saved)
+                for (i in 0 until a.length()) {
+                    val row = a.optJSONObject(i) ?: continue
+                    val stored = row.optString("code")
+                    if (stored.isEmpty() || stored.startsWith(CodeStore.SECRET_PREFIX)) continue
+                    val id = row.optString("id")
+                    val code = CodeStore.decodeForSystem(stored, "peer:$id")
+                    row.put("code", if (id.isNotBlank() && code.matches(Regex("\\d{6}"))) CodeStore.encodeForSystem(code, "peer:$id") else "")
+                    changed = true
+                }
+                a.toString()
+            }.getOrNull()
+            if (sanitized != null && sanitized != saved) props.setProperty("saved_devs", sanitized)
+        }
+        return changed
+    }
+
+    @Synchronized private fun save() {
+        runCatching { saveProperties(file, p) }
+    }
+
+    private fun saveProperties(target: File, props: Properties) {
+        DesktopPlatform.ensurePrivateDirectory(target.parentFile)
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        java.io.FileOutputStream(tmp).use { o -> props.store(o, "MicMask desktop") }
+        DesktopPlatform.restrictFile(tmp)
+        runCatching { java.nio.file.Files.move(tmp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE) }
+            .recoverCatching { java.nio.file.Files.move(tmp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+            .getOrThrow()
+        DesktopPlatform.restrictFile(target)
     }
 }

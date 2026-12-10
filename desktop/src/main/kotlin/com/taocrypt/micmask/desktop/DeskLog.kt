@@ -29,7 +29,13 @@ object DeskLog {
     private const val KEEP_BYTES = 20L shl 20
     private const val RING = 2000
 
-    val dir: File = ((System.getenv("LOCALAPPDATA")?.let { File(it, "MicMask") } ?: File(System.getProperty("user.home"), ".micmask")).let { File(it, "logs") }).apply { mkdirs() }
+    val dir: File = File(DesktopPlatform.dataDir, "logs").also { target ->
+        DesktopPlatform.ensurePrivateDirectory(target)
+        DesktopPlatform.importLegacyLogFiles(
+            listOf(File(DesktopPlatform.previousLinuxStateDir, "logs"), File(System.getProperty("user.home"), ".micmask/logs")),
+            target,
+        )
+    }
     private val q = LinkedBlockingQueue<Entry>(20000)
     private val ring = ArrayDeque<Entry>(RING)
     var tail by mutableStateOf(listOf<Entry>()); private set
@@ -109,6 +115,7 @@ object DeskLog {
             do { nf = File(dir, "micmask-desktop-$d${if (n == 0) "" else "-$n"}.log"); n++ } while (nf.exists() && nf.length() > MAX_FILE)
             cur = nf
             w = java.io.OutputStreamWriter(java.io.FileOutputStream(nf, true), Charsets.UTF_8).buffered()
+            DesktopPlatform.restrictFile(nf)
             prune()
         }
         w?.write(e.line()); w?.write("\n")
@@ -145,9 +152,13 @@ object DeskLog {
         appendLine("本机设备名 ${DeskLink.deviceName}，设备 ID ${DeskLink.hex(DeskLink.deviceId).take(8)}…")
         appendLine()
         appendLine("== 录音设备")
-        runCatching { val l = AudioIO.inputs(); l.forEach { appendLine("  " + (if (it.mixer == null) "[系统默认]" else "${it.name}  kind=${it.kind}${if (it.isDefault) " 默认" else ""}")) } }
+        runCatching { val l = AudioIO.inputs(); l.forEach { appendLine("  " + (if (AudioIO.isDefaultDevice(it)) "[系统默认]" else "${it.name}  kind=${it.kind}${if (it.isDefault) " 默认" else ""}")) } }
         appendLine("== 播放设备")
-        runCatching { val l = AudioIO.outputs(); l.forEach { appendLine("  " + (if (it.mixer == null) "[系统默认]" else "${it.name}  kind=${it.kind}${if (it.isDefault) " 默认" else ""}")) } }
+        runCatching { val l = AudioIO.outputs(); l.forEach { appendLine("  " + (if (AudioIO.isDefaultDevice(it)) "[系统默认]" else "${it.name}  kind=${it.kind}${if (it.isDefault) " 默认" else ""}")) } }
+        if (DesktopPlatform.isLinux) {
+            appendLine("== Linux PipeWire/PulseAudio 诊断")
+            appendLine("  ${LinuxAudio.diagnosticReport()}")
+        }
         appendLine("== 网卡地址")
         Discovery.addrs().forEach { appendLine("  ${it.ip.hostAddress}  ${it.ifName}${if (it.vpn) "（虚拟网卡）" else ""}") }
         appendLine("== 局域网发现的设备")
@@ -270,8 +281,17 @@ object DeskLog {
      * 桌面目录。D4（12-09 第二批）：先问 Shell（SHGetKnownFolderPath(FOLDERID_Desktop)）——开了 OneDrive「桌面备份」时真实桌面在 %OneDrive%\Desktop，
      * 旧写法拼 %USERPROFILE%\Desktop 会落到一个看不见的旧目录；查不到再退回旧写法。
      */
-    fun desktopDir(): File = KnownFolder.desktop() ?: listOfNotNull(System.getenv("USERPROFILE")?.let { File(it, "Desktop") }, File(System.getProperty("user.home"), "Desktop"))
-        .firstOrNull { it.isDirectory } ?: File(System.getProperty("user.home"))
+    fun desktopDir(): File {
+        if (DesktopPlatform.isLinux) {
+            val xdgDesktop = runCatching {
+                val p = ProcessBuilder("xdg-user-dir", "DESKTOP").redirectErrorStream(true).start()
+                if (p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0) p.inputStream.bufferedReader().use { it.readText().trim() }.takeIf { it.startsWith("/") }?.let(::File) else null
+            }.getOrNull()
+            return xdgDesktop?.takeIf { it.isDirectory } ?: File(System.getProperty("user.home"), "Desktop").takeIf { it.isDirectory } ?: File(System.getProperty("user.home"))
+        }
+        return KnownFolder.desktop() ?: listOfNotNull(System.getenv("USERPROFILE")?.let { File(it, "Desktop") }, File(System.getProperty("user.home"), "Desktop"))
+            .firstOrNull { it.isDirectory } ?: File(System.getProperty("user.home"))
+    }
 
     /**
      * 「导出日志」：弹系统保存对话框（默认放桌面、默认文件名）；取消则不导出。保存后在资源管理器里选中该文件。

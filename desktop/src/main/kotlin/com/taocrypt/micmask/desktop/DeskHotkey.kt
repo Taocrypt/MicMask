@@ -109,6 +109,20 @@ object Hotkeys {
 
     /** 启动热键线程（启动时调；什么都没绑定也起，之后绑定时 reload 即可） */
     @Synchronized fun start() {
+        if (!DesktopPlatform.isWindows) {
+            if (DesktopPlatform.isLinux) LinuxHotkeyBackend.start(
+                combos = { Action.entries.associateWith(::get) },
+                press = { a -> if (a == Action.PTT) onLinuxPttPress() else onHotkey(a) },
+                release = { onLinuxPttRelease() },
+                status = {
+                    failed = it
+                    val active = get(Action.PTT) != null && Action.PTT !in it
+                    pttActive = active
+                    if (!active) { pttHeld = false; pttHeldUi = false }
+                },
+            )
+            return
+        }
         val u = u32 ?: return
         if (thread != null) return
         val ready = java.util.concurrent.CountDownLatch(1)
@@ -132,7 +146,18 @@ object Hotkeys {
     }
 
     /** 设置改了：让热键线程重新注册 */
-    fun reload() { val t = tid; val u = u32 ?: return; if (t != 0) u.PostThreadMessageW(t, WM_APP_RELOAD, 0, 0) else start() }
+    fun reload() {
+        if (!DesktopPlatform.isWindows) { if (DesktopPlatform.isLinux) LinuxHotkeyBackend.reload(); return }
+        val t = tid; val u = u32 ?: return; if (t != 0) u.PostThreadMessageW(t, WM_APP_RELOAD, 0, 0) else start()
+    }
+
+    /** Releases native grabs; used by embedders/tests that stop the desktop runtime. */
+    fun stop() {
+        if (DesktopPlatform.isLinux) {
+            LinuxHotkeyBackend.stop()
+            pttActive = false; pttHeld = false; pttHeldUi = false
+        }
+    }
 
     private fun registerAll(u: U32) {
         val fail = LinkedHashMap<Action, String>()
@@ -171,5 +196,19 @@ object Hotkeys {
                 }, "mm-ptt").apply { isDaemon = true; start() }
             }
         }
+    }
+
+    private fun onLinuxPttPress() {
+        if (pttHeld) return
+        pttHeld = true
+        pttHeldUi = true
+        DeskLog.i("传音", "按住说话：按下")
+    }
+
+    private fun onLinuxPttRelease() {
+        if (!pttHeld) return
+        pttHeld = false
+        pttHeldUi = false
+        DeskLog.i("传音", "按住说话：松开")
     }
 }

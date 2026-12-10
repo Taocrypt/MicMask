@@ -70,6 +70,7 @@ object Dpapi {
  */
 object CodeStore {
     const val PREFIX = "dpapi:"
+    const val SECRET_PREFIX = "secret-service:"
 
     /** 存储串 → 配对码（纯函数部分：明文原样、空串为空；加密的交给 [unwrap]） */
     fun decode(stored: String, unwrap: (ByteArray) -> ByteArray? = Dpapi::unprotect): String {
@@ -85,8 +86,22 @@ object CodeStore {
         return PREFIX + java.util.Base64.getEncoder().encodeToString(enc)
     }
 
-    /** 存储串是不是旧版明文（需要迁移） */
-    fun isPlain(stored: String) = stored.isNotEmpty() && !stored.startsWith(PREFIX)
+    /** OS-aware persistence. Linux stores the value only in Secret Service and writes a non-secret reference. */
+    fun encodeForSystem(code: String, key: String): String = when {
+        code.isEmpty() -> ""
+        DesktopPlatform.isLinux -> if (LinuxSecretService.store(key, code)) SECRET_PREFIX else ""
+        else -> encode(code)
+    }
+
+    fun decodeForSystem(stored: String, key: String): String = when {
+        stored.isEmpty() -> ""
+        stored.startsWith(SECRET_PREFIX) -> LinuxSecretService.lookup(key) ?: ""
+        DesktopPlatform.isLinux && stored.startsWith(PREFIX) -> ""
+        else -> decode(stored)
+    }
+
+    /** Stored value is legacy plaintext and should be migrated when possible. */
+    fun isPlain(stored: String) = stored.isNotEmpty() && !stored.startsWith(PREFIX) && !stored.startsWith(SECRET_PREFIX)
 }
 
 // ================================================================ D4：真实桌面路径

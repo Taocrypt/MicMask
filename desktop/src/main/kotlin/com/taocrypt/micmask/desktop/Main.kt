@@ -35,13 +35,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 
 /*
- * MicMask 电脑版 0.x（Windows）：与手机 MicMask 用 MicMask Link v1 互传声音。
+ * MicMask 电脑版 0.x（Windows / Linux）：与手机 MicMask 用 MicMask Link v1 互传声音。
  * 进程模型：窗口可以关到托盘（Window 的组合真正销毁，释放 Skia/D3D 资源），收发与自动连接在后台线程继续；
- * 只有「退出」才清理（后台并行、总超时 1.5 秒）并结束进程。
+ * 只有「退出」才清理；网络服务阶段并行等待最多 1.5 秒，Linux PCM 子进程和本会话 Pulse 模块随后清理（各命令有上限，但没有单一的整体墙钟截止），再结束进程。
  */
 
 fun main(args: Array<String>) {
     StartupTimer.mark("main")
+    LinuxAudio.configureDiagnostics(args)
     // JNA：安装包把 jnidispatch.dll 放在 app\resources（构建时从 JNA jar 原样取出），直接从这里加载，
     // 不再每次启动解压到 %TEMP% 的随机文件名（新文件每次都会被杀毒软件完整扫描，可能拖慢启动数秒）。开发构建找不到时 JNA 照旧解压
     System.getProperty("compose.application.resources.dir")?.let { d -> if (java.io.File(d, "jnidispatch.dll").isFile && System.getProperty("jna.boot.library.path") == null) System.setProperty("jna.boot.library.path", d) }
@@ -53,9 +54,9 @@ fun main(args: Array<String>) {
     args.firstOrNull { it.startsWith("--iid-out=") }?.let { java.io.File(it.substringAfter('=')).writeText(DeskBeacon.installId); kotlin.system.exitProcess(0) }
     args.firstOrNull { it.startsWith("--apply-update=") }?.let { applyUpdateCli(java.io.File(it.substringAfter('=')), args.filter { a -> a.startsWith("--update-args=") }.map { a -> a.substringAfter('=') }) }
     StartupTimer.mark("设置")
-    if ("--smoke" in args) { smokeMain(args); return }
+    if ("--smoke" in args) { installJvmShutdownHook(); smokeMain(args); return }
     // 构建期 AppCDS 训练 / 首帧测量（build.gradle.kts）：正常开窗口，首帧后 1.5 秒把耗时写进文件并退出；不做单实例、不发统计
-    args.firstOrNull { it.startsWith("--startup-probe=") }?.let { StartupTimer.probeOut = java.io.File(it.substringAfter('=')); gui(startInTray = false); return }
+    args.firstOrNull { it.startsWith("--startup-probe=") }?.let { StartupTimer.probeOut = java.io.File(it.substringAfter('=')); installJvmShutdownHook(); gui(startInTray = false); return }
     // 单实例：已有实例时把参数和激活请求交给它（窗口前置，含从托盘恢复），本进程立即退出
     val si = SingleInstance()
     val onActivate: (List<String>) -> Unit = { a -> SwingUtilities.invokeLater { DeskLog.i("系统", "收到另一次启动的激活请求 ${a.joinToString(" ")}".trim()); Ui.show() } }
@@ -64,8 +65,21 @@ fun main(args: Array<String>) {
         if (si.handedOff || !InstanceRescue.ask(si.peerPid) || !si.acquire(args.toList(), onActivate)) kotlin.system.exitProcess(0)
     }
     StartupTimer.mark("单实例锁")
+    installJvmShutdownHook()
     StartArgs.afterUpdate = "--after-update" in args
     gui(startInTray = "--tray" in args)
+}
+
+private val shutdownHookInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
+private fun installJvmShutdownHook() {
+    if (!shutdownHookInstalled.compareAndSet(false, true)) return
+    runCatching {
+        Runtime.getRuntime().addShutdownHook(Thread({
+            runCatching { shutdownDesktop(2500) }
+                .onFailure { DeskLog.w("系统", "JVM 关闭钩子清理失败：${it.message}") }
+            DeskLog.flushNow()
+        }, "micmask-jvm-shutdown"))
+    }.onFailure { DeskLog.w("系统", "无法注册 JVM 关闭清理钩子：${it.message}") }
 }
 
 private fun applyUpdateCli(f: java.io.File, extra: List<String>) {
@@ -131,7 +145,7 @@ suspend fun awaitWindowShown() { if (!Ui.windowShown) snapshotFlow { Ui.windowSh
 
 object AppExit {
     @Volatile private var quitting = false
-    /** 退出：立即隐藏窗口和托盘，后台清理（≤1.5 秒）后直接结束进程 */
+    /** 退出：立即隐藏窗口和托盘，后台完成有限时长的音频/服务清理后结束进程 */
     fun quit() {
         if (quitting) return
         quitting = true
@@ -140,13 +154,38 @@ object AppExit {
         Thread({
             val t0 = System.currentTimeMillis()
             DeskLog.i("系统", "退出")
-            val parts = runCatching { DeskLink.shutdown(1500) }.getOrDefault(emptyMap())
+            val parts = runCatching { shutdownDesktop(1500) }.getOrDefault(emptyMap())
             DeskLog.i("系统", "退出清理 ${System.currentTimeMillis() - t0} ms $parts")
             DeskLog.flushNow()
             AppTray.remove()
             Runtime.getRuntime().halt(0)
         }, "mm-exit").apply { isDaemon = false; start() }
     }
+}
+
+/** Shared by normal exit and GUI smoke: close streams first, then unload only process-owned Pulse modules. */
+internal fun shutdownDesktop(timeoutMs: Long = 1500): Map<String, Long> {
+    val linux = DesktopPlatform.isLinux
+    if (linux) LinuxAudio.beginShutdownForExit()
+    if (linux) Hotkeys.stop()
+    val result = runCatching { DeskLink.shutdown(timeoutMs) }.getOrDefault(emptyMap())
+    if (!linux) return result
+    val pcmStarted = System.currentTimeMillis()
+    val trackedPids = LinuxAudio.activePcmProcessIdsForTest()
+    val remainingPids = runCatching { LinuxAudio.stopActivePcmStreamsForExit() }.getOrElse {
+        DeskLog.w("音频", "退出时兜底关闭 parec/paplay 子进程失败：${it.message}")
+        trackedPids.toList()
+    }
+    DeskLog.i("音频", "退出时回收 PCM 子进程 ${trackedPids.size} 个；仍存活 PID=${remainingPids.joinToString().ifBlank { "无" }}")
+    val pcmElapsed = System.currentTimeMillis() - pcmStarted
+    val started = System.currentTimeMillis()
+    runCatching { LinuxAudio.stopVirtualMicForExit() }
+        .onFailure { DeskLog.w("音频", "退出时卸载本进程创建的虚拟麦克风失败：${it.message}") }
+    if (LinuxAudio.virtualMicOwnedByThisProcess()) DeskLog.w("音频", "退出时仍有本进程创建的虚拟麦克风模块未能卸载")
+    return result + mapOf(
+        "pcm-streams" to pcmElapsed,
+        "virtual-mic" to (System.currentTimeMillis() - started),
+    )
 }
 
 val appIcon: Painter? by lazy {
@@ -172,6 +211,14 @@ private fun stepAsync(times: MutableList<String>, name: String, timeoutMs: Long,
 fun startBackground(times: MutableList<String> = ArrayList()) {
     step(times, "本机名") { DeskLink.addLog("MicMask 电脑版 ${BuildInfo.VERSION} 启动${if (StartArgs.afterUpdate) "（应用内更新装完后自动重新打开）" else ""}；${System.getProperty("os.name")} ${System.getProperty("os.version")}，Java ${System.getProperty("java.version")}；本机「${DeskLink.deviceName}」") }
     step(times, "崩溃报告") { CrashFiles.collect() }
+    if (DesktopPlatform.isLinux) step(times, "恢复遗留按应用捕获") {
+        val recovered = LinuxProcessAudio.recoverStaleCaptureModules()
+        if (!recovered.startsWith("没有已退出")) DeskLog.i("音频", recovered)
+    }
+    if (DesktopPlatform.isLinux) step(times, "恢复遗留虚拟音频") {
+        val recovered = LinuxAudio.recoverStaleVirtualMic()
+        if (!recovered.startsWith("没有上次运行留下的")) DeskLog.i("音频", recovered)
+    }
     step(times, "声卡枚举") { AudioIO.startWatch(DeskLink::onDevicesChanged) }
     step(times, "mDNS") { DeskLink.startDiscovery() }
     step(times, "自动连接") { DeskLink.startAuto() }
@@ -184,6 +231,7 @@ fun startBackground(times: MutableList<String> = ArrayList()) {
 
 private fun gui(startInTray: Boolean) {
     DeskLog.start()
+    if (LinuxAudio.diagnosticsEnabled) DeskLog.i("音频", "Linux 音频诊断模式已启用；详细日志位于 ${DeskLog.dir.absolutePath}")
     StartupTimer.mark("日志")
     if (!startInTray) StartupTimer.startWatchdog()
     if (startInTray) Ui.windowShown = false
@@ -277,15 +325,87 @@ private fun smokeMain(args: Array<String>) {
     val memOnly = "--mem-only" in args
     val f = args.firstOrNull { it.startsWith("--smoke-out=") }?.substringAfter('=') ?: java.io.File(System.getProperty("java.io.tmpdir"), "micmask-smoke.txt").path
     var code = if (memOnly) 0 else SelfTest.run(args)
+    val exerciseVirtualMicExit = DesktopPlatform.isLinux && !memOnly && System.getenv("MICMASK_TEST_VIRTUAL_MIC_LIFECYCLE") == "1"
+    if (exerciseVirtualMicExit && !LinuxAudio.virtualMicReady()) {
+        val startMessage = LinuxAudio.ensureVirtualMic()
+        LinuxAudio.refreshDevices(); AudioIO.refresh()
+        if (!LinuxAudio.virtualMicReady()) {
+            System.err.println("FAIL virtual-mic exit setup: $startMessage"); code = 1
+            if (LinuxAudio.virtualMicOwnedByThisProcess()) LinuxAudio.stopVirtualMic()
+        }
+    }
+    val virtualMicOwnedForExitTest = exerciseVirtualMicExit && LinuxAudio.virtualMicOwnedByThisProcess()
     if (memOnly) runCatching { java.io.File(f).writeText("") }
     fun out(s: String) { println(s); runCatching { java.io.File(f).appendText(s + "\n", Charsets.UTF_8) } }
-    if (java.awt.GraphicsEnvironment.isHeadless() || "--no-window" in args) kotlin.system.exitProcess(code)
+    if (java.awt.GraphicsEnvironment.isHeadless() || "--no-window" in args) {
+        if (virtualMicOwnedForExitTest) {
+            val pcmPids = mutableListOf<Long>()
+            runCatching {
+                val frame = ByteArray(3840) // 20 ms, 48 kHz, stereo, signed 16-bit PCM
+                for (sampleIndex in 0 until 960) {
+                    val sample = (kotlin.math.sin(2.0 * Math.PI * 440.0 * sampleIndex / 48000.0) * 12000.0).toInt()
+                    for (channel in 0..1) {
+                        val offset = (sampleIndex * 2 + channel) * 2
+                        frame[offset] = sample.toByte()
+                        frame[offset + 1] = (sample shr 8).toByte()
+                    }
+                }
+                fun exercisePcmRoute(label: String, sinkName: String, sourceName: String) {
+                    val sink = LinuxAudio.outputs().first { it.pulseName == sinkName }
+                    val source = LinuxAudio.inputs().first { it.pulseName == sourceName }
+                    val playback = LinuxAudio.Playback.open(sink.pulseName, 2)
+                    pcmPids += playback.processId
+                    val capture = LinuxAudio.Capture.open(source.pulseName, 2)
+                    pcmPids += capture.processId
+                    val signalSeen = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val reader = Thread({
+                        val chunk = ByteArray(1920) // 10 ms, stereo
+                        while (capture.alive() && !signalSeen.get()) {
+                            val count = capture.readFully(chunk)
+                            if (count <= 0) break
+                            var i = 0
+                            while (i + 1 < count) {
+                                val value = (chunk[i].toInt() and 0xff) or (chunk[i + 1].toInt() shl 8)
+                                val sample = if (value and 0x8000 != 0) value - 0x10000 else value
+                                if (sample > 512 || sample < -512) { signalSeen.set(true); break }
+                                i += 2
+                            }
+                        }
+                    }, "mm-smoke-pcm-$label").apply { isDaemon = true; start() }
+                    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3)
+                    while (!signalSeen.get() && System.nanoTime() < deadline) {
+                        playback.write(frame, frame.size)
+                        Thread.sleep(20)
+                    }
+                    check(signalSeen.get()) { "$label source 没收到写入 sink 的非静音 PCM" }
+                    check(reader.isAlive || signalSeen.get())
+                    println("PASS PCM route $label: sink=$sinkName → source=$sourceName 收到非静音 PCM")
+                }
+                exercisePcmRoute("virtual-microphone", LinuxAudio.VIRTUAL_SINK_NAME, LinuxAudio.VIRTUAL_SOURCE_NAME)
+                exercisePcmRoute("processed-voice-return", LinuxAudio.VC_RETURN_SINK_NAME, LinuxAudio.VC_RETURN_SOURCE_NAME)
+                println("PASS exit cleanup setup: 四端点 PCM playback/capture 子进程运行中，PID=${pcmPids.joinToString()}")
+            }.onFailure {
+                System.err.println("FAIL exit cleanup setup: ${it.message}")
+                code = 1
+            }
+            shutdownDesktop(1500)
+            val alive = pcmPids.filter { pid -> java.lang.ProcessHandle.of(pid).map { it.isAlive }.orElse(false) }
+            if (alive.isNotEmpty()) { System.err.println("FAIL exit cleanup left PCM child processes alive: ${alive.joinToString()}"); code = 1 }
+            else if (pcmPids.isNotEmpty()) println("PASS exit cleanup: parec/paplay child processes reaped")
+            LinuxAudio.refreshDevices()
+            if (LinuxAudio.virtualMicOwnedByThisProcess() || LinuxAudio.virtualMicReady()) {
+                System.err.println("FAIL virtual-mic exit cleanup: owned=${LinuxAudio.virtualMicOwnedByThisProcess()} ready=${LinuxAudio.virtualMicReady()}")
+                code = 1
+            } else println("PASS exit cleanup: owned virtual-mic modules and endpoints removed")
+        }
+        kotlin.system.exitProcess(code)
+    }
 
     out(MemProbe.header())
     out(MemProbe.line("start"))
     val err = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
     Thread.setDefaultUncaughtExceptionHandler { _, e -> err.compareAndSet(null, e) }
-    Thread({ Thread.sleep(90_000); runCatching { java.io.File(f).appendText("FAIL  window  timeout\nWINDOW FAILED\n") }; Runtime.getRuntime().halt(1) }, "smoke-watchdog").apply { isDaemon = true }.start()
+    Thread({ Thread.sleep(90_000); runCatching { java.io.File(f).appendText("FAIL  window  timeout\nWINDOW FAILED\n") }; runCatching { shutdownDesktop(2000) }; DeskLog.flushNow(); Runtime.getRuntime().halt(1) }, "smoke-watchdog").apply { isDaemon = true; start() }
     val t0 = System.currentTimeMillis()
     Thread({ NativeAudio.preload() }, "mm-native").apply { isDaemon = true; start() }
     Ui.trayOk = runCatching { AppTray.install() }.getOrDefault(false)
@@ -321,8 +441,10 @@ private fun smokeMain(args: Array<String>) {
             // 退出：隐藏窗口 → 后台清理（与 AppExit.quit 同一路径，只是不 halt）
             val a = System.currentTimeMillis()
             Ui.windowShown = false
-            exitParts = DeskLink.shutdown(1500)
+            exitParts = shutdownDesktop(1500)
             exitMs = System.currentTimeMillis() - a
+            if (virtualMicOwnedForExitTest && (LinuxAudio.virtualMicOwnedByThisProcess() || LinuxAudio.virtualMicReady()))
+                err.compareAndSet(null, IllegalStateException("GUI 退出清理未卸载本次 smoke 创建的虚拟麦克风"))
         } catch (t: Throwable) { err.compareAndSet(null, t) }
         javax.swing.SwingUtilities.invokeLater { scope?.exitApplication() }
     }, "smoke-driver").apply { isDaemon = true }
