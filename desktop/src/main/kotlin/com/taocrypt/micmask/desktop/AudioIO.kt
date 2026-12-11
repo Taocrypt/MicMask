@@ -27,7 +27,19 @@ object AudioIO {
     /** 可识别的设备类型（先看 Windows 注册表里的端点属性，没有再按名字猜） */
     enum class Kind { BUILTIN, HEADSET_JACK, USB, BLUETOOTH, VIRTUAL, LINE, OTHER }
 
-    data class Dev(val name: String, val mixer: Mixer.Info?, val kind: Kind = Kind.OTHER, val isDefault: Boolean = false)
+    data class Dev(val name: String, val mixer: Mixer.Info?, val kind: Kind = Kind.OTHER, val isDefault: Boolean = false, val pulseName: String? = null)
+
+    fun isConcrete(d: Dev?): Boolean = d != null && (d.mixer != null || d.pulseName != null)
+    fun isDefaultDevice(d: Dev?): Boolean = d == null || (d.mixer == null && d.pulseName == null)
+    /** Linux UI/persistence uses Pulse endpoint IDs, not descriptions that can be duplicated or renamed. */
+    fun inputSelectionKey(d: Dev): String = d.pulseName?.let { "pulse:$it" } ?: "dev:${d.name}"
+    fun outputSelectionKey(d: Dev): String = when {
+        isDefaultDevice(d) -> DeskLink.SYSTEM_DEFAULT_OUTPUT
+        d.pulseName != null -> "pulse:${d.pulseName}"
+        else -> d.name
+    }
+    fun isDeviceSelectionKey(key: String): Boolean = key.startsWith("dev:") || key.startsWith("pulse:")
+    fun pulseNameFromSelectionKey(key: String): String? = key.takeIf { it.startsWith("pulse:") }?.removePrefix("pulse:")
 
     fun kindLabel(k: Kind): String = when (k) {
         Kind.BUILTIN -> tr("电脑内置"); Kind.HEADSET_JACK -> tr("3.5mm 耳机"); Kind.USB -> tr("USB"); Kind.BLUETOOTH -> tr("蓝牙")
@@ -35,8 +47,8 @@ object AudioIO {
     }
 
     /** VB-CABLE 的播放端（写进去 = 系统里多出麦克风「CABLE Output」） */
-    fun isCableInput(name: String) = name.contains("CABLE Input", ignoreCase = true)
-    fun isCableOutput(name: String) = name.contains("CABLE Output", ignoreCase = true)
+    fun isCableInput(name: String) = name.contains("CABLE Input", ignoreCase = true) || name.contains("MicMask Virtual Mic Playback", ignoreCase = true) || name.contains("MicMask-Virtual-Mic-Playback", ignoreCase = true) || name.contains(LinuxAudio.VIRTUAL_SINK_NAME, ignoreCase = true)
+    fun isCableOutput(name: String) = name.contains("CABLE Output", ignoreCase = true) || name.contains("MicMask Virtual Microphone", ignoreCase = true) || name.contains("MicMask-Virtual-Microphone", ignoreCase = true) || name.contains(LinuxAudio.VIRTUAL_SOURCE_NAME, ignoreCase = true)
 
     /** javax.sound 自带的「主声音驱动」条目 = 系统默认设备，我们已经用 mixer=null 的「系统默认」表示，列表里去掉 */
     private val PRIMARY = listOf("Primary Sound", "主声音", "主音效")
@@ -51,8 +63,10 @@ object AudioIO {
         Dev(mi.name, mi, e?.kind?.takeIf { it != Kind.OTHER } ?: guessKind(mi.name), e?.isDefault == true)
     }
 
-    fun outputs(): List<Dev> = listOf(Dev("", null, isDefault = true)) + markDefault(build(mixers(SourceDataLine::class.java), WinEndpoints.render()), false)
-    fun inputs(): List<Dev> = listOf(Dev("", null, isDefault = true)) + markDefault(build(mixers(TargetDataLine::class.java), WinEndpoints.capture()), true)
+    fun outputs(): List<Dev> = if (DesktopPlatform.isLinux) listOf(Dev("", null, isDefault = true)) + LinuxAudio.outputs()
+        else listOf(Dev("", null, isDefault = true)) + markDefault(build(mixers(SourceDataLine::class.java), WinEndpoints.render()), false)
+    fun inputs(): List<Dev> = if (DesktopPlatform.isLinux) listOf(Dev("", null, isDefault = true)) + LinuxAudio.inputs()
+        else listOf(Dev("", null, isDefault = true)) + markDefault(build(mixers(TargetDataLine::class.java), WinEndpoints.capture()), true)
 
     /**
      * B1（12-09 第二批）：「默认」标记优先用 WASAPI 查到的当前默认设备（实时），查不到再用注册表推断的（注册表 Role:0 时间戳，可能滞后）。
@@ -69,28 +83,30 @@ object AudioIO {
      * 都没有返回 null。
      */
     fun defaultName(capture: Boolean, fresh: Boolean = false): String? =
-        (if (fresh) runCatching { NativeAudio.defaultEndpoint(capture) }.getOrNull() else null)
-            ?: (if (capture) inList else outList).firstOrNull { it.mixer != null && it.isDefault }?.name
+        if (DesktopPlatform.isLinux) (if (capture) inList else outList).firstOrNull { it.pulseName != null && it.isDefault }?.name
+        else (if (fresh) runCatching { NativeAudio.defaultEndpoint(capture) }.getOrNull() else null)
+            ?: (if (capture) inList else outList).firstOrNull { isConcrete(it) && it.isDefault }?.name
 
     /** 设备显示名：mixer=null 的是「系统默认」，后面带上当前默认设备的全名（能查到时） */
     fun label(d: Dev?, list: List<Dev>, input: Boolean): String {
-        if (d == null || d.mixer == null) {
-            val cur = list.firstOrNull { it.mixer != null && it.isDefault }?.name
+        if (isDefaultDevice(d)) {
+            val cur = list.firstOrNull { isConcrete(it) && it.isDefault }?.name
             return if (input) (if (cur != null) tr("系统默认录音设备（当前：{0}）", cur) else tr("系统默认录音设备"))
             else (if (cur != null) tr("系统默认播放设备（当前：{0}）", cur) else tr("系统默认播放设备"))
         }
-        val tags = listOfNotNull(kindLabel(d.kind).ifEmpty { null }, if (d.isDefault) tr("默认") else null)
-        return if (tags.isEmpty()) d.name else d.name + "  [" + tags.joinToString(" · ") + "]"
+        val concrete = requireNotNull(d)
+        val tags = listOfNotNull(kindLabel(concrete.kind).ifEmpty { null }, if (concrete.isDefault) tr("默认") else null)
+        return if (tags.isEmpty()) concrete.name else concrete.name + "  [" + tags.joinToString(" · ") + "]"
     }
 
     fun guessKind(n0: String): Kind {
         val n = n0.lowercase()
         return when {
-            listOf("cable", "voicemeeter", "vb-audio", "virtual", "虚拟", "steam streaming", "nvidia broadcast", "krisp", "obs").any { it in n } -> Kind.VIRTUAL
+            listOf("cable", "voicemeeter", "vb-audio", "virtual", "虚拟", "steam streaming", "nvidia broadcast", "krisp", "obs", "monitor of", "micmask_virtual", "processed voice return", "null sink").any { it in n } -> Kind.VIRTUAL
             listOf("bluetooth", "hands-free", "handsfree", "蓝牙", "免提", "airpods", "buds").any { it in n } -> Kind.BLUETOOTH
             "usb" in n -> Kind.USB
             listOf("headset", "headphone", "耳机", "耳麦").any { it in n } -> Kind.HEADSET_JACK
-            listOf("microphone array", "麦克风阵列", "internal", "内置", "realtek", "intel").any { it in n } -> Kind.BUILTIN
+            listOf("microphone array", "麦克风阵列", "internal", "内置", "realtek", "intel", "built-in", "built in", "onboard", "alsa_input.pci").any { it in n } -> Kind.BUILTIN
             listOf("line in", "线路").any { it in n } -> Kind.LINE
             else -> Kind.OTHER
         }
@@ -109,8 +125,15 @@ object AudioIO {
     fun refresh() {
         val i = runCatching { inputs() }.getOrDefault(listOf(Dev("", null, isDefault = true)))
         val o = runCatching { outputs() }.getOrDefault(listOf(Dev("", null, isDefault = true)))
+        val changed = i != inList || o != outList
         if (i != inList) inList = i
         if (o != outList) outList = o
+        if (changed && DesktopPlatform.isLinux && LinuxAudio.diagnosticsEnabled) {
+            fun describe(devices: List<Dev>) = devices.joinToString { d ->
+                if (isDefaultDevice(d)) "系统默认" else "${d.name} [${d.pulseName}]${if (d.isDefault) " 默认" else ""}"
+            }
+            DeskLog.i("Linux音频", "AudioIO 选择器列表刷新：录音 ${i.size} 项 [${describe(i)}]；播放 ${o.size} 项 [${describe(o)}]；${LinuxAudio.diagnosticReport()}")
+        }
     }
 
     @Synchronized fun startWatch(onChange: (added: List<String>, removed: List<String>, input: Boolean) -> Unit) {
@@ -121,6 +144,13 @@ object AudioIO {
             while (true) {
                 try { Thread.sleep(if (watchFast) 2000 else 10_000) } catch (_: InterruptedException) { break }
                 val oldI = inList.map { it.name }.toSet(); val oldO = outList.map { it.name }.toSet()
+                if (DesktopPlatform.isLinux) {
+                    LinuxAudio.refreshDevices(); refresh()
+                    val namesI = inList.map { it.name }.toSet(); val namesO = outList.map { it.name }.toSet()
+                    if (namesI != oldI) onChange((namesI - oldI).toList(), (oldI - namesI).toList(), true)
+                    if (namesO != oldO) onChange((namesO - oldO).toList(), (oldO - namesO).toList(), false)
+                    continue
+                }
                 if (++n % 8 == 0) WinEndpoints.invalidate()   // 默认设备可能变了：隔一段时间重读注册表
                 val namesI = runCatching { mixers(TargetDataLine::class.java).map { it.name }.toSet() + "" }.getOrDefault(oldI)
                 val namesO = runCatching { mixers(SourceDataLine::class.java).map { it.name }.toSet() + "" }.getOrDefault(oldO)
@@ -184,14 +214,17 @@ object AudioIO {
         @Volatile private var run = true
         @Volatile var error: String? = null; private set
         @Volatile var lost = false; private set
+        @Volatile var retryable = true; private set
         /** 实际用的音频引擎（界面/日志显示）：WASAPI（native）或 DirectSound（javax.sound） */
         @Volatile var backend = ""; private set
         private val t = Thread({ loop() }, "mm-play").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
         fun start() = apply { t.start() }
         /** 不 drain：停止要立刻返回（关闭窗口卡顿的原因之一是 drain/close 阻塞），关线在播放线程里做 */
         fun stop() { run = false }
+        fun stopAndWait(timeoutMs: Long): Boolean { stop(); return runCatching { t.join(timeoutMs); !t.isAlive }.getOrDefault(false) }
 
         private fun loop() {
+            if (DesktopPlatform.isLinux) { linuxLoop(); return }
             if (NativeAudio.available) {
                 val ns = runCatching { NativeAudio.Stream.device(false, dev?.name ?: "", 20) }
                     .onFailure { DeskLog.log('W', "音频", "WASAPI 播放打不开（${it.message}），回退 DirectSound：${dev?.name?.ifEmpty { null } ?: "系统默认"}") }.getOrNull()
@@ -227,6 +260,38 @@ object AudioIO {
                     }
                 }
             } catch (e: Throwable) { error = e.message; lost = true } finally { ns.close() }
+        }
+
+        /** Linux null-sink / selected sink playback; failures never switch to speakers silently. */
+        private fun linuxLoop() {
+            backend = "PipeWire/PulseAudio"
+            val selected = dev?.pulseName
+            var stream: LinuxAudio.Playback? = null
+            try {
+                stream = LinuxAudio.Playback.open(selected, 1)
+                DeskLog.log('I', "音频", "播放（PipeWire/PulseAudio）：${dev?.name?.ifEmpty { null } ?: "系统默认"} · mono")
+                val s = ShortArray(FRAME * 2); val b = ByteArray(FRAME * 2 * 2)
+                while (run) {
+                    val active = stream ?: break
+                    if (active.channels == 1 && !stereoTried && buf.srcChannels == 2) {
+                        stereoTried = true
+                        val stereo = runCatching { LinuxAudio.Playback.open(selected, 2) }
+                            .onFailure { DeskLog.log('W', "音频", "PipeWire 双声道播放打不开（${it.message}），继续单声道") }.getOrNull()
+                        if (stereo != null) { active.close(); stream = stereo; channels = 2 }
+                    }
+                    val current = stream ?: break
+                    val ch = current.channels
+                    buf.readCh(s, FRAME, ch)
+                    for (i in 0 until FRAME * ch) { val v = s[i].toInt(); b[2 * i] = v.toByte(); b[2 * i + 1] = (v shr 8).toByte() }
+                    current.write(b, FRAME * ch * 2)
+                    if (!current.alive) { error = current.errorText().ifBlank { tr("播放设备已断开") }; lost = true; return }
+                }
+            } catch (e: Throwable) {
+                error = e.message ?: tr("PipeWire/PulseAudio 播放失败")
+                retryable = e !is LinuxAudio.MissingLinuxAudioUtilityException
+                lost = true
+            }
+            finally { runCatching { stream?.close() } }
         }
 
         private fun javaLoop() {
@@ -266,30 +331,56 @@ object AudioIO {
         /** 增益前（设备原始）电平，日志对比用 */
         val levelIn: Level
         val error: String?; val lost: Boolean; val dropped: Long
+        val retryable: Boolean get() = true
         val backend: String
+        /** Temporary Linux capture recovery state, observed by Compose while retrying or just after recovery. */
+        val recoveryStatus: String? get() = null
         /** 修订 2（B9b）：onFrame 给出的声道数（1 = 480 样本；2 = 960 个 L/R 交错样本） */
         val channels: Int get() = 1
         fun stop()
+        /** Stop and wait for any owned capture worker to release its native stream/process. */
+        fun stopAndWait(timeoutMs: Long): Boolean { stop(); return true }
     }
 
     /**
      * 采集线程：每 10 ms 回调一帧 480 样本（双声道设备取平均），帧缓冲复用、不每帧分配。
      * 积压上限：设备缓冲里攒了超过 [capMs] 的数据（程序卡顿、设备时钟比网络快）就丢掉旧数据只留最近 [keepMs]，保证发出去的是「现在」的声音。
      */
-    class Capturer(private val dev: Dev?, private val capMs: Int = 60, private val keepMs: Int = 20, private val gain: Gain? = null,
+    class Capturer internal constructor(private val dev: Dev?, private val capMs: Int = 60, private val keepMs: Int = 20, private val gain: Gain? = null,
                    /** 修订 2：2 = 要双声道（立体声发送；打不开双声道时退回单声道，见 [channels]） */ private val wantCh: Int = 1,
-                   private val onFrame: (ShortArray) -> Unit) : Source {
+                   private val onFrame: (ShortArray) -> Unit,
+                   private val captureFactory: ((String?, Int) -> LinuxAudio.CaptureStream)? = null,
+                   private val retryDelaysMs: List<Long> = DEFAULT_CAPTURE_RETRY_DELAYS_MS,
+                   private val recoveryLogger: ((Char, String) -> Unit)? = null,
+                   private val forceLinuxCapture: Boolean = false) : Source {
+        init { require(retryDelaysMs.isNotEmpty()) { "Capture retry schedule must contain at least one retry" } }
+        private companion object {
+            val DEFAULT_CAPTURE_RETRY_DELAYS_MS = listOf(250L, 500L, 1000L)
+            const val STABLE_CAPTURE_RESET_MS = 60_000L
+            const val RECOVERY_STATUS_MS = 3_000L
+        }
         @Volatile override var channels = 1; internal set
         @Volatile private var run = true
-        @Volatile override var error: String? = null; private set
-        @Volatile override var lost = false; private set
+        override var error: String? by mutableStateOf(null); private set
+        override var lost: Boolean by mutableStateOf(false); private set
         @Volatile override var dropped = 0L; private set   // 因积压丢掉的样本数
         @Volatile override var backend = ""; private set
+        @Volatile override var retryable = true; private set
+        override var recoveryStatus: String? by mutableStateOf(null); private set
         override val level = Level()
         override val levelIn = Level()
+        @Volatile private var currentLinuxCapture: LinuxAudio.CaptureStream? = null
+        private val useLinuxCapture = forceLinuxCapture || DesktopPlatform.isLinux
         private val t = Thread({ loop() }, "mm-cap").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
         fun start() = apply { t.start() }
-        override fun stop() { run = false }
+        override fun stop() {
+            run = false
+            if (useLinuxCapture) {
+                runCatching { currentLinuxCapture?.close() }
+                t.interrupt()
+            }
+        }
+        override fun stopAndWait(timeoutMs: Long): Boolean { stop(); return runCatching { t.join(timeoutMs); !t.isAlive }.getOrDefault(false) }
 
         private fun emit(s: ShortArray) {
             levelIn.observe(s)
@@ -299,6 +390,7 @@ object AudioIO {
         }
 
         private fun loop() {
+            if (useLinuxCapture) { linuxLoop(); return }
             if (NativeAudio.available) {
                 val ns = (if (wantCh == 2 && NativeAudio.stereoSupported) runCatching { NativeAudio.Stream.device(true, dev?.name ?: "", 200, 2) }
                         .onFailure { DeskLog.log('W', "音频", "双声道录音打不开（${it.message}），按单声道：${dev?.name?.ifEmpty { null } ?: "系统默认"}") }.getOrNull() else null)
@@ -329,6 +421,144 @@ object AudioIO {
                     emit(s)
                 }
             } catch (e: Throwable) { error = e.message; lost = true } finally { ns.close() }
+        }
+
+        private fun logRecovery(level: Char, message: String) {
+            val logger = recoveryLogger
+            if (logger != null) logger(level, message) else DeskLog.log(level, "音频", message)
+        }
+
+        private fun openLinuxCapture(selected: String?, requested: Int): LinuxAudio.CaptureStream {
+            val opener = captureFactory ?: { device: String?, channels: Int -> LinuxAudio.Capture.open(device, channels) }
+            return try { opener(selected, requested) } catch (first: Throwable) {
+                if (first is LinuxAudio.MissingLinuxAudioUtilityException) throw first
+                if (requested == 1) throw first
+                logRecovery('W', "PipeWire 双声道录音打不开（${first.message}），按单声道：${dev?.name ?: "系统默认"}")
+                opener(selected, 1)
+            }
+        }
+
+        private fun shortFailure(t: Throwable): String = (t.message ?: t.javaClass.simpleName).take(240)
+
+        /** Linux PCM capture; a missing explicit source is never replaced with the default microphone. */
+        private fun linuxLoop() {
+            backend = "PipeWire/PulseAudio"
+            val selected = dev?.pulseName
+            var stream: LinuxAudio.CaptureStream? = null
+            var openedAt = 0L
+            var retriesUsed = 0
+            var lastFailure = "录音流意外结束"
+            var recovering = false
+            var recoveryStatusUntil = 0L
+            try {
+                val requested = if (wantCh == 2) 2 else 1
+                while (run) {
+                    if (stream == null) {
+                        try {
+                            val opened = openLinuxCapture(selected, requested)
+                            stream = opened
+                            currentLinuxCapture = opened
+                            channels = opened.channels
+                            openedAt = System.currentTimeMillis()
+                            if (recovering) {
+                                error = null
+                                recoveryStatus = tr("录音子进程已恢复")
+                                recoveryStatusUntil = openedAt + RECOVERY_STATUS_MS
+                                logRecovery('I', "parec 录音子进程重启成功，录音已恢复（${channels}ch）")
+                                recovering = false
+                            } else {
+                                logRecovery('I', "录音（PipeWire/PulseAudio）：${dev?.name?.ifEmpty { null } ?: "系统默认"} · ${channels}ch")
+                            }
+                        } catch (e: Throwable) {
+                            lastFailure = shortFailure(e)
+                            if (e is LinuxAudio.MissingLinuxAudioUtilityException) {
+                                error = lastFailure
+                                retryable = false
+                                lost = true
+                                recoveryStatus = null
+                                logRecovery('E', lastFailure)
+                                return
+                            }
+                        }
+                    }
+                    val active = stream
+                    if (active != null) {
+                        val ch = active.channels
+                        val frameBytes = FRAME * ch * 2
+                        val raw = ByteArray(frameBytes); val samples = ShortArray(FRAME * ch); val mono = ShortArray(FRAME)
+                        var failed = false
+                        try {
+                            while (run) {
+                                if (recoveryStatus != null && System.currentTimeMillis() >= recoveryStatusUntil) recoveryStatus = null
+                                val avail = active.availableBytes()
+                                val capBytes = capMs * SR / 1000 * ch * 2; val keepBytes = keepMs * SR / 1000 * ch * 2
+                                if (avail > capBytes) {
+                                    val drop = AudioIO.backlogSkip(avail, ch * 2, capBytes, keepBytes)
+                                    dropped += active.skipAligned(drop, ch * 2) / (ch * 2)
+                                }
+                                val n = active.readFully(raw)
+                                if (!run) break
+                                if (n < 0 || !active.alive()) {
+                                    lastFailure = active.failureReason().ifBlank { "parec 录音子进程已退出" }
+                                    failed = true
+                                    break
+                                }
+                                if (n != frameBytes) {
+                                    lastFailure = tr("PipeWire 音频帧不完整（{0}/{1} 字节）", n, frameBytes)
+                                    failed = true
+                                    break
+                                }
+                                for (i in samples.indices) samples[i] = ((raw[2 * i].toInt() and 0xff) or (raw[2 * i + 1].toInt() shl 8)).toShort()
+                                if (ch == 2 && wantCh != 2) { downmix(raw, 2, mono, FRAME); emit(mono) } else emit(samples)
+                            }
+                        } catch (e: Throwable) {
+                            if (run) {
+                                lastFailure = active.failureReason().takeUnless { it == "parec 音频流提前结束" } ?: shortFailure(e)
+                                failed = true
+                            }
+                        }
+                        if (!run) break
+                        if (!failed) {
+                            lastFailure = active.failureReason().ifBlank { "parec 录音流意外结束" }
+                            failed = true
+                        }
+                        if (failed) {
+                            if (System.currentTimeMillis() - openedAt >= STABLE_CAPTURE_RESET_MS) retriesUsed = 0
+                            runCatching { active.close() }
+                            if (currentLinuxCapture === active) currentLinuxCapture = null
+                            stream = null
+                        }
+                    }
+                    if (!run) break
+                    val nextRetry = retriesUsed + 1
+                    if (nextRetry > retryDelaysMs.size) {
+                        error = tr("录音子进程 parec 重试耗尽：已连续重启 {0} 次仍失败。最后错误：{1}", retryDelaysMs.size, lastFailure)
+                        lost = true
+                        recoveryStatus = null
+                        logRecovery('E', error ?: "parec 录音子进程重试耗尽")
+                        return
+                    }
+                    retriesUsed = nextRetry
+                    val delayMs = retryDelaysMs[nextRetry - 1].coerceAtLeast(0L)
+                    recoveryStatus = tr("录音子进程异常，{0} 毫秒后重启（{1}/{2}）：{3}", delayMs, nextRetry, retryDelaysMs.size, lastFailure)
+                    recoveryStatusUntil = Long.MAX_VALUE
+                    recovering = true
+                    logRecovery('W', "parec 录音子进程异常：$lastFailure；${delayMs}ms 后重启（$nextRetry/${retryDelaysMs.size}）")
+                    try { Thread.sleep(delayMs) } catch (_: InterruptedException) { if (!run) break }
+                }
+            } catch (e: Throwable) {
+                if (run) {
+                    error = tr("PipeWire/PulseAudio 录音失败：{0}", shortFailure(e))
+                    lost = true
+                    recoveryStatus = null
+                    logRecovery('E', error ?: "PipeWire/PulseAudio 录音失败")
+                }
+            } finally {
+                val finalStream = stream
+                stream = null
+                if (currentLinuxCapture === finalStream) currentLinuxCapture = null
+                runCatching { finalStream?.close() }
+            }
         }
 
         private fun javaLoop() {
@@ -372,7 +602,11 @@ object AudioIO {
     class AppCapturer(private val pid: Int, private val exclude: Boolean, private val label: String, private val gain: Gain? = null,
                       /** 修订 2：2 = 保留双声道（立体声发送；mmaudio v2 才有，打不开退回单声道） */ private val wantCh: Int = 1,
                       private val onFrame: (ShortArray) -> Unit) : Source {
-        private val inner = Capturer(null, 60, 20, gain, 1, onFrame)
+        private val inner = Capturer(
+            null, 60, 20, gain, wantCh, onFrame,
+            captureFactory = if (DesktopPlatform.isLinux) { _, channels -> LinuxProcessAudio.openCapture(pid, exclude, channels) } else null,
+            forceLinuxCapture = DesktopPlatform.isLinux,
+        )
         override val channels get() = inner.channels
         override val level get() = inner.level
         override val levelIn get() = inner.levelIn
@@ -381,8 +615,9 @@ object AudioIO {
         override val error get() = err ?: inner.error
         override val lost get() = lostF || inner.lost
         override val dropped get() = inner.dropped
-        override val backend = "WASAPI process loopback"
+        override val backend get() = if (DesktopPlatform.isLinux) "PipeWire/PulseAudio process routing" else "WASAPI process loopback"
         fun start() = apply {
+            if (DesktopPlatform.isLinux) { inner.start(); return@apply }
             Thread({
                 val ns = (if (wantCh == 2 && NativeAudio.stereoSupported) runCatching { NativeAudio.Stream.process(pid, exclude, 200, 2) }
                         .onFailure { DeskLog.log('W', "音频", "按应用抓双声道失败（${it.message}），按单声道") }.getOrNull() else null)
@@ -396,6 +631,7 @@ object AudioIO {
             }, "mm-appcap").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }.start()
         }
         override fun stop() { inner.stop() }
+        override fun stopAndWait(timeoutMs: Long): Boolean = inner.stopAndWait(timeoutMs)
     }
 
     /**

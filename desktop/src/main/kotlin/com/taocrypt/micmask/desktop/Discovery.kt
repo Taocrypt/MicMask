@@ -200,7 +200,7 @@ object Discovery {
     }
 
     private fun registerOn(list: List<JmDNS>, name: String, port: Int, idHex: String, log: (String) -> Unit) {
-        val props = mapOf("app" to "micmask", "v" to MmLink.VERSION.toString(), "plat" to "windows", "id" to idHex)
+        val props = mapOf("app" to "micmask", "v" to MmLink.VERSION.toString(), "plat" to DesktopPlatform.id, "id" to idHex)
         for (j in list) runCatching { j.registerService(ServiceInfo.create(TYPE, name, port, 0, 0, props)) }.onFailure { log("mDNS 广播失败：${it.message}") }
         log("mDNS 已广播「$name」端口 $port（${list.size} 个网卡）")
     }

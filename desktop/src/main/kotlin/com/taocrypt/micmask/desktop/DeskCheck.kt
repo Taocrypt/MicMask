@@ -22,7 +22,8 @@ private val isWinOs = System.getProperty("os.name").startsWith("Windows")
 object FwCheck {
     data class Net(val alias: String, val category: String)
     data class Rule(val enabled: Boolean, val action: String, val profiles: String)
-    data class Result(val nets: List<Net>, val fwOn: Map<String, Boolean>, val rules: List<Rule>, val rulesKnown: Boolean, val error: String = "")
+    data class Result(val nets: List<Net>, val fwOn: Map<String, Boolean>, val rules: List<Rule>, val rulesKnown: Boolean, val error: String = "", val linuxDiagnostic: String = "")
+    internal data class LinuxFirewallCommandResult(val exitCode: Int, val output: String, val timedOut: Boolean = false)
 
     /** 问题代码：block = 有阻止 MicMask 的入站规则；noallow = 当前网络的类别没有放行规则；public = 当前网络是「公用」 */
     data class Issue(val code: String, val nets: List<String> = emptyList())
@@ -55,6 +56,65 @@ object FwCheck {
         return Result(nets, fw, rules, known)
     }
 
+    private val linuxFirewallProbes = listOf(
+            listOf("ufw", "status"), listOf("firewall-cmd", "--state"),
+            listOf("nft", "list", "ruleset"), listOf("iptables", "-S"),
+        )
+
+    /** Only fixed, non-sensitive state labels may leave the firewall process reader. */
+    internal fun safeLinuxFirewallSummary(tool: String, text: String): String? = when (tool) {
+        "ufw" -> {
+            val raw = text.lineSequence().firstOrNull { it.trim().startsWith("Status:", true) }?.substringAfter(':')?.trim()
+            val state = when (raw?.lowercase()) { "active" -> "active"; "inactive" -> "inactive"; else -> "未识别" }
+            "ufw: 状态 $state"
+        }
+        "firewall-cmd" -> "firewall-cmd: 服务运行中"
+        "nft" -> "nft: 规则集可读取（规则内容隐藏）"
+        "iptables" -> "iptables: 规则可读取（规则内容隐藏）"
+        else -> null
+    }
+
+    /** Linux inspection only: no sudo, no rule changes, and no assumptions about one firewall stack. */
+    private fun linuxFirewallDiagnostic(): String = if (!DesktopPlatform.isLinux) "" else collectLinuxFirewallDiagnostics()
+
+    internal fun collectLinuxFirewallDiagnostics(
+        probes: List<List<String>> = linuxFirewallProbes,
+        execute: (List<String>, Long) -> LinuxFirewallCommandResult = ::runLinuxFirewallCommand,
+    ): String {
+        val seen = ArrayList<String>()
+        for (cmd in probes) {
+            val probeResult = runCatching { execute(cmd, 3000L) }.getOrNull()
+            if (probeResult?.timedOut == true) continue
+            val summary = probeResult?.takeIf { it.exitCode == 0 && it.output.isNotBlank() }
+                ?.let { safeLinuxFirewallSummary(cmd.firstOrNull().orEmpty(), it.output) }
+            if (!summary.isNullOrBlank()) seen += summary
+        }
+        return if (seen.isEmpty()) "未找到可读取的防火墙工具（未修改规则；请按发行版文档检查）" else seen.joinToString("；")
+    }
+
+    private fun runLinuxFirewallCommand(cmd: List<String>, timeoutMs: Long): LinuxFirewallCommandResult {
+        val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        val out = StringBuilder()
+        val reader = Thread({
+            runCatching {
+                p.inputStream.bufferedReader().use { input ->
+                    val buf = CharArray(512)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        synchronized(out) { if (out.length < 1200) out.append(buf, 0, minOf(n, 1200 - out.length)) }
+                    }
+                }
+            }
+        }, "mm-fw-probe-read").apply { isDaemon = true; start() }
+        if (!p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            p.destroyForcibly(); p.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            return LinuxFirewallCommandResult(-1, "", timedOut = true)
+        }
+        reader.join(250)
+        return LinuxFirewallCommandResult(p.exitValue(), synchronized(out) { out.toString() })
+    }
+
     /** 网络类别 → 防火墙配置文件名（纯函数） */
     fun profileOf(category: String) = when {
         category.startsWith("Domain", true) -> "Domain"
@@ -82,7 +142,7 @@ object FwCheck {
 
     /** 跑一次检测（后台线程；PowerShell 枚举规则可能要几秒，最多等 25 秒） */
     fun run(): Result {
-        if (!isWinOs) return Result(emptyList(), emptyMap(), emptyList(), false, "not Windows")
+        if (!isWinOs) return Result(emptyList(), emptyMap(), emptyList(), false, "not Windows", linuxFirewallDiagnostic())
         val exe = AutoStart.exe
         val enc = java.util.Base64.getEncoder().encodeToString(script(exe).toByteArray(Charsets.UTF_16LE))
         val sys = System.getenv("SystemRoot") ?: "C:\\Windows"
@@ -266,6 +326,8 @@ object ConnCheck {
         val fw = fwPreset?.also { fwPreset = null } ?: FwCheck.run(); lastFw = fw
         val issues = FwCheck.assess(fw)
         r += when {
+            DesktopPlatform.isLinux -> Item(tr("防火墙 / 网络类别"), Lv.INFO,
+                fw.linuxDiagnostic.ifEmpty { tr("Linux 防火墙由发行版/桌面环境管理；未修改规则") })
             fw.error.isNotEmpty() && fw.nets.isEmpty() -> Item(tr("防火墙 / 网络类别"), Lv.INFO, tr("没能检测（{0}）", fw.error))
             issues.isEmpty() -> Item(tr("防火墙 / 网络类别"), Lv.OK, fw.nets.joinToString("；") { it.alias + " · " + categoryText(it.category) } +
                 (if (!fw.rulesKnown) "；" + tr("没有查放行规则（不是安装版）") else ""))
@@ -300,13 +362,27 @@ object ConnCheck {
             }
         // 6 VB-CABLE 与系统默认设备
         AudioIO.refresh()
-        val hasCable = AudioIO.outList.any { AudioIO.isCableInput(it.name) }
-        val defOut = AudioIO.defaultName(false, fresh = true); val defIn = AudioIO.defaultName(true, fresh = true)
-        r += when {
-            !hasCable -> Item(tr("虚拟麦克风（VB-CABLE）"), Lv.INFO, tr("没装：手机声音只能放到扬声器 / 耳机，不能当电脑麦克风"), "cable")
-            defOut != null && AudioIO.isCableInput(defOut) -> Item(tr("虚拟麦克风（VB-CABLE）"), Lv.WARN, tr("「CABLE Input」是系统默认播放设备：电脑所有声音都会进「麦克风」CABLE Output"), "sound-settings")
-            defIn != null && AudioIO.isCableOutput(defIn) -> Item(tr("虚拟麦克风（VB-CABLE）"), Lv.WARN, tr("「CABLE Output」是系统默认录音设备：没单独选麦克风的软件都会录到它"), "sound-settings")
-            else -> Item(tr("虚拟麦克风（VB-CABLE）"), Lv.OK, tr("已安装；系统默认播放 {0}，默认录音 {1}", defOut ?: "?", defIn ?: "?"))
+        if (DesktopPlatform.isLinux) {
+            val virtualReady = LinuxAudio.virtualMicReady() && LinuxAudio.voiceChangerReturnReady()
+            r += if (virtualReady) Item(tr("Linux 虚拟麦克风"), Lv.OK, tr("MicMask 虚拟输入与变声回传端点均已发现；此诊断不会创建或卸载端点"))
+                else Item(tr("Linux 虚拟麦克风"), Lv.INFO, tr("端点组尚未就绪；可在传音页手动启动。后端：{0}", LinuxAudio.backendStatusMessage))
+            val missing = LinuxAudio.missingUtilities()
+            val connected = LinuxAudio.available
+            val backendStatus = LinuxAudio.classifyBackendStatus(missing, connected)
+            val level = when (backendStatus) {
+                LinuxAudio.BackendStatus.READY -> Lv.OK
+                LinuxAudio.BackendStatus.MISSING_CLIENT_TOOLS, LinuxAudio.BackendStatus.SERVICE_UNAVAILABLE -> Lv.WARN
+            }
+            r += Item(tr("Linux 音频后端"), level, LinuxAudio.statusMessageFor(missing, connected))
+        } else {
+            val hasCable = AudioIO.outList.any { AudioIO.isCableInput(it.name) }
+            val defOut = AudioIO.defaultName(false, fresh = true); val defIn = AudioIO.defaultName(true, fresh = true)
+            r += when {
+                !hasCable -> Item(tr("虚拟麦克风（VB-CABLE）"), Lv.INFO, tr("没装：手机声音只能放到扬声器 / 耳机，不能当电脑麦克风"), "cable")
+                defOut != null && AudioIO.isCableInput(defOut) -> Item(tr("虚拟麦克风（VB-CABLE）"), Lv.WARN, tr("「CABLE Input」是系统默认播放设备：电脑所有声音都会进「麦克风」CABLE Output"), "sound-settings")
+                defIn != null && AudioIO.isCableOutput(defIn) -> Item(tr("虚拟麦克风（VB-CABLE）"), Lv.WARN, tr("「CABLE Output」是系统默认录音设备：没单独选麦克风的软件都会录到它"), "sound-settings")
+                else -> Item(tr("虚拟麦克风（VB-CABLE）"), Lv.OK, tr("已安装；系统默认播放 {0}，默认录音 {1}", defOut ?: "?", defIn ?: "?"))
+            }
         }
         // 7 TCP 探测
         val h = probeHost.trim()

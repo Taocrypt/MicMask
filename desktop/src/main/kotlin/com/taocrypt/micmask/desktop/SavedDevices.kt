@@ -29,7 +29,7 @@ data class SavedDev(
 object SavedDevices {
     var list by mutableStateOf(load()); private set
 
-    /** D5（12-09 第二批）：配对码在设置文件里用 DPAPI 加密（CodeStore）；读到旧版明文时写回一次即迁移 */
+    /** Pairing codes use DPAPI on Windows and stable per-device Secret Service keys on Linux. */
     private fun load(): List<SavedDev> = runCatching {
         val a = JSONArray(Settings.get("saved_devs", "[]"))
         var plain = false
@@ -37,7 +37,7 @@ object SavedDevices {
             val st = it.optString("code")
             if (CodeStore.isPlain(st)) plain = true
             SavedDev(it.optString("id"), it.optString("name"), it.optString("alias"), it.optString("host"), it.optInt("port", 47310),
-                CodeStore.decode(st).takeIf { c -> c.length == 6 } ?: "", it.optBoolean("auto", true), it.optLong("lastOk"))
+                CodeStore.decodeForSystem(st, "peer:${it.optString("id")}").takeIf { c -> c.length == 6 } ?: "", it.optBoolean("auto", true), it.optLong("lastOk"))
         }.filter { it.id.isNotEmpty() }
         if (plain) { store(l); DeskLog.i("传音", "已保存设备的配对码改为加密保存（DPAPI）") }
         l
@@ -46,7 +46,7 @@ object SavedDevices {
     private fun store(l: List<SavedDev>) {
         Settings.set("saved_devs", JSONArray(l.map {
             JSONObject().put("id", it.id).put("name", it.name).put("alias", it.alias).put("host", it.host).put("port", it.port)
-                .put("code", CodeStore.encode(it.code)).put("auto", it.auto).put("lastOk", it.lastOk)
+                .put("code", CodeStore.encodeForSystem(it.code, "peer:${it.id}")).put("auto", it.auto).put("lastOk", it.lastOk)
         }).toString())
     }
 

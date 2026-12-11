@@ -33,6 +33,7 @@ object DeskGraph {
      */
     fun captureSideOf(playName: String, ins: List<String>): String? {
         if (playName.isEmpty()) return null
+        if (AudioIO.isCableInput(playName)) ins.firstOrNull { AudioIO.isCableOutput(it) }?.let { return it }
         val swaps = listOf("CABLE Input" to "CABLE Output", "Input" to "Output", "Playback" to "Recording", "In" to "Out")
         for ((a, b) in swaps) {
             if (!playName.contains(a, ignoreCase = true)) continue
@@ -60,11 +61,15 @@ object DeskGraph {
     fun model(playTo: String, ins: List<String>, inputKey: String, inputLabel: String, nodes: List<String> = this.nodes): Model {
         val cap = captureSideOf(playTo, ins) ?: ""
         val w = ArrayList<String>()
-        val inDev = inputKey.removePrefix("dev:")
-        if (nodes.isEmpty() && inputKey.startsWith("dev:") && cap.isNotEmpty() && inDev.equals(cap, ignoreCase = true))
+        val inDev = DeskLink.resolveInput(inputKey)?.name ?: when {
+            inputKey.startsWith("dev:") -> inputKey.removePrefix("dev:")
+            inputKey.startsWith("pulse:") -> inputKey.removePrefix("pulse:")
+            else -> ""
+        }
+        if (nodes.isEmpty() && AudioIO.isDeviceSelectionKey(inputKey) && cap.isNotEmpty() && inDev.equals(cap, ignoreCase = true))
             w += tr("「输入通道」正好是「播放到」那条虚拟线的另一端：中间没有处理软件时，收到的声音会被原样发回去（回环）")
         if (nodes.isNotEmpty() && cap.isEmpty() && playTo.isNotEmpty() && !AudioIO.isCableInput(playTo))
-            w += tr("「播放到」不是虚拟声卡：节点软件要从扬声器以外的地方取声音时，建议装 VB-CABLE 等虚拟线")
+            w += tr(if (DesktopPlatform.isLinux) "「播放到」不是虚拟音频端点：可在 Linux 虚拟麦克风卡片创建 PipeWire/PulseAudio 虚拟端点，再按需配置音频路由" else "「播放到」不是虚拟声卡：节点软件要从扬声器以外的地方取声音时，建议装 VB-CABLE 等虚拟线")
         if (nodes.isNotEmpty() && inputKey == "phone") w += tr("「输入通道」是「手机麦克风」：节点处理后的声音不会被发出去，请改成节点软件的输出")
         return Model(playTo, cap, inputLabel, nodes, w)
     }

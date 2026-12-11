@@ -117,8 +117,8 @@ object Guide {
     /** 只在用户点了某个场景后才改设置；改之前记下原值，可撤销 */
     fun apply(n: Int) {
         undo = Triple(DeskLink.inputKey, DeskLink.outName, DeskLink.rxOn)
-        val cable = AudioIO.outList.firstOrNull { it.mixer != null && AudioIO.isCableInput(it.name) }
-        val noCable = if (cable == null) "\n" + tr("还没装 VB-CABLE：先在右边「虚拟麦克风（VB-CABLE）」里一键安装（装完重启电脑）。") else ""
+        val cable = AudioIO.outList.firstOrNull { AudioIO.isConcrete(it) && AudioIO.isCableInput(it.name) }
+        val noCable = if (cable == null) "\n" + tr(if (DesktopPlatform.isLinux) "尚未创建 Linux 虚拟麦克风：可在「虚拟麦克风」卡片中创建 PipeWire/PulseAudio 端点。" else "还没装 VB-CABLE：先在右边「虚拟麦克风（VB-CABLE）」里一键安装（装完重启电脑）。") else ""
         when (n) {
             0 -> {
                 if (!DeskLink.rxOn && cable != null) DeskLink.setOutput(cable.name)
@@ -192,7 +192,7 @@ fun CheckDialog() {
     var copied by remember { mutableStateOf(false) }
     Overlay({ ConnCheck.open = false }, onEnter = { if (!ConnCheck.running) ConnCheck.start() }) {
         Text(tr("检查连接"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        Hint(tr("逐项检查接收监听、网络、防火墙、局域网发现、USB、VB-CABLE 和延迟；结果写进日志，导出日志时会附上。"))
+            Hint(tr(if (DesktopPlatform.isLinux) "逐项检查接收监听、网络、局域网发现、USB、PipeWire/PulseAudio 虚拟麦克风和延迟；Linux 防火墙按发行版/桌面环境由用户管理。结果写进日志，导出日志时会附上。" else "逐项检查接收监听、网络、防火墙、局域网发现、USB、VB-CABLE 和延迟；结果写进日志，导出日志时会附上。"))
         TextField(value = ConnCheck.probeHost, onValueChange = { ConnCheck.probeHost = it.trim().take(64) }, label = tr("同时探测这个地址（对方 IP，可带端口；可留空）"), singleLine = true, modifier = Modifier.fillMaxWidth())
         if (ConnCheck.running) Hint(tr("正在检查…（防火墙检测可能要十几秒）"))
         // 结果列表最多占 360 dp 高，超出滚动
@@ -206,16 +206,16 @@ fun CheckDialog() {
                         SelectionContainer { Text(it.detail, fontSize = S12, color = if (it.lv == ConnCheck.Lv.FAIL) errC() else sub()) }
                         when (it.action) {
                             "rx-on" -> if (!DeskLink.rxOn) Link(tr("打开接收")) { DeskLink.startReceive(); ConnCheck.start() }
-                            "fw-fix" -> Row {
+                            "fw-fix" -> if (!DesktopPlatform.isLinux) Row {
                                 Link(if (fixing) tr("处理中…（请在 Windows 权限确认里点「是」）") else tr("一键处理（需要管理员）"), enabled = !fixing && AutoStart.supported) {
                                     fixing = true
                                     scope.launch { val ok = withContext(Dispatchers.IO) { ConnCheck.fixFirewall(DeskLink.fwFixProfiles()) }; fixing = false; ConnCheck.start(); if (!ok) DeskLink.fwRecheck() }
                                 }
                                 Link(tr("打开「允许应用通过防火墙」")) { FwCheck.openAllowedApps() }
                             }
-                            "net-settings" -> Link(tr("打开网络设置（改成专用网络）")) { FwCheck.openNetworkSettings() }
-                            "sound-settings" -> Link(tr("打开声音设置")) { openSoundSettings() }
-                            "cable" -> Link(tr("去安装 VB-CABLE")) { ConnCheck.open = false; Ui.page = 0; CardJump.target = "cable" }
+                            "net-settings" -> if (!DesktopPlatform.isLinux) Link(tr("打开网络设置（改成专用网络）")) { FwCheck.openNetworkSettings() }
+                            "sound-settings" -> if (!DesktopPlatform.isLinux) Link(tr("打开声音设置")) { openSoundSettings() }
+                            "cable" -> Link(tr(if (DesktopPlatform.isLinux) "配置 Linux 虚拟麦克风" else "去安装 VB-CABLE")) { ConnCheck.open = false; Ui.page = 0; CardJump.target = "cable" }
                             "latency" -> Link(tr("改延迟模式")) { ConnCheck.open = false; Ui.page = 0; CardJump.target = "rx" }
                             "adb-dl" -> Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
                         }
@@ -241,6 +241,7 @@ fun openSoundSettings() { runCatching { ProcessBuilder("explorer.exe", "ms-setti
 
 @Composable
 fun FwNotice() {
+    if (DesktopPlatform.isLinux) return
     val iss = DeskLink.fwIssues
     if (iss.isEmpty() || !DeskLink.rxOn || DeskLink.rxPeer != null) return
     val scope = rememberCoroutineScope()
@@ -295,7 +296,8 @@ fun hkLabel(a: Hotkeys.Action) = when (a) { Hotkeys.Action.RX_MUTE -> tr("切换
 fun HotkeySection() {
     Section(tr("快捷键（全局）")) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Hint(tr("在任何程序里（含游戏）都能用；默认都不绑定。按住说话：绑定后平时发送静音，按住才发出声音。用的是系统热键（RegisterHotKey），不是键盘钩子。"))
+            Hint(tr(if (DesktopPlatform.isLinux) "X11 桌面会话下可全局使用（直接通过 X11 注册，不使用键盘钩子）；Wayland/XWayland 与无图形显示的会话不支持。默认都不绑定。按住说话：绑定后平时发送静音，按住才发出声音。"
+                else "在任何程序里（含游戏）都能用；默认都不绑定。按住说话：绑定后平时发送静音，按住才发出声音。用的是系统热键（RegisterHotKey），不是键盘钩子。"))
             for (a in Hotkeys.Action.entries) {
                 val c = Hotkeys.get(a)
                 val f = Hotkeys.failed[a]
@@ -306,9 +308,18 @@ fun HotkeySection() {
                     Link(tr("设置…")) { HkUi.capture = a }
                     if (c != null) Link(tr("清除")) { Hotkeys.set(a, null) }
                 }
-                if (f != null) Hint(if (f == "dup") tr("和另一个快捷键重复了") else tr("注册失败：可能被其他程序占用，换一个组合"), errC())
+                if (f != null) Hint(when (f) {
+                    "dup" -> tr("和另一个快捷键重复了")
+                    "unsupported_key" -> tr("当前 X11 键盘布局无法映射此键")
+                    "unsupported_wayland" -> tr("Wayland/XWayland 会话不支持：请在 X11 登录会话使用全局快捷键")
+                    "headless" -> tr("当前无图形显示会话；打开桌面图形会话后才能注册全局快捷键")
+                    "x11_library_unavailable" -> tr("缺少 X11 客户端库 libX11，无法注册快捷键")
+                    "x11_display_unavailable" -> tr("无法连接当前 X11 显示服务器")
+                    "x11_event_loop_stopped" -> tr("X11 快捷键监听已停止；可重新设置快捷键后重试")
+                    else -> tr("注册失败：快捷键可能被占用，换一个组合")
+                }, errC())
             }
-            if (!System.getProperty("os.name").startsWith("Windows")) Hint(tr("只在 Windows 上可用"))
+            if (!DesktopPlatform.isWindows && !DesktopPlatform.isLinux) Hint(tr("当前桌面平台尚未接入全局快捷键"))
         }
     }
 }
@@ -407,8 +418,8 @@ fun chooseFile(save: Boolean, name: String, dirOnly: Boolean = false): java.io.F
 
 @Composable
 fun CableDefaultWarn() {
-    val defOut = AudioIO.outList.firstOrNull { it.mixer != null && it.isDefault }?.name
-    val defIn = AudioIO.inList.firstOrNull { it.mixer != null && it.isDefault }?.name
+    val defOut = AudioIO.outList.firstOrNull { AudioIO.isConcrete(it) && it.isDefault }?.name
+    val defIn = AudioIO.inList.firstOrNull { AudioIO.isConcrete(it) && it.isDefault }?.name
     val outBad = defOut != null && AudioIO.isCableInput(defOut)
     val inBad = defIn != null && AudioIO.isCableOutput(defIn)
     if (!outBad && !inBad) return
