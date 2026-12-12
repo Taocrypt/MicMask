@@ -121,10 +121,10 @@ object AudioIO {
             while (true) {
                 try { Thread.sleep(if (watchFast) 2000 else 10_000) } catch (_: InterruptedException) { break }
                 val oldI = inList.map { it.name }.toSet(); val oldO = outList.map { it.name }.toSet()
-                if (++n % 8 == 0) WinEndpoints.invalidate()   // 默认设备可能变了：隔一段时间重读注册表
+                if (++n % 8 == 0) WinEndpoints.invalidate(full = false)   // 默认设备可能变了：隔一段时间重读 DeviceState / Role:0（属性按端点 ID 缓存，不重读）
                 val namesI = runCatching { mixers(TargetDataLine::class.java).map { it.name }.toSet() + "" }.getOrDefault(oldI)
                 val namesO = runCatching { mixers(SourceDataLine::class.java).map { it.name }.toSet() + "" }.getOrDefault(oldO)
-                if (namesI != oldI || namesO != oldO) WinEndpoints.invalidate()
+                if (namesI != oldI || namesO != oldO) WinEndpoints.invalidate(full = true)   // 设备名单变了：连属性缓存一起清
                 refresh()
                 if (namesI != oldI) onChange((namesI - oldI).toList(), (oldI - namesI).toList(), true)
                 if (namesO != oldO) onChange((namesO - oldO).toList(), (oldO - namesO).toList(), false)
@@ -452,41 +452,210 @@ object AudioIO {
 /**
  * Windows 音频端点信息（注册表 HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{Capture,Render}）：
  * 端点全名（与 DirectSound 设备名一致，推断）、是否默认设备（Role:0 时间戳最新的那个，推断）、形态（FormFactor）与总线（USB / 蓝牙 / HDAUDIO）。
- * 只读注册表（reg.exe query，不需要管理员）；读不到时返回空表，调用方按名字猜类型。结果缓存到 [invalidate]。
+ *
+ * 12-12 起（修 12-09 真机「每约 26 秒读注册表卡 5 秒」）：
+ *  - 首选进程内注册表 API（[WinReg]）：非递归列出端点 ID → 每个只读 DeviceState，只对在用的（DEVICE_STATE_ACTIVE = 1，与旧逻辑相同）
+ *    读 Role:0 和 Properties（只读这一个子键的值，不递归 FxProperties 等）；拔掉过的历史设备只读一个 DWORD。
+ *  - 属性按端点 ID 缓存：定时刷新（[invalidate] full = false）只重读 DeviceState / Role:0，在用集合不变就不重读属性；
+ *    设备名单变化（热插拔、改名）时 full = true 清空属性缓存。
+ *  - 单飞：同一时间只有一个线程在读，别的线程有旧结果就直接用旧的（不等）；从没读过才最多等 2 秒。
+ *  - 保留超时保护：API 路径按 5 秒预算逐键检查，reg.exe 回退路径限时 5 秒；超时后 10 分钟内不再重试（用旧结果），W 日志 10 分钟内同类只记一次。
+ *  - API 不可用（JNA 加载失败等）才回退旧的 reg.exe query /s。
+ * 读不到时返回空表（或上次结果），调用方按名字猜类型。
  */
 object WinEndpoints {
     data class Ep(val name: String, val kind: AudioIO.Kind, val isDefault: Boolean)
-    private const val ROOT = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\"
-    @Volatile private var cap: Map<String, Ep>? = null
-    @Volatile private var ren: Map<String, Ep>? = null
+
+    /** 一个端点的原始字段（注册表 API 与 reg.exe 文本两条路径共用，见 [assemble]） */
+    class Raw(val id: String) { var state = 0L; var role = ""; var desc = ""; var iface = ""; var ff = -1; val strs = StringBuilder() }
+    private class Props(val desc: String, val iface: String, val ff: Int, val strs: String)
+
+    private const val SUB = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\"
+    private const val ROOT = "HKLM\\$SUB"
+    private const val K_DESC = "{a45c254e-df1c-4efd-8020-67d146a850e0},2"
+    private const val K_IFACE = "{b3f8fa53-0004-438e-9003-51a46e139bfc},6"
+    private const val K_FF = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0"
+    private const val SLOW_MS = 1500L
+    private const val BUDGET_MS = 5000L
+    private const val BACKOFF_MS = 10 * 60_000L
+    private const val WARN_GAP_MS = 10 * 60_000L
     private val isWin = System.getProperty("os.name").lowercase().contains("win")
 
-    fun invalidate() { cap = null; ren = null }
-    fun capture(): Map<String, Ep> = cap ?: load("Capture").also { cap = it }
-    fun render(): Map<String, Ep> = ren ?: load("Render").also { ren = it }
+    /** 一次读取的统计（日志 / 自测用） */
+    data class Stat(val via: String, val keys: Int, val active: Int, val newProps: Int, val ms: Long)
 
-    private fun load(which: String): Map<String, Ep> {
+    private class Flow(val which: String) {
+        @Volatile var map: Map<String, Ep>? = null
+        @Volatile var dirty = true
+        @Volatile var dropProps = false
+        @Volatile var last: Stat? = null
+        val lock = java.util.concurrent.locks.ReentrantLock()
+        val props = HashMap<String, Props>()   // endpoint ID → 属性（只留在用的）
+        var lastActive = ""                     // 上次在用 ID 集合（变了才记 I 日志）
+        var backoffUntil = 0L
+        var lastWarn = 0L
+        var suppressed = 0
+    }
+    private val capF = Flow("Capture")
+    private val renF = Flow("Render")
+
+    /** full = true：设备名单可能变了（热插拔 / 改名 / 装虚拟声卡），同时清空属性缓存；false：只重读状态与默认设备时间戳 */
+    fun invalidate(full: Boolean = true) {
+        for (f in listOf(capF, renF)) { if (full) { f.dropProps = true; f.backoffUntil = 0 }; f.dirty = true }
+    }
+    fun capture(): Map<String, Ep> = get(capF)
+    fun render(): Map<String, Ep> = get(renF)
+    /** 最近一次读取的统计（自测 / 诊断用） */
+    fun lastStat(capture: Boolean): Stat? = (if (capture) capF else renF).last
+
+    private fun get(f: Flow): Map<String, Ep> {
         if (!isWin) return emptyMap()
-        val txt = runCatching {
-            val t0 = System.currentTimeMillis()
-            val (code, out) = execCapture(listOf("reg", "query", ROOT + which, "/s"), 5, java.nio.charset.Charset.forName(System.getProperty("sun.jnu.encoding") ?: "UTF-8"))
-            val ms = System.currentTimeMillis() - t0
-            if (code < 0 || ms > 1500) DeskLog.w("音频", "读注册表设备属性（$which）${if (code < 0) "超时" else "较慢"}：$ms ms")
-            out
-        }.getOrNull() ?: return emptyMap()
-        return parse(txt)
+        val cur = f.map
+        if (cur != null && (!f.dirty || System.currentTimeMillis() < f.backoffUntil)) return cur
+        val got = if (cur != null) f.lock.tryLock() else runCatching { f.lock.tryLock(2, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(false)
+        if (!got) return f.map ?: emptyMap()
+        try {
+            val c2 = f.map
+            if (c2 != null && (!f.dirty || System.currentTimeMillis() < f.backoffUntil)) return c2
+            f.dirty = false
+            if (f.dropProps) { f.props.clear(); f.dropProps = false }
+            val r = runCatching { load(f) }.onFailure { warn(f, "读端点属性（${f.which}）出错：$it") }.getOrNull()
+            f.map = r ?: c2 ?: emptyMap()
+            return f.map!!
+        } finally { f.lock.unlock() }
+    }
+
+    /** W 日志限频：同一方向 10 分钟内只记一次，被压掉的条数下次带上 */
+    private fun warn(f: Flow, msg: String) {
+        val now = System.currentTimeMillis()
+        if (now - f.lastWarn >= WARN_GAP_MS) {
+            DeskLog.w("音频", msg + (if (f.suppressed > 0) "（此前 10 分钟内同类 ${f.suppressed} 次未记）" else "") + "；10 分钟内同类不再记录")
+            f.lastWarn = now; f.suppressed = 0
+        } else f.suppressed++
+    }
+
+    private class Timeout(msg: String) : RuntimeException(msg)
+
+    private fun load(f: Flow): Map<String, Ep>? {
+        val t0 = System.currentTimeMillis()
+        if (WinReg.ok) {
+            try {
+                val (raws, keys, newProps) = loadApi(f, t0)
+                val ms = System.currentTimeMillis() - t0
+                done(f, Stat("api", keys, raws.size, newProps, ms), raws)
+                return assemble(raws)
+            } catch (e: Timeout) {
+                f.backoffUntil = System.currentTimeMillis() + BACKOFF_MS
+                warn(f, "读注册表设备属性（${f.which}，注册表 API）超时：${System.currentTimeMillis() - t0} ms（${e.message}），10 分钟内沿用上次结果")
+                return null
+            } catch (e: Throwable) {
+                warn(f, "读注册表设备属性（${f.which}）：注册表 API 出错（$e），改用 reg.exe")
+            }
+        }
+        // 回退：旧的 reg.exe query /s（限时 5 秒）
+        val (code, out) = execCapture(listOf("reg", "query", ROOT + f.which, "/s"), 5, java.nio.charset.Charset.forName(System.getProperty("sun.jnu.encoding") ?: "UTF-8"))
+        val ms = System.currentTimeMillis() - t0
+        if (code < 0) {
+            f.backoffUntil = System.currentTimeMillis() + BACKOFF_MS
+            warn(f, "读注册表设备属性（${f.which}，reg.exe 回退${if (!WinReg.ok) "：注册表 API 不可用 " + WinReg.loadError else ""}）超时：$ms ms，10 分钟内沿用上次结果")
+            return null
+        }
+        val raws = parseRaw(out)
+        done(f, Stat("reg.exe", raws.size, raws.count { it.state == 1L }, raws.size, ms), raws.filter { it.state == 1L })
+        return assemble(raws)
+    }
+
+    private fun done(f: Flow, s: Stat, active: List<Raw>) {
+        f.last = s
+        if (s.ms > SLOW_MS) warn(f, "读注册表设备属性（${f.which}，${s.via}）较慢：${s.ms} ms（设备键 ${s.keys} 个，在用 ${s.active} 个）")
+        val ids = active.map { it.id }.sorted().joinToString(",")
+        if (ids != f.lastActive) {
+            f.lastActive = ids
+            DeskLog.i("音频", "端点属性（${f.which}，${if (s.via == "api") "注册表 API" else s.via}）：设备键 ${s.keys} 个（含拔掉过的），在用 ${s.active} 个，新读属性 ${s.newProps} 个，用时 ${s.ms} ms")
+        }
+    }
+
+    /** 注册表 API 路径：返回 (在用端点, 设备键总数, 新读属性数)；超过 5 秒预算抛 [Timeout] */
+    private fun loadApi(f: Flow, t0: Long): Triple<List<Raw>, Int, Int> {
+        val (root, rc) = WinReg.openLm(SUB + f.which)
+        if (root == null) {
+            if (rc == 2) return Triple(emptyList(), 0, 0)   // ERROR_FILE_NOT_FOUND：本机没有这一类端点（如无声卡的 CI 机器）
+            throw IllegalStateException("打不开 $ROOT${f.which}（错误 $rc）")
+        }
+        root.use {
+            val ids = WinReg.subKeys(root)
+            val out = ArrayList<Raw>()
+            var newProps = 0
+            for ((i, id) in ids.withIndex()) {
+                if (System.currentTimeMillis() - t0 > BUDGET_MS) throw Timeout("已读 $i / ${ids.size} 个设备键")
+                val raw = Raw(id)
+                val k = WinReg.open(root, id) ?: continue
+                k.use {
+                    raw.state = WinReg.value(k, "DeviceState")?.takeIf { it.first == WinReg.REG_DWORD }?.let { WinReg.dword(it.second) } ?: 0L
+                    if (raw.state == 1L) raw.role = WinReg.value(k, "Role:0")?.takeIf { it.first == WinReg.REG_BINARY }?.let { WinReg.hex(it.second) } ?: ""
+                }
+                if (raw.state != 1L) continue
+                val p = f.props[id] ?: readProps(root, id)?.also { if (it.desc.isNotEmpty()) f.props[id] = it; newProps++ } ?: continue
+                raw.desc = p.desc; raw.iface = p.iface; raw.ff = p.ff; raw.strs.append(p.strs)
+                out += raw
+            }
+            f.props.keys.retainAll(out.map { it.id }.toSet())
+            return Triple(out, ids.size, newProps)
+        }
+    }
+
+    private fun readProps(root: WinReg.Key, id: String): Props? {
+        val k = WinReg.open(root, "$id\\Properties") ?: return null
+        k.use {
+            var desc = ""; var iface = ""; var ff = -1; val strs = StringBuilder()
+            for ((name, tv) in WinReg.values(k)) {
+                val (type, data) = tv
+                when {
+                    name.equals(K_DESC, true) && type == WinReg.REG_SZ -> desc = WinReg.sz(data)
+                    name.equals(K_IFACE, true) && type == WinReg.REG_SZ -> iface = WinReg.sz(data)
+                    name.equals(K_FF, true) && type == WinReg.REG_DWORD -> ff = WinReg.dword(data)?.toInt() ?: -1
+                    type == WinReg.REG_SZ -> strs.append(WinReg.sz(data).uppercase()).append('|')
+                }
+            }
+            return Props(desc, iface, ff, strs.toString())
+        }
+    }
+
+    /**
+     * 自测（--smoke，只在 Windows）：同一方向用注册表 API 连读两次 + reg.exe 读一次（各自独立缓存，不动正在用的）。
+     * 返回说明文字；API 与 reg.exe 得出的端点名单不同、或第二次 API 仍重读了属性时抛异常。
+     */
+    fun selfTestBoth(which: String): String {
+        require(WinReg.ok) { "注册表 API 不可用：${WinReg.loadError}" }
+        val f = Flow(which)
+        val t0 = System.currentTimeMillis()
+        val (r1, keys, np1) = loadApi(f, t0); val ms1 = System.currentTimeMillis() - t0
+        val t1 = System.currentTimeMillis()
+        val (r2, _, np2) = loadApi(f, t1); val ms2 = System.currentTimeMillis() - t1
+        require(np2 == 0) { "第二次仍重读属性 $np2 个（缓存没生效）" }
+        val a = assemble(r1); require(assemble(r2) == a) { "两次 API 结果不同" }
+        val t2 = System.currentTimeMillis()
+        val (code, out) = execCapture(listOf("reg", "query", ROOT + which, "/s"), 10, java.nio.charset.Charset.forName(System.getProperty("sun.jnu.encoding") ?: "UTF-8"))
+        val ms3 = System.currentTimeMillis() - t2
+        val regTxt = if (code < 0) "reg.exe 超时（$ms3 ms），未比对" else {
+            val b = parse(out)
+            require(a.keys == b.keys && a.values.map { it.kind } .sorted() == b.values.map { it.kind }.sorted()) { "API 与 reg.exe 不一致：API=${a.keys} reg=${b.keys}" }
+            "与 reg.exe 一致（reg.exe $ms3 ms）"
+        }
+        return "$which 设备键 $keys 个、在用 ${r1.size} 个；API 首次 $ms1 ms（读属性 $np1）、再次 $ms2 ms（读属性 0）；$regTxt"
     }
 
     /** 解析 reg query /s 的输出（纯函数，自测覆盖） */
-    fun parse(txt: String): Map<String, Ep> {
-        class D { var state = 0L; var role = ""; var desc = ""; var iface = ""; var ff = -1; val strs = StringBuilder() }
-        val devs = LinkedHashMap<String, D>()
-        var cur: D? = null
+    fun parse(txt: String): Map<String, Ep> = assemble(parseRaw(txt))
+
+    fun parseRaw(txt: String): List<Raw> {
+        val devs = LinkedHashMap<String, Raw>()
+        var cur: Raw? = null
         for (raw in txt.lineSequence()) {
             val line = raw.trimEnd()
             if (line.startsWith("HKEY_")) {
                 val seg = line.substringAfter("\\Audio\\").split('\\')
-                cur = if (seg.size >= 2) devs.getOrPut(seg[1]) { D() } else null
+                cur = if (seg.size >= 2) devs.getOrPut(seg[1]) { Raw(seg[1]) } else null
                 continue
             }
             val d = cur ?: continue
@@ -496,18 +665,23 @@ object WinEndpoints {
             when {
                 k == "DeviceState" -> d.state = v.removePrefix("0x").toLongOrNull(16) ?: 0
                 k == "Role:0" -> d.role = v
-                k.equals("{a45c254e-df1c-4efd-8020-67d146a850e0},2", true) -> d.desc = v
-                k.equals("{b3f8fa53-0004-438e-9003-51a46e139bfc},6", true) -> d.iface = v
-                k.equals("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0", true) -> d.ff = v.removePrefix("0x").toIntOrNull(16) ?: -1
+                k.equals(K_DESC, true) -> d.desc = v
+                k.equals(K_IFACE, true) -> d.iface = v
+                k.equals(K_FF, true) -> d.ff = v.removePrefix("0x").toIntOrNull(16) ?: -1
                 type == "REG_SZ" -> d.strs.append(v.uppercase()).append('|')
             }
         }
-        val active = devs.values.filter { it.state == 1L && it.desc.isNotEmpty() }
+        return devs.values.toList()
+    }
+
+    /** 由原始字段得出 名字（小写）→ 端点信息；只取在用（DeviceState = 1）且有名字的（纯函数，自测覆盖） */
+    fun assemble(raws: Collection<Raw>): Map<String, Ep> {
+        val active = raws.filter { it.state == 1L && it.desc.isNotEmpty() }
         // Role:0 是 SYSTEMTIME 的 16 字节十六进制：年月(星期)日时分秒毫秒，各 2 字节小端 → 转成可比较的 key
         fun roleKey(h: String): String {
             if (h.length < 32) return ""
             val w = (0 until 8).map { i -> h.substring(i * 4 + 2, i * 4 + 4) + h.substring(i * 4, i * 4 + 2) }
-            return listOf(w[0], w[1], w[3], w[4], w[5], w[6], w[7]).joinToString("")
+            return listOf(w[0], w[1], w[3], w[4], w[5], w[6], w[7]).joinToString("").uppercase()
         }
         val def = active.filter { it.role.isNotEmpty() }.maxByOrNull { roleKey(it.role) }
         val r = HashMap<String, Ep>()

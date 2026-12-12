@@ -368,6 +368,20 @@ object SelfTest {
             val real = WinEndpoints.capture()
             "样例 ok；本机注册表录音端点 ${real.size} 个" + (if (real.isNotEmpty()) "：" + real.values.joinToString { "${it.name}[${it.kind}${if (it.isDefault) ",默认" else ""}]" } else "")
         }
+        check("win-endpoints-api") {
+            // 12-12：读端点属性改用进程内注册表 API（不再 reg query /s 递归扫全部历史设备）。纯函数部分各平台都测
+            require(WinReg.dword(byteArrayOf(1, 0, 0, 0)) == 1L && WinReg.dword(byteArrayOf(0x10, 0, 0, 0)) == 16L && WinReg.dword(byteArrayOf(1)) == null) { "dword 换算不对" }
+            require(WinReg.sz("Microphone\u0000".toByteArray(Charsets.UTF_16LE)) == "Microphone") { "REG_SZ 换算不对" }
+            require(WinReg.hex(byteArrayOf(0xE8.toByte(), 0x07, 0x0B, 0)) == "E8070B00") { "REG_BINARY 换算不对" }
+            val raws = WinEndpoints.parseRaw(REG_SAMPLE)
+            require(raws.size == 4 && raws.count { it.state == 1L } == 3) { "parseRaw 设备键数不对：${raws.size}" }
+            require(WinEndpoints.assemble(raws) == WinEndpoints.parse(REG_SAMPLE)) { "assemble 与 parse 不一致" }
+            // 历史设备（DeviceState ≠ 1）即使有属性也不出现
+            val ghost = WinEndpoints.Raw("{ghost}").apply { state = 4; desc = "Microphone"; iface = "Old USB Mic" }
+            require(WinEndpoints.assemble(raws + ghost).size == 3) { "拔掉过的设备不该出现" }
+            if (!isWin()) "纯函数 ok；非 Windows，跳过注册表 API 实读"
+            else "纯函数 ok；" + WinEndpoints.selfTestBoth("Capture") + "；" + WinEndpoints.selfTestBoth("Render")
+        }
         check("capture-backlog") {
             val fb = 960
             require(AudioIO.backlogSkip(fb * 5, fb, fb * 6, fb * 2) == 0)
