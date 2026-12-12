@@ -95,7 +95,7 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 - 支持的骁龙平台按 SoC 自动匹配 HTP 版本（V68–V81）。联发科等非骁龙芯片只用 CPU：天玑 9300 系实测 NNAPI 和 WebGPU 都比 CPU 慢，所以不接。
 - 出错或校验不通过会自动退回 CPU 通路，不影响出声。
 
-各机型实测数据、日志与转换脚本见 [qnntest/results](qnntest/results/README.md)。实测延迟口径仍以「骁龙 8 Gen 3 标准档实测约 300 ms」为准，其他机型以你自己的性能测试为准。
+各机型实测数据、日志与转换脚本见 [testapps/perftest/results](testapps/perftest/results/README.md)。实测延迟口径仍以「骁龙 8 Gen 3 标准档实测约 300 ms」为准，其他机型以你自己的性能测试为准。
 
 ## 从源码构建
 

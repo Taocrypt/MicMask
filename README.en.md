@@ -97,7 +97,7 @@ From the 2.1 beta, AI real-time voice changing can offload part of the inference
 - Supported Snapdragon platforms are matched to their HTP version (V68–V81) by SoC. MediaTek and other non-Snapdragon chips use the CPU only: on the Dimensity 9300 family both NNAPI and WebGPU measured slower than the CPU, so they are not used.
 - On errors or failed verification the app falls back to the CPU path automatically, so audio keeps playing.
 
-Per-device measurements, logs and conversion scripts are in [qnntest/results](qnntest/results/README.md). The headline latency is still "about 300 ms on Snapdragon 8 Gen 3, Standard tier"; for other phones, trust your own benchmark.
+Per-device measurements, logs and conversion scripts are in [testapps/perftest/results](testapps/perftest/results/README.md). The headline latency is still "about 300 ms on Snapdragon 8 Gen 3, Standard tier"; for other phones, trust your own benchmark.
 
 ## Building from source
 
