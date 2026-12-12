@@ -13,6 +13,11 @@ val qnntestOrt = (project.findProperty("qnntestOrt") as String?) ?: "1.29.0"
 // qnntest-7：-PqnntestWebgpu=true 改用通用 onnxruntime-android 1.32.0（带 WebGPU EP，不带 QNN）
 val qnntestWebgpu = (project.findProperty("qnntestWebgpu") as String?) == "true"
 val qnntestBundled = (project.findProperty("qnntestBundled") as String?) == "true"
+// qnntest-9：-PqnntestLitert=true 加 LiteRT CompiledModel + MediaTek NeuroPilot（天玑 NPU），ORT 用通用 onnxruntime-android 1.32.0（同 7c）
+//   带了 Google Maven 的 litert-npu-runtime-mediatek（libLiteRtCompilerPlugin_MediaTek / libLiteRtDispatch_MediaTek）：
+//   再分发许可未确认，这种包只作私下测试，不附到公开 Release
+val qnntestLitert = (project.findProperty("qnntestLitert") as String?) == "true"
+val litertVersion = "2.4.2"
 
 android {
     namespace = "com.taocrypt.micmask.qnntest"
@@ -21,8 +26,8 @@ android {
         applicationId = "com.taocrypt.micmask.qnntest"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "qnntest-8" + (if (qnntestWebgpu) "-webgpu" else "") + (if (qnntestOrt != "1.29.0") "-ort$qnntestOrt" else "") + (if (qnntestBundled) "-bundled" else "")
+        versionCode = if (qnntestLitert) 11 else 10
+        versionName = (if (qnntestLitert) "qnntest-9-litert" else "qnntest-8") + (if (qnntestWebgpu) "-webgpu" else "") + (if (qnntestOrt != "1.29.0") "-ort$qnntestOrt" else "") + (if (qnntestBundled) "-bundled" else "")
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     val signingProps = (project.findProperty("signingProps") as String?)?.let { path ->
@@ -52,11 +57,17 @@ android {
         jniLibs { useLegacyPackaging = true; if (!qnntestBundled) excludes += "**/libQnn*.so" }
     }
     lint { checkReleaseBuilds = false; abortOnError = false }
+    // qnntest-9 的 LiteRT 代码只在带 LiteRT 的构建里编译；默认构建用 src/nolitert 的空实现
+    sourceSets["main"].kotlin.srcDir(if (qnntestLitert) "src/litert/kotlin" else "src/nolitert/kotlin")
 }
 
 dependencies {
-    if (qnntestWebgpu) implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    if (qnntestWebgpu || qnntestLitert) implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     else implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:$qnntestOrt")
+    if (qnntestLitert) {
+        implementation("com.google.ai.edge.litert:litert:$litertVersion")
+        implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:$litertVersion")
+    }
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 }

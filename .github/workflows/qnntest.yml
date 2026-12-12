@@ -1,0 +1,120 @@
+name: qnntest
+
+# qnntest 测试包（独立包名 com.taocrypt.micmask.qnntest，不影响正式版）。只出 workflow 产物，不发 Release。
+# qnntest-9：带 LiteRT + MediaTek NeuroPilot（天玑 NPU）。litert-npu-runtime-mediatek 的运行库 / 编译插件再分发许可未确认：
+#   产物只给开发者私下下载测试，保留 7 天；不得附到公开 Release。
+# 另一个作业把 hubert_dyn8（模型仓库的公开基础模型，非音色）转成 hubert_f32_static.onnx + .tflite（沙箱内存不够转 hubert）。
+on:
+  push:
+    branches: ['test/qnntest*']
+    paths:
+      - 'qnntest/**'
+      - '.github/workflows/qnntest.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qnntest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools ndk;28.2.13676358 cmake;3.22.1'
+      - uses: gradle/actions/setup-gradle@v4
+      # 签名同 build.yml：有仓库 Secrets 用正式密钥（以后的 qnntest-9 包可覆盖安装），没有就临时调试密钥
+      - name: Android signing
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          K="$RUNNER_TEMP/sign"; mkdir -p "$K"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$K/release.p12"
+            printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$K/release.p12" "$KS_PASS" "$KEY_ALIAS" "${KEY_PASS:-$KS_PASS}" > "$K/signing.properties"
+          else
+            echo "::warning::没有签名 Secrets，使用临时调试密钥"
+            keytool -genkeypair -storetype PKCS12 -keystore "$K/release.p12" -storepass android \
+              -alias dev -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=MicMask Dev"
+            printf 'storeFile=%s\nstorePassword=android\nkeyAlias=dev\nkeyPassword=android\n' "$K/release.p12" > "$K/signing.properties"
+          fi
+          echo "SIGNING_PROPS=$K/signing.properties" >> "$GITHUB_ENV"
+      # assembleRelease 的 optimizeReleaseResources 曾产出空 APK（notes/history.md），qnntest 一直用 assembleDebug
+      - name: Build qnntest-9 (LiteRT)
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :qnntest:assembleDebug -PqnntestLitert=true -PsigningProps="$SIGNING_PROPS"
+      - name: Check APK
+        shell: bash
+        run: |
+          APK=qnntest/build/outputs/apk/debug/qnntest-debug.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          "$BT/aapt2" dump badging "$APK" | head -n 3
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -c uses-native-library
+          "$BT/apksigner" verify --print-certs "$APK" | head -n 3
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/.*\.so' | awk '{print $1, $4}'
+          for n in libLiteRt.so liblitert_jni.so libLiteRtCompilerPlugin_MediaTek.so libLiteRtDispatch_MediaTek.so libonnxruntime.so; do
+            unzip -l "$APK" | grep -q "lib/arm64-v8a/$n" || { echo "::error::APK 缺 $n"; exit 1; }
+          done
+          mkdir -p dist; cp "$APK" dist/MicMask-qnntest-9-litert.apk
+          sha256sum dist/*.apk; ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MicMask-qnntest-9-litert
+          path: dist/MicMask-qnntest-9-litert.apk
+          retention-days: 7
+
+  hubert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python deps
+        run: |
+          pip install -q onnx2tf==2.6.9
+          python -c "import onnx, onnxruntime, ai_edge_litert; print(onnx.__version__, onnxruntime.__version__)"
+      - name: Fetch hubert_dyn8 (CNB 模型仓库) + jfk.wav
+        shell: bash
+        run: |
+          mkdir -p w
+          curl -sfL --retry 3 -o w/models.json https://cnb.build/taocrypt/MicMask/-/git/raw/main/models.json || \
+            (GIT_LFS_SKIP_SMUDGE=1 git clone -q --depth 1 https://cnb.build/taocrypt/MicMask.git w/repo && cp w/repo/models.json w/models.json)
+          python - <<'EOF'
+          import json, hashlib, subprocess
+          m = json.load(open('w/models.json'))
+          e = next(x for x in m['base'] if x['name'] == 'hubert_dyn8.onnx')
+          with open('w/hubert_dyn8.onnx', 'wb') as f:
+              for p in e['parts']:
+                  f.write(subprocess.run(['curl', '-sfL', '--retry', '3', 'https://cnb.build' + p], check=True, capture_output=True).stdout)
+          h = hashlib.sha256(open('w/hubert_dyn8.onnx', 'rb').read()).hexdigest()
+          print('hubert_dyn8', h, h == e['sha256'])
+          assert h == e['sha256']
+          EOF
+          curl -sfL --retry 3 -o w/jfk.wav https://raw.githubusercontent.com/ggerganov/whisper.cpp/master/samples/jfk.wav
+      - name: Convert
+        run: |
+          mkdir -p out
+          python qnntest/convert/hubert_static.py w/hubert_dyn8.onnx w/jfk.wav out
+          python qnntest/convert/onnx2tflite.py out/hubert_f32_static.onnx out
+          sha256sum out/*; ls -l out; cat out/hubert_f32_static.tflite.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qnntest9-hubert
+          path: out/
+          retention-days: 7
