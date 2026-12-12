@@ -79,7 +79,7 @@ class MainActivity : Activity() {
         topBtn("停止") { requestStop() }
         topBtn("复制日志") {
             // 剪贴板走 Binder，单次约 1 MB 上限：太长时只留最后 800k 字（完整内容用「导出日志」）
-            val t = sb.toString().let { if (it.length > 800_000) "（前面已截断，完整日志请用「导出日志」）\n" + it.takeLast(800_000) else it }
+            val t = synchronized(sb) { sb.toString() }.let { if (it.length > 800_000) "（前面已截断，完整日志请用「导出日志」）\n" + it.takeLast(800_000) else it }
             (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("qnn", t))
             Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
         }
@@ -113,8 +113,14 @@ class MainActivity : Activity() {
         root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 3f))
         root.addView(ScrollView(this).apply { addView(log) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f))
         setContentView(root)
-        out("${Probe.VERSION}（perftest-1.0 = 原 qnntest-9c；1.1 加状态栏 / 完成提示；1.2 加「停止」和 shell 单项超时）· 模型目录：$modelDir（现有 ${(models() + tflites()).joinToString { it.name }.ifEmpty { "无" }}）")
+        out("${Probe.VERSION}（perftest-1.0 = 原 qnntest-9c；1.1 加状态栏 / 完成提示；1.2 加「停止」和 shell 单项超时；1.3 修卡死后界面无响应、可导出上次日志）· 模型目录：$modelDir（现有 ${(models() + tflites()).joinToString { it.name }.ifEmpty { "无" }}）")
         out("提示：测试时保持亮屏、App 在前台；整个过程约 1–3 分钟。")
+        if (runMarker.isFile) {
+            val what = runCatching { runMarker.readLines().firstOrNull() }.getOrNull() ?: "?"
+            out("⚠ 上次「$what」没有正常结束（App 被强停或卡死）。它的完整输出已保留，直接点「导出日志」就会带上（last-run.log / shell-raw/）。")
+            runCatching { runLogFile.copyTo(prevLogFile, true); runMarker.delete() }
+            runOnUiThread { setStatus("上次「$what」未正常结束：请点「导出日志」发给开发者", COLOR_FAIL) }
+        }
         runCatching { Shizuku.addBinderDeadListener(shizukuDead) }
         // Android 13+：通知要运行时权限；拒绝也没关系，结束时只弹 Toast
         if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -176,6 +182,9 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_NOTIFY = 9
+        const val LOG_VIEW_CHARS = 60_000
+        const val SH_UI_LINES = 400          // 单个 shell 子进程最多转发到界面 / 日志的行数，超出只写 shell-raw 文件
+        const val SH_RAW_MAX = 20_000_000L   // 单个 shell-raw 文件上限 20 MB
         const val RC_TIMEOUT = -1001
         const val RC_STOPPED = -1002
         /** 12（shell · LiteRT）单项超时：header 60 s；NPU 档首次编译约 4 s、20 次推理约 2 s，给 180 s；CPU 档 20 次约 6–8 s，给 120 s */
@@ -187,7 +196,30 @@ class MainActivity : Activity() {
         private const val COLOR_FAIL = 0xFFC62828.toInt()   // 红：失败
     }
 
-    private fun out(s: String) { all.add(s); runOnUiThread { sb.append(s).append('\n'); log.text = sb } }
+    /**
+     * perftest-1.3：1.2 真机上 12 卡在 4/13 后整个 App 点不动（连「停止」「导出」都不响应）。推断：shell 子进程刷出大量输出，
+     * 每行一次 runOnUiThread + 整段 log.text = sb（越来越长）把主线程占满。现在：
+     *  - 输出先进 sb（加锁）并实时写 run.log（App 被强停后，下次打开「导出日志」仍能带上上次的完整输出）；
+     *  - 界面每 300 ms 最多刷新一次，只显示最后 LOG_VIEW_CHARS 字。
+     */
+    private fun out(s: String) {
+        all.add(s)
+        synchronized(sb) { sb.append(s).append('\n') }
+        runCatching { synchronized(runLogLock) { runLog?.apply { write(s); write("\n"); flush() } } }
+        if (!uiDirty) { uiDirty = true; ui.postDelayed(flushUi, 300) }
+    }
+    @Volatile private var uiDirty = false
+    private val flushUi = Runnable {
+        uiDirty = false
+        val t = synchronized(sb) { if (sb.length > LOG_VIEW_CHARS) "（界面只显示最后 ${LOG_VIEW_CHARS / 1000}k 字，完整内容见「导出日志」）\n" + sb.substring(sb.length - LOG_VIEW_CHARS) else sb.toString() }
+        log.text = t
+    }
+    private val runLogLock = Any()
+    private var runLog: java.io.Writer? = null
+    private val runLogFile by lazy { File(filesDir, "run.log") }
+    private val prevLogFile by lazy { File(filesDir, "run-prev.log") }
+    private val runMarker by lazy { File(filesDir, "run.running") }
+    private val shellRawDir by lazy { File(filesDir, "shell-raw") }
     private fun models() = Probe.MODEL_NAMES.map { File(modelDir, it) }.filter { it.isFile } +
         (modelDir.listFiles()?.filter { it.isFile && it.name.endsWith(".onnx") && it.name !in Probe.MODEL_NAMES } ?: emptyList())
     private fun tflites() = modelDir.listFiles()?.filter { it.isFile && it.name.endsWith(".tflite") }.orEmpty()
@@ -199,11 +231,22 @@ class MainActivity : Activity() {
         val nm = name.ifEmpty { "任务" }
         runName = nm; runT0 = System.currentTimeMillis(); runProg = ""; runShizuku = shizuku; runFails.clear(); stopReq = false
         setButtonsEnabled(false); ui.removeCallbacks(tick); ui.post(tick)
+        if (!nm.startsWith("导出")) runCatching {
+            synchronized(runLogLock) {
+                runLog?.close()
+                if (runLogFile.isFile && runLogFile.length() > 0) runLogFile.copyTo(prevLogFile, true)
+                runLog = java.io.OutputStreamWriter(java.io.FileOutputStream(runLogFile, false), Charsets.UTF_8)
+            }
+            if (!nm.startsWith("导出")) shellRawDir.listFiles()?.forEach { it.delete() }
+            runMarker.writeText("$nm\n${System.currentTimeMillis()}")
+            out("== 开始：$nm · ${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())} ==")
+        }
         Thread {
             var err: Throwable? = null
             try { f() } catch (t: Throwable) { err = t; out("异常：$t") } finally {
                 val el = System.currentTimeMillis() - runT0
                 val fails = synchronized(runFails) { runFails.toList() }
+                runCatching { runMarker.delete() }
                 finishRun(nm, el, err, fails)   // 在主线程里清 busy，避免新任务的状态被上一个的结束回调覆盖
             }
         }.start()
@@ -232,11 +275,30 @@ class MainActivity : Activity() {
      * 杀法：destroy() 外壳 sh，再 pkill 掉 shell 侧的 ShellProbe（app_process 是 sh 的子进程，destroy 不一定连带杀掉）。
      * 1.1 及以前没有超时：12 在某些机型上第 4/13 项（shell 进程第一次跑 NPU）卡住就一直等下去。
      */
-    private fun sh(cmd: String, timeoutMs: Long = 0L, line: (String) -> Unit): Int {
+    private fun sh(cmd: String, timeoutMs: Long = 0L, rawName: String? = null, line: (String) -> Unit): Int {
         if (stopReq) return RC_STOPPED
-        val p = newShProc(cmd)
+        // 1.3：shell 侧再套一层 toybox timeout（客户端的 Binder 调用万一也卡住，子进程照样会被杀）
+        val wrapped = if (timeoutMs > 0) "if command -v timeout >/dev/null 2>&1; then timeout -s KILL ${timeoutMs / 1000 + 15} sh -c ${shq(cmd)}; else sh -c ${shq(cmd)}; fi" else cmd
+        val p = newShProc(wrapped)
         curProc = p
-        val reader = Thread { runCatching { p.inputStream.bufferedReader().forEachLine(line) } }.apply { isDaemon = true; start() }
+        val raw = rawName?.let { n -> runCatching { shellRawDir.mkdirs(); File(shellRawDir, n).bufferedWriter() }.getOrNull() }
+        val reader = Thread {
+            var n = 0; var rawBytes = 0L; var last: String? = null; var rep = 0
+            val tail = java.util.ArrayDeque<String>()
+            fun emit(x: String) { if (n < SH_UI_LINES) line(x) else { tail.addLast(x); if (tail.size > 40) tail.removeFirst() }; n++ }
+            runCatching { p.inputStream.bufferedReader().forEachLine { l ->
+                if (raw != null && rawBytes < SH_RAW_MAX) runCatching { raw.write(l); raw.write("\n"); rawBytes += l.length + 1 }
+                // 连续重复（只差数字）的行合并
+                val key = l.replace(Regex("[0-9]+"), "#")
+                if (key == last) { rep++; return@forEachLine }
+                if (rep > 0) { emit("    （上一行重复 $rep 次）"); rep = 0 }
+                last = key; emit(l)
+                if (n == SH_UI_LINES) line("    …本项输出过多（>$SH_UI_LINES 行），其余只写入导出包 shell-raw/${rawName ?: "?"}")
+            } }
+            if (rep > 0) emit("    （上一行重复 $rep 次）")
+            if (n > SH_UI_LINES) { line("    …省略 ${n - SH_UI_LINES - tail.size} 行，最后 ${tail.size} 行："); tail.forEach(line) }
+            runCatching { raw?.close() }
+        }.apply { isDaemon = true; start() }
         val t0 = System.currentTimeMillis()
         var rc: Int? = null
         while (rc == null) {
@@ -248,6 +310,8 @@ class MainActivity : Activity() {
         curProc = null
         return rc ?: -1
     }
+
+    private fun shq(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
     private fun killShell(p: Process) {
         runCatching { p.destroy() }
@@ -601,6 +665,9 @@ class MainActivity : Activity() {
         java.util.zip.ZipOutputStream(zf.outputStream()).use { z ->
             fun put(n: String, t: String) { z.putNextEntry(java.util.zip.ZipEntry(n)); z.write(t.toByteArray()); z.closeEntry() }
             put("log.txt", text); put("summary.txt", summary); put("device.txt", dev); put("logcat-app.txt", appCat); put("logcat-shell.txt", shellCat)
+            // 1.3：上一次运行的完整输出（App 卡死 / 被强停后重开也能导出）+ shell 子进程原始输出
+            if (prevLogFile.isFile) runCatching { z.putNextEntry(java.util.zip.ZipEntry("last-run.log")); prevLogFile.inputStream().use { it.copyTo(z) }; z.closeEntry() }
+            shellRawDir.listFiles()?.sortedBy { it.name }?.forEach { f -> runCatching { z.putNextEntry(java.util.zip.ZipEntry("shell-raw/${f.name}")); f.inputStream().use { it.copyTo(z) }; z.closeEntry() } }
         }
         out("已打包 ${zf.name}（%.1f KB）".format(zf.length() / 1024.0))
         val uri = android.net.Uri.parse("content://${ExportProvider.AUTHORITY}/${zf.name}")
@@ -640,7 +707,7 @@ class MainActivity : Activity() {
                 if (m != null && npuHung && tier.contains("npu")) { out("  跳过：shell 进程里 NPU 前面已超时"); out("RESULT|$nm|$tier|SKIP"); continue }
                 val to = shellTimeout9(tier)
                 val t1 = System.currentTimeMillis()
-                val rc = sh(if (m == null) "$base header q9" else "$base '${m.path}' $tier q9", to) { out(it) }
+                val rc = sh(if (m == null) "$base header q9" else "$base '${m.path}' $tier q9", to, "12-%02d-${nm ?: "header"}-$tier.txt".format(idx)) { out(it) }
                 when {
                     rc == RC_STOPPED -> { out("  已停止（本项未完成）"); if (m != null) out("RESULT|$nm|$tier|STOP") }
                     rc == RC_TIMEOUT -> {
