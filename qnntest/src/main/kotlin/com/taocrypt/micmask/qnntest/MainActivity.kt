@@ -22,7 +22,7 @@ import java.io.File
  *    没装正式版 / 没用过 AI 变声时，用「选择模型文件」自己挑 .onnx（可多选）。
  * 2. 「App 进程测试」「shell 进程测试」各跑一遍 CPU / GPU / NPU。
  * 3. 「复制日志」发给开发者。
- * qnntest-9c：顶部两按钮文字精简为「导出日志」「复制日志」；按钮滚动区约占 3/4 高度、日志区约 1/4。
+ * qnntest-9c：顶部两按钮文字精简为「导出日志」「复制日志」；按钮滚动区约占 3/5 高度、日志区约 2/5（9b 日志区的 2/3）。
  * qnntest-9b：「导出日志」「复制日志」固定在顶部一行；新增「1''. 导入模型压缩包（zip）」流式解压到模型目录。
  * qnntest-9：「11」「12」天玑 NPU 走 LiteRT CompiledModel + MediaTek NeuroPilot。用 1' 导入成对的 <名>.onnx、<名>.tflite、<名>.onnx.inputs。
  * qnntest-4：「4. qnntest-4 App 进程」只测 dec_rewrite.py 的产物（*_dec_*、*_synth_rw）和 hubert_f32_static，
@@ -43,7 +43,7 @@ class MainActivity : Activity() {
         runCatching { Os.setenv("ADSP_LIBRARY_PATH", adsp, true) }
         // qnntest-9b：竖屏上 16 个按钮把底部的「导出日志」挤出屏幕（按钮直接放在不滚动的纵向 LinearLayout 里，日志区再占剩余高度）。
         // 现在：顶部固定一行「导出日志 | 复制日志」（WRAP_CONTENT，不参与权重分配，小屏也不会被挤掉），
-        // qnntest-9c：其余按钮放进可滚动区（weight 3，约 3/4 高度），下面日志区（weight 1，约 1/4 高度）。
+        // qnntest-9c：其余按钮放进可滚动区（weight 3，约 3/5 高度），下面日志区（weight 2，约 2/5 高度，为 9b 的 2/3）。
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 24) }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -81,7 +81,7 @@ class MainActivity : Activity() {
         log = TextView(this).apply { textSize = 11f; setTextIsSelectable(true) }
         root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 3f))
-        root.addView(ScrollView(this).apply { addView(log) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(ScrollView(this).apply { addView(log) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f))
         setContentView(root)
         out("${Probe.VERSION} · 模型目录：$modelDir（现有 ${(models() + tflites()).joinToString { it.name }.ifEmpty { "无" }}）")
         out("提示：测试时保持亮屏、App 在前台；整个过程约 1–3 分钟。")
