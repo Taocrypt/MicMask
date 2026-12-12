@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-    <application android:label="MicMask QNN 测试" android:extractNativeLibs="true"
+    <application android:label="MicMask NPU 测试" android:extractNativeLibs="true"
         android:theme="@android:style/Theme.DeviceDefault">
         <!-- QNN HTP 需要系统里的 libcdsprpc.so（厂商库，需声明） -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
