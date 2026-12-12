@@ -237,4 +237,4 @@
 - 「骁龙 NPU 音高：骁龙 NPU（QNN … HTP）fp16 · SoC · T=128 · 首次生成 / 从缓存加载 · 单次（含 CPU 尾段）Yms」；「骁龙 NPU 音高校验：与 CPU 版 salience 平均余弦 c（阈值 0.97）」。
 - 「live 骁龙 NPU 音高（RMVPE）就绪：Yms（含 mel；CPU Zms）」：之后块日志 rmvpe= 是这条路；「音高 NPU：还没有 NPU 组件」= 没下载 QNN 组件。
 - 「骁龙 NPU 音高：生成 QNN 上下文失败 / 试跑失败（QNN 错误名）/ 写图失败」：写 .json 结论不再试（删 rmvpe_q8.qnnrmv*.json 可重试）。
-
+- 「骁龙 NPU HuBERT：已写出 hubert_dyn8.qnnhub2_<v1|v2>_<arch>_<QNN 版本>.head.onnx（N 个节点，权重 M MB）」→「已生成 QNN 上下文 …（QNN 分区 a 个，CPU 节点 b 个）」→「骁龙 NPU 静态图（QNN … HTP）fp16 · SoC · v2 · 首次生成 / 从缓存加载 · 单次 Xms」→「骁龙 NPU HuBERT 校验：与 CPU 版平均余弦 c（阈值 0.95）」→「live 骁龙 NPU HuBERT（静态图）就绪：Xms（CPU Yms）」：HuBERT 第二版（静态图）。失败写 hubert_dyn8.qnnhub2_*.json（删掉可重试），然后才回到第一版（「NPU HuBERT：本机不支持（之前判定…）」是第一版的记录）。

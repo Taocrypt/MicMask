@@ -26,7 +26,7 @@ object QnnRmvpe {
 
     // ------------------------------------------------------------ 写段一 onnx（权重外置）
 
-    private class Pb {
+    internal class Pb {
         val o = ByteArrayOutputStream()
         fun v(x: Long) { var y = x; while (true) { if (y and 0x7f.inv().toLong() == 0L) { o.write(y.toInt()); return }; o.write(((y and 0x7f) or 0x80).toInt()); y = y ushr 7 } }
         fun tag(num: Int, w: Int) = v(((num shl 3) or w).toLong())
@@ -34,9 +34,10 @@ object QnnRmvpe {
         fun bytes(num: Int, b: ByteArray) { tag(num, 2); v(b.size.toLong()); o.write(b) }
         fun str(num: Int, s: String) = bytes(num, s.toByteArray(Charsets.UTF_8))
         fun msg(num: Int, f: Pb.() -> Unit) = bytes(num, Pb().apply(f).o.toByteArray())
+        fun f32(num: Int, x: Float) { tag(num, 5); val b = java.lang.Float.floatToIntBits(x); for (i in 0 until 4) o.write((b ushr (8 * i)) and 0xff) }
     }
 
-    private class W(val data: File) : java.io.Closeable {
+    internal class W(val data: File) : java.io.Closeable {
         val nodes = Pb(); val inits = Pb()
         private val os = BufferedOutputStream(FileOutputStream(data), 1 shl 20)
         private var off = 0L; private var k = 0
@@ -63,11 +64,27 @@ object QnnRmvpe {
         fun node(op: String, ins: List<String>, out: String, attrs: Pb.() -> Unit = {}) = nodes.msg(1) {
             ins.forEach { str(1, it) }; str(2, out); str(3, out); str(4, op); attrs()
         }
+        fun nodeDom(op: String, dom: String, ins: List<String>, out: String, attrs: Pb.() -> Unit = {}) = nodes.msg(1) {
+            ins.forEach { str(1, it) }; str(2, out); str(3, out); str(4, op); attrs(); str(7, dom)
+        }
+        /** 小常量（形状等）直接嵌在模型里：int64 */
+        fun i64(p: String, xs: LongArray): String {
+            val name = nm(p); val bb = ByteBuffer.allocate(8 * xs.size).order(ByteOrder.LITTLE_ENDIAN); xs.forEach { bb.putLong(it) }
+            inits.msg(5) { int(1, xs.size.toLong()); int(2, 7); str(8, name); bytes(9, bb.array()) }
+            return name
+        }
+        /** 小常量：fp32 标量 */
+        fun f1(p: String, x: Float): String {
+            val name = nm(p); val bb = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putFloat(x)
+            inits.msg(5) { int(2, 1); str(8, name); bytes(9, bb.array()) }
+            return name
+        }
         override fun close() = os.close()
     }
-    private fun Pb.ints(name: String, xs: IntArray) = msg(5) { str(1, name); xs.forEach { int(8, it.toLong()) }; int(20, 7) }
-    private fun Pb.i1(name: String, x: Long) = msg(5) { str(1, name); int(3, x); int(20, 2) }
-    private fun Pb.vinfo(num: Int, name: String, dims: IntArray) = msg(num) {
+    internal fun Pb.ints(name: String, xs: IntArray) = msg(5) { str(1, name); xs.forEach { int(8, it.toLong()) }; int(20, 7) }
+    internal fun Pb.i1(name: String, x: Long) = msg(5) { str(1, name); int(3, x); int(20, 2) }
+    internal fun Pb.fl(name: String, x: Float) = msg(5) { str(1, name); f32(2, x); int(20, 1) }
+    internal fun Pb.vinfo(num: Int, name: String, dims: IntArray) = msg(num) {
         str(1, name); msg(2) { msg(1) { int(1, 1); msg(2) { dims.forEach { d -> msg(1) { int(1, d.toLong()) } } } } }
     }
 

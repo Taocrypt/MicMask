@@ -141,14 +141,14 @@ object MtkHubert {
     }
 
     /** 量化线性层：W[in][out] = (q - zp[out]) · scale[out] */
-    private class Lin(val o: Onnx, val q: Init, val zp: FloatArray, val sc: FloatArray, val bias: FloatArray) {
+    internal class Lin(val o: Onnx, val q: Init, val zp: FloatArray, val sc: FloatArray, val bias: FloatArray) {
         val nIn = q.dims[0]; val nOut = q.dims[1]
         /** 按 FULLY_CONNECTED 要的 [out][in] 写，整体再乘 k */
         fun fill(bb: ByteBuffer, k: Float) {
             for (oo in 0 until nOut) { val s = sc[oo] * k; val z = zp[oo]; for (i in 0 until nIn) bb.putFloat((o.b.get(q.off + i * nOut + oo) - z) * s) }
         }
     }
-    private fun lin(o: Onnx, base: String, mm: String = "MatMul", add: String = "Add"): Lin {
+    internal fun lin(o: Onnx, base: String, mm: String = "MatMul", add: String = "Add"): Lin {
         val n = o.node("$base/${mm}_quant")
         val q = o.i8(n.inputs[1]); val zp = o.zp(n.inputs[3])
         val sc = o.f32(o.initIn("$base/${mm}_quant_scales_mul"))

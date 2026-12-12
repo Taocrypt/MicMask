@@ -2234,19 +2234,33 @@ class LiveRvc(private val open0: (String) -> Any?) {
         if (!QnnVocoder.init(dir)) return featMs
         val cpu = hubert ?: return featMs
         val t = System.nanoTime()
-        val s = QnnHubert.open(env, dir, f, 16320, cpu, featOut()) ?: run { if (QnnHubert.knownBad(f) != null) hubNpuNote = "HuBERT NPU：本机不支持"; return featMs }
-        val z = FloatArray(16320) { (Math.random().toFloat() - 0.5f) * 0.1f }
+        // alpha.7 第六版：先试静态图（QnnHubStatic，同音高做法）；它不可用时才走第一版改写（多数机型第一版已被判定不支持）
+        val want = featOut()
+        if (want !in cpu.outputNames) { L.w("live 骁龙 NPU HuBERT：当前 CPU HuBERT 没有 $want 输出，跳过"); return featMs }
+        val samples = mtkHubSamples()
+        var stDesc = ""
+        val st = runCatching { QnnHubStatic.open(env, dir, f, emb, samples) { x -> ortHubertFlat(cpu, x, want).first } }
+            .onFailure { L.e("骁龙 NPU HuBERT 静态图失败", it) }.getOrNull()
+        val s = st?.also { stDesc = it.desc }?.session
+            ?: QnnHubert.open(env, dir, f, 16320, cpu, want) ?: run { hubNpuNote = if (QnnHubert.knownBad(f) != null) "HuBERT NPU：本机不支持" else "HuBERT NPU：本机不可用"; return featMs }
+        val z = samples.first()
         var ms = 0L
         // phone15：试跑出错（如 QNN 6033）时必须关掉这个 QNN 会话再抛出。以前直接抛出、会话泄漏，HTP 资源不释放，
         // 紧接着 NPU 声码器试跑就报 6031（11-28 21:42 性能测试），于是性能测试把声码器钉成了 ORT 整图
         try {
             QnnHubert.run(env, s, z, featOut())
             repeat(3) { val a = System.nanoTime(); QnnHubert.run(env, s, z, featOut()); ms += System.nanoTime() - a }
-        } catch (e: Throwable) { runCatching { s.close() }; QnnHubert.markBad(f, "试跑出错：${e.message ?: e.javaClass.simpleName}"); hubNpuNote = "HuBERT NPU：本机不支持"; throw e }
+        } catch (e: Throwable) {
+            runCatching { s.close() }
+            if (st == null) QnnHubert.markBad(f, "试跑出错：${e.message ?: e.javaClass.simpleName}")
+            hubNpuNote = "HuBERT NPU：本机不支持"; throw e
+        }
         ms /= 3_000_000
-        L.i("live NPU HuBERT 就绪：${ms}ms（CPU ${hubMs}ms），用时 ${(System.nanoTime() - t) / 1_000_000}ms")
-        if (hubMs > 0 && ms >= hubMs) { L.w("live NPU HuBERT 不比 CPU 快，不用"); s.close(); return featMs }
+        L.i("live ${if (st != null) "骁龙 NPU HuBERT（静态图）" else "NPU HuBERT"} 就绪：${ms}ms（CPU ${hubMs}ms），用时 ${(System.nanoTime() - t) / 1_000_000}ms${if (stDesc.isNotEmpty()) "；$stDesc" else ""}")
+        // 用户明确选了 NPU：不明显变慢就用（同天玑；实时变声里 CPU HuBERT 和合成抢核）
+        if (hubMs > 0 && ms >= hubMs * 2) { L.w("live NPU HuBERT 比 CPU 慢一倍以上，不用"); s.close(); hubNpuNote = "HuBERT NPU：比 CPU 慢，未用"; return featMs }
         hubert = s; hubertNpu = true; runCatching { cpu.closeOwned() }
+        hubNpuNote = "HuBERT 骁龙 NPU ${ms}ms"
         val nf = if (hubMs > 0) featMs - hubMs + ms else featMs
         benchFeatMs = nf; hubMs = ms
         return nf
@@ -2314,7 +2328,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val mels = samples.map { Rmvpe.padMel(Mel.logMel(it)) }
         val frames = Mel.logMel(samples[0])[0].size
         val t = mels[0].second
-        if (mtkRm?.t == t) return featMs
+        // 复用上次的 NPU 音高（重启变声 / 换音色）：日志摘要里照样写上
+        if (mtkRm?.t == t) { noteRm("音高${if (MtkVocoder.supported) "天玑" else "骁龙"} NPU（沿用）"); return featMs }
         runCatching { mtkRm?.close() }; mtkRm = null
         val f = open(ModelStore.RMVPE) as? File ?: return featMs
         val t0 = System.nanoTime()

@@ -1088,7 +1088,7 @@
   "合成器最后一段交给天玑 NPU（测试中，只在这里选 NPU 时使用）；每个音色首次使用要编译约 5 秒并和原模型比对，出错自动改用 CPU": "Runs the last stage of the synthesizer on the Dimensity NPU (testing; only used when NPU is selected here); each voice compiles for about 5 s and is checked against the original model on first use, and falls back to CPU on errors",
   "内容特征（HuBERT）和音高（RMVPE）交给天玑 NPU（测试中）；首次使用要在手机上生成并编译模型，约 10–40 秒，另占约 1.2 GB 存储；校验不通过或出错会自动改用 CPU": "Runs content features (HuBERT) and pitch (RMVPE) on the Dimensity NPU (testing); first use builds and compiles the models on the phone, about 10–40 s, and takes about 1.2 GB of extra storage; falls back to CPU if the check fails or on errors",
   "HuBERT / 音高用 NPU": "HuBERT / pitch on NPU",
-  "内容特征（HuBERT）和音高（RMVPE 卷积部分，测试中）交给骁龙 NPU；首次使用要在手机上生成并编译模型，约 10–40 秒，音高另占约 400 MB 存储；不比 CPU 快或校验不通过会自动留在 CPU": "Runs content features (HuBERT) and pitch (the convolution part of RMVPE, testing) on the Snapdragon NPU; first use builds and compiles the models on the phone, about 10–40 s, and pitch takes about 400 MB more storage; stays on CPU if it isn't faster or fails the accuracy check",
+  "内容特征（HuBERT）和音高（RMVPE 卷积部分）交给骁龙 NPU（测试中）；首次使用要在手机上生成并编译模型，约 10–40 秒，另占约 400 MB 存储；明显比 CPU 慢或校验不通过会自动留在 CPU": "Runs content features (HuBERT) and pitch (the convolution part of RMVPE) on the Snapdragon NPU (testing); first use builds and compiles the models on the phone, about 10–40 s, and takes about 400 MB more storage; stays on CPU if it is clearly slower than the CPU or fails the accuracy check",
   "准备 NPU 特征模型（首次约 10–40 秒）…": "Preparing NPU feature models (about 10–40 s the first time)…",
   "共振峰": "Formant",
   "共振峰算法": "Formant method",

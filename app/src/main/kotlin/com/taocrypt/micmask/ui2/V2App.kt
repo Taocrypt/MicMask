@@ -1021,7 +1021,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     if (npuArch != null) {
         SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT / 音高用 NPU"),
             summary = if (!npuHave) tr("还没下载 NPU 组件，先用 CPU")
-                else tr("内容特征（HuBERT）和音高（RMVPE 卷积部分，测试中）交给骁龙 NPU；首次使用要在手机上生成并编译模型，约 10–40 秒，音高另占约 400 MB 存储；不比 CPU 快或校验不通过会自动留在 CPU"))
+                else tr("内容特征（HuBERT）和音高（RMVPE 卷积部分）交给骁龙 NPU（测试中）；首次使用要在手机上生成并编译模型，约 10–40 秒，另占约 400 MB 存储；明显比 CPU 慢或校验不通过会自动留在 CPU"))
         NpuPack(vm, npuArch, npuHave) { npuHave = it }
     } else if (mtkNpu) {
         SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT / 音高用 NPU"),
