@@ -26,8 +26,8 @@ android {
         applicationId = "com.taocrypt.micmask.qnntest"
         minSdk = 26
         targetSdk = 34
-        versionCode = if (qnntestLitert) 12 else 10
-        versionName = (if (qnntestLitert) "qnntest-9b-litert" else "qnntest-8") + (if (qnntestWebgpu) "-webgpu" else "") + (if (qnntestOrt != "1.29.0") "-ort$qnntestOrt" else "") + (if (qnntestBundled) "-bundled" else "")
+        versionCode = if (qnntestLitert) 13 else 10
+        versionName = (if (qnntestLitert) "qnntest-9c-litert" else "qnntest-8") + (if (qnntestWebgpu) "-webgpu" else "") + (if (qnntestOrt != "1.29.0") "-ort$qnntestOrt" else "") + (if (qnntestBundled) "-bundled" else "")
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     val signingProps = (project.findProperty("signingProps") as String?)?.let { path ->
