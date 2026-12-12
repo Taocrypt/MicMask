@@ -36,7 +36,7 @@ object MtkHubert {
 
     // ------------------------------------------------------------ 读 ONNX（只读用到的字段；文件内存映射，不进 Java 堆）
 
-    private class Init(val dims: IntArray, val type: Int, val off: Int, val len: Int, val raw: Boolean)
+    private class Init(val dims: IntArray, val type: Int, val off: Int, val len: Int, val raw: Boolean, val ints: IntArray? = null)
     private class Node(val op: String, val inputs: List<String>)
 
     private class Onnx(f: File) {
@@ -82,6 +82,7 @@ object MtkHubert {
             for ((s0, e0) in initR.map { it[0] to it[1] }) {
                 val dims = ArrayList<Int>(); var type = 0; var name = ""; var off = -1; var len = 0; var raw = false
                 val strs = ArrayList<IntArray>(); val packed = ArrayList<IntArray>()
+                val i32p = ArrayList<IntArray>(); val i32v = ArrayList<Int>()
                 each(s0, e0) { num, w, s, e, v ->
                     when {
                         num == 1 && w == 0 -> dims += v.toInt()
@@ -90,11 +91,16 @@ object MtkHubert {
                         num == 8 && w == 2 -> strs += intArrayOf(s, e)
                         num == 9 && w == 2 -> { off = s; len = e - s; raw = true }
                         num == 4 && w == 2 && off < 0 -> { off = s; len = e - s }
+                        // int8/uint8/int32 小张量（如 zero_point）onnx 常存在 int32_data（字段 5）而不是 raw_data
+                        num == 5 && w == 2 -> i32p += intArrayOf(s, e)
+                        num == 5 && w == 0 -> i32v += v.toInt()
                     }
                 }
                 for (x in packed) { val save = p; p = x[0]; while (p < x[1]) dims += varint().toInt(); p = save }
                 for (x in strs) name = str(x[0], x[1])
+                for (x in i32p) { val save = p; p = x[0]; while (p < x[1]) i32v += varint().toInt(); p = save }
                 if (name.isNotEmpty() && off >= 0) inits[name] = Init(dims.toIntArray(), type, off, len, raw)
+                else if (name.isNotEmpty() && i32v.isNotEmpty()) inits[name] = Init(dims.toIntArray(), type, -1, 0, false, i32v.toIntArray())
             }
         }
 
@@ -105,6 +111,13 @@ object MtkHubert {
             return FloatArray(t.len / 4) { b.getFloat(t.off + it * 4) }
         }
         fun i8(n: String): Init { val t = init(n); require(t.type == 3 && t.raw) { "$n 不是 int8 raw（${t.type}）" }; return t }
+        /** int8 零点：raw_data 或 int32_data 两种存法都认 */
+        fun zp(n: String): FloatArray {
+            val t = init(n); require(t.type == 3) { "$n 不是 int8（${t.type}）" }
+            t.ints?.let { a -> return FloatArray(a.size) { a[it].toByte().toFloat() } }
+            require(t.raw) { "$n 不是 int8 raw" }
+            return FloatArray(t.len) { b.get(t.off + it).toFloat() }
+        }
         /** 某节点输入里第一个初始值的名字 */
         fun initIn(node: String): String = node(node).inputs.firstOrNull { it in inits } ?: error("$node 没有初始值输入")
     }
@@ -119,8 +132,7 @@ object MtkHubert {
     }
     private fun lin(o: Onnx, base: String, mm: String = "MatMul", add: String = "Add"): Lin {
         val n = o.node("$base/${mm}_quant")
-        val q = o.i8(n.inputs[1]); val zt = o.i8(n.inputs[3])
-        val zp = FloatArray(zt.len) { o.b.get(zt.off + it).toFloat() }
+        val q = o.i8(n.inputs[1]); val zp = o.zp(n.inputs[3])
         val sc = o.f32(o.initIn("$base/${mm}_quant_scales_mul"))
         val bias = o.f32(o.initIn("$base/$add"))
         require(q.dims.size == 2 && sc.size == q.dims[1] && zp.size == q.dims[1] && bias.size == q.dims[1]) { "$base 形状不对 ${q.dims.toList()}" }
@@ -295,11 +307,11 @@ object MtkHubert {
 
     /**
      * 打开天玑 NPU 版 HuBERT。dim = 256（v1）或 768（v2）；samples = 校验用的 16320 采样输入；ref = CPU 版输出（同布局）。
-     * 文件放在 hubert 文件旁：<stem>.mtkhub_v1|v2_<VERSION>.tflite / .cache/ / .json
+     * 文件放在 hubert 文件旁：<stem>.mtkhub2_v1|v2_（mtkhub2：修 int32_data 零点后改名，旧失败记录自动作废）<VERSION>.tflite / .cache/ / .json
      */
     fun open(src: File, dim: Int, samples: List<FloatArray>, ref: (FloatArray) -> FloatArray): Hub? {
         if (!MtkVocoder.supported) return null
-        val base = File(src.parentFile, src.name.removeSuffix(".onnx") + ".mtkhub_${if (dim == 256) "v1" else "v2"}_${MtkVocoder.VERSION}")
+        val base = File(src.parentFile, src.name.removeSuffix(".onnx") + ".mtkhub2_${if (dim == 256) "v1" else "v2"}_${MtkVocoder.VERSION}")
         val meta = File(base.path + ".json")
         if (!MtkVocoder.crashEnter(base, meta, "天玑 NPU HuBERT")) return null
         try { return openBody(src, dim, base, meta, samples, ref) } finally { MtkVocoder.crashExit(base) }
