@@ -327,9 +327,20 @@ object MtkHubert {
      * 打开天玑 NPU 版 HuBERT。dim = 256（v1）或 768（v2）；samples = 校验用的 16320 采样输入；ref = CPU 版输出（同布局）。
      * 文件放在 hubert 文件旁：<stem>.mtkhub2_v1|v2_（mtkhub2：修 int32_data 零点后改名，旧失败记录自动作废）<VERSION>.tflite / .cache/ / .json
      */
+    private fun baseOf(src: File, dim: Int) = File(src.parentFile, src.name.removeSuffix(".onnx") + ".mtkhub2_${if (dim == 256) "v1" else "v2"}_${MtkVocoder.VERSION}")
+
+    /** 这个维度已编译（缓存完整）且校验通过（热切换音色时只在这种情况下当场换 NPU，不当场编译） */
+    fun ready(src: File, dim: Int): Boolean {
+        if (!MtkVocoder.supported) return false
+        val base = baseOf(src, dim)
+        val meta = File(base.path + ".json"); val cache = File(base.path + ".cache")
+        return File(base.path + ".tflite").isFile && File(cache.path + ".ok").isFile && meta.isFile &&
+            runCatching { org.json.JSONObject(meta.readText()).optBoolean("ok", false) }.getOrDefault(false)
+    }
+
     fun open(src: File, dim: Int, samples: List<FloatArray>, ref: (FloatArray) -> FloatArray): Hub? {
         if (!MtkVocoder.supported) return null
-        val base = File(src.parentFile, src.name.removeSuffix(".onnx") + ".mtkhub2_${if (dim == 256) "v1" else "v2"}_${MtkVocoder.VERSION}")
+        val base = baseOf(src, dim)
         val meta = File(base.path + ".json")
         if (!MtkVocoder.crashEnter(base, meta, "天玑 NPU HuBERT")) return null
         try { return openBody(src, dim, base, meta, samples, ref) } finally { MtkVocoder.crashExit(base) }

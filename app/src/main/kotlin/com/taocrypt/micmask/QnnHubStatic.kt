@@ -149,10 +149,21 @@ object QnnHubStatic {
      * 文件：<hubert 文件名>.qnnhub2_<v1|v2>_<arch>_<QNN 版本>.ctx.onnx / .json（中间 .head.onnx(.data) 生成后删除；
      * 有节点留在 CPU 时 .data 保留给它们读）
      */
-    fun open(env: OrtEnvironment, dir: File, src: File, dim: Int, samples: List<FloatArray>, ref: (FloatArray) -> FloatArray): Opened? {
+    private fun baseOf(src: File, dim: Int): File? {
         val arch = QnnPack.deviceArch() ?: return null
+        return File(src.parentFile, src.name.removeSuffix(".onnx") + ".qnnhub2_${if (dim == 256) "v1" else "v2"}_${arch}_${QnnPack.VERSION}")
+    }
+
+    /** 这个维度的上下文缓存已生成且校验通过（热切换音色时只在这种情况下当场换 NPU，不当场生成） */
+    fun ready(src: File, dim: Int): Boolean {
+        val base = baseOf(src, dim) ?: return false
+        val ctx = File(base.path + ".ctx.onnx"); val meta = File(base.path + ".json")
+        return ctx.isFile && ctx.length() > 0 && meta.isFile && runCatching { org.json.JSONObject(meta.readText()).optBoolean("ok", false) }.getOrDefault(false)
+    }
+
+    fun open(env: OrtEnvironment, dir: File, src: File, dim: Int, samples: List<FloatArray>, ref: (FloatArray) -> FloatArray): Opened? {
+        val base = baseOf(src, dim) ?: return null
         val tag = if (dim == 256) "v1" else "v2"
-        val base = File(src.parentFile, src.name.removeSuffix(".onnx") + ".qnnhub2_${tag}_${arch}_${QnnPack.VERSION}")
         val meta = File(base.path + ".json")
         if (!MtkVocoder.crashEnter(base, meta, "骁龙 NPU HuBERT")) return null
         try { return openBody(env, dir, src, dim, tag, base, meta, samples, ref) } finally { MtkVocoder.crashExit(base) }

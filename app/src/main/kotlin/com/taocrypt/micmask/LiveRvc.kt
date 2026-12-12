@@ -1526,12 +1526,32 @@ class LiveRvc(private val open0: (String) -> Any?) {
                  catch (t: Throwable) { L.e("live 热切换：加载 $pick 失败", t); return "加载 $pick 失败" }
         var owned = false   // ns 交给流水线后由流水线负责关闭
         var newHub: OrtSession? = null
+        var newMtkHub: MtkHubert.Hub? = null
         var oldHub: OrtSession? = null
         try {
             L.i("live 热切换：加载 $pick ${((f as? File)?.length() ?: 0L) shr 20}MB 用时 ${ms(tl)}ms（${if (fixed != null) "沿用当前测速配置 ${fixed.label()}" else if (cached) "测速缓存" else "无测速缓存，沿用当前块长对应文件"}）")
             val ne = embOf(ns)
             val wanted = if (ne == 256) "feat9" else "feat"
             if (ne != emb && ne == 256 && !hubWant) newHub = openV1Head()
+            // mtknpu7：换音色跨 v1/v2 时，新维度的 NPU HuBERT 已生成过就当场换上（缓存加载 < 1 s）；没生成过先用 CPU，
+            // 下次开始变声时再生成（以前热切换一跨维度就一直留在 CPU，直到重启变声，12-13 8 Gen3 实测特征 45 → 120 ms）
+            var newHubNpu = false
+            if (ne != emb && hubWant) {
+                val hf = open(ModelStore.HUBERT) as? File
+                if (hf != null && MtkVocoder.supported) {
+                    if (MtkHubert.ready(hf, ne)) newMtkHub = runCatching { MtkHubert.open(hf, ne, mtkHubSamples()) { error("热切换不做校验") } }
+                        .onFailure { L.e("live 热切换：天玑 NPU HuBERT 换维度失败，用 CPU", it) }.getOrNull()
+                    L.i("live 热切换：特征维度 $emb → $ne，天玑 NPU HuBERT ${if (newMtkHub != null) "已换上（${newMtkHub?.desc}）" else "这一维度还没编译过，先用 CPU，下次开始变声时编译"}")
+                } else if (hf != null) {
+                    val dir = runCatching { qnnDirProvider?.invoke() }.getOrNull()
+                    if (dir != null && QnnHubStatic.ready(hf, ne) && QnnVocoder.init(dir)) {
+                        newHub = runCatching { QnnHubStatic.open(env, dir, hf, ne, mtkHubSamples()) { error("热切换不做校验") }?.session }
+                            .onFailure { L.e("live 热切换：骁龙 NPU HuBERT 换维度失败，用 CPU", it) }.getOrNull()
+                        newHubNpu = newHub != null
+                    }
+                    L.i("live 热切换：特征维度 $emb → $ne，骁龙 NPU HuBERT ${if (newHubNpu) "已换上（缓存）" else "这一维度还没生成过，先用 CPU，下次开始变声时生成"}")
+                }
+            }
             if (newHub == null && ne != emb && (hubertNpu || wanted !in hubert!!.outputNames)) {
                 val source = open(ModelStore.HUBERT) ?: return "缺 HuBERT 基础模型"
                 newHub = affinity.featurePool(effF) {
@@ -1602,7 +1622,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
             var oldS: OrtSession? = null; var oldV: VocPath? = null
             val ortHints = snapshotHintPools(ns, earlyVoc, newHub ?: hubert)
             featExec.execute {
-                if (newHub != null) { oldHub = hubert; hubert = newHub; hubertNpu = false; benchFeatMs = 0 }
+                if (newHub != null) { oldHub = hubert; hubert = newHub; hubertNpu = newHubNpu; benchFeatMs = 0 }
+                if (newMtkHub != null) { val om = mtkHub; mtkHub = newMtkHub; runCatching { om?.close() } }
+                if (ne != emb && hubWant) hubNpuNote = if (newHubNpu || newMtkHub != null) "HuBERT NPU（${if (ne == 256) "v1" else "v2"}）" else "HuBERT NPU：新维度先用 CPU"
                 emb = ne; index = ix
                 synExec.execute {
                     val os = netG; val ov = voc
@@ -1702,7 +1724,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             benchCfg = "${best.first.kind};${if (hubertNpu) 1 else 0}"
             L.i("live 热切换：声码器换成 ${best.first.kind}${if (liveBackend != null && vocoder == 0) "（复用准备结果）" else if (forced != null) "（设置指定）" else "（${best.second}ms，ORT 整图 ${ortMs}ms）"}，后台准备用时 ${ms(tv)}ms（期间 ORT 整图出声）")
             return null
-        } finally { if (!owned) { runCatching { newHub?.closeOwned() }; runCatching { ns.closeOwned() } } }
+        } finally { if (!owned) { runCatching { newHub?.closeOwned() }; runCatching { newMtkHub?.close() }; runCatching { ns.closeOwned() } } }
     }
 
     /** 热切换后台准备的声码器（rt-overload）：[vp] = null 表示不可用；[grey] = NPU 灰区退到 NEON / ORT 时的校验 SNR */
