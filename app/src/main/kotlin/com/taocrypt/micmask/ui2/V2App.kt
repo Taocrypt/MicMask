@@ -987,6 +987,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     var hubNpu by remember(st.liveBench, vm.aiResetGen.intValue) { mutableStateOf(vm.aiHubNpu()) }
     val neonOk = remember { vm.neonVocoderSupported() }
     val npuArch = remember { vm.npuArch() }
+    val mtkNpu = remember { vm.mtkNpu() }
     var npuHave by remember { mutableStateOf(vm.npuInstalled()) }
     // 回到前台时重新查一次：组件目录被清理软件删掉后显示「未下载」，而不是等到加载时报错
     val npuLife = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -999,7 +1000,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     }
     Text(tr("声码器"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
     Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        (listOf(tr("自动"), "ORT", "NEON") + if (npuArch != null) listOf("NPU") else emptyList()).forEachIndexed { i, t ->
+        (listOf(tr("自动"), "ORT", "NEON") + if (npuArch != null || mtkNpu) listOf("NPU") else emptyList()).forEachIndexed { i, t ->
             val on = voc == i
             Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
                 .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
@@ -1012,7 +1013,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     Text(when (voc) {
         1 -> tr("ONNX Runtime 整图推理（原来的方式）")
         2 -> if (!neonOk) tr("本机 CPU 不支持 fp16 运算，会改用 ORT") else tr("合成器最后一段改用原生 fp16 计算，音质更接近原模型；首次使用要处理模型几秒")
-        3 -> if (npuHave) tr("合成器最后一段交给骁龙 NPU；每个音色首次使用要编译约 10 秒，出错自动改用 CPU") else tr("还没下载 NPU 组件，先用 CPU")
+        3 -> if (mtkNpu) tr("合成器最后一段交给天玑 NPU（测试中，只在这里选 NPU 时使用）；每个音色首次使用要编译约 5 秒并和原模型比对，出错自动改用 CPU")
+            else if (npuHave) tr("合成器最后一段交给骁龙 NPU；每个音色首次使用要编译约 10 秒，出错自动改用 CPU") else tr("还没下载 NPU 组件，先用 CPU")
         else -> tr("加载时各方式都测一次，选最快的")
     }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
     F0Algo(vm)

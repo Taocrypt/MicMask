@@ -1085,6 +1085,7 @@
   "设备 ID": "Device ID",
   "设备 ID 已复制": "Device ID copied",
   "合成器最后一段交给骁龙 NPU；每个音色首次使用要编译约 10 秒，出错自动改用 CPU": "Runs the last stage of the synthesizer on the Snapdragon NPU; each voice compiles for about 10 s on first use and falls back to CPU on errors",
+  "合成器最后一段交给天玑 NPU（测试中，只在这里选 NPU 时使用）；每个音色首次使用要编译约 5 秒并和原模型比对，出错自动改用 CPU": "Runs the last stage of the synthesizer on the Dimensity NPU (testing; only used when NPU is selected here); each voice compiles for about 5 s and is checked against the original model on first use, and falls back to CPU on errors",
   "HuBERT 用 NPU": "HuBERT on NPU",
   "内容特征提取（HuBERT）交给骁龙 NPU；首次使用要改写并编译模型，约 10–20 秒；不比 CPU 快或校验不通过会自动留在 CPU": "Runs content feature extraction (HuBERT) on the Snapdragon NPU; first use rewrites and compiles the model (about 10–20 s); stays on CPU if it isn't faster or fails the accuracy check",
   "共振峰": "Formant",

@@ -2476,6 +2476,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** 骁龙 NPU 声码器通路：QNN 库在注入进程里才有（qnnDir） */
     private fun buildNpu(f: Any?, owner: OrtSession, ph: FloatArray, pi: LongArray, pf: FloatArray): VocPath? {
         npuGrey.set(null)
+        if (MtkVocoder.supported) return buildMtk(f, owner, ph, pi, pf)
         val dir = runCatching { qnnDirProvider?.invoke() }.onFailure { L.e("live NPU：取 QNN 组件失败", it) }.getOrNull() ?: run { if (vocoder == 3) L.w("live NPU 声码器：没有 QNN 组件（在 AI 页「高级」里下载）或本机不支持"); return null }
         if (f !is File) return null
         if (!QnnVocoder.init(dir)) return null
@@ -2499,6 +2500,37 @@ class LiveRvc(private val open0: (String) -> Any?) {
             // alpha.31：「NPU 过载退 NEON」关时不记灰区 SNR → 下游按 alpha.27 逻辑（不进灰区判断）
             if (dec == null) { npuGrey.set(if (npuGreyNeon) QnnVocoder.lastRejectSnr() else null); pre.closeOwned(); return null }
             L.i("live NPU 声码器就绪 ${f.name}：${dec.desc}，用时 ${(System.nanoTime() - t) / 1_000_000}ms")
+            return VocPath(owner, pre, sp, dec.desc, "NPU", { a, b, c, d -> dec.run(a, b, c, d) }, { dec.close() })
+        } catch (e: Throwable) { pre.closeOwned(); throw e }
+    }
+
+    @Volatile private var mtkAutoNoted = false
+
+    /** 天玑 NPU 声码器通路（LiteRT，2.1.4-alpha.7 测试中）：只在声码器设为 NPU 时用，自动模式不试 */
+    private fun buildMtk(f: Any?, owner: OrtSession, ph: FloatArray, pi: LongArray, pf: FloatArray): VocPath? {
+        if (vocoder != 3) {
+            if (!mtkAutoNoted) { mtkAutoNoted = true; L.i("live 天玑 NPU 声码器：测试阶段只在「声码器」设为 NPU 时使用，自动模式不试") }
+            return null
+        }
+        if (f !is File) return null
+        val t = System.nanoTime()
+        val (sp, pre) = splitFor(f, owner) ?: return null
+        try {
+            val probe = VocPath(owner, pre, sp, "", "probe", { _, _, _, _ -> FloatArray(0) }, {})
+            val zl = preRun(probe, ph, pi, pf).zl
+            val samples = checkInputs(ph.size).map { (cp, cpi, cpf) ->
+                val o = preRun(probe, cp, cpi, cpf)
+                check(o.zl == zl) { "前半图 z 帧数不一致 ${o.zl} != $zl" }
+                Triple(o.z, o.har, o.cond)
+            }
+            var ref: NeonVocoder.Dec? = null
+            val dec = try {
+                MtkVocoder.open(sp, zl, samples) { a, b, c, d ->
+                    (ref ?: NeonVocoder.open(sp.blob, effS, false).also { ref = it }).run(a, b, c, d)
+                }
+            } finally { runCatching { ref?.close() } }
+            if (dec == null) { npuGrey.set(if (npuGreyNeon) MtkVocoder.lastRejectSnr() else null); pre.closeOwned(); return null }
+            L.i("live 天玑 NPU 声码器就绪 ${f.name}：${dec.desc}，用时 ${(System.nanoTime() - t) / 1_000_000}ms")
             return VocPath(owner, pre, sp, dec.desc, "NPU", { a, b, c, d -> dec.run(a, b, c, d) }, { dec.close() })
         } catch (e: Throwable) { pre.closeOwned(); throw e }
     }

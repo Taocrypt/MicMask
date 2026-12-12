@@ -14,6 +14,8 @@
 - 共享层：对方只连 TCP、不发握手就断开（电脑版扫描时探测已保存设备、检查连接的 TCP 探测）时，日志改为「连接 IP 未发握手就断开（对方探测端口，正常）」，不再记成「握手失败」
 - 纯逻辑附 JVM 单测 OpusRecoverTest（5 项：断言复现与自愈、参数不变、解码器重建、会话遇断言不断开、连续 50 次才结束；连同原有共享层单测 30 项沙箱 JDK 17 + kotlinc 2.0.21 通过）
 - 手册 manual-rev 2026120157（传音：搜不到 / 电脑连本机热点时）；日志见 docs/lag-prompt.md「12-09 真机修复」
+- 新增（测试中）：天玑 NPU 声码器。AI 页「推理后端 › 声码器」在天玑 + Android 12 及以上显示「NPU」；选 NPU 时合成器最后一段（dec）交给天玑 NPU（LiteRT CompiledModel + 联发科 NeuroPilot，fp16），48k 重采样尾巴留在 CPU。做法与骁龙 NPU 声码器相同：用拆分产物权重在手机上直接写出 .tflite（NWC 布局、无 TRANSPOSE / RESHAPE，204 个算子），每个音色 + 块长首次在设备上编译（约 4 秒）并与 fp32 原生声码器比对（阈值同骁龙：≥20 dB 启用、<15 dB 禁用，灰区按「NPU 校验不够时退 NEON」），之后从编译缓存约 0.1 秒加载；失败或不通过自动改用 NEON / ORT。不用下载组件：LiteRT 2.4.2 与 litert-npu-runtime-mediatek 2.4.2（Google Maven，Apache-2.0）随包，NeuronAdapter 用手机系统自带的。测试阶段只在声码器选 NPU 时用，「自动」不试，天玑默认行为不变。依据：perftest-1.3 实测 K70 至尊版（MT6989）/ 2506BPN68G（MT6991）单块 57–68 ms（350 ms 块，CPU 约 230–280 ms）；本版写图方式沙箱对比 ORT CPU 115.8 dB（40k）/ 110.6 dB（48k），未真机。日志见 docs/lag-prompt.md「天玑 NPU 声码器」
+- 手册 manual-rev 2026120158（推理后端：天玑 NPU 声码器）
 
 ## [2.1.4-alpha.6] - 2026-12-09
 

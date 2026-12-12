@@ -248,6 +248,24 @@ object QnnVocoder {
         out.delete(); require(tmp.renameTo(out)) { "写 ${out.name} 失败" }
     }
 
+    /** 48k 尾巴（ConvTranspose(stride=up) + Slice(off::dn)），与原生声码器同一写法；天玑 NPU 声码器（MtkVocoder）共用 */
+    internal fun tail48(sp: Spec, t: Int, o: FloatArray): FloatArray {
+        val nout = t * sp.perFrame
+        if (sp.up == sp.dn) return if (o.size == nout) o else o.copyOf(nout)
+        val taps = sp.h.size; val h = sp.h; val up = sp.up.toLong(); val L = o.size
+        val out = FloatArray(nout)
+        for (j in 0 until nout) {
+            val pos = sp.off + j.toLong() * sp.dn
+            val mlo = if (pos - taps + 1 <= 0) 0L else (pos - taps + 1 + up - 1) / up
+            val mhi = minOf(L - 1L, pos / up)
+            var acc = 0f
+            var m = mlo
+            while (m <= mhi) { acc += o[m.toInt()] * h[(pos - m * up).toInt()]; m++ }
+            out[j] = acc
+        }
+        return out
+    }
+
     // ------------------------------------------------------------ 运行
 
     class Dec internal constructor(
@@ -277,23 +295,7 @@ object QnnVocoder {
             } finally { ins.values.forEach { runCatching { it.close() } } }
         }
 
-        /** 48k 尾巴（ConvTranspose(stride=up) + Slice(off::dn)），与原生声码器同一写法 */
-        private fun tail(o: FloatArray): FloatArray {
-            val nout = t * sp.perFrame
-            if (sp.up == sp.dn) return if (o.size == nout) o else o.copyOf(nout)
-            val taps = sp.h.size; val h = sp.h; val up = sp.up.toLong(); val L = o.size
-            val out = FloatArray(nout)
-            for (j in 0 until nout) {
-                val pos = sp.off + j.toLong() * sp.dn
-                val mlo = if (pos - taps + 1 <= 0) 0L else (pos - taps + 1 + up - 1) / up
-                val mhi = minOf(L - 1L, pos / up)
-                var acc = 0f
-                var m = mlo
-                while (m <= mhi) { acc += o[m.toInt()] * h[(pos - m * up).toInt()]; m++ }
-                out[j] = acc
-            }
-            return out
-        }
+        private fun tail(o: FloatArray): FloatArray = tail48(sp, t, o)
 
         override fun close() { runCatching { s.close() } }
     }

@@ -142,6 +142,13 @@ dependencies {
     // 注意 README 写的 cn.enaium.webrtc:webrtc-aec3-kmp 坐标不存在；AAR 带 4 个 ABI 的 .so，上面 abiFilters 只留 arm64-v8a，
     // 发布的 .so 带调试段（约 12 MB），靠 CI 装了 NDK 时 AGP 的 strip 降到约 1.5 MB。许可见 NOTICE.md
     implementation("cn.enaium.webrtc.aec3:webrtc-aec3-kmp-android:1.0.3")
+
+    // 天玑 NPU 声码器（2.1.4-alpha.7 起，测试中）：LiteRT CompiledModel + Google Maven 的联发科 NPU 运行时
+    // （libLiteRtDispatch_MediaTek / libLiteRtCompilerPlugin_MediaTek，Apache-2.0；NeuronAdapter 用手机系统自带的，不随包）。
+    // 版本与 perftest-1.3 实测一致（K70 至尊版 MT6989 / 2506BPN68G MT6991 都跑通）。flatbuffers-java 用来在手机上直接写 .tflite。
+    implementation("com.google.ai.edge.litert:litert:2.4.2")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.2")
+    implementation("com.google.flatbuffers:flatbuffers-java:24.3.25")
     // 传音 MicMask 自有协议的 Opus 编解码：Concentus（libopus 纯 Java 移植，BSD-3-Clause），电脑版共用
     implementation("io.github.jaredmdobson:concentus:1.0.2")
 
