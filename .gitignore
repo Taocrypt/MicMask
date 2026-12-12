@@ -37,7 +37,7 @@ captures/
 *.log
 .DS_Store
 Thumbs.db
-qnntest/src/main/assets/tier/
+testapps/perftest/src/main/assets/tier/
 
 # 传音协议单测缓存（kotlinc 输出、Concentus jar）
 tools/linktest/.cache/
