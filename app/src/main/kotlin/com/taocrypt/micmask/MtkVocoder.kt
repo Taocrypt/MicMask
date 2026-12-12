@@ -28,6 +28,24 @@ object MtkVocoder {
     private const val RULE = 1
 
     private val verdicts = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * mtknpu8：天玑 NPU 进程内「读写闸」。推理（声码器 / HuBERT / 音高）拿读锁，可并行；从缓存加载新模型拿写锁，
+     * 期间不开始新的推理。MT6991 实测（12-12 23:34）：热切换时新音色在后台加载 NPU 声码器，与旧音色正在跑的 NPU 推理撞在一起，
+     * 旧音色那一块卡了 3002 ms、新模型准备也拖到 3443 ms（同一机器不撞时约 0.6 s），旧音色断流 + 积压 2.3 s。
+     * 首次编译（缓存为空）不拿写锁：编译要 4–16 s，拿锁会让旧音色整段停住；写锁最多等 [GATE_WAIT_MS]，等不到就不等。
+     */
+    @PublishedApi internal val gate = java.util.concurrent.locks.ReentrantReadWriteLock(true)
+    private const val GATE_WAIT_MS = 1500L
+    internal inline fun <T> infer(block: () -> T): T { val l = gate.readLock(); l.lock(); try { return block() } finally { l.unlock() } }
+    /** 从缓存加载时拿写锁；返回是否拿到（拿到要 [unloadGate]） */
+    internal fun loadGate(fresh: Boolean, what: String): Boolean {
+        if (fresh) return false
+        val ok = runCatching { gate.writeLock().tryLock(GATE_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!ok) L.w("$what：等 NPU 推理空档超过 ${GATE_WAIT_MS}ms，不等了直接加载")
+        return ok
+    }
+    internal fun unloadGate(held: Boolean) { if (held && gate.isWriteLockedByCurrentThread) gate.writeLock().unlock() }
     private val rejectSnr = ThreadLocal<Double?>()
     fun lastRejectSnr(): Double? = rejectSnr.get()
 
@@ -267,7 +285,7 @@ object MtkVocoder {
             ins[k++].writeFloat(zt)
             if (hasCond) ins[k++].writeFloat(cond ?: zeroCond)
             for (i in sp.stages.indices) ins[k++].writeFloat(if (har.size == hl[i]) har else har.copyOf(hl[i]))
-            m.run(ins, outs)
+            infer { m.run(ins, outs) }
             return QnnVocoder.tail48(sp, t, outs[0].readFloat())
         }
 
@@ -401,14 +419,16 @@ object MtkVocoder {
         cacheGuard(cache, "天玑 NPU 声码器")
         cache.mkdirs()
         val fresh = cache.listFiles().isNullOrEmpty()
-        runCatching { android.system.Os.setenv("TMPDIR", cache.absolutePath, true) }
+        runCatching { android.system.Os.setenv("TMPDIR", File(cache.parentFile, ".npu_tmp").apply { mkdirs() }.absolutePath, true) }
         val t1 = System.nanoTime()
+        val held = loadGate(fresh, "天玑 NPU 声码器")
         val opts = mapOf(Environment.Option.DispatchLibraryDir to lib, Environment.Option.CompilerPluginLibraryDir to lib)
-        val env = try { Environment.create(CacheCtx(cache), opts, true) } catch (e: Throwable) { L.e("天玑 NPU 声码器：LiteRT 环境创建失败（libDir=$lib）", e); return null }
+        val env = try { Environment.create(CacheCtx(cache), opts, true) } catch (e: Throwable) { unloadGate(held); L.e("天玑 NPU 声码器：LiteRT 环境创建失败（libDir=$lib）", e); return null }
         val acc = runCatching { env.getAvailableAccelerators().toString() }.getOrDefault("?")
-        val m = try { CompiledModel.create(tfl.path, CompiledModel.Options(Accelerator.NPU), env) } catch (e: Throwable) {
+        val m = try { CompiledModel.create(tfl.path, CompiledModel.Options(Accelerator.NPU), env) } catch (e: Throwable) { unloadGate(held);
             L.e("天玑 NPU 声码器：建模型失败（$soc，加速器 $acc），删缓存下次重试", e); runCatching { env.close() }; cache.deleteRecursively(); return null
         }
+        unloadGate(held)
         val loadMs = (System.nanoTime() - t1) / 1_000_000
         val cacheKb = cache.walkTopDown().filter { it.isFile }.sumOf { it.length() } shr 10
         val dec = try { Dec(env, m, sp, t, hasCond, "") } catch (e: Throwable) {

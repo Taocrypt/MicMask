@@ -535,3 +535,15 @@ internal data class RvcSessionTier(val from: String, val to: String, val toBlock
     fun applies(chosen: String?, tier: Int, fixedProfile: Boolean, force: Boolean, toAvailable: Boolean): Boolean =
         chosen == from && to != from && tier == 0 && !fixedProfile && !force && toAvailable
 }
+
+/**
+ * mtknpu8：自动档什么时候直接用高级 0.25s。测速值是暖机后的单独测速（实时里还会被别的线程抢），所以留一半余量：
+ * 并行（特征 / 合成分线程）看较慢一段 ≤ 块长 250 ms 的 50%；串行看两段之和 ≤ 70%。测速缺值（≤ 0）不改。
+ */
+internal object RvcAutoCut {
+    const val BLOCK_MS = 250
+    fun fits(featMs: Long, synMs: Long, serial: Boolean): Boolean {
+        if (featMs <= 0 || synMs <= 0) return false
+        return if (serial) featMs + synMs <= BLOCK_MS * 7 / 10 else maxOf(featMs, synMs) <= BLOCK_MS / 2
+    }
+}

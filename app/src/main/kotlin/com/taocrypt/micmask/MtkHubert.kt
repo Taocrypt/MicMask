@@ -305,7 +305,7 @@ object MtkHubert {
         /** x[16320] → [50·dim]（帧优先，与 ORT 的 [1,50,dim] 展平相同） */
         @Synchronized fun run(x: FloatArray): FloatArray {
             require(x.size == n) { "HuBERT NPU 输入 ${x.size} ≠ $n" }
-            ins[0].writeFloat(x); m.run(ins, outs); return outs[0].readFloat()
+            ins[0].writeFloat(x); MtkVocoder.infer { m.run(ins, outs) }; return outs[0].readFloat()
         }
         override fun close() {
             ins.forEach { runCatching { it.close() } }; outs.forEach { runCatching { it.close() } }
@@ -368,13 +368,15 @@ object MtkHubert {
         MtkVocoder.cacheGuard(cache, "天玑 NPU HuBERT")
         cache.mkdirs()
         val fresh = cache.listFiles().isNullOrEmpty()
-        runCatching { android.system.Os.setenv("TMPDIR", cache.absolutePath, true) }
+        runCatching { android.system.Os.setenv("TMPDIR", File(cache.parentFile, ".npu_tmp").apply { mkdirs() }.absolutePath, true) }
         val t1 = System.nanoTime()
+        val held = MtkVocoder.loadGate(fresh, "天玑 NPU HuBERT")
         val opts = mapOf(Environment.Option.DispatchLibraryDir to lib, Environment.Option.CompilerPluginLibraryDir to lib)
-        val env = try { Environment.create(CacheCtx(cache), opts, true) } catch (e: Throwable) { L.e("天玑 NPU HuBERT：LiteRT 环境创建失败", e); return null }
-        val m = try { CompiledModel.create(tfl.path, CompiledModel.Options(Accelerator.NPU), env) } catch (e: Throwable) {
+        val env = try { Environment.create(CacheCtx(cache), opts, true) } catch (e: Throwable) { MtkVocoder.unloadGate(held); L.e("天玑 NPU HuBERT：LiteRT 环境创建失败", e); return null }
+        val m = try { CompiledModel.create(tfl.path, CompiledModel.Options(Accelerator.NPU), env) } catch (e: Throwable) { MtkVocoder.unloadGate(held);
             runCatching { env.close() }; cache.deleteRecursively(); return bad("建模型失败（$soc）", e)
         }
+        MtkVocoder.unloadGate(held)
         val loadMs = (System.nanoTime() - t1) / 1_000_000
         val cacheMb = (cache.walkTopDown().filter { it.isFile }.sumOf { it.length() } shr 20)
         val hub = try { Hub(env, m, dim, "") } catch (e: Throwable) { runCatching { m.close() }; runCatching { env.close() }; return bad("建输入输出缓冲失败", e) }

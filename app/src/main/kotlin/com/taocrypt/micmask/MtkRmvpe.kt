@@ -241,7 +241,7 @@ object MtkRmvpe {
         @Synchronized override fun run(flat: FloatArray): FloatArray {
             require(flat.size == 128 * t) { "RMVPE NPU 输入 ${flat.size} ≠ ${128 * t}" }
             for (mm in 0 until 128) { val o = mm * t; for (f in 0 until t) tr[f * 128 + mm] = flat[o + f] }
-            ins[0].writeFloat(tr); m.run(ins, outs)
+            ins[0].writeFloat(tr); MtkVocoder.infer { m.run(ins, outs) }
             val h = outs[0].readFloat()
             OnnxTensor.createTensor(ort, FloatBuffer.wrap(h), longArrayOf(1, t.toLong(), 128, 3)).use { x ->
                 tail.run(mapOf("x" to x)).use { res -> return (res.get(0) as OnnxTensor).floatBuffer.let { fb -> FloatArray(fb.remaining()).also { fb.get(it) } } }
@@ -277,6 +277,45 @@ object MtkRmvpe {
         try { return openBody(src, t, ort, base, meta, mels, frames, ref, mkTail, closeTail) } finally { MtkVocoder.crashExit(base) }
     }
 
+    /**
+     * mtknpu8：只做「写图 + 首次编译进缓存」，不建会话、不校验。开始变声时与 HuBERT 的首次编译并行跑
+     * （MT6993 实测 HuBERT 16.4 s + 音高 12.8 s 串行约 36 s），之后 [open] 走缓存加载。
+     * 已有完整缓存 / 之前判定不可用 / 本机崩溃过就什么也不做。返回是否真的编译了。
+     */
+    fun precompile(src: File, t: Int): Boolean {
+        if (!MtkVocoder.supported) return false
+        val lib = MtkVocoder.libDir() ?: return false
+        val base = File(src.parentFile, src.name.removeSuffix(".onnx") + ".mtkrmv${t}_${MtkVocoder.VERSION}")
+        val meta = File(base.path + ".json")
+        val mj = if (meta.isFile) runCatching { org.json.JSONObject(meta.readText()) }.getOrNull() else null
+        if (mj?.optBoolean("ok", true) == false) return false
+        val tfl = File(base.path + ".tflite"); val tailF = File(base.path + ".tail.onnx"); val cache = File(base.path + ".cache")
+        if (tfl.isFile && tfl.length() > 0 && tailF.isFile && File(cache.path + ".ok").isFile && !cache.listFiles().isNullOrEmpty()) return false
+        if (!MtkVocoder.crashEnter(base, meta, "天玑 NPU 音高（预编译）")) return false
+        try {
+            val t0 = System.nanoTime()
+            if (!tfl.isFile || tfl.length() == 0L || !tailF.isFile || tailF.length() == 0L) {
+                runCatching { writeTflite(src, t, tfl); MtkVocoder.atomicWrite(tailF) { f -> writeTail(src, t, f) } }
+                    .onFailure { tfl.delete(); tailF.delete(); L.w("天玑 NPU 音高预编译：写图失败（${it.message}），开始变声时再按原流程试"); return false }
+                cache.deleteRecursively()
+            }
+            MtkVocoder.cacheGuard(cache, "天玑 NPU 音高")
+            cache.mkdirs()
+            if (!cache.listFiles().isNullOrEmpty()) return false
+            runCatching { android.system.Os.setenv("TMPDIR", File(cache.parentFile, ".npu_tmp").apply { mkdirs() }.absolutePath, true) }
+            val opts = mapOf(Environment.Option.DispatchLibraryDir to lib, Environment.Option.CompilerPluginLibraryDir to lib)
+            val env = runCatching { Environment.create(CacheCtx(cache), opts, true) }.getOrNull() ?: return false
+            try {
+                val m = runCatching { CompiledModel.create(tfl.path, CompiledModel.Options(Accelerator.NPU), env) }
+                    .onFailure { L.w("天玑 NPU 音高预编译失败（${it.message?.take(120)}），开始变声时再按原流程试"); cache.deleteRecursively() }.getOrNull() ?: return false
+                runCatching { m.close() }
+            } finally { runCatching { env.close() } }
+            MtkVocoder.cacheOk(cache)
+            L.i("天玑 NPU 音高：与 HuBERT 并行预编译完成 ${(System.nanoTime() - t0) / 1_000_000}ms（缓存 ${cache.walkTopDown().filter { it.isFile }.sumOf { it.length() } shr 20} MB）")
+            return true
+        } finally { MtkVocoder.crashExit(base) }
+    }
+
     private fun openBody(src: File, t: Int, ort: OrtEnvironment, base: File, meta: File, mels: List<FloatArray>, frames: Int,
                          ref: (FloatArray) -> FloatArray, mkTail: (File) -> OrtSession, closeTail: (OrtSession) -> Unit): Rm? {
         val lib = MtkVocoder.libDir() ?: run { L.w("天玑 NPU 音高：找不到 LiteRT 联发科库"); return null }
@@ -302,13 +341,15 @@ object MtkRmvpe {
         MtkVocoder.cacheGuard(cache, "天玑 NPU 音高")
         cache.mkdirs()
         val fresh = cache.listFiles().isNullOrEmpty()
-        runCatching { android.system.Os.setenv("TMPDIR", cache.absolutePath, true) }
+        runCatching { android.system.Os.setenv("TMPDIR", File(cache.parentFile, ".npu_tmp").apply { mkdirs() }.absolutePath, true) }
         val t1 = System.nanoTime()
+        val held = MtkVocoder.loadGate(fresh, "天玑 NPU 音高")
         val opts = mapOf(Environment.Option.DispatchLibraryDir to lib, Environment.Option.CompilerPluginLibraryDir to lib)
-        val env = try { Environment.create(CacheCtx(cache), opts, true) } catch (e: Throwable) { closeTail(tail); L.e("天玑 NPU 音高：LiteRT 环境创建失败", e); return null }
-        val m = try { CompiledModel.create(tfl.path, CompiledModel.Options(Accelerator.NPU), env) } catch (e: Throwable) {
+        val env = try { Environment.create(CacheCtx(cache), opts, true) } catch (e: Throwable) { MtkVocoder.unloadGate(held); closeTail(tail); L.e("天玑 NPU 音高：LiteRT 环境创建失败", e); return null }
+        val m = try { CompiledModel.create(tfl.path, CompiledModel.Options(Accelerator.NPU), env) } catch (e: Throwable) { MtkVocoder.unloadGate(held);
             runCatching { env.close() }; closeTail(tail); cache.deleteRecursively(); return bad("建模型失败（$soc）", e)
         }
+        MtkVocoder.unloadGate(held)
         val loadMs = (System.nanoTime() - t1) / 1_000_000
         val cacheMb = (cache.walkTopDown().filter { it.isFile }.sumOf { it.length() } shr 20)
         val rm = try { Rm(env, m, ort, tail, t, "", closeTail) } catch (e: Throwable) { runCatching { m.close() }; runCatching { env.close() }; closeTail(tail); return bad("建输入输出缓冲失败", e) }

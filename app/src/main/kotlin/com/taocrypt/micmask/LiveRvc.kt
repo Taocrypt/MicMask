@@ -132,6 +132,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
 
     companion object {
+        /** mtknpu8 静音保温：静音开始后这么久内照常推理（输出静音），超过才真正跳过推理省电 */
+        const val KEEP_WARM_MS = 10_000
         private val v1Checks = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
         /** 热切换时等新音色 NPU 声码器准备好的上限（rt-overload）：已有 QNN 缓存时约 1 s，首次编译 5–9 s，日志见过 36 s；
          *  界面等热切换出声的超时是 60 s，留出加载合成器与试跑的时间，取 20 s。超时就先 ORT 出声，准备好再换上（原逻辑） */
@@ -269,6 +271,12 @@ class LiveRvc(private val open0: (String) -> Any?) {
     // ---- 高级（实时变声页「高级」可调）
     /** 0=自动（测速选）1=标准 2=省电 3=高级 0.25s（标准档模型每 0.25 s 推一次，只手动选） */
     @Volatile var tier = 0
+    /** mtknpu8 静音保温开关（高级设置，默认开）与连续静音块计数（只在 featExec 线程里读写） */
+    @Volatile var keepWarm = true
+    /** mtknpu8：本次是自动档按 NPU 余量自己选的 0.25s（[RvcAutoCut]） */
+    @Volatile private var autoCut = false
+    private var quietRun = 0
+
     /** 静音门限 dBFS：块响度低于它跳过推理 */
     @Volatile var gateDb = GATE_DB
     /** 声纹门限（可选，默认关）：叠加在静音门限之后，不像本人的块按静音处理。模型由 open0 按名取（shell 侧 TX_LIVE_MODELS 送来） */
@@ -963,7 +971,16 @@ class LiveRvc(private val open0: (String) -> Any?) {
         // mtknpu5：首次要在手机上生成并编译 NPU 版 HuBERT / 音高（9400+ 实测约 12.5 s、9500 约 36 s），期间不出声，状态栏给个提示
         if (hubWant) onLog("准备 NPU 特征模型（首次约 10–40 秒）…")
         if (!hubWant && mtkHub != null) { runCatching { mtkHub?.close() }; mtkHub = null }
+        // mtknpu8：天玑上音高的首次编译与 HuBERT 的首次编译并行（各自写各自的缓存；已有缓存时 precompile 直接返回）
+        val rmPre = if (hubWant && !hubertNpu && f0?.kind == 0 && MtkVocoder.supported && mtkRm == null)
+            (open(ModelStore.RMVPE) as? File)?.let { rf -> Thread({
+                runCatching {
+                    val mels = mtkHubSamples().map { Rmvpe.padMel(Mel.logMel(it)) }
+                    MtkRmvpe.precompile(rf, mels[0].second)
+                }.onFailure { L.w("天玑 NPU 音高预编译出错（${it.message}），稍后按原流程再试") }
+            }, "live-rmvpe-pre").also { it.start() } } else null
         if (hubWant && !hubertNpu) runCatching { featMs = tryNpuHubert(featMs) }.onFailure { L.e("live NPU HuBERT 失败，留在 CPU", it) }
+        rmPre?.let { th -> runCatching { th.join(90_000) }; if (th.isAlive) L.w("天玑 NPU 音高预编译 90 s 还没完，先按原流程继续") }
         // alpha.7：天玑上「HuBERT / 音高用 NPU」同时把 RMVPE 的卷积部分放上 NPU（GRU 留 CPU）
         if (!hubWant && mtkRm != null) { runCatching { mtkRm?.close() }; mtkRm = null }
         // mtknpu5：骁龙也一样（同一开关），卷积段走 QNN HTP，GRU 尾段留 CPU
@@ -1033,6 +1050,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 tmp.writeText((listOf(listOf(key, pick.name, timing, "$LEN")) + old).take(16).flatten().joinToString("\n"))
             }
         }.onFailure { L.w("live 选档缓存未保存：${it.message}") }
+        // mtknpu8：自动档 + 特征（HuBERT/音高）和声码器都在 NPU 上、余量够 → 直接用高级 0.25s（标准档合成器每步少走 5 帧）。
+        // 跟不上时原有逻辑（UNCROP）自动退回标准 0.3s；本次运行有效，下次开始重新判断
+        autoCut = false
+        val npuFeat = mtkHub != null || hubertNpu
+        if (tier == 0 && fixed == null && !resume && LEN == 35 && CUT == 0 && compatOf(netG!!) == null && npuFeat && voc?.kind == "NPU" &&
+            RvcAutoCut.fits(featMs, synMs, serial)) {
+            CUT = 5; autoCut = true
+            L.i("live 自动档：特征 ${featMs}ms + 合成 ${synMs}ms 都在 NPU 上且余量足，改用高级 0.25s（跟不上会自动退回 0.3s）")
+        }
         firstSpeechBenchMs = if (featMs > 0 && synMs > 0) featMs + synMs else 0L
         val tier = if (BLOCK <= 25) "高级" else if (BLOCK <= 30) "标准" else "省电"
         benchSummary = (if (compatOf(netG!!) != null) "兼容模式·" else "") + "${tier}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote" +
@@ -1325,7 +1351,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         awaitingSpeechAfterQuiet = true
         startT = System.nanoTime(); synchronized(trouble) { trouble.clear() }
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
-        if (tier == 3 && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
+        if ((tier == 3 || autoCut) && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
         history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; fenv.reset(); fenvLatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
             stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
             stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0; wAdm.clear(); twDrop0 = 0; twGated0 = 0 }
@@ -1593,6 +1619,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
             val npuFirst = wantVoc && (vocoder == 3 || (vocoder == 0 && liveBackend == "NPU"))
             val prep = if (npuFirst) java.util.concurrent.CompletableFuture<HotVoc>().also { fut ->
                 Thread({
+                    // mtknpu8：后台准备（QNN 首次编译可达 17 s）降到后台优先级，别和旧音色的推理抢大核（12-09 切「柔柔」合成 511ms 丢块）
+                    runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
                     fut.complete(runCatching { prepareHotNpu(f, ns, ph, pi, pf, nl, ::bench) }
                         .onFailure { L.e("live 热切换：后台准备 NPU 声码器出错", it) }.getOrDefault(HotVoc(null, 0, null)))
                 }, "live-hot-voc").start()
@@ -1634,7 +1662,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     discardStandard(); originalStandard = null; tierTrial.reset()
                     resetRuntimeSchedule()
                     val blk0 = BLOCK
-                    LEN = nl; CUT = if (tier == 3 && nl == 35) 5 else 0
+                    LEN = nl; CUT = if ((tier == 3 || autoCut) && nl == 35) 5 else 0
                     updateTierNote()
                     bindHintPools(ortHints)
                     health.reset(); startT = System.nanoTime(); synchronized(trouble) { trouble.clear() }
@@ -2023,12 +2051,18 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val decision = speechGate.inspect(win48raw, block.samples, threshold)
                 val db = speechGate.peakDb
                 val zeroTail = decision == RvcSpeechGate.Decision.TAIL && hasZeroTail(win48raw, block.samples, XF)
-                if (decision == RvcSpeechGate.Decision.QUIET || zeroTail) {
+                val quiet = decision == RvcSpeechGate.Decision.QUIET || zeroTail
+                if (quiet) quietRun++ else quietRun = 0
+                // mtknpu8 静音保温：静音开头一段（KEEP_WARM_MS 内）照常推理但输出静音，大核 / NPU 不降频，
+                // 开口第一块不再冷启动（MT6991 实测：静音后第一块 hubert 150 / rmvpe 85 / 前半 130 ms，平时 45 / 20 / 25，14 次断流里 9 次是这个）
+                val warm = quiet && keepWarm && quietRun * blockMs <= KEEP_WARM_MS && !spk.active
+                if (quiet && !warm) {
                     gated++
                     if (L.enabled) L.m("live 块#$id 静音（${"%.0f".format(db)}dB < $threshold）跳过推理 gate=QUIET blockMs=$blockMs zeroTail=$zeroTail")
                     emitSilence(block, tAvail, inEnd, t0, gateQuiet = true)
                     return@execute
                 }
+                if (warm) { gated++; if (protectFirstSpeech) awaitingSpeechAfterQuiet = true }
                 // 声纹门限：静音门限放行的块，与 HuBERT/RMVPE 并行算声纹（约每 2 块算一次），合成前取结果
                 if (spk.active) spk.begin(vpEnd, decision != RvcSpeechGate.Decision.TAIL, threshold)
                 val beforeResample = if (trace) System.nanoTime() else 0L
@@ -2075,11 +2109,12 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         if (cleanOutput) runCatching { tgOut.process(y, output = y) }.onFailure { L.e("输出降噪失败", it); denoiseOut = false }
                         val outputDenoiseUs = if (trace && cleanOutput) (System.nanoTime() - beforeDenoise) / 1000 else 0L
                         applyGain(y, if (vpLow) attenGain else 1f)
+                        if (warm) java.util.Arrays.fill(y, 0f)
                         val t2 = System.nanoTime()
                         lastSynMs = (t2 - t1) / 1_000_000
                         val emitted = emit(y)
                         val t3 = System.nanoTime()
-                        blockTrace?.let { cb -> runCatching { cb(inEnd, block.samples, tAvail, t0, t3, false) } }
+                        blockTrace?.let { cb -> runCatching { cb(inEnd, block.samples, tAvail, t0, t3, warm) } }
                         val lag = (t3 - tAvail) / 1_000_000
                         if (trace) {
                             val tailLevels = if (decision == RvcSpeechGate.Decision.TAIL && emitted != null)
@@ -2087,21 +2122,21 @@ class LiveRvc(private val open0: (String) -> Any?) {
                             val vocTag = if (usedVoc && voc != null) "(前半${lastPreMs}+${voc?.kind}声码器${lastDecMs})" else ""
                             var pk = 0f; for (v in y) pk = maxOf(pk, kotlin.math.abs(v))
                             L.m("live 块#$id in=${"%.0f".format(db)}dB 等待=${waitFeat}ms 重采样=${(tH - t0) / 1_000_000} hubert=${(tR - tH) / 1_000_000}${if (idxMs > 0) "(检索 $idxMs)" else ""} rmvpe=${(tE - tR) / 1_000_000}$f0Tag 特征=${featMs}${if (nProt >= 0) " 保护=$nProt" else ""} " +
-                                "排队=${(t1 - tQ) / 1_000_000} 合成=$lastSynMs$vocTag 推送=${(t3 - t2) / 1_000_000} 就绪到推送=${lag}ms 浊音帧=$voiced/$T 峰值=${"%.2f".format(pk)} 在途=${blockOrder.pending} blockMs=$blockMs gate=$decision " +
+                                "排队=${(t1 - tQ) / 1_000_000} 合成=$lastSynMs$vocTag 推送=${(t3 - t2) / 1_000_000} 就绪到推送=${lag}ms 浊音帧=$voiced/$T 峰值=${"%.2f".format(pk)} 在途=${blockOrder.pending} blockMs=$blockMs gate=${if (warm) "WARM" else decision} " +
                                 "inputDenoiseUs=$inputDenoiseUs decimateUs=${(tH - beforeResample) / 1000} synthModelUs=${(afterModel - t1) / 1000} synthTailUs=${(t2 - afterModel) / 1000} outputDenoiseUs=$outputDenoiseUs$tailLevels")
                         }
                         // 特征与合成分线程流水，吞吐只看较慢的一段是否超过块长；端到端只是延迟，超过 2 倍块长才提示。5 s 内最多一条
                         val slow = if (serialBlock) featMs + lastSynMs else maxOf(featMs, lastSynMs)
                         val nowW = System.currentTimeMillis()
-                        if ((slow > blockMs || lag > blockMs * 2) && nowW - lastOverWarn > 5000) {
+                        if (!warm && (slow > blockMs || lag > blockMs * 2) && nowW - lastOverWarn > 5000) {
                             lastOverWarn = nowW
                             if (slow > blockMs) L.w("live 块#$id 吞吐超预算：${if (serialBlock) "特征+合成" else if (featMs >= lastSynMs) "特征" else "合成"} ${slow}ms > 块长 ${blockMs}ms，会积压/断音")
                             else L.w("live 块#$id 延迟偏高：就绪到推送 ${lag}ms（块长 ${blockMs}ms）")
                         }
                         lastLagMs = lag
                         if (protectFirstSpeech && emitted != null && decision == RvcSpeechGate.Decision.ACTIVE) awaitingSpeechAfterQuiet = false
-                        record(featMs, lastSynMs, lag, blockMs, slow, lag + inQueueMs)
-                        if (replay != null) {
+                        if (!warm) record(featMs, lastSynMs, lag, blockMs, slow, lag + inQueueMs)
+                        if (warm) { /* 保温块不计入统计 / 降档判断 */ } else if (replay != null) {
                             replaySamples += ReplaySample(lag, featMs, lastSynMs, waitFeat, (t1 - tQ) / 1_000_000,
                                 (tH - t0) / 1_000_000, (tR - tH) / 1_000_000, (tE - tR) / 1_000_000,
                                 (t3 - t2) / 1_000_000, if (usedVoc) lastPreMs else 0, if (usedVoc) lastDecMs else 0)
@@ -2110,7 +2145,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         }
                         // ADPF：关键路径（串行看两段之和，并行看较慢一段），目标默认 = 块长 × 60%（RvcAdpf；开关关掉 = 整块）
                         hint.report(slow * 1_000_000L, RvcAdpf.targetNs(blockMs, adpfTight), affinity.stageTids, activeHintHelpers())
-                        if (decision == RvcSpeechGate.Decision.TAIL) expireRuntimeTrial(blockMs)
+                        if (decision == RvcSpeechGate.Decision.TAIL || warm) expireRuntimeTrial(blockMs)
                         else observeRuntimeSchedule(id, t3, blockMs, serialBlock)
                     } catch (t: Throwable) {
                         L.e("live netg", t)

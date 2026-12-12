@@ -23,7 +23,7 @@
 - 录音方式、录音源（src）、目标应用，以及当时是否在通话
 
 ## 日志字段怎么读
-- 「live 块#N … 特征=X 合成=Y 就绪到推送=Z」：处理每一块的耗时（ms）。「就绪到推送」是一块录音凑齐到推理完成、送进输出队列的时间（合并 PR #3 前叫「端到端=」）。块长看「每步 xxxms」：高级 0.25s、标准 0.3s、省电 0.5s。同一行后面的 blockMs= gate= inputDenoiseUs= decimateUs= synthModelUs= synthTailUs= outputDenoiseUs= 是各小步的微秒耗时，只在开着详细日志时写。
+- 「live 块#N … 特征=X 合成=Y 就绪到推送=Z」：处理每一块的耗时（ms）。「就绪到推送」是一块录音凑齐到推理完成、送进输出队列的时间（合并 PR #3 前叫「端到端=」）。块长看「每步 xxxms」：高级 0.25s、标准 0.3s、省电 0.5s。同一行后面的 blockMs= gate= inputDenoiseUs= decimateUs= synthModelUs= synthTailUs= outputDenoiseUs= 是各小步的微秒耗时，只在开着详细日志时写。mtknpu8 起 gate=WARM 表示「静音保温」块：静音开始后 10 秒内照常推理但输出静音（让大核 / NPU 不降频），不计入延迟统计；连续静音超过 10 秒才出现「静音…跳过推理 gate=QUIET」。「自动档：…改用高级 0.25s」表示自动档按 NPU 余量直接选了 0.25s。天玑热切换时「等 NPU 推理空档超过 1500ms」表示加载新模型没等到空档。
 - 天玑调度与测速（合并 PR #3 后）：
   - 「RVC_AFFINITY requested=… effective=… feature=[…] synth=[…]」：推理线程实际绑在哪些核上；effective=SYSTEM 表示交给系统调度；「rejected=… reason=…」表示要求的绑核没生效、已退回系统调度。
   - 「RVC_SCHEDULE action=… reason=… threads=F/S parallelIntervalMs=… serialIntervalMs=…」：特征与合成并行还是串行跑，以及依据的实测间隔。
