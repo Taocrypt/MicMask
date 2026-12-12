@@ -22,6 +22,8 @@ import java.io.File
  *    没装正式版 / 没用过 AI 变声时，用「选择模型文件」自己挑 .onnx（可多选）。
  * 2. 「App 进程测试」「shell 进程测试」各跑一遍 CPU / GPU / NPU。
  * 3. 「复制日志」发给开发者。
+ * qnntest-9b：「导出日志」「复制日志」固定在顶部一行；新增「1''. 导入模型压缩包（zip）」流式解压到模型目录。
+ * qnntest-9：「11」「12」天玑 NPU 走 LiteRT CompiledModel + MediaTek NeuroPilot。用 1' 导入成对的 <名>.onnx、<名>.tflite、<名>.onnx.inputs。
  * qnntest-4：「4. qnntest-4 App 进程」只测 dec_rewrite.py 的产物（*_dec_*、*_synth_rw）和 hubert_f32_static，
  *    档位 CPU / NPU fp16 / NPU fp16 整图 / NPU fp16 整图+上下文缓存。模型旁的 <模型>.onnx.inputs 一起导入。
  */
@@ -38,11 +40,27 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         // QNN HTP 的 skel 库在 App 的 lib 目录里，DSP 侧按 ADSP_LIBRARY_PATH 找
         runCatching { Os.setenv("ADSP_LIBRARY_PATH", adsp, true) }
+        // qnntest-9b：竖屏上 16 个按钮把底部的「导出日志」挤出屏幕（按钮直接放在不滚动的纵向 LinearLayout 里，日志区再占剩余高度）。
+        // 现在：顶部固定一行「导出日志 | 复制日志」，其余按钮放进可滚动区（占约 2/5 高度），下面是日志区。
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 24) }
-        fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }.also { root.addView(it) }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun mk(t: String, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }
+        fun btn(t: String, f: () -> Unit) = mk(t, f).also { list.addView(it) }
+        fun topBtn(t: String, f: () -> Unit) = mk(t, f).also { top.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
+        topBtn("导出日志（zip，系统分享）") { exportLogs() }
+        topBtn("复制日志到剪贴板") {
+            // 剪贴板走 Binder，单次约 1 MB 上限：太长时只留最后 800k 字（完整内容用「导出日志」）
+            val t = sb.toString().let { if (it.length > 800_000) "（前面已截断，完整日志请用「导出日志」）\n" + it.takeLast(800_000) else it }
+            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("qnn", t))
+            Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+        }
         btn("1. 从 MicMask 复制模型（需 Shizuku）") { copyFromMicMask() }
         btn("1'. 选择模型文件（.onnx，可多选）") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true) }, 1)
+        }
+        btn("1''. 导入模型压缩包（zip，解压到模型目录）") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }, 3)
         }
         btn("2. App 进程测试（CPU / GPU / NPU）") { appTest() }
         btn("3. shell 进程测试（需 Shizuku）") { shellTest() }
@@ -56,20 +74,21 @@ class MainActivity : Activity() {
         btn("8. qnntest-7：NNAPI + GPU（App 进程）") { appTest(tasks7(), 600_000L, true) }
         btn("9. qnntest-7：NNAPI + GPU（shell 进程，需 Shizuku）") { shellTest(tasks7(), true) }
         btn("10. qnntest-8：档位压测 0.3 / 0.25 / 0.2 s（shell 进程，需 Shizuku，约 4 分钟）") { tierStress() }
-        btn("复制日志") {
-            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("qnn", sb.toString()))
-            Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
-        }
+        btn("11. qnntest-9：天玑 NPU · LiteRT（App 进程）") { appTest(tasks9(), 900_000L, q9 = true) }
+        btn("12. qnntest-9：同上（shell 进程，需 Shizuku）") { shellTest9() }
         log = TextView(this).apply { textSize = 11f; setTextIsSelectable(true) }
-        root.addView(ScrollView(this).apply { addView(log) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f))
+        root.addView(ScrollView(this).apply { addView(log) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 3f))
         setContentView(root)
-        out("${Probe.VERSION} · 模型目录：$modelDir（现有 ${models().joinToString { it.name }.ifEmpty { "无" }}）")
+        out("${Probe.VERSION} · 模型目录：$modelDir（现有 ${(models() + tflites()).joinToString { it.name }.ifEmpty { "无" }}）")
         out("提示：测试时保持亮屏、App 在前台；整个过程约 1–3 分钟。")
     }
 
     private fun out(s: String) { all.add(s); runOnUiThread { sb.append(s).append('\n'); log.text = sb } }
     private fun models() = Probe.MODEL_NAMES.map { File(modelDir, it) }.filter { it.isFile } +
         (modelDir.listFiles()?.filter { it.isFile && it.name.endsWith(".onnx") && it.name !in Probe.MODEL_NAMES } ?: emptyList())
+    private fun tflites() = modelDir.listFiles()?.filter { it.isFile && it.name.endsWith(".tflite") }.orEmpty()
 
     private fun bg(f: () -> Unit) {
         if (busy) { Toast.makeText(this, "还在跑，稍等", Toast.LENGTH_SHORT).show(); return }
@@ -110,6 +129,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 2 && resultCode == RESULT_OK && data?.data != null) { importPack(data.data!!); return }
+        if (requestCode == 3 && resultCode == RESULT_OK && data?.data != null) { importModelZip(data.data!!); return }
         if (requestCode != 1 || resultCode != RESULT_OK || data == null) return
         val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
         bg {
@@ -119,6 +139,65 @@ class MainActivity : Activity() {
                 out("已导入 $name")
             }
         }
+    }
+
+    /**
+     * qnntest-9b：模型压缩包导入。ZipInputStream 流式解压（不整体读入内存；store / deflate 都行），每个条目先写 <名>.part 再改名覆盖同名。
+     * 只取文件名（去掉目录前缀，防 zip slip），跳过目录、__MACOSX/ 与以 . 开头的隐藏文件。日志打印每个文件名、大小、进度和完成后的模型目录清单。
+     */
+    private fun importModelZip(u: android.net.Uri) = bg {
+        val q = runCatching { contentResolver.query(u, null, null, null, null)?.use { c ->
+            if (!c.moveToFirst()) null else {
+                val ni = c.getColumnIndex("_display_name"); val si = c.getColumnIndex("_size")
+                (if (ni >= 0) c.getString(ni) else null) to (if (si >= 0 && !c.isNull(si)) c.getLong(si) else -1L)
+            }
+        } }.getOrNull()
+        val zipName = q?.first ?: u.lastPathSegment ?: "?"
+        val total = q?.second ?: -1L
+        out("导入模型压缩包 $zipName（${if (total > 0) "%.1f MB".format(total / 1e6) else "大小未知"}）→ $modelDir")
+        val ins0 = contentResolver.openInputStream(u) ?: run { out("打不开 $zipName"); return@bg }
+        var nread = 0L
+        val counting = object : java.io.FilterInputStream(java.io.BufferedInputStream(ins0, 1 shl 20)) {
+            override fun read(): Int = super.read().also { if (it >= 0) nread++ }
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) nread += it }
+            override fun skip(n: Long): Long = super.skip(n).also { if (it > 0) nread += it }
+        }
+        fun pct() = if (total > 0) " · 总进度 %.0f%%".format(nread * 100.0 / total) else " · 已读 %.1f MB".format(nread / 1e6)
+        var n = 0; var bytes = 0L; val t0 = System.currentTimeMillis()
+        try {
+            java.util.zip.ZipInputStream(counting).use { z ->
+                val buf = ByteArray(1 shl 20)
+                while (true) {
+                    val e = z.nextEntry ?: break
+                    val raw = e.name.replace('\\', '/')
+                    val name = raw.substringAfterLast('/')
+                    if (e.isDirectory || name.isEmpty()) continue
+                    if (raw.startsWith("__MACOSX/") || raw.contains("/__MACOSX/") || name.startsWith(".") || name == "Thumbs.db") { out("  跳过 $raw"); continue }
+                    val dst = File(modelDir, name); val tmp = File(modelDir, "$name.part")
+                    val size = e.size
+                    out("  解压 $name（${if (size >= 0) "%.1f MB".format(size / 1e6) else "大小未知"}）${if (dst.exists()) " · 覆盖同名" else ""}")
+                    var w = 0L; var nextLog = 50_000_000L
+                    tmp.outputStream().use { o ->
+                        while (true) {
+                            val k = z.read(buf); if (k < 0) break
+                            o.write(buf, 0, k); w += k
+                            if (w >= nextLog) { out("    $name " + "%.0f / %s MB".format(w / 1e6, if (size >= 0) "%.0f".format(size / 1e6) else "?") + pct()); nextLog += 50_000_000L }
+                        }
+                    }
+                    if (size >= 0 && w != size) { tmp.delete(); throw java.io.IOException("$name 长度不符：写出 $w B，zip 记录 $size B") }
+                    if (dst.exists()) dst.delete()
+                    if (!tmp.renameTo(dst)) { tmp.copyTo(dst, true); tmp.delete() }
+                    n++; bytes += w
+                    out("    完成 $name $w B${pct()}")
+                }
+            }
+            out("压缩包导入完成：$n 个文件，%.1f MB，用时 %.0f s".format(bytes / 1e6, (System.currentTimeMillis() - t0) / 1000.0))
+        } catch (t: Throwable) {
+            out("压缩包导入失败（已完成 $n 个文件）：$t")
+            modelDir.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
+        }
+        out("模型目录 $modelDir：")
+        modelDir.listFiles()?.sortedBy { it.name }?.forEach { out("  ${it.name}  ${it.length()} B") }
     }
 
     private fun tasks(): List<Pair<File?, String>> = listOf<Pair<File?, String>>(null to "header") +
@@ -131,39 +210,94 @@ class MainActivity : Activity() {
         if (ms.isEmpty()) out("没有 qnntest-4 模型：用「选择模型文件」导入 *_dec_rw*.onnx（连同 .onnx.inputs）或 hubert_f32_static.onnx")
         return listOf<Pair<File?, String>>(null to "header") + ms.flatMap { m -> Probe.TIERS4.map { m to it.first } }
     }
-    private fun tierName(t: String) = (Probe.TIERS + Probe.TIERS4 + Probe.TIERS6 + Probe.TIERS7).first { it.first == t }.second
+    private fun tierName(t: String) = (Probe.TIERS + Probe.TIERS4 + Probe.TIERS6 + Probe.TIERS7 + Probe.TIERS9).first { it.first == t }.second
 
-    /** App 进程：每项起一次 :probe 进程，跟踪它写的日志文件；进程消失却没写 END 就记为崩溃 */
-    private fun appTest(list: List<Pair<File?, String>>? = null, timeoutMs: Long = 180_000L, q4: Boolean = false, q6: Boolean = false) = bg {
+    /**
+     * App 进程：每项起一次 :probe 进程，跟踪它写的日志文件。
+     * qnntest-9 修正：崩溃判定改用 Binder 死亡通知（linkToDeath），不再轮询 /proc/<pid>。
+     * 7c（realme RMX5060，Android 15）App 组全部「进程崩溃（无输出）」而 header 正常——读码推断是旧判定的误报：
+     * 本 App 看不到 :probe 的 /proc/<pid>（hidepid / 进程不可 dump 时同 uid 也看不到），800 ms 后就判崩溃，
+     * 而 header 在 800 ms 内跑完所以不受影响。现在每项都打印「/proc/<pid> 可见」用来真机核实；真崩溃时再读系统的
+     * ApplicationExitInfo（原因、信号、native 崩溃的 tombstone 摘要）。
+     */
+    private fun appTest(list: List<Pair<File?, String>>? = null, timeoutMs: Long = 180_000L, q4: Boolean = false, q6: Boolean = false, q9: Boolean = false) = bg {
         if (q6 && !File(appQnn, "libQnnHtp.so").isFile) { out("还没导入 QNN 包：先点「6a. 导入 QNN 包」"); return@bg }
         val start = all.size
         for ((m, tier) in list ?: tasks()) {
             if (m != null) out("-- ${m.name} · ${tierName(tier)}")
             val f = File(cacheDir, "probe.log"); f.delete()
+            val dead = java.util.concurrent.atomic.AtomicBoolean(false)
             val conn = object : android.content.ServiceConnection {
-                override fun onServiceConnected(n: android.content.ComponentName?, b: android.os.IBinder?) {}
-                override fun onServiceDisconnected(n: android.content.ComponentName?) {}
+                override fun onServiceConnected(n: android.content.ComponentName?, b: android.os.IBinder?) {
+                    runCatching { b?.linkToDeath({ dead.set(true) }, 0) }.onFailure { dead.set(true) }
+                }
+                override fun onServiceDisconnected(n: android.content.ComponentName?) { dead.set(true) }
             }
             // 每次用不同的 action，保证 onBind 都会被调用（同一 Intent 的 binder 会被缓存）
             val it = Intent(this, ProbeService::class.java).setAction("run${System.nanoTime()}").putExtra("log", f.path).putExtra("model", m?.path).putExtra("tier", tier)
-                .putExtra("q6", q6).putExtra("qnn", appQnn.path).putExtra("qnn_noprep", appQnnNoPrep.path)
+                .putExtra("q6", q6).putExtra("q9", q9).putExtra("qnn", appQnn.path).putExtra("qnn_noprep", appQnnNoPrep.path)
             bindService(it, conn, BIND_AUTO_CREATE or BIND_IMPORTANT or BIND_ABOVE_CLIENT)
-            var read = 0; var pid = 0; var done = false; val t0 = System.currentTimeMillis(); var gone = 0
-            while (!done) {
-                Thread.sleep(200)
+            var read = 0; var pid = 0; var done = false; var ended = false; val t0 = System.currentTimeMillis(); var deadSince = 0L
+            fun drain() {
                 val lines = if (f.exists()) f.readLines() else emptyList()
                 for (l in lines.drop(read)) when {
-                    l.startsWith("PID|") -> pid = l.substring(4).toInt()
-                    l == "END" -> done = true
+                    l.startsWith("PID|") -> { pid = l.substring(4).toInt(); out("  [:probe] pid $pid · 界面进程看得到 /proc/$pid：${File("/proc/$pid").exists()}") }
+                    l == "END" -> { done = true; ended = true }
                     else -> out(l)
                 }
                 read = lines.size
-                if (!done && pid != 0 && !File("/proc/$pid").exists()) { if (++gone > 3) { out("  进程崩溃（无输出）"); if (m != null) out("RESULT|${m.name}|$tier|CRASH"); done = true } }
-                if (!done && System.currentTimeMillis() - t0 > timeoutMs) { out("  超时 ${timeoutMs / 1000}s"); if (m != null) out("RESULT|${m.name}|$tier|TIMEOUT"); done = true }
             }
-            runCatching { unbindService(conn) }; Thread.sleep(300)
+            while (!done) {
+                Thread.sleep(200)
+                drain()
+                if (!done && dead.get()) {
+                    if (deadSince == 0L) deadSince = System.currentTimeMillis()
+                    else if (System.currentTimeMillis() - deadSince > 600) {   // 给最后几行落盘的时间
+                        drain()
+                        if (!ended) {
+                            out("  :probe 进程死亡（未写 END）")
+                            exitReason(pid)
+                            if (m != null) out("RESULT|${if (q9) m.name.removeSuffix(".tflite") else m.name}|$tier|CRASH")
+                        }
+                        done = true
+                    }
+                }
+                if (!done && System.currentTimeMillis() - t0 > timeoutMs) {
+                    out("  超时 ${timeoutMs / 1000}s"); if (m != null) out("RESULT|${if (q9) m.name.removeSuffix(".tflite") else m.name}|$tier|TIMEOUT"); done = true
+                    if (pid != 0) runCatching { android.os.Process.killProcess(pid) }
+                }
+            }
+            runCatching { unbindService(conn) }
+            // 等上一项的 :probe 真正退出再开下一项，避免两个进程抢 CPU / 内存
+            val w0 = System.currentTimeMillis()
+            while (!dead.get() && System.currentTimeMillis() - w0 < 5000) Thread.sleep(100)
+            if (!dead.get() && pid != 0) runCatching { android.os.Process.killProcess(pid) }
+            Thread.sleep(300)
         }
-        (if (q4) Probe.summary4(all.drop(start)) else Probe.summary(all.drop(start))).forEach(::out)
+        when {
+            q9 -> Probe.summary9(all.drop(start), "App 进程")
+            q4 -> Probe.summary4(all.drop(start))
+            else -> Probe.summary(all.drop(start))
+        }.forEach(::out)
+    }
+
+    /** 系统记录的进程退出原因（API 30+）；native 崩溃再从 tombstone 里抽可读字符串（信号、abort 信息、栈上的库名/函数名） */
+    private fun exitReason(pid: Int) {
+        if (android.os.Build.VERSION.SDK_INT < 30) { out("  （API < 30，读不到退出原因）"); return }
+        runCatching {
+            val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+            val list = am.getHistoricalProcessExitReasons(packageName, pid, 1)
+            val e = list.firstOrNull() ?: run { out("  系统没有 pid $pid 的退出记录"); return }
+            out("  退出原因：reason=${e.reason} status=${e.status} importance=${e.importance} pss=${e.pss / 1024}MB rss=${e.rss / 1024}MB 描述=${e.description}")
+            out("  （reason：4=CRASH(Java) 5=CRASH_NATIVE 6=ANR 3=LOW_MEMORY 2=SIGNALED 1=EXIT_SELF 13=OTHER 10=USER_REQUESTED）")
+            e.traceInputStream?.use { ins ->
+                val bytes = ins.readBytes()
+                val strs = Regex("[\\x20-\\x7e]{6,}").findAll(String(bytes, Charsets.ISO_8859_1)).map { it.value }
+                    .filter { s -> Regex("(?i)signal|SIG|abort|\\.so|Exception|Error|fault|backtrace|litert|onnx|neuron|apu").containsMatchIn(s) }.distinct().take(40).toList()
+                out("  tombstone/trace 摘要（${bytes.size} B）：")
+                strs.forEach { out("    $it") }
+            }
+        }.onFailure { out("  读退出原因失败：$it") }
     }
 
     // ---------------- qnntest-6 ----------------
@@ -249,6 +383,88 @@ class MainActivity : Activity() {
                 if (rc != 0 && m != null) { out("  shell 进程异常退出 rc=$rc"); out("RESULT|${m.name}|$tier|CRASH") }
             }
             (if (q4) Probe.summary4(all.drop(start)) else Probe.summary(all.drop(start))).forEach(::out)
+        }
+    }
+
+    // ---------------- qnntest-9 ----------------
+    /**
+     * 导出：本次界面里的全部输出（App / shell 两组、汇总行）+ 设备信息 + logcat 片段，打成 zip，经系统分享面板发出。
+     *   log.txt       界面日志全文
+     *   summary.txt   各组汇总与「汇总一行」、全部 RESULT 行
+     *   device.txt    机型 / SoC / Android / ORT 与 LiteRT 版本 / App 原生库目录 / 联发科 vendor 库是否存在
+     *   logcat-app.txt   本 App uid 的 logcat（含 :probe 进程，tag litert / tflite / onnxruntime 等）
+     *   logcat-shell.txt Shizuku 在线时以 shell 身份抓的 logcat（含 shell 进程测试与系统 neuron / apusys / 崩溃行）
+     */
+    private fun exportLogs() = bg {
+        val ts = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val dir = File(cacheDir, "export").also { d -> d.mkdirs(); d.listFiles()?.forEach { it.delete() } }
+        val zf = File(dir, "qnntest9-${android.os.Build.MODEL.replace(Regex("[^A-Za-z0-9_-]"), "_")}-$ts.zip")
+        val text = synchronized(all) { all.joinToString("\n") }
+        val lines = text.lines()
+        val keys = Regex("(?i)litert|tflite|onnxruntime|neuron|apusys|apuware|mtk_nn|mvpu|qnntest|probe|DEBUG|tombstone|FATAL|lowmemory|libc")
+        fun logcat(cmd: List<String>): String = runCatching {
+            val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val o = p.inputStream.bufferedReader().readLines().filter { keys.containsMatchIn(it) }.takeLast(20_000).joinToString("\n")
+            p.waitFor(); o
+        }.getOrElse { "抓取失败：$it" }
+        val dev = buildString {
+            appendLine("导出时间 $ts · ${Probe.VERSION} · 包 $packageName ${runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()}")
+            appendLine("机型 ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}（${android.os.Build.DEVICE}）· Android ${android.os.Build.VERSION.RELEASE}（SDK ${android.os.Build.VERSION.SDK_INT}）· 指纹 ${android.os.Build.FINGERPRINT}")
+            if (android.os.Build.VERSION.SDK_INT >= 31) appendLine("SoC ${android.os.Build.SOC_MANUFACTURER} ${android.os.Build.SOC_MODEL}")
+            appendLine("hardware ${android.os.Build.HARDWARE} · board ${android.os.Build.BOARD} · ABI ${android.os.Build.SUPPORTED_ABIS.joinToString()}")
+            appendLine("ORT ${runCatching { ai.onnxruntime.OrtEnvironment.getEnvironment().version }.getOrElse { "?" }} · ${LiteRtProbe.VERSION_NAME}")
+            appendLine("nativeLibraryDir $libDir：${File(libDir).list()?.sorted()?.joinToString() ?: "?"}")
+            for (n in listOf("libneuronusdk_adapter.mtk.so", "libneuronusdk_adapter.9.mtk.so", "libneuron_adapter_mgvi.so", "libneuron_sys_util.mtk.so", "libapuwareutils_v2.mtk.so"))
+                appendLine("  /vendor/lib64/$n 存在=${File("/vendor/lib64/$n").exists()}")
+            appendLine("模型目录 $modelDir：" + (modelDir.listFiles()?.sortedBy { it.name }?.joinToString { "${it.name}(${it.length()})" } ?: "?"))
+        }
+        val summary = lines.filter { it.startsWith("==") || it.startsWith("qnntest-") || it.contains("汇总") || it.startsWith("RESULT") || it.contains(" · ") && it.contains(": ") && !it.startsWith(" ") }.joinToString("\n")
+        val appCat = logcat(listOf("logcat", "-d", "-v", "threadtime"))
+        var shellCat = "Shizuku 未运行或未授权：没抓 shell 侧 logcat"
+        if (runCatching { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)) {
+            val b = StringBuilder()
+            runCatching { sh("logcat -d -v threadtime | grep -i -E '${keys.pattern.removePrefix("(?i)")}' | tail -n 20000") { b.append(it).append('\n') } }
+                .onFailure { b.append("抓取失败：$it") }
+            shellCat = b.toString()
+        }
+        java.util.zip.ZipOutputStream(zf.outputStream()).use { z ->
+            fun put(n: String, t: String) { z.putNextEntry(java.util.zip.ZipEntry(n)); z.write(t.toByteArray()); z.closeEntry() }
+            put("log.txt", text); put("summary.txt", summary); put("device.txt", dev); put("logcat-app.txt", appCat); put("logcat-shell.txt", shellCat)
+        }
+        out("已打包 ${zf.name}（%.1f KB）".format(zf.length() / 1024.0))
+        val uri = android.net.Uri.parse("content://${ExportProvider.AUTHORITY}/${zf.name}")
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "application/zip"; putExtra(Intent.EXTRA_STREAM, uri); putExtra(Intent.EXTRA_SUBJECT, zf.name)
+            clipData = ClipData.newRawUri(zf.name, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runOnUiThread { startActivity(Intent.createChooser(send, "导出 qnntest 日志").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+    }
+
+    /** 有 .tflite 的模型（按 声码器 notail → 带尾巴 → hubert 排）× 四档；缺 .onnx / .inputs 的在测试里报 */
+    private fun tasks9(): List<Pair<File?, String>> {
+        val order = listOf("_dec_rw_notail", "_dec_rw.", "hubert_f32")
+        val ms = tflites().sortedBy { m -> order.indexOfFirst { m.name.contains(it) }.let { if (it < 0) 99 else it } }
+        if (ms.isEmpty()) out("没有 .tflite 模型：用 1' 导入 <名>.tflite + <名>.onnx + <名>.onnx.inputs（见测试说明）")
+        ms.forEach { t ->
+            val b = t.path.removeSuffix(".tflite")
+            if (!File("$b.onnx").isFile || !File("$b.onnx.inputs").isFile) out("注意：${t.name} 缺少同名 .onnx 或 .onnx.inputs，SNR / ORT 档会失败")
+        }
+        return listOf<Pair<File?, String>>(null to "header") + ms.flatMap { m -> Probe.TIERS9.map { m to it.first } }
+    }
+
+    private fun shellTest9() {
+        if (!shizukuOk()) return
+        bg {
+            val start = all.size
+            val apk = applicationInfo.sourceDir
+            val base = "export LD_LIBRARY_PATH='$libDir'; export MICMASK_LIBDIR='$libDir'; export MICMASK_LRTCACHE=/data/local/tmp/micmask-lrtcache; export TMPDIR=/data/local/tmp; " +
+                "CLASSPATH='$apk' app_process -Djava.class.path='$apk' -Djava.library.path='$libDir' /system/bin com.taocrypt.micmask.qnntest.ShellProbe"
+            for ((m, tier) in tasks9()) {
+                if (m != null) out("-- ${m.name} · ${tierName(tier)}（shell）")
+                val rc = sh(if (m == null) "$base header q9" else "$base '${m.path}' $tier q9") { out(it) }
+                if (rc != 0 && m != null) { out("  shell 进程异常退出 rc=$rc"); out("RESULT|${m.name.removeSuffix(".tflite")}|$tier|CRASH") }
+            }
+            Probe.summary9(all.drop(start), "shell 进程").forEach(::out)
         }
     }
 

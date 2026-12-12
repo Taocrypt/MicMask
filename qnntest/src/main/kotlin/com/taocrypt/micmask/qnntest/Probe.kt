@@ -19,11 +19,11 @@ import java.nio.LongBuffer
  * 新档位 htp_ctx（整图 + QNN 上下文缓存）。
  */
 object Probe {
-    const val VERSION = "qnntest-8"
+    const val VERSION = "qnntest-9b"
     private val env by lazy { OrtEnvironment.getEnvironment() }
 
     fun header(out: (String) -> Unit, where: String) {
-        out("== MicMask QNN 测试 $VERSION · $where ==")
+        out("== MicMask 性能测试 $VERSION · $where ==")
         out("设备 ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
         if (android.os.Build.VERSION.SDK_INT >= 31) out("SoC ${android.os.Build.SOC_MANUFACTURER} ${android.os.Build.SOC_MODEL}")
         out("hardware ${android.os.Build.HARDWARE} · board ${android.os.Build.BOARD}")
@@ -86,7 +86,7 @@ object Probe {
     class R(val ms: Double, val out: FloatArray?, val load: Double = 0.0, val first: Double = 0.0, val p50: Double = 0.0, val p95: Double = 0.0, val realInput: Boolean = false)
 
     /** qnntest-4 用：首轮 + 3 次预热 + 20 次逐次计时，给 p50/p95。model 用来找 .inputs 文件（ctx 缓存模型传原模型）。 */
-    private fun bench4(path: String, model: File, label: String, opts: OrtSession.SessionOptions, out: (String) -> Unit): R? {
+    internal fun bench4(path: String, model: File, label: String, opts: OrtSession.SessionOptions, out: (String) -> Unit): R? {
         val t0 = System.nanoTime()
         val s = try { env.createSession(path, opts) } catch (t: Throwable) {
             out("  [$label] 建会话失败：${t.javaClass.simpleName}: ${t.message?.lineSequence()?.take(4)?.joinToString(" | ")}"); return null
@@ -113,7 +113,7 @@ object Probe {
         } finally { s.close() }
     }
 
-    private fun snrDb(ref: FloatArray?, x: FloatArray?): String {
+    internal fun snrDb(ref: FloatArray?, x: FloatArray?): String {
         if (ref == null || x == null || ref.size != x.size) return "无法比较"
         var e = 0.0; var p = 0.0; var bad = 0
         for (i in ref.indices) {
@@ -147,13 +147,14 @@ object Probe {
         } finally { s.close() }
     }
 
-    private fun relErr(a: FloatArray?, b: FloatArray?): String {
+    internal fun relErr(a: FloatArray?, b: FloatArray?): String {
         if (a == null || b == null || a.size != b.size) return "无法比较"
         var mx = 1e-9; var d = 0.0
         for (i in a.indices) { mx = maxOf(mx, Math.abs(a[i].toDouble())); d = maxOf(d, Math.abs((a[i] - b[i]).toDouble())) }
         return "%.3f".format(d / mx)
     }
 
+    internal fun cpuOpts(th: Int): OrtSession.SessionOptions = cpu(th)
     private fun cpu(th: Int) = OrtSession.SessionOptions().apply {
         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT); setIntraOpNumThreads(th); setInterOpNumThreads(1)
         // QNN 只认静态形状：把动态维固定成实时推理用的长度
@@ -188,7 +189,7 @@ object Probe {
     val TIERS4 = listOf("cpu" to "CPU 4线程", "htp" to "NPU fp16(可回退)", "htp_strict" to "NPU fp16 整图(禁回退)", "htp_ctx" to "NPU fp16 整图+上下文缓存")
     /** qnntest-4 测哪些模型：dec_rewrite.py 的产物和 fp32 hubert */
     fun isQ4Model(name: String) = name.contains("_dec_") || name.contains("_synth_rw") || name.startsWith("hubert_f32")
-    private fun tierLabel(t: String) = (TIERS + TIERS4 + TIERS6 + TIERS7).firstOrNull { it.first == t }?.second ?: t
+    internal fun tierLabel(t: String) = (TIERS + TIERS4 + TIERS6 + TIERS7 + TIERS9).firstOrNull { it.first == t }?.second ?: t
 
     /** ORT 在安卓把日志写 logcat：抓本进程里 QNN 分区/失败原因相关的行 */
     private fun qnnLogs(since: String, out: (String) -> Unit) {
@@ -265,6 +266,33 @@ object Probe {
         }
         out("RESULT|${f.name}|$tier|${r?.let { "%.1f".format(it.ms) } ?: "FAIL"}")
         out("RESULT4|${f.name}|$tier|" + (r?.let { "%.0f%s|%.1f|%.1f|%.1f|%s|%s".format(it.load, if (loadNote.isEmpty()) "" else "($loadNote)", it.first, it.p50, it.p95, snr, if (it.realInput) "真实" else "随机") } ?: "FAIL"))
+    }
+
+    /** qnntest-9：天玑 NPU 走 LiteRT（LiteRtProbe.kt）；模型成对 <名>.onnx + <名>.tflite + <名>.onnx.inputs */
+    val TIERS9 = listOf("ort_cpu" to "ORT CPU 4线程", "lrt_cpu" to "LiteRT CPU 4线程", "lrt_npu" to "LiteRT NPU fp16", "lrt_npu_cache" to "LiteRT NPU+编译缓存")
+
+    /** qnntest-9 汇总：每项一行，最后一行把每个模型的 p50 / SNR / NPU 比例压成一行 */
+    fun summary9(lines: List<String>, where: String): List<String> {
+        val rows = lines.filter { it.startsWith("RESULT9|") }.map { it.split('|') }
+        val crash = lines.filter { it.startsWith("RESULT|") }.map { it.split('|') }.filter { it.size >= 4 && (it[3] == "CRASH" || it[3] == "TIMEOUT") }
+        val byModel = LinkedHashMap<String, MutableMap<String, List<String>>>()
+        rows.forEach { p -> byModel.getOrPut(p[1]) { LinkedHashMap() }[p[2]] = p }
+        crash.forEach { p -> byModel.getOrPut(p[1]) { LinkedHashMap() }[p[2]] = listOf("", p[1], p[2], p[3]) }
+        val short = mapOf("ort_cpu" to "ORT", "lrt_cpu" to "LRT-CPU", "lrt_npu" to "NPU", "lrt_npu_cache" to "NPU缓存")
+        val one = byModel.map { (m, t) ->
+            "$m " + TIERS9.joinToString(" ") { (k, _) ->
+                val p = t[k]
+                "${short[k]}=" + when {
+                    p == null -> "-"
+                    p.size < 9 -> p.getOrNull(3) ?: "FAIL"
+                    else -> "${p[5]}ms" + (if (k != "ort_cpu") "/${p[7]}" else "") + (if (k.startsWith("lrt_npu")) "/${p[8]}" else "") + (if (k == "lrt_npu_cache") "/载${p[3]}" else "")
+                }
+            }
+        }
+        return listOf("== $VERSION 汇总 · $where（建模型ms|首轮ms|p50|p95|与ORT CPU SNR|NPU 吃下）==") +
+            rows.map { p -> "${p[1]} · ${tierLabel(p[2])}: " + p.drop(3).joinToString(" | ") } +
+            crash.map { p -> "${p[1]} · ${tierLabel(p[2])}: ${p[3]}" } +
+            listOf("$VERSION 汇总一行（$where，p50/SNR/NPU）：" + one.joinToString("；"))
     }
 
     /** qnntest-4 汇总：每个模型 × 档位一行 */
