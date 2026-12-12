@@ -1024,8 +1024,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
                 else tr("内容特征提取（HuBERT）交给骁龙 NPU；首次使用要改写并编译模型，约 10–20 秒；不比 CPU 快或校验不通过会自动留在 CPU"))
         NpuPack(vm, npuArch, npuHave) { npuHave = it }
     } else if (mtkNpu) {
-        SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT 用 NPU"),
-            summary = tr("内容特征提取（HuBERT）交给天玑 NPU（测试中）；首次使用要在手机上生成并编译模型，约 10–30 秒，另占约 600 MB 存储；校验不通过或出错会自动改用 CPU"))
+        SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT / 音高用 NPU"),
+            summary = tr("内容特征（HuBERT）和音高（RMVPE）交给天玑 NPU（测试中）；首次使用要在手机上生成并编译模型，约 20–60 秒，另占约 1.2 GB 存储；校验不通过或出错会自动改用 CPU"))
     }
 
     // ④ 实验功能：默认收起（展开状态按 rememberSaveable 保留，不新增设置键）

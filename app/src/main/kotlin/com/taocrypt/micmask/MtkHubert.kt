@@ -36,14 +36,16 @@ object MtkHubert {
 
     // ------------------------------------------------------------ 读 ONNX（只读用到的字段；文件内存映射，不进 Java 堆）
 
-    private class Init(val dims: IntArray, val type: Int, val off: Int, val len: Int, val raw: Boolean, val ints: IntArray? = null)
-    private class Node(val op: String, val inputs: List<String>)
+    internal class Init(val dims: IntArray, val type: Int, val off: Int, val len: Int, val raw: Boolean, val ints: IntArray? = null)
+    internal class Node(val op: String, val inputs: List<String>, val outputs: List<String> = emptyList(), val name: String = "")
 
-    private class Onnx(f: File) {
+    internal class Onnx(f: File) {
         val b: MappedByteBuffer = java.io.RandomAccessFile(f, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length()) }
             .also { it.order(ByteOrder.LITTLE_ENDIAN) }
         val inits = HashMap<String, Init>()
         val nodes = HashMap<String, Node>()
+        /** 图里节点的原始顺序（RMVPE 按顺序遍历用） */
+        val order = ArrayList<Node>()
         private var p = 0
 
         private fun varint(): Long {
@@ -73,11 +75,12 @@ object MtkHubert {
             val nodeR = ArrayList<IntArray>(); val initR = ArrayList<IntArray>()
             each(gs, ge) { num, w, s, e, _ -> if (w == 2) when (num) { 1 -> nodeR += intArrayOf(s, e); 5 -> initR += intArrayOf(s, e) } }
             for ((s0, e0) in nodeR.map { it[0] to it[1] }) {
-                val ins = ArrayList<String>(); var name = ""; var op = ""
+                val ins = ArrayList<String>(); val outs = ArrayList<String>(); var name = ""; var op = ""
                 val sub = ArrayList<IntArray>()
-                each(s0, e0) { num, w, s, e, _ -> if (w == 2 && (num == 1 || num == 3 || num == 4)) sub += intArrayOf(num, s, e) }
-                for (x in sub) when (x[0]) { 1 -> ins += str(x[1], x[2]); 3 -> name = str(x[1], x[2]); 4 -> op = str(x[1], x[2]) }
-                if (name.isNotEmpty()) nodes[name] = Node(op, ins)
+                each(s0, e0) { num, w, s, e, _ -> if (w == 2 && num in 1..4) sub += intArrayOf(num, s, e) }
+                for (x in sub) when (x[0]) { 1 -> ins += str(x[1], x[2]); 2 -> outs += str(x[1], x[2]); 3 -> name = str(x[1], x[2]); 4 -> op = str(x[1], x[2]) }
+                val nd = Node(op, ins, outs, name); order += nd
+                if (name.isNotEmpty()) nodes[name] = nd
             }
             for ((s0, e0) in initR.map { it[0] to it[1] }) {
                 val dims = ArrayList<Int>(); var type = 0; var name = ""; var off = -1; var len = 0; var raw = false
@@ -111,6 +114,21 @@ object MtkHubert {
             return FloatArray(t.len / 4) { b.getFloat(t.off + it * 4) }
         }
         fun i8(n: String): Init { val t = init(n); require(t.type == 3 && t.raw) { "$n 不是 int8 raw（${t.type}）" }; return t }
+        /** int32 张量（QLinearConv 的 bias）：raw_data 或 int32_data */
+        fun i32(n: String): IntArray {
+            val t = init(n); require(t.type == 6) { "$n 不是 int32（${t.type}）" }
+            t.ints?.let { return it }
+            require(t.raw) { "$n 不是 int32 raw" }
+            return IntArray(t.len / 4) { b.getInt(t.off + it * 4) }
+        }
+        /** int8 权重原值（raw_data 或 int32_data） */
+        fun i8arr(n: String): ByteArray {
+            val t = init(n); require(t.type == 3) { "$n 不是 int8（${t.type}）" }
+            t.ints?.let { a -> return ByteArray(a.size) { a[it].toByte() } }
+            require(t.raw) { "$n 不是 int8 raw" }
+            return ByteArray(t.len) { b.get(t.off + it) }
+        }
+        fun has(n: String) = n in inits
         /** int8 零点：raw_data 或 int32_data 两种存法都认 */
         fun zp(n: String): FloatArray {
             val t = init(n); require(t.type == 3) { "$n 不是 int8（${t.type}）" }

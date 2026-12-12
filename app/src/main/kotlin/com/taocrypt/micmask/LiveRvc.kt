@@ -962,6 +962,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
         hubNpuNote = ""
         if (!hubWant && mtkHub != null) { runCatching { mtkHub?.close() }; mtkHub = null }
         if (hubWant && !hubertNpu) runCatching { featMs = tryNpuHubert(featMs) }.onFailure { L.e("live NPU HuBERT 失败，留在 CPU", it) }
+        // alpha.7：天玑上「HuBERT / 音高用 NPU」同时把 RMVPE 的卷积部分放上 NPU（GRU 留 CPU）
+        if (!hubWant && mtkRm != null) { runCatching { mtkRm?.close() }; mtkRm = null }
+        if (hubWant && MtkVocoder.supported && f0?.kind == 0) runCatching { featMs = tryMtkRmvpe(featMs) }.onFailure { L.e("live 天玑 NPU 音高失败，留在 CPU", it) }
         LEN = if (sameSession && fixed == null) pick.blockMs / 10 + XF_FR
               else synExec.measure { runNetG(phFor(netG!!), pi, pf).size / UPP }
         CUT = if (tier == 3 && LEN == 35) 5 else 0
@@ -1777,6 +1780,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         runCatching { hubert?.closeOwned() }; runCatching { f0?.s?.closeOwned() }; runCatching { voc?.close() }; runCatching { netG?.closeOwned() }
         hubert = null; f0 = null; voc = null; netG = null; hubertNpu = false
         runCatching { mtkHub?.close() }; mtkHub = null
+        runCatching { mtkRm?.close() }; mtkRm = null
         index = null
         featExec.shutdown(); synExec.shutdown()
         awaitNativeWork { featExec.awaitTermination(Long.MAX_VALUE, java.util.concurrent.TimeUnit.NANOSECONDS) }
@@ -2286,6 +2290,49 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return nf
     }
 
+    /** 天玑 NPU RMVPE（alpha.7 测试中）：卷积段在 NPU，GRU 尾段是单独的小 ORT 会话；CPU 的 RMVPE 会话 f0 仍保留 */
+    @Volatile private var mtkRm: MtkRmvpe.Rm? = null
+    @Volatile private var mtkRmWarnT = -1
+
+    private fun noteRm(s: String) { hubNpuNote = listOf(hubNpuNote, s).filter { it.isNotEmpty() }.joinToString(" · ") }
+
+    /** ORT 跑完整 RMVPE：padMel 之后的 [mel][帧] → salience [t·360] */
+    private fun ortRmvpeFlat(s: OrtSession, flat: FloatArray, total: Int): FloatArray {
+        OnnxTensor.createTensor(env, RvcFeatureInput.fill(flat), longArrayOf(1, 128, total.toLong())).use { tin ->
+            s.run(mapOf(s.inputNames.first() to tin)).use { res -> return (res.get(0) as OnnxTensor).floatBuffer.takeCopiedFloats() }
+        }
+    }
+
+    /** 天玑 NPU 跑 RMVPE 卷积段：成功就在 runRmvpe 里替代 CPU 会话（帧数相同时），返回新的特征耗时 */
+    private fun tryMtkRmvpe(featMs: Long): Long {
+        val cpu = f0?.takeIf { it.kind == 0 }?.s ?: return featMs
+        val samples = mtkHubSamples()
+        val mels = samples.map { Rmvpe.padMel(Mel.logMel(it)) }
+        val frames = Mel.logMel(samples[0])[0].size
+        val t = mels[0].second
+        if (mtkRm?.t == t) return featMs
+        runCatching { mtkRm?.close() }; mtkRm = null
+        val f = open(ModelStore.RMVPE) as? File ?: return featMs
+        val t0 = System.nanoTime()
+        val rm = MtkRmvpe.open(f, t, env, mels.map { it.first }, frames, { flat -> ortRmvpeFlat(cpu, flat, t) },
+            { tf -> affinity.featurePool(effF) { OrtLoad.create(env, tf.absolutePath) { sessionOptions(effF, true) } } },
+            { s -> s.closeOwned() }) ?: run { noteRm("音高 NPU：本机不可用"); return featMs }
+        mtkRm = rm
+        var ms = 0L
+        try {
+            val x = samples[0]; runF0(x)
+            repeat(3) { val a = System.nanoTime(); runF0(x); ms += System.nanoTime() - a }
+        } catch (e: Throwable) { mtkRm = null; runCatching { rm.close() }; noteRm("音高 NPU：试跑出错"); throw e }
+        if (mtkRm !== rm) { noteRm("音高 NPU：试跑出错"); return featMs }
+        ms /= 3_000_000
+        L.i("live 天玑 NPU 音高（RMVPE）就绪：${ms}ms（含 mel；CPU ${f0Ms}ms），用时 ${(System.nanoTime() - t0) / 1_000_000}ms；${rm.desc}")
+        if (f0Ms > 0 && ms >= f0Ms * 2) { L.w("live 天玑 NPU 音高比 CPU 慢一倍以上，不用"); mtkRm = null; rm.close(); noteRm("音高 NPU：比 CPU 慢，未用"); return featMs }
+        noteRm("音高天玑 NPU ${ms}ms")
+        val nf = if (f0Ms > 0) featMs - f0Ms + ms else featMs
+        benchFeatMs = nf; f0Ms = ms
+        return nf
+    }
+
     /** HuBERT 结果：[phone] 已按流式窗口对齐（可能混了检索）；[raw] 仅在 keepRaw 且用了检索时给出同布局的未检索特征（无声段保护用） */
     private class HubertOut(val phone: FloatArray, val indexMs: Long, val raw: FloatArray?) { val first get() = phone }
 
@@ -2409,6 +2456,17 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val nMels = mel.size
         val frames = mel[0].size
         val (flat, total) = Rmvpe.padMel(mel)
+        // alpha.7：天玑 NPU 音高（帧数与图一致时）；出错就关掉，本次及以后改用 CPU 会话
+        val rm = mtkRm
+        if (rm != null) {
+            if (rm.t == total) {
+                val r = runCatching { rm.run(flat) }.onFailure { e ->
+                    L.e("live 天玑 NPU 音高推理出错，改用 CPU", e)
+                    mtkRm = null; runCatching { rm.close() }; noteRm("音高 NPU：运行出错，已改用 CPU")
+                }.getOrNull()
+                if (r != null) return Rmvpe.decode(r, frames, 360)
+            } else if (mtkRmWarnT != total) { mtkRmWarnT = total; L.w("live 天玑 NPU 音高：本次 ${total} 帧与图（${rm.t} 帧）不同，这段用 CPU") }
+        }
         val name = s.inputNames.first()
         OnnxTensor.createTensor(env, RvcFeatureInput.fill(flat), longArrayOf(1, nMels.toLong(), total.toLong())).use { tin ->
             s.run(mapOf(name to tin)).use { res ->

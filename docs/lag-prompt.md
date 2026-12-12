@@ -216,5 +216,14 @@
 - 「天玑 NPU HuBERT 校验：与 CPU 版平均余弦 c（3 组 a/b/c，阈值 0.95）→ 通过 / 不通过」：输入是测速人声 3 段；参考是 CPU 动态量化版（它和 fp32 原模型本身只有 0.98–0.99）。
 - 「live 天玑 NPU HuBERT 就绪：Yms（CPU Zms），用时 Nms；…」：之后块日志里的 hubert= 就是 NPU 耗时，档位说明带「HuBERT 天玑 NPU Yms」。比 CPU 慢一倍以上会记「不用」。
 - 「live 天玑 NPU HuBERT 推理出错，改用 CPU」：变声中 NPU 出错，当场改用 CPU 会话，本次不再试。
-- 「天玑 NPU HuBERT：建模型失败 / 试跑失败 / 写图失败（…）」：会写 .json 结论，之后不再试（删除 hubert_dyn8.mtkhub_*.json 可重试）。
+- 「天玑 NPU HuBERT：建模型失败 / 试跑失败 / 写图失败（…）」：会写 .json 结论，之后不再试（删除 hubert_dyn8.mtkhub2_*.json 可重试）。
+
+## 天玑 NPU 音高（RMVPE，2.1.4-alpha.7 第四版起，测试中）
+同一个开关「HuBERT / 音高用 NPU」，音高算法是 RMVPE 时生效。卷积段（U-Net）在 NPU，GRU + 全连接是另一个小 ORT 会话（.tail.onnx，约 4.6 MB）。
+- 「天玑 NPU 音高：已写出 rmvpe_q8.mtkrmv<T>_<版本>.tflite（N MB，M 个算子）+ 尾段 K KB，Tms」：T 是帧数（0.25 s 档 1.02 s 窗口 = 128），约 340 MB、207 个算子。
+- 「天玑 NPU 音高：天玑 NPU（LiteRT …）fp16 · SoC · T=128 · 首次编译 / 从缓存加载 · 缓存 N MB · 单次（含 CPU 尾段）Yms」
+- 「天玑 NPU 音高校验：与 CPU 版 salience 平均余弦 c（3 组，阈值 0.97）→ 通过 / 不通过」：参考是 CPU 的 rmvpe_q8 全模型（沙箱 fp32 对它 0.995–0.9998）。
+- 「live 天玑 NPU 音高（RMVPE）就绪：Yms（含 mel；CPU Zms）…」：之后块日志里的 rmvpe= 就是这条路的耗时，档位说明带「音高天玑 NPU Yms」；比 CPU 慢一倍以上记「不用」。
+- 「live 天玑 NPU 音高：本次 X 帧与图（T 帧）不同，这段用 CPU」：窗口长度变了（换档），当次走 CPU。
+- 「live 天玑 NPU 音高推理出错，改用 CPU」；「天玑 NPU 音高：建模型失败 / 试跑失败 / 写图失败 / 尾段（GRU）建会话失败」：写 .json 结论不再试（删除 rmvpe_q8.mtkrmv*.json 可重试）。
 

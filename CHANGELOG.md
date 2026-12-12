@@ -19,7 +19,8 @@
 - 修复（实测问题，12-12 OPPO PKM110 / MT6897）：天玑 NPU 声码器编译时联发科 Neuron 编译器段错误（日志「CompositeLayer have 2 EDPAInfo」后 NeuronCompilation_finish SIGSEGV），整个注入进程崩溃；结论没来得及写，每次重启都再编译再崩（2 分钟内连崩 4 次）。现在编译 / 试跑 / 校验前写「进行中」标记，正常结束删掉；下次打开时标记还在 = 上次进程死在这一步，连续 2 次就判本机不可用并在该目录记 .mtk_npu_crash_<版本>.json，之后这里的天玑 NPU（声码器、HuBERT）都不再试、直接用 CPU。日志「…上次编译 / 试跑 X 时进程退出（第 n 次），再试一次」「…连续 n 次在编译 / 试跑 X 时进程退出…判定本机不可用」「…本机之前在天玑 NPU 编译 / 试跑时进程崩溃…不再尝试」
 - 新增（测试中）：HuBERT 上天玑 NPU。12-12 OnePlus PLC110（MT6991）实测 NPU 声码器单块 40 ms 后，0.25 s 档瓶颈转到特征提取（HuBERT 单独 66 ms，变声中和合成抢核到 100–170 ms，开口时超预算断流）。AI 页「推理后端」在天玑 + Android 12 及以上显示「HuBERT 用 NPU」开关（以前只在骁龙显示）；打开后在手机上按名字从 hubert_dyn8.onnx 取权重（int8 按列还原成 fp32），直接写出 HuBERT 的 .tflite（v2 538 个算子 / v1 425 个；CONV_2D、FULLY_CONNECTED、BATCH_MATMUL、SOFTMAX、GELU、MEAN 等，conv0 改多相免 RESHAPE），首次编译后与 CPU 版比余弦（≥0.95 启用；fp32 版对 CPU 动态量化版本身只有 0.98–0.99），之后从缓存加载。不比 CPU 慢一倍以上就用；出错当场改用 CPU（CPU 会话一直保留）。约占 600 MB 存储（图 + 编译缓存）。沙箱同写法对 fp32 HuBERT 108 dB（v2）/ 109 dB（v1），未真机。写大图时 FlatBuffer 建在临时文件映射上，不占 Java 堆。日志见 docs/lag-prompt.md「天玑 NPU HuBERT」
 - 修复（实测问题，12-12 OnePlus PLC110 / MT6991）：HuBERT 天玑 NPU 写图失败「ONNX 缺初始值 onnx::MatMul_2562_zero_point」，本机判不可用后一直走 CPU。hubert_dyn8.onnx 的 int8 零点存在 int32_data 而不是 raw_data，手机上的 ONNX 解析只认 raw_data；现在两种都认。图文件名改为 .mtkhub2_…，旧的失败记录自动作废，不用手动删
-- 手册 manual-rev 2026120159（推理后端：天玑 HuBERT 用 NPU）
+- 新增（测试中）：音高（RMVPE）上天玑 NPU。12-12 MT6991 / MT6993 实测 0.25 s 档 rmvpe 45–65 ms，HuBERT 上 NPU 后是特征里剩下的大头。天玑上开关改名「HuBERT / 音高用 NPU」，音高算法是 RMVPE 时一起生效：在手机上从 rmvpe_q8.onnx 取权重，U-Net 卷积段写成 .tflite（207 个算子：QLinearConv 反量化成 fp32 CONV_2D 并融合 ReLU，ConvTranspose+BN 写成 VALID TRANSPOSE_CONV 再切边，AVERAGE_POOL_2D、CONCATENATION）交给天玑 NPU；双向 GRU + 全连接现场写成约 4.6 MB 的小 onnx 留在 CPU（ORT，原模型里约占 12%）。首次与 CPU 全模型比 salience 余弦（≥0.97 启用），不比 CPU 慢一倍以上就用，出错当场改 CPU。图按帧数固定（0.25 s 档 128 帧），帧数不同的那次走 CPU。约另占 500 MB。沙箱同写法：salience 余弦 0.995–0.9998，f0 中位差 0.4–1.7 音分；未真机。日志见 docs/lag-prompt.md「天玑 NPU 音高」
+- 手册 manual-rev 2026120160（推理后端：天玑「HuBERT / 音高用 NPU」）
 
 ## [2.1.4-alpha.6] - 2026-12-09
 
