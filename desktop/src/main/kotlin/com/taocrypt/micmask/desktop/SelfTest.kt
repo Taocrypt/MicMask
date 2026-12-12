@@ -456,6 +456,18 @@ object SelfTest {
             for (i in 0 until 60) { repeat(12) { pb.write(f) }; Thread.sleep(120) }
             "UDP 目标 $u ms、TCP 目标 $t ms；TCP 每 120 ms 一批时目标 ${pb.targetMs()} ms（最大到达间隔 ${pb.peakGapMs()} ms）".also { pb.read(o, 480) }
         }
+        check("playout-wifi-spike") {
+            // win-alpha.9 草稿：12-09 实测 Wi-Fi 每 30–60 s 一次尖峰。平衡看 60 s 第二大、稳定看最大、延迟优先只看 10 s
+            val ring = IntArray(DeskPlayout.GAP_SEC) { 20 }
+            ring[5] = 460; ring[45] = 180
+            val now = 50L
+            val bal = DeskPlayout.spikeMs(ring, now, 1); val st = DeskPlayout.spikeMs(ring, now, 2); val lo = DeskPlayout.spikeMs(ring, now, 0)
+            require(bal == 180 && st == 460 && lo == 180) { "平衡 $bal / 稳定 $st / 延迟优先 $lo" }
+            val lo2 = DeskPlayout.spikeMs(ring, 59L, 0)
+            require(lo2 == 20) { "延迟优先 10 s 窗口外的尖峰不该算：$lo2" }
+            require(DeskPlayout.boostHoldSec(0) == 30 && DeskPlayout.boostHoldSec(1) == 60) { "补偿回落等待" }
+            "平衡 $bal ms · 稳定 $st ms · 延迟优先 $lo→$lo2 ms"
+        }
         check("link-uri-qr") {
             val l = LinkUri.Link(listOf("192.168.31.253", "10.126.126.1"), 47310, "123456", "00112233445566778899aabbccddeeff", "我的 PC & 电脑")
             val u = LinkUri.build(l)

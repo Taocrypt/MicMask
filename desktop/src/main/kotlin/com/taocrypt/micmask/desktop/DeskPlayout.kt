@@ -7,8 +7,11 @@ import com.taocrypt.micmask.link.MmPlayoutN
 /**
  * 电脑端接收用的自适应抖动缓冲。第 5 轮起存储 / 漂移 / PLC 交给与手机共用的 [MmPlayout]（app/…/link/MmLinkProto.kt），
  * 这里只保留电脑端自己的「目标水位」规则：
- *  - 目标 = max(2×抖动 + 20 ms, 最近 10 秒最大到达间隔 − 10) 按传输方式夹在 UDP 30–150 / TCP 60–250 ms，再加断流补偿
- *    （每次断流 +10 ms，UDP 最多 +60、TCP 最多 +100；30 秒没断流后每 5 秒回落 5 ms）；
+ *  - 目标 = max(2×抖动 + 20 ms, 到达间隔尖峰 − 10) 按传输方式夹在 UDP 30–150 / TCP 60–250 ms，再加断流补偿
+ *    （每次断流 +10 ms，UDP 最多 +60、TCP 最多 +100；没断流一段时间后每 5 秒回落 5 ms）；
+ *  - 到达间隔尖峰（win-alpha.9 草稿）：平衡 / 稳定优先看最近 60 秒每秒最大到达间隔（平衡取第二大，单次离群不算），延迟优先仍看最近 10 秒最大值；
+ *    补偿回落等待平衡 / 稳定优先 60 秒、延迟优先 30 秒。12-09 实测 Wi-Fi 每 30–60 秒来一次 50–460 ms 的尖峰，旧规则 10 秒后就把水位降回 30–50 ms、
+ *    漂移裁剪再把多出的缓冲裁掉（50 分钟裁 3.8 s），下一次尖峰就断流（50 分钟 59 次）；
  *  - TCP（EasyTier 全程 TCP、队头阻塞）时音频一阵一阵到，目标要覆盖最大到达间隔；
  *  - 漂移：共享 MmDriftCtl 看 1 秒窗口的最低水位，低能量段整帧丢 / 补，一直有声（音乐）时在有声段做 5–15 ms 的 WSOLA 式平滑拼接
  *    （第 2 轮评估时共享版只在无声处丢，连续音水位涨到 390 ms；现在同一用例最高约 90 ms，旧 DeskPlayout 104 ms）；
@@ -32,8 +35,8 @@ class DeskPlayout(private val sr: Int = MmLink.SR) : PcmSource {
     @Volatile var mode = 1
     /** 音频经 TCP 到达（UDP 不通 / 隧道只走 TCP）：水位下限、上限更高 */
     @Volatile var tcp = false
-    // 最近 10 秒每秒最大到达间隔（毫秒）
-    private val gapMax = IntArray(10)
+    // 最近 60 秒每秒最大到达间隔（毫秒），按秒环形
+    private val gapMax = IntArray(GAP_SEC)
     private var gapSec = 0L
     private var lastWriteNs = 0L
     private var boostMs = 0
@@ -49,7 +52,7 @@ class DeskPlayout(private val sr: Int = MmLink.SR) : PcmSource {
 
     fun targetMs(): Int {
         val b = bounds(mode, tcp)
-        val gap = synchronized(this) { gapMax.max() } - 10
+        val gap = synchronized(this) { spikeMs(gapMax, gapSec, mode) } - 10
         return maxOf((2 * jitterMs + 20).toInt(), gap).coerceIn(b.lo, b.hi) + boostMs.coerceAtMost(b.boostMax)
     }
 
@@ -57,6 +60,20 @@ class DeskPlayout(private val sr: Int = MmLink.SR) : PcmSource {
     data class Bounds(val lo: Int, val hi: Int, val boostMax: Int)
 
     companion object {
+        const val GAP_SEC = 60
+        /**
+         * 到达间隔尖峰（纯函数，自测覆盖）：[ring] 为按秒环形的每秒最大到达间隔，[nowSec] 为当前秒。
+         * 延迟优先只看最近 10 秒最大值；平衡看 60 秒里第二大（一次离群尖峰不抬高水位一分钟）；稳定优先看 60 秒最大值。
+         */
+        fun spikeMs(ring: IntArray, nowSec: Long, mode: Int): Int {
+            val n = ring.size
+            if (mode == 0) { var m = 0; for (i in 0 until minOf(10, n)) m = maxOf(m, ring[(((nowSec - i) % n + n) % n).toInt()]); return m }
+            var a = 0; var b = 0
+            for (v in ring) { if (v > a) { b = a; a = v } else if (v > b) b = v }
+            return if (mode == 2) a else b
+        }
+        /** 补偿开始回落前要多久没断流（样本数换算前的秒数） */
+        fun boostHoldSec(mode: Int) = if (mode == 0) 30 else 60
         /**
          * B4：延迟模式 → 水位范围（纯函数，自测覆盖）。平衡 = 以前的固定值（UDP 30–150 / TCP 60–250，补偿 60 / 100）；
          * 延迟优先压低下限和补偿（Wi-Fi 下断流会多）；稳定优先抬高下限（多 30–40 ms 延迟换更少断流）。
@@ -67,16 +84,16 @@ class DeskPlayout(private val sr: Int = MmLink.SR) : PcmSource {
             else -> if (tcp) Bounds(60, 250, 100) else Bounds(30, 150, 60)
         }
     }
-    /** 最近 10 秒最大到达间隔（日志用） */
-    @Synchronized fun peakGapMs() = gapMax.max()
+    /** 当前延迟模式下用于水位的到达间隔尖峰（日志用） */
+    @Synchronized fun peakGapMs() = spikeMs(gapMax, gapSec, mode)
 
     private fun noteArrival() {
         val now = System.nanoTime()
         if (lastWriteNs != 0L) {
             val g = ((now - lastWriteNs) / 1_000_000).toInt().coerceIn(0, 1000)
             val sec = now / 1_000_000_000L
-            if (sec != gapSec) { val steps = (sec - gapSec).coerceIn(1, 10).toInt(); repeat(steps) { i -> gapMax[((gapSec + 1 + i) % 10).toInt()] = 0 }; gapSec = sec }
-            val b = (sec % 10).toInt(); if (g > gapMax[b]) gapMax[b] = g
+            if (sec != gapSec) { val steps = (sec - gapSec).coerceIn(1, GAP_SEC.toLong()).toInt(); repeat(steps) { i -> gapMax[((gapSec + 1 + i) % GAP_SEC).toInt()] = 0 }; gapSec = sec }
+            val b = (sec % GAP_SEC).toInt(); if (g > gapMax[b]) gapMax[b] = g
         }
         lastWriteNs = now
     }
@@ -132,8 +149,9 @@ class DeskPlayout(private val sr: Int = MmLink.SR) : PcmSource {
             clock += frames
             val u = underruns
             if (u > lastUnderruns) { boostMs = (boostMs + 10 * (u - lastUnderruns).toInt()).coerceAtMost(bounds(mode, tcp).boostMax); lastUnderruns = u; lastUnderrunAt = clock }
-            // 30 秒没断流，补偿每 5 秒回落 5 ms
-            if (boostMs > 0 && clock - lastUnderrunAt > 30L * sr) { boostMs -= 5; lastUnderrunAt = clock - 25L * sr }
+            // 一段时间（延迟优先 30 秒、其余 60 秒）没断流，补偿每 5 秒回落 5 ms
+            val hold = boostHoldSec(mode).toLong()
+            if (boostMs > 0 && clock - lastUnderrunAt > hold * sr) { boostMs -= 5; lastUnderrunAt = clock - (hold - 5) * sr }
         }
         return k
     }
