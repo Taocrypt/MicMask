@@ -16,6 +16,9 @@
 - 手册 manual-rev 2026120157（传音：搜不到 / 电脑连本机热点时）；日志见 docs/lag-prompt.md「12-09 真机修复」
 - 新增（测试中）：天玑 NPU 声码器。AI 页「推理后端 › 声码器」在天玑 + Android 12 及以上显示「NPU」；选 NPU 时合成器最后一段（dec）交给天玑 NPU（LiteRT CompiledModel + 联发科 NeuroPilot，fp16），48k 重采样尾巴留在 CPU。做法与骁龙 NPU 声码器相同：用拆分产物权重在手机上直接写出 .tflite（NWC 布局、无 TRANSPOSE / RESHAPE，204 个算子），每个音色 + 块长首次在设备上编译（约 4 秒）并与 fp32 原生声码器比对（阈值同骁龙：≥20 dB 启用、<15 dB 禁用，灰区按「NPU 校验不够时退 NEON」），之后从编译缓存约 0.1 秒加载；失败或不通过自动改用 NEON / ORT。不用下载组件：LiteRT 2.4.2 与 litert-npu-runtime-mediatek 2.4.2（Google Maven，Apache-2.0）随包，NeuronAdapter 用手机系统自带的。测试阶段只在声码器选 NPU 时用，「自动」不试，天玑默认行为不变。依据：perftest-1.3 实测 K70 至尊版（MT6989）/ 2506BPN68G（MT6991）单块 57–68 ms（350 ms 块，CPU 约 230–280 ms）；本版写图方式沙箱对比 ORT CPU 115.8 dB（40k）/ 110.6 dB（48k），未真机。日志见 docs/lag-prompt.md「天玑 NPU 声码器」
 - 手册 manual-rev 2026120158（推理后端：天玑 NPU 声码器）
+- 修复（实测问题，12-12 OPPO PKM110 / MT6897）：天玑 NPU 声码器编译时联发科 Neuron 编译器段错误（日志「CompositeLayer have 2 EDPAInfo」后 NeuronCompilation_finish SIGSEGV），整个注入进程崩溃；结论没来得及写，每次重启都再编译再崩（2 分钟内连崩 4 次）。现在编译 / 试跑 / 校验前写「进行中」标记，正常结束删掉；下次打开时标记还在 = 上次进程死在这一步，连续 2 次就判本机不可用并在该目录记 .mtk_npu_crash_<版本>.json，之后这里的天玑 NPU（声码器、HuBERT）都不再试、直接用 CPU。日志「…上次编译 / 试跑 X 时进程退出（第 n 次），再试一次」「…连续 n 次在编译 / 试跑 X 时进程退出…判定本机不可用」「…本机之前在天玑 NPU 编译 / 试跑时进程崩溃…不再尝试」
+- 新增（测试中）：HuBERT 上天玑 NPU。12-12 OnePlus PLC110（MT6991）实测 NPU 声码器单块 40 ms 后，0.25 s 档瓶颈转到特征提取（HuBERT 单独 66 ms，变声中和合成抢核到 100–170 ms，开口时超预算断流）。AI 页「推理后端」在天玑 + Android 12 及以上显示「HuBERT 用 NPU」开关（以前只在骁龙显示）；打开后在手机上按名字从 hubert_dyn8.onnx 取权重（int8 按列还原成 fp32），直接写出 HuBERT 的 .tflite（v2 538 个算子 / v1 425 个；CONV_2D、FULLY_CONNECTED、BATCH_MATMUL、SOFTMAX、GELU、MEAN 等，conv0 改多相免 RESHAPE），首次编译后与 CPU 版比余弦（≥0.95 启用；fp32 版对 CPU 动态量化版本身只有 0.98–0.99），之后从缓存加载。不比 CPU 慢一倍以上就用；出错当场改用 CPU（CPU 会话一直保留）。约占 600 MB 存储（图 + 编译缓存）。沙箱同写法对 fp32 HuBERT 108 dB（v2）/ 109 dB（v1），未真机。写大图时 FlatBuffer 建在临时文件映射上，不占 Java 堆。日志见 docs/lag-prompt.md「天玑 NPU HuBERT」
+- 手册 manual-rev 2026120159（推理后端：天玑 HuBERT 用 NPU）
 
 ## [2.1.4-alpha.6] - 2026-12-09
 

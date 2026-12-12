@@ -207,4 +207,14 @@
 - 「天玑 NPU 声码器：建模型失败 / LiteRT 环境创建失败 / 试跑失败」：附 SoC、可用加速器、libDir；这几种都会自动改用 NEON / ORT，请连同日志反馈。
 - 「live 天玑 NPU 声码器：测试阶段只在「声码器」设为 NPU 时使用，自动模式不试」：声码器是「自动」时出现一次，正常。
 - 「live 天玑 NPU 声码器就绪 X：…，用时 Nms」：就绪；之后状态行显示「NPU 声码器」。
+- 崩溃保护（alpha.7 第二版）：「天玑 NPU 声码器 / HuBERT：上次编译 / 试跑 X 时进程退出（第 n 次），再试一次」= 上次进程死在编译里；「…连续 n 次…判定本机不可用」后同目录写 .mtk_npu_crash_<版本>.json，之后「…本机之前在天玑 NPU 编译 / 试跑时进程崩溃（原因），不再尝试」。删该文件和对应 .json 可重试。
+
+## 天玑 NPU HuBERT（2.1.4-alpha.7 第二版起，测试中）
+
+- 「天玑 NPU HuBERT：已写出 hubert_dyn8.mtkhub_v1|v2_<版本>.tflite（N MB，M 个算子，Tms）」：首次在手机上写图（v2 约 360 MB、538 个算子；v1 约 280 MB、425 个）。写图失败会记结论不再试。
+- 「天玑 NPU HuBERT：天玑 NPU（LiteRT …）fp16 · SoC · v1|v2 · 首次编译 Xms / 从缓存加载 Xms · 缓存 N MB · 单次 Yms」：Y 是 16320 采样（1.02 s）一次推理的稳态耗时。
+- 「天玑 NPU HuBERT 校验：与 CPU 版平均余弦 c（3 组 a/b/c，阈值 0.95）→ 通过 / 不通过」：输入是测速人声 3 段；参考是 CPU 动态量化版（它和 fp32 原模型本身只有 0.98–0.99）。
+- 「live 天玑 NPU HuBERT 就绪：Yms（CPU Zms），用时 Nms；…」：之后块日志里的 hubert= 就是 NPU 耗时，档位说明带「HuBERT 天玑 NPU Yms」。比 CPU 慢一倍以上会记「不用」。
+- 「live 天玑 NPU HuBERT 推理出错，改用 CPU」：变声中 NPU 出错，当场改用 CPU 会话，本次不再试。
+- 「天玑 NPU HuBERT：建模型失败 / 试跑失败 / 写图失败（…）」：会写 .json 结论，之后不再试（删除 hubert_dyn8.mtkhub_*.json 可重试）。
 

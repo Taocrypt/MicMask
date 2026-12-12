@@ -960,6 +960,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         index?.let { L.i("live 检索索引：${it.ntotal} 条 × ${it.d} 维，${it.nlist} 簇，比例 $indexRate") }
         L.i("live 特征维度 $emb（${if (emb == 256) "RVC v1" else "RVC v2"}）${if (compatOf(netG!!) != null) " 兼容模式" else ""}")
         hubNpuNote = ""
+        if (!hubWant && mtkHub != null) { runCatching { mtkHub?.close() }; mtkHub = null }
         if (hubWant && !hubertNpu) runCatching { featMs = tryNpuHubert(featMs) }.onFailure { L.e("live NPU HuBERT 失败，留在 CPU", it) }
         LEN = if (sameSession && fixed == null) pick.blockMs / 10 + XF_FR
               else synExec.measure { runNetG(phFor(netG!!), pi, pf).size / UPP }
@@ -1775,6 +1776,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         spk.close()
         runCatching { hubert?.closeOwned() }; runCatching { f0?.s?.closeOwned() }; runCatching { voc?.close() }; runCatching { netG?.closeOwned() }
         hubert = null; f0 = null; voc = null; netG = null; hubertNpu = false
+        runCatching { mtkHub?.close() }; mtkHub = null
         index = null
         featExec.shutdown(); synExec.shutdown()
         awaitNativeWork { featExec.awaitTermination(Long.MAX_VALUE, java.util.concurrent.TimeUnit.NANOSECONDS) }
@@ -2218,6 +2220,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     /** 骁龙 NPU 跑 HuBERT：成功就替换 CPU 会话，返回新的特征耗时 */
     private fun tryNpuHubert(featMs: Long): Long {
+        if (MtkVocoder.supported) return tryMtkHubert(featMs)
         val dir = runCatching { qnnDirProvider?.invoke() }.getOrNull() ?: return featMs
         val f = open(ModelStore.HUBERT) as? File ?: return featMs
         if (!QnnVocoder.init(dir)) return featMs
@@ -2241,28 +2244,89 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return nf
     }
 
+    /** 天玑 NPU HuBERT（alpha.7 测试中）；CPU 会话 hubert 仍保留（出错时直接改用，也给 v1/v2 切换用） */
+    @Volatile private var mtkHub: MtkHubert.Hub? = null
+
+    /** 校验用：测速人声里取 3 段 1.02 s，降到 16 kHz（与 v1 头校验同法）；读不到就用弱噪声 */
+    private fun mtkHubSamples(): List<FloatArray> {
+        val s = runCatching { BenchmarkSpeech.read48k() }.getOrNull()
+        val n48 = MtkHubert.N_IN * 3
+        if (s == null || s.size < n48) return listOf(java.util.Random(7).let { r -> FloatArray(MtkHubert.N_IN) { (r.nextFloat() - 0.5f) * 0.1f } })
+        return listOf(1, 2, 3).map { q ->
+            val off = (s.size - n48) * q / 4
+            FloatArray(MtkHubert.N_IN) { i -> val j = off + 3 * i; (s[j].toInt() + s[j + 1] + s[j + 2]) / (3f * 32768) }
+        }
+    }
+
+    /** 天玑 NPU 跑 HuBERT：成功就在 runHubert 里替代 CPU 会话，返回新的特征耗时 */
+    private fun tryMtkHubert(featMs: Long): Long {
+        val dim = emb
+        if (mtkHub?.dim == dim) return featMs
+        runCatching { mtkHub?.close() }; mtkHub = null
+        val f = open(ModelStore.HUBERT) as? File ?: return featMs
+        val cpu = hubert ?: return featMs
+        val want = if (dim == 256) "feat9" else "feat"
+        if (want !in cpu.outputNames) { L.w("live 天玑 NPU HuBERT：当前 CPU HuBERT 没有 $want 输出，跳过"); return featMs }
+        val t = System.nanoTime()
+        val samples = mtkHubSamples()
+        val h = MtkHubert.open(f, dim, samples) { x -> ortHubertFlat(cpu, x, want).first }
+            ?: run { hubNpuNote = "HuBERT NPU：本机不可用"; return featMs }
+        var ms = 0L
+        try {
+            val x = samples.first(); h.run(x)
+            repeat(3) { val a = System.nanoTime(); h.run(x); ms += System.nanoTime() - a }
+        } catch (e: Throwable) { runCatching { h.close() }; hubNpuNote = "HuBERT NPU：试跑出错"; throw e }
+        ms /= 3_000_000
+        L.i("live 天玑 NPU HuBERT 就绪：${ms}ms（CPU ${hubMs}ms），用时 ${(System.nanoTime() - t) / 1_000_000}ms；${h.desc}")
+        // 用户明确选了 NPU：不明显变慢就用（实时变声里 CPU HuBERT 和合成抢核，实测比单独测速慢 1.5–2.5 倍）
+        if (hubMs > 0 && ms >= hubMs * 2) { L.w("live 天玑 NPU HuBERT 比 CPU 慢一倍以上，不用"); h.close(); hubNpuNote = "HuBERT NPU：比 CPU 慢，未用"; return featMs }
+        mtkHub = h; hubNpuNote = "HuBERT 天玑 NPU ${ms}ms"
+        val nf = if (hubMs > 0) featMs - hubMs + ms else featMs
+        benchFeatMs = nf; hubMs = ms
+        return nf
+    }
+
     /** HuBERT 结果：[phone] 已按流式窗口对齐（可能混了检索）；[raw] 仅在 keepRaw 且用了检索时给出同布局的未检索特征（无声段保护用） */
     private class HubertOut(val phone: FloatArray, val indexMs: Long, val raw: FloatArray?) { val first get() = phone }
 
     private fun runHubert(x: FloatArray, ix: micmask.core.FaissIvfIndex? = null, rate: Float = 0f,
                           s: OrtSession = hubert!!, dimension: Int = emb, keepRaw: Boolean = false): HubertOut {
+        // alpha.7：天玑 NPU HuBERT（只在「HuBERT 用 NPU」打开且编译、校验都过时有）；出错就关掉，本次及以后改用 CPU 会话
+        val mh = mtkHub
+        val npuFlat = if (mh != null && s === hubert && mh.dim == dimension && x.size == mh.n) runCatching { mh.run(x) }
+            .onFailure { e ->
+                L.e("live 天玑 NPU HuBERT 推理出错，改用 CPU", e)
+                mtkHub = null; runCatching { mh.close() }; hubNpuNote = "HuBERT NPU：运行出错，已改用 CPU"
+            }.getOrNull() else null
+        val flat: FloatArray; val d: Int
+        if (npuFlat != null) { flat = npuFlat; d = dimension }
+        else {
+            val want = (if (dimension == 256) "feat9" else "feat").takeIf { it in s.outputNames } ?: s.outputNames.first()
+            val r = ortHubertFlat(s, x, want); flat = r.first; d = r.second
+        }
+        val t = flat.size / d
+        require(flat.size.toLong() == t.toLong() * d) { "HuBERT 输出形状异常" }
+        var indexMs = 0L
+        val mixed = if (ix != null && rate > 0.01f) {
+            val rows = Array(t) { i -> flat.copyOfRange(i * d, (i + 1) * d) }
+            val started = System.nanoTime()
+            ix.mix(rows, rate).also { indexMs = (System.nanoTime() - started) / 1_000_000 }
+        } else null
+        val raw = if (keepRaw && mixed != null) packHubertPhone(flat, d, T, dimension) else null
+        return HubertOut(packHubertPhone(flat, d, T, dimension, mixed), indexMs, raw)
+    }
+
+    /** ORT 跑 HuBERT，返回 [T·D] 展平输出和 D */
+    private fun ortHubertFlat(s: OrtSession, x: FloatArray, want: String): Pair<FloatArray, Int> {
         val name = s.inputNames.first()
         OnnxTensor.createTensor(env, RvcFeatureInput.fill(x), longArrayOf(1, x.size.toLong())).use { tin ->
-            val want = (if (dimension == 256) "feat9" else "feat").takeIf { it in s.outputNames } ?: s.outputNames.first()
             s.run(mapOf(name to tin), setOf(want)).use { res ->
                 val o = res.get(0) as OnnxTensor
                 val sh = (o.info as TensorInfo).shape
                 val t = sh[1].toInt(); val d = sh[2].toInt()
                 val flat = o.floatBuffer.takeCopiedFloats()
                 require(flat.size.toLong() == t.toLong() * d) { "HuBERT 输出形状异常" }
-                var indexMs = 0L
-                val mixed = if (ix != null && rate > 0.01f) {
-                    val rows = Array(t) { i -> flat.copyOfRange(i * d, (i + 1) * d) }
-                    val started = System.nanoTime()
-                    ix.mix(rows, rate).also { indexMs = (System.nanoTime() - started) / 1_000_000 }
-                } else null
-                val raw = if (keepRaw && mixed != null) packHubertPhone(flat, d, T, dimension) else null
-                return HubertOut(packHubertPhone(flat, d, T, dimension, mixed), indexMs, raw)
+                return flat to d
             }
         }
     }

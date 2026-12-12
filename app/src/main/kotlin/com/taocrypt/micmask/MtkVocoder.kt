@@ -41,7 +41,7 @@ object MtkVocoder {
         true
     }
 
-    private fun soc(): String = if (android.os.Build.VERSION.SDK_INT >= 31) "${android.os.Build.SOC_MANUFACTURER} ${android.os.Build.SOC_MODEL}" else android.os.Build.HARDWARE
+    internal fun soc(): String = if (android.os.Build.VERSION.SDK_INT >= 31) "${android.os.Build.SOC_MANUFACTURER} ${android.os.Build.SOC_MODEL}" else android.os.Build.HARDWARE
 
     /** App 的 native 库目录（LiteRT 在这里找联发科编译插件 / dispatch 库）；shell 进程里也能用 classLoader 找到 */
     fun libDir(): String? = runCatching {
@@ -54,10 +54,10 @@ object MtkVocoder {
     private const val TRANSPOSE_CONV = 67; private const val LEAKY_RELU = 98
     private const val OPT_CONV = 1; private const val OPT_ADD = 11; private const val OPT_MUL = 21; private const val OPT_TCONV = 49; private const val OPT_LRELU = 75
 
-    private class Tn(val name: String, val shape: IntArray, val type: Byte = 0, val bytes: Int = 0, val fill: ((ByteBuffer) -> Unit)? = null)
-    private class Op(val code: Int, val ins: IntArray, val outs: IntArray, val optType: Int, val opt: ((FlatBufferBuilder) -> Int)?)
+    internal class Tn(val name: String, val shape: IntArray, val type: Byte = 0, val bytes: Int = 0, val fill: ((ByteBuffer) -> Unit)? = null)
+    internal class Op(val code: Int, val ins: IntArray, val outs: IntArray, val optType: Int, val opt: ((FlatBufferBuilder) -> Int)?)
 
-    private class G {
+    internal class G {
         val ts = ArrayList<Tn>(); val ops = ArrayList<Op>(); val ins = ArrayList<Int>()
         var n = 0
         fun add(t: Tn): Int { ts += t; return ts.size - 1 }
@@ -173,12 +173,28 @@ object MtkVocoder {
         return g.ops.size
     }
 
-    private fun write(g: G, y: Int, out: File) {
-        val total = g.ts.sumOf { it.bytes.toLong() + 64 } + (8L shl 20)
+    /**
+     * 写 .tflite。图大（HuBERT 约 380 MB）时 FlatBuffer 不放 Java 堆：建在临时文件的内存映射上（shell 进程堆上限常只有 256–512 MB），
+     * 写完再拷到目标文件。
+     */
+    internal fun write(g: G, y: Int, out: File, graphName: String = "micmask_dec") {
+        val total = g.ts.sumOf { it.bytes.toLong() + 64 } + g.ts.size * 256L + g.ops.size * 256L + (8L shl 20)
         require(total < Int.MAX_VALUE) { "图太大 ${total shr 20} MB" }
+        val scratch = File(out.path + ".build")
+        var scratchCh: java.nio.channels.FileChannel? = null
+        val big = total > (64L shl 20)
         val b = FlatBufferBuilder(total.toInt(), object : FlatBufferBuilder.ByteBufferFactory() {
-            override fun newByteBuffer(capacity: Int): ByteBuffer = ByteBuffer.allocateDirect(capacity).order(ByteOrder.LITTLE_ENDIAN)
+            override fun newByteBuffer(capacity: Int): ByteBuffer {
+                if (!big) return ByteBuffer.allocateDirect(capacity).order(ByteOrder.LITTLE_ENDIAN)
+                scratchCh?.close(); scratch.delete()
+                val ch = java.io.RandomAccessFile(scratch, "rw").channel; scratchCh = ch
+                return ch.map(java.nio.channels.FileChannel.MapMode.READ_WRITE, 0, capacity.toLong()).order(ByteOrder.LITTLE_ENDIAN)
+            }
         })
+        try { writeInto(b, g, y, out, graphName) } finally { runCatching { scratchCh?.close() }; scratch.delete() }
+    }
+
+    private fun writeInto(b: FlatBufferBuilder, g: G, y: Int, out: File, graphName: String) {
         fun ints(xs: IntArray): Int { b.startVector(4, xs.size, 4); for (i in xs.indices.reversed()) b.addInt(xs[i]); return b.endVector() }
         fun offs(xs: List<Int>): Int { b.startVector(4, xs.size, 4); for (i in xs.indices.reversed()) b.addOffset(xs[i]); return b.endVector() }
         // buffers：0 号为空（规范要求）
@@ -206,14 +222,14 @@ object MtkVocoder {
             if (opt != null) { b.addByte(3, op.optType.toByte(), 0); b.addOffset(4, opt, 0) }
             b.endTable()
         }
-        val tv = offs(toffs); val iv = ints(g.ins.toIntArray()); val ov = ints(intArrayOf(y)); val opv = offs(ooffs); val sn = b.createString("micmask_dec")
+        val tv = offs(toffs); val iv = ints(g.ins.toIntArray()); val ov = ints(intArrayOf(y)); val opv = offs(ooffs); val sn = b.createString(graphName)
         b.startTable(6); b.addOffset(0, tv, 0); b.addOffset(1, iv, 0); b.addOffset(2, ov, 0); b.addOffset(3, opv, 0); b.addOffset(4, sn, 0)
         val sg = b.endTable()
         fun tmap(i: Int): Int { val nm = b.createString(if (i == y) "y" else g.ts[i].name); b.startTable(2); b.addOffset(0, nm, 0); b.addInt(1, i, 0); return b.endTable() }
         val si = offs(g.ins.map { tmap(it) }); val so = offs(listOf(tmap(y))); val sk = b.createString("serving_default")
         b.startTable(5); b.addOffset(0, si, 0); b.addOffset(1, so, 0); b.addOffset(2, sk, 0); b.addInt(4, 0, 0)
         val sig = b.endTable()
-        val sigv = offs(listOf(sig)); val cv = offs(coffs); val sgv = offs(listOf(sg)); val bv = offs(bufs); val desc = b.createString("MicMask NWC dec $VERSION")
+        val sigv = offs(listOf(sig)); val cv = offs(coffs); val sgv = offs(listOf(sg)); val bv = offs(bufs); val desc = b.createString("MicMask $graphName $VERSION")
         b.startTable(10); b.addInt(0, 3, 0); b.addOffset(1, cv, 0); b.addOffset(2, sgv, 0); b.addOffset(3, desc, 0); b.addOffset(4, bv, 0); b.addOffset(7, sigv, 0)
         val model = b.endTable()
         b.finish(model, "TFL3")
@@ -268,6 +284,45 @@ object MtkVocoder {
     fun open(split: NeonVocoder.Split, t: Int, samples: List<Triple<FloatArray, FloatArray, FloatArray?>>?,
              ref: ((FloatArray, Int, FloatArray, FloatArray?) -> FloatArray)?): Dec? {
         rejectSnr.set(null)
+        if (!supported) return null
+        val stem = split.blob.name.removeSuffix(".mmvoc")
+        val base = File(split.blob.parentFile, "$stem.mtk${t}_$VERSION")
+        if (!crashEnter(base, File(base.path + ".json"), "天玑 NPU 声码器")) return null
+        try { return openBody(split, t, samples, ref) } finally { crashExit(base) }
+    }
+
+    // ------------------------------------------------------------ 崩溃保护
+    // alpha.7 真机（OPPO PKM110 / MT6897）：联发科 Neuron 编译器在 NeuronCompilation_finish 里段错误，整个注入进程崩溃，
+    // 结论还没写就死了，于是每次重启都再编译一次、再崩（21:25–21:27 连崩 4 次）。现在编译 / 试跑 / 校验前先写「进行中」标记，
+    // 正常结束（成功或 Java 层失败）删掉；下次打开时标记还在 = 上次在这一步进程死了。连续 2 次就判本机不可用，并在同目录记一个
+    // 本机崩溃文件，之后这个目录里的天玑 NPU（声码器 / HuBERT）都不再试，避免换个块长又崩一轮。
+    private const val CRASH_LIMIT = 2
+    private fun crashFile(dir: File) = File(dir, ".mtk_npu_crash_$VERSION.json")
+    /** 本目录之前因进程崩溃判定过天玑 NPU 不可用：返回原因 */
+    internal fun crashedHere(dir: File): String? = crashFile(dir).takeIf { it.isFile }?.let { f ->
+        runCatching { org.json.JSONObject(f.readText()).optString("why") }.getOrDefault("?")
+    }
+    /** 返回 false = 不要再试（已判定崩溃） */
+    internal fun crashEnter(base: File, meta: File, what: String): Boolean {
+        val dir = base.parentFile ?: return true
+        crashedHere(dir)?.let { L.w("$what：本机之前在天玑 NPU 编译 / 试跑时进程崩溃（$it），不再尝试，用 CPU；删除 ${crashFile(dir).name} 可重试"); return false }
+        val mark = File(base.path + ".running")
+        val n = if (mark.isFile) runCatching { mark.readText().trim().toInt() }.getOrDefault(1) else 0
+        if (n >= CRASH_LIMIT) {
+            val why = "连续 $n 次在编译 / 试跑 ${base.name} 时进程退出（多半是联发科 Neuron 编译器崩溃）· ${soc()}"
+            L.w("$what：$why；判定本机不可用，之后用 CPU（删除 ${meta.name} 和 ${crashFile(dir).name} 可重试）")
+            runCatching { meta.writeText(org.json.JSONObject().put("ok", false).put("why", why).put("crash", true).put("soc", soc()).toString()) }
+            runCatching { crashFile(dir).writeText(org.json.JSONObject().put("why", why).put("soc", soc()).put("ver", VERSION).toString()) }
+            mark.delete(); return false
+        }
+        if (n > 0) L.w("$what：上次编译 / 试跑 ${base.name} 时进程退出（第 $n 次），再试一次；连续 $CRASH_LIMIT 次就不再试")
+        runCatching { mark.writeText((n + 1).toString()) }
+        return true
+    }
+    internal fun crashExit(base: File) { File(base.path + ".running").delete() }
+
+    private fun openBody(split: NeonVocoder.Split, t: Int, samples: List<Triple<FloatArray, FloatArray, FloatArray?>>?,
+             ref: ((FloatArray, Int, FloatArray, FloatArray?) -> FloatArray)?): Dec? {
         if (!supported) return null
         val lib = libDir() ?: run { L.w("天玑 NPU 声码器：找不到 LiteRT 联发科库（libLiteRtDispatch_MediaTek.so）"); return null }
         val stem = split.blob.name.removeSuffix(".mmvoc")
