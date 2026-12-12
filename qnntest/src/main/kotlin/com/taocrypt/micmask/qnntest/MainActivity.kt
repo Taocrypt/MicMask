@@ -22,6 +22,7 @@ import java.io.File
  *    没装正式版 / 没用过 AI 变声时，用「选择模型文件」自己挑 .onnx（可多选）。
  * 2. 「App 进程测试」「shell 进程测试」各跑一遍 CPU / GPU / NPU。
  * 3. 「复制日志」发给开发者。
+ * qnntest-9b：「导出日志」「复制日志」固定在顶部一行；新增「1''. 导入模型压缩包（zip）」流式解压到模型目录。
  * qnntest-9：「11」「12」天玑 NPU 走 LiteRT CompiledModel + MediaTek NeuroPilot。用 1' 导入成对的 <名>.onnx、<名>.tflite、<名>.onnx.inputs。
  * qnntest-4：「4. qnntest-4 App 进程」只测 dec_rewrite.py 的产物（*_dec_*、*_synth_rw）和 hubert_f32_static，
  *    档位 CPU / NPU fp16 / NPU fp16 整图 / NPU fp16 整图+上下文缓存。模型旁的 <模型>.onnx.inputs 一起导入。
@@ -39,11 +40,27 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         // QNN HTP 的 skel 库在 App 的 lib 目录里，DSP 侧按 ADSP_LIBRARY_PATH 找
         runCatching { Os.setenv("ADSP_LIBRARY_PATH", adsp, true) }
+        // qnntest-9b：竖屏上 16 个按钮把底部的「导出日志」挤出屏幕（按钮直接放在不滚动的纵向 LinearLayout 里，日志区再占剩余高度）。
+        // 现在：顶部固定一行「导出日志 | 复制日志」，其余按钮放进可滚动区（占约 2/5 高度），下面是日志区。
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 24) }
-        fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }.also { root.addView(it) }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun mk(t: String, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }
+        fun btn(t: String, f: () -> Unit) = mk(t, f).also { list.addView(it) }
+        fun topBtn(t: String, f: () -> Unit) = mk(t, f).also { top.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
+        topBtn("导出日志（zip，系统分享）") { exportLogs() }
+        topBtn("复制日志到剪贴板") {
+            // 剪贴板走 Binder，单次约 1 MB 上限：太长时只留最后 800k 字（完整内容用「导出日志」）
+            val t = sb.toString().let { if (it.length > 800_000) "（前面已截断，完整日志请用「导出日志」）\n" + it.takeLast(800_000) else it }
+            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("qnn", t))
+            Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+        }
         btn("1. 从 MicMask 复制模型（需 Shizuku）") { copyFromMicMask() }
         btn("1'. 选择模型文件（.onnx，可多选）") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true) }, 1)
+        }
+        btn("1''. 导入模型压缩包（zip，解压到模型目录）") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }, 3)
         }
         btn("2. App 进程测试（CPU / GPU / NPU）") { appTest() }
         btn("3. shell 进程测试（需 Shizuku）") { shellTest() }
@@ -59,15 +76,10 @@ class MainActivity : Activity() {
         btn("10. qnntest-8：档位压测 0.3 / 0.25 / 0.2 s（shell 进程，需 Shizuku，约 4 分钟）") { tierStress() }
         btn("11. qnntest-9：天玑 NPU · LiteRT（App 进程）") { appTest(tasks9(), 900_000L, q9 = true) }
         btn("12. qnntest-9：同上（shell 进程，需 Shizuku）") { shellTest9() }
-        btn("导出日志（zip，系统分享）") { exportLogs() }
-        btn("复制日志到剪贴板") {
-            // 剪贴板走 Binder，单次约 1 MB 上限：太长时只留最后 800k 字（完整内容用「导出日志」）
-            val t = sb.toString().let { if (it.length > 800_000) "（前面已截断，完整日志请用「导出日志」）\n" + it.takeLast(800_000) else it }
-            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("qnn", t))
-            Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
-        }
         log = TextView(this).apply { textSize = 11f; setTextIsSelectable(true) }
-        root.addView(ScrollView(this).apply { addView(log) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f))
+        root.addView(ScrollView(this).apply { addView(log) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 3f))
         setContentView(root)
         out("${Probe.VERSION} · 模型目录：$modelDir（现有 ${(models() + tflites()).joinToString { it.name }.ifEmpty { "无" }}）")
         out("提示：测试时保持亮屏、App 在前台；整个过程约 1–3 分钟。")
@@ -117,6 +129,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 2 && resultCode == RESULT_OK && data?.data != null) { importPack(data.data!!); return }
+        if (requestCode == 3 && resultCode == RESULT_OK && data?.data != null) { importModelZip(data.data!!); return }
         if (requestCode != 1 || resultCode != RESULT_OK || data == null) return
         val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
         bg {
@@ -126,6 +139,65 @@ class MainActivity : Activity() {
                 out("已导入 $name")
             }
         }
+    }
+
+    /**
+     * qnntest-9b：模型压缩包导入。ZipInputStream 流式解压（不整体读入内存；store / deflate 都行），每个条目先写 <名>.part 再改名覆盖同名。
+     * 只取文件名（去掉目录前缀，防 zip slip），跳过目录、__MACOSX/ 与以 . 开头的隐藏文件。日志打印每个文件名、大小、进度和完成后的模型目录清单。
+     */
+    private fun importModelZip(u: android.net.Uri) = bg {
+        val q = runCatching { contentResolver.query(u, null, null, null, null)?.use { c ->
+            if (!c.moveToFirst()) null else {
+                val ni = c.getColumnIndex("_display_name"); val si = c.getColumnIndex("_size")
+                (if (ni >= 0) c.getString(ni) else null) to (if (si >= 0 && !c.isNull(si)) c.getLong(si) else -1L)
+            }
+        } }.getOrNull()
+        val zipName = q?.first ?: u.lastPathSegment ?: "?"
+        val total = q?.second ?: -1L
+        out("导入模型压缩包 $zipName（${if (total > 0) "%.1f MB".format(total / 1e6) else "大小未知"}）→ $modelDir")
+        val ins0 = contentResolver.openInputStream(u) ?: run { out("打不开 $zipName"); return@bg }
+        var nread = 0L
+        val counting = object : java.io.FilterInputStream(java.io.BufferedInputStream(ins0, 1 shl 20)) {
+            override fun read(): Int = super.read().also { if (it >= 0) nread++ }
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) nread += it }
+            override fun skip(n: Long): Long = super.skip(n).also { if (it > 0) nread += it }
+        }
+        fun pct() = if (total > 0) " · 总进度 %.0f%%".format(nread * 100.0 / total) else " · 已读 %.1f MB".format(nread / 1e6)
+        var n = 0; var bytes = 0L; val t0 = System.currentTimeMillis()
+        try {
+            java.util.zip.ZipInputStream(counting).use { z ->
+                val buf = ByteArray(1 shl 20)
+                while (true) {
+                    val e = z.nextEntry ?: break
+                    val raw = e.name.replace('\\', '/')
+                    val name = raw.substringAfterLast('/')
+                    if (e.isDirectory || name.isEmpty()) continue
+                    if (raw.startsWith("__MACOSX/") || raw.contains("/__MACOSX/") || name.startsWith(".") || name == "Thumbs.db") { out("  跳过 $raw"); continue }
+                    val dst = File(modelDir, name); val tmp = File(modelDir, "$name.part")
+                    val size = e.size
+                    out("  解压 $name（${if (size >= 0) "%.1f MB".format(size / 1e6) else "大小未知"}）${if (dst.exists()) " · 覆盖同名" else ""}")
+                    var w = 0L; var nextLog = 50_000_000L
+                    tmp.outputStream().use { o ->
+                        while (true) {
+                            val k = z.read(buf); if (k < 0) break
+                            o.write(buf, 0, k); w += k
+                            if (w >= nextLog) { out("    $name " + "%.0f / %s MB".format(w / 1e6, if (size >= 0) "%.0f".format(size / 1e6) else "?") + pct()); nextLog += 50_000_000L }
+                        }
+                    }
+                    if (size >= 0 && w != size) { tmp.delete(); throw java.io.IOException("$name 长度不符：写出 $w B，zip 记录 $size B") }
+                    if (dst.exists()) dst.delete()
+                    if (!tmp.renameTo(dst)) { tmp.copyTo(dst, true); tmp.delete() }
+                    n++; bytes += w
+                    out("    完成 $name $w B${pct()}")
+                }
+            }
+            out("压缩包导入完成：$n 个文件，%.1f MB，用时 %.0f s".format(bytes / 1e6, (System.currentTimeMillis() - t0) / 1000.0))
+        } catch (t: Throwable) {
+            out("压缩包导入失败（已完成 $n 个文件）：$t")
+            modelDir.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
+        }
+        out("模型目录 $modelDir：")
+        modelDir.listFiles()?.sortedBy { it.name }?.forEach { out("  ${it.name}  ${it.length()} B") }
     }
 
     private fun tasks(): List<Pair<File?, String>> = listOf<Pair<File?, String>>(null to "header") +
