@@ -40,6 +40,8 @@ class MainActivity : Activity() {
     private val libDir by lazy { applicationInfo.nativeLibraryDir }
     private val adsp by lazy { "$libDir;/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp" }
     @Volatile private var busy = false
+    @Volatile private var stopReq = false             // perftest-1.2：「停止」
+    @Volatile private var curProc: Process? = null    // 当前 shell 子进程（「停止」/ 超时时杀掉）
 
     // ---------- perftest-1.1：状态栏 / 完成提示 ----------
     private lateinit var status: TextView
@@ -74,6 +76,7 @@ class MainActivity : Activity() {
         fun btn(t: String, f: () -> Unit) = mk(t, f).also { list.addView(it); busyBtns.add(it) }
         fun topBtn(t: String, f: () -> Unit) = mk(t, f).also { top.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
         topBtn("导出日志") { exportLogs() }.also { busyBtns.add(it) }
+        topBtn("停止") { requestStop() }
         topBtn("复制日志") {
             // 剪贴板走 Binder，单次约 1 MB 上限：太长时只留最后 800k 字（完整内容用「导出日志」）
             val t = sb.toString().let { if (it.length > 800_000) "（前面已截断，完整日志请用「导出日志」）\n" + it.takeLast(800_000) else it }
@@ -110,7 +113,7 @@ class MainActivity : Activity() {
         root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 3f))
         root.addView(ScrollView(this).apply { addView(log) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f))
         setContentView(root)
-        out("${Probe.VERSION}（perftest-1.0 = 原 qnntest-9c；1.1 加状态栏 / 完成提示）· 模型目录：$modelDir（现有 ${(models() + tflites()).joinToString { it.name }.ifEmpty { "无" }}）")
+        out("${Probe.VERSION}（perftest-1.0 = 原 qnntest-9c；1.1 加状态栏 / 完成提示；1.2 加「停止」和 shell 单项超时）· 模型目录：$modelDir（现有 ${(models() + tflites()).joinToString { it.name }.ifEmpty { "无" }}）")
         out("提示：测试时保持亮屏、App 在前台；整个过程约 1–3 分钟。")
         runCatching { Shizuku.addBinderDeadListener(shizukuDead) }
         // Android 13+：通知要运行时权限；拒绝也没关系，结束时只弹 Toast
@@ -146,7 +149,7 @@ class MainActivity : Activity() {
         ui.removeCallbacks(tick)
         setButtonsEnabled(true)
         val ok = err == null && fails.isEmpty()
-        val msg = if (ok) "已完成：$name · 用时 ${mmss(elapsed)}" else {
+        val msg = if (stopReq && err == null) "已停止：$name · 用时 ${mmss(elapsed)}" + (if (fails.isNotEmpty()) " · ${fails.first()}" else "") else if (ok) "已完成：$name · 用时 ${mmss(elapsed)}" else {
             val why = err?.let { "异常 ${it.javaClass.simpleName}${it.message?.let { m -> "：" + m.take(80) } ?: ""}" }
                 ?: (fails.first() + if (fails.size > 1) "（共 ${fails.size} 处）" else "")
             "失败：$why · $name · 用时 ${mmss(elapsed)}"
@@ -173,6 +176,10 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_NOTIFY = 9
+        const val RC_TIMEOUT = -1001
+        const val RC_STOPPED = -1002
+        /** 12（shell · LiteRT）单项超时：header 60 s；NPU 档首次编译约 4 s、20 次推理约 2 s，给 180 s；CPU 档 20 次约 6–8 s，给 120 s */
+        fun shellTimeout9(tier: String) = when { tier == "header" -> 60_000L; tier.contains("npu") -> 180_000L; else -> 120_000L }
         private const val NOTIFY_CH = "perftest_done"
         private const val COLOR_IDLE = 0xFF616161.toInt()   // 灰
         private const val COLOR_RUN = 0xFF1565C0.toInt()    // 蓝：进行中
@@ -190,7 +197,7 @@ class MainActivity : Activity() {
         if (busy) { Toast.makeText(this, "已有测试在进行中：$runName", Toast.LENGTH_SHORT).show(); return }
         busy = true
         val nm = name.ifEmpty { "任务" }
-        runName = nm; runT0 = System.currentTimeMillis(); runProg = ""; runShizuku = shizuku; runFails.clear()
+        runName = nm; runT0 = System.currentTimeMillis(); runProg = ""; runShizuku = shizuku; runFails.clear(); stopReq = false
         setButtonsEnabled(false); ui.removeCallbacks(tick); ui.post(tick)
         Thread {
             var err: Throwable? = null
@@ -214,12 +221,46 @@ class MainActivity : Activity() {
     }
 
     /** 以 shell 身份跑命令（newProcess 在 API 13 是私有的，反射调用），逐行回调 */
-    private fun sh(cmd: String, line: (String) -> Unit): Int {
+    private fun newShProc(cmd: String): Process {
         val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
         m.isAccessible = true
-        val p = m.invoke(null, arrayOf("sh", "-c", "$cmd 2>&1"), null, null) as Process
-        p.inputStream.bufferedReader().forEachLine(line)
-        return p.waitFor()
+        return m.invoke(null, arrayOf("sh", "-c", "$cmd 2>&1"), null, null) as Process
+    }
+
+    /**
+     * 以 shell 身份跑命令，逐行回调。perftest-1.2：timeoutMs > 0 时超时就杀掉（返回 RC_TIMEOUT）；点「停止」也会杀掉（返回 RC_STOPPED）。
+     * 杀法：destroy() 外壳 sh，再 pkill 掉 shell 侧的 ShellProbe（app_process 是 sh 的子进程，destroy 不一定连带杀掉）。
+     * 1.1 及以前没有超时：12 在某些机型上第 4/13 项（shell 进程第一次跑 NPU）卡住就一直等下去。
+     */
+    private fun sh(cmd: String, timeoutMs: Long = 0L, line: (String) -> Unit): Int {
+        if (stopReq) return RC_STOPPED
+        val p = newShProc(cmd)
+        curProc = p
+        val reader = Thread { runCatching { p.inputStream.bufferedReader().forEachLine(line) } }.apply { isDaemon = true; start() }
+        val t0 = System.currentTimeMillis()
+        var rc: Int? = null
+        while (rc == null) {
+            if (runCatching { p.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(false)) { rc = runCatching { p.exitValue() }.getOrDefault(-1); break }
+            if (stopReq) { killShell(p); rc = RC_STOPPED }
+            else if (timeoutMs > 0 && System.currentTimeMillis() - t0 > timeoutMs) { killShell(p); rc = RC_TIMEOUT }
+        }
+        reader.join(3000)
+        curProc = null
+        return rc ?: -1
+    }
+
+    private fun killShell(p: Process) {
+        runCatching { p.destroy() }
+        runCatching { newShProc("pkill -9 -f 'com.taocrypt.micmask.perftest.ShellProbe'; true").waitFor(5, java.util.concurrent.TimeUnit.SECONDS) }
+    }
+
+    /** 「停止」：shell 测试立刻杀掉当前子进程并跳过剩余项；App 进程测试在当前项结束（或超时）后停 */
+    private fun requestStop() {
+        if (!busy) { Toast.makeText(this, "没有进行中的测试", Toast.LENGTH_SHORT).show(); return }
+        stopReq = true
+        out("== 已点「停止」：结束当前项，跳过剩余项 ==")
+        prog("正在停止…")
+        Thread { curProc?.let { killShell(it) } }.start()
     }
 
     private fun copyFromMicMask() {
@@ -240,10 +281,17 @@ class MainActivity : Activity() {
         if (requestCode == 3 && resultCode == RESULT_OK && data?.data != null) { importModelZip(data.data!!); return }
         if (requestCode != 1 || resultCode != RESULT_OK || data == null) return
         val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
-        bg("导入模型文件（${uris.size} 个）") {
-            uris.forEachIndexed { i, u ->
-                prog("第 ${i + 1}/${uris.size} 个文件")
-                val name = (contentResolver.query(u, null, null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow("_display_name")) else null } ?: "model_${System.nanoTime()}.onnx")
+        fun nameOf(u: android.net.Uri) = runCatching { contentResolver.query(u, null, null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow("_display_name")) else null } }.getOrNull()
+        // perftest-1.2：多选里选了 zip 不再原样复制进模型目录（1.1 真机上残留了 355 MB 的 zip），只选一个 zip 时直接按「1''」解压
+        val zips = uris.filter { nameOf(it)?.endsWith(".zip", true) == true }
+        if (zips.size == 1 && uris.size == 1) { importModelZip(zips[0]); return }
+        val files = uris - zips.toSet()
+        if (zips.isNotEmpty()) out("跳过 ${zips.size} 个 zip（${zips.joinToString { nameOf(it) ?: "?" }}）：压缩包请用「1''. 导入模型压缩包」")
+        if (files.isEmpty()) return
+        bg("导入模型文件（${files.size} 个）") {
+            files.forEachIndexed { i, u ->
+                prog("第 ${i + 1}/${files.size} 个文件")
+                val name = nameOf(u) ?: "model_${System.nanoTime()}.onnx"
                 contentResolver.openInputStream(u)?.use { i -> File(modelDir, name).outputStream().use { i.copyTo(it) } }
                 out("已导入 $name")
             }
@@ -301,7 +349,7 @@ class MainActivity : Activity() {
                     out("    完成 $name $w B${pct()}")
                 }
             }
-            out("压缩包导入完成：$n 个文件，%.1f MB，用时 %.0f s".format(bytes / 1e6, (System.currentTimeMillis() - t0) / 1000.0))
+            out("压缩包导入完成：$n 个文件，%.1f MB，用时 %.1f s".format(bytes / 1e6, (System.currentTimeMillis() - t0) / 1000.0))
         } catch (t: Throwable) {
             out("压缩包导入失败（已完成 $n 个文件）：$t")
             noteFail("压缩包导入失败：${t.javaClass.simpleName}${t.message?.let { ": " + it.take(60) } ?: ""}")
@@ -336,6 +384,7 @@ class MainActivity : Activity() {
         val start = all.size
         val lst = list?.invoke() ?: tasks(); var idx = 0   // 1.1：任务列表在 bg 里取（缺模型时记入本次状态）
         for ((m, tier) in lst) {
+            if (stopReq) break
             prog(++idx, lst.size)
             if (m != null) out("-- ${m.name} · ${tierName(tier)}")
             val f = File(cacheDir, "probe.log"); f.delete()
@@ -477,6 +526,7 @@ class MainActivity : Activity() {
                 "CLASSPATH='$apk' app_process -Djava.class.path='$apk' -Djava.library.path='$libDir' /system/bin com.taocrypt.micmask.perftest.ShellProbe"
             val lst = tasks6(); var idx = 0
             for ((m, tier) in lst) {
+                if (stopReq) break
                 prog(++idx, lst.size)
                 if (m != null) out("-- ${m.name} · ${tierName(tier)}（shell）")
                 val rc = sh(if (m == null) "$base header" else "$base '${m.path}' $tier q6") { out(it) }
@@ -495,6 +545,7 @@ class MainActivity : Activity() {
                 "CLASSPATH='$apk' app_process -Djava.class.path='$apk' -Djava.library.path='$libDir' /system/bin com.taocrypt.micmask.perftest.ShellProbe"
             val lst = list?.invoke() ?: tasks(); var idx = 0   // 1.1：任务列表在 bg 里取（缺模型时记入本次状态）
             for ((m, tier) in lst) {
+                if (stopReq) break
                 prog(++idx, lst.size)
                 if (m != null) out("-- ${m.name} · ${tierName(tier)}（shell）")
                 val rc = sh(if (m == null) "$base header" else "$base '${m.path}' $tier") { out(it) }
@@ -580,11 +631,27 @@ class MainActivity : Activity() {
             val base = "export LD_LIBRARY_PATH='$libDir'; export MICMASK_LIBDIR='$libDir'; export MICMASK_LRTCACHE=/data/local/tmp/micmask-lrtcache; export TMPDIR=/data/local/tmp; " +
                 "CLASSPATH='$apk' app_process -Djava.class.path='$apk' -Djava.library.path='$libDir' /system/bin com.taocrypt.micmask.perftest.ShellProbe"
             val lst = tasks9(); var idx = 0
+            var npuHung = false   // 1.2：shell 进程里 NPU 超时一次后，其余 NPU 档直接跳过（同样会卡，省得每项再等 3 分钟）
             for ((m, tier) in lst) {
+                if (stopReq) break
                 prog(++idx, lst.size)
+                val nm = m?.name?.removeSuffix(".tflite")
                 if (m != null) out("-- ${m.name} · ${tierName(tier)}（shell）")
-                val rc = sh(if (m == null) "$base header q9" else "$base '${m.path}' $tier q9") { out(it) }
-                if (rc != 0 && m != null) { out("  shell 进程异常退出 rc=$rc"); out("RESULT|${m.name.removeSuffix(".tflite")}|$tier|CRASH"); noteFail("shell 进程异常退出 rc=$rc（${m.name} · ${tierName(tier)}）") }
+                if (m != null && npuHung && tier.contains("npu")) { out("  跳过：shell 进程里 NPU 前面已超时"); out("RESULT|$nm|$tier|SKIP"); continue }
+                val to = shellTimeout9(tier)
+                val t1 = System.currentTimeMillis()
+                val rc = sh(if (m == null) "$base header q9" else "$base '${m.path}' $tier q9", to) { out(it) }
+                when {
+                    rc == RC_STOPPED -> { out("  已停止（本项未完成）"); if (m != null) out("RESULT|$nm|$tier|STOP") }
+                    rc == RC_TIMEOUT -> {
+                        out("  超时：${to / 1000} s 无结果，已杀掉 shell 进程（上面最后一行就是卡住的位置）")
+                        if (m != null) out("RESULT|$nm|$tier|TIMEOUT")
+                        noteFail("超时 ${to / 1000} s（${m?.name ?: "header"} · ${tierName(tier)}，shell）")
+                        if (tier.contains("npu")) npuHung = true
+                    }
+                    rc != 0 && m != null -> { out("  shell 进程异常退出 rc=$rc"); out("RESULT|$nm|$tier|CRASH"); noteFail("shell 进程异常退出 rc=$rc（${m.name} · ${tierName(tier)}）") }
+                    else -> if (m != null) out("  （shell 本项用时 %.1f s）".format((System.currentTimeMillis() - t1) / 1000.0))
+                }
             }
             Probe.summary9(all.drop(start), "shell 进程").forEach(::out)
         }
