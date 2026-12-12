@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- perftest-1.1：测试完成 / 失败时 App 在后台发本地通知（Android 13+ 运行时申请，拒绝则只 Toast） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application android:label="MicMask 性能测试" android:extractNativeLibs="true"
         android:theme="@android:style/Theme.DeviceDefault">
         <!-- QNN HTP 需要系统里的 libcdsprpc.so（厂商库，需声明） -->
