@@ -233,12 +233,12 @@ object MtkRmvpe {
     }
 
     class Rm internal constructor(private val env: Environment, private val m: CompiledModel, private val ort: OrtEnvironment,
-                                  val tail: OrtSession, val t: Int, var desc: String, private val closeTail: (OrtSession) -> Unit) : java.io.Closeable {
+                                  val tail: OrtSession, override val t: Int, override var desc: String, private val closeTail: (OrtSession) -> Unit) : NpuRmvpe {
         private val ins = m.createInputBuffers()
         private val outs = m.createOutputBuffers()
         private val tr = FloatArray(t * 128)
         /** flat = Rmvpe.padMel 的 [mel][帧] 展平（帧数 t）→ salience [t·360] */
-        @Synchronized fun run(flat: FloatArray): FloatArray {
+        @Synchronized override fun run(flat: FloatArray): FloatArray {
             require(flat.size == 128 * t) { "RMVPE NPU 输入 ${flat.size} ≠ ${128 * t}" }
             for (mm in 0 until 128) { val o = mm * t; for (f in 0 until t) tr[f * 128 + mm] = flat[o + f] }
             ins[0].writeFloat(tr); m.run(ins, outs)
@@ -292,12 +292,14 @@ object MtkRmvpe {
         var writeMs = 0L
         if (!tfl.isFile || tfl.length() == 0L || !tailF.isFile || tailF.length() == 0L) {
             val t0 = System.nanoTime()
-            val nOps = try { writeTflite(src, t, tfl).also { writeTail(src, t, tailF) } } catch (e: Throwable) { tfl.delete(); tailF.delete(); return bad("写图失败", e) }
+            // mtknpu5：尾段也先写临时文件再改名（以前直接写，中途退出留下半个文件，下次建会话失败就被判不可用）
+            val nOps = try { writeTflite(src, t, tfl).also { MtkVocoder.atomicWrite(tailF) { f -> writeTail(src, t, f) } } } catch (e: Throwable) { tfl.delete(); tailF.delete(); return bad("写图失败", e) }
             writeMs = (System.nanoTime() - t0) / 1_000_000
             L.i("天玑 NPU 音高：已写出 ${tfl.name}（${tfl.length() shr 20} MB，$nOps 个算子）+ 尾段 ${tailF.length() shr 10} KB，${writeMs}ms")
             cache.deleteRecursively()
         }
         val tail = try { mkTail(tailF) } catch (e: Throwable) { tailF.delete(); return bad("尾段（GRU）建会话失败", e) }
+        MtkVocoder.cacheGuard(cache, "天玑 NPU 音高")
         cache.mkdirs()
         val fresh = cache.listFiles().isNullOrEmpty()
         runCatching { android.system.Os.setenv("TMPDIR", cache.absolutePath, true) }
@@ -329,6 +331,7 @@ object MtkRmvpe {
             runCatching { meta.writeText(org.json.JSONObject().put("ok", ok).put("why", why).put("cos", cos).put("soc", soc).put("runMs", runMs).toString()) }
             if (!ok) { rm.close(); cache.deleteRecursively(); tfl.delete(); tailF.delete(); return null }
         }
+        MtkVocoder.cacheOk(cache)
         return rm
     }
 }

@@ -172,6 +172,7 @@ object QnnHubert {
      * round16：读生成的上下文模型（ep.context_embed_mode=1）里有几个 EPContext（= QNN 分区）、几个留在 CPU 的节点及其算子，
      * 记一行日志。分区很多说明有算子没上 NPU（每个分区之间来回拷贝，慢且容易超时），定位 6033 用。
      */
+    internal fun ctxSummaryOf(f: File): String = ctxSummary(f)
     private fun ctxSummary(f: File): String = runCatching {
         val b = f.readBytes()
         val gf = fields(b, 0, b.size).firstOrNull { it.num == 7 && it.wire == 2 } ?: return "没有 graph"

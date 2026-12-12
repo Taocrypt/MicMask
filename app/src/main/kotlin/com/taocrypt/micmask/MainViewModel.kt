@@ -3408,6 +3408,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         if (inj.engGenNow() > gen0) break
                         val es = inj.engState
                         val stage = when {
+                            es.contains("NPU 特征") -> tr("准备 NPU 特征模型（首次约 10–40 秒）…")
                             es.contains("测速") -> tr("首次使用，测速中…")
                             es.contains("声码器") -> tr("准备声码器…")
                             es.contains("合成器") -> tr("加载合成器…")

@@ -21,6 +21,10 @@
 - 修复（实测问题，12-12 OnePlus PLC110 / MT6991）：HuBERT 天玑 NPU 写图失败「ONNX 缺初始值 onnx::MatMul_2562_zero_point」，本机判不可用后一直走 CPU。hubert_dyn8.onnx 的 int8 零点存在 int32_data 而不是 raw_data，手机上的 ONNX 解析只认 raw_data；现在两种都认。图文件名改为 .mtkhub2_…，旧的失败记录自动作废，不用手动删
 - 新增（测试中）：音高（RMVPE）上天玑 NPU。12-12 MT6991 / MT6993 实测 0.25 s 档 rmvpe 45–65 ms，HuBERT 上 NPU 后是特征里剩下的大头。天玑上开关改名「HuBERT / 音高用 NPU」，音高算法是 RMVPE 时一起生效：在手机上从 rmvpe_q8.onnx 取权重，U-Net 卷积段写成 .tflite（207 个算子：QLinearConv 反量化成 fp32 CONV_2D 并融合 ReLU，ConvTranspose+BN 写成 VALID TRANSPOSE_CONV 再切边，AVERAGE_POOL_2D、CONCATENATION）交给天玑 NPU；双向 GRU + 全连接现场写成约 4.6 MB 的小 onnx 留在 CPU（ORT，原模型里约占 12%）。首次与 CPU 全模型比 salience 余弦（≥0.97 启用），不比 CPU 慢一倍以上就用，出错当场改 CPU。图按帧数固定（0.25 s 档 128 帧），帧数不同的那次走 CPU。约另占 500 MB。沙箱同写法：salience 余弦 0.995–0.9998，f0 中位差 0.4–1.7 音分；未真机。日志见 docs/lag-prompt.md「天玑 NPU 音高」
 - 手册 manual-rev 2026120160（推理后端：天玑「HuBERT / 音高用 NPU」）
+- 修复（读码发现，12-13 天玑真机首次准备实测 MT6991 约 12.5 s、MT6993 约 36 s）：NPU 模型准备期间中断的后果。① 音高尾段 onnx 改为先写临时文件再改名（以前直接写，中途退出留下半个文件，下次建会话失败就被记成「本机不可用」）；② 编译缓存成功后才记完成标记，缺标记的半截缓存删掉重编；③ 注入进程因 App 退出 / 划掉而自清理、以及 App 进程上次是用户结束 / 系统回收时，不再把编译中断计为「崩溃」（以前连续两次就把整个目录的天玑 NPU 停用，连声码器一起）。崩溃计数只算原生崩溃
+- 准备 NPU 特征模型时状态行显示「准备 NPU 特征模型（首次约 10–40 秒）…」；设置说明和手册里的首次时长由「约 20–60 秒」改为「约 10–40 秒」
+- 新增（测试中，未真机）：音高（RMVPE）上骁龙 NPU。骁龙的开关同样改名「HuBERT / 音高用 NPU」；打开且音高算法是 RMVPE 时，在手机上从 rmvpe_q8.onnx 写一个静态 fp32 卷积段 onnx（权重外置），交给 QNN HTP（fp16）生成上下文缓存，GRU 尾段与天玑共用、留在 CPU。以前整图上 HTP 失败（量化卷积、GRU、动态形状），这三样都去掉了。沙箱 ORT CPU 跑同一张图对原模型 salience 余弦 0.995–0.9998。校验余弦 ≥ 0.97 才用，比 CPU 慢一倍以上不用
+- 手册 manual-rev 2026120161（推理后端：「HuBERT / 音高用 NPU」首次时长、中断说明、骁龙音高）
 
 ## [2.1.4-alpha.6] - 2026-12-09
 

@@ -1494,6 +1494,8 @@ class InjectorService : Binder {
         InjectorGuard.record("自清理并退出：$why；退出前注入中=$armed")
         guardCleanup(why)
         runCatching { engine?.stop() }
+        // mtknpu5：正在编译天玑 / 骁龙 NPU 模型时被这里结束（App 退出 / 划掉）不算编译崩溃
+        runCatching { com.taocrypt.micmask.MtkVocoder.clearRunningMarks("注入进程自清理：$why") }
         InjectorGuard.record("已注销注入并还原，结束进程")
         InjectorGuard.markCleanExit()
         System.out.flush()

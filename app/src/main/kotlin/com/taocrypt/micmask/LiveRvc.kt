@@ -960,11 +960,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
         index?.let { L.i("live 检索索引：${it.ntotal} 条 × ${it.d} 维，${it.nlist} 簇，比例 $indexRate") }
         L.i("live 特征维度 $emb（${if (emb == 256) "RVC v1" else "RVC v2"}）${if (compatOf(netG!!) != null) " 兼容模式" else ""}")
         hubNpuNote = ""
+        // mtknpu5：首次要在手机上生成并编译 NPU 版 HuBERT / 音高（9400+ 实测约 12.5 s、9500 约 36 s），期间不出声，状态栏给个提示
+        if (hubWant) onLog("准备 NPU 特征模型（首次约 10–40 秒）…")
         if (!hubWant && mtkHub != null) { runCatching { mtkHub?.close() }; mtkHub = null }
         if (hubWant && !hubertNpu) runCatching { featMs = tryNpuHubert(featMs) }.onFailure { L.e("live NPU HuBERT 失败，留在 CPU", it) }
         // alpha.7：天玑上「HuBERT / 音高用 NPU」同时把 RMVPE 的卷积部分放上 NPU（GRU 留 CPU）
         if (!hubWant && mtkRm != null) { runCatching { mtkRm?.close() }; mtkRm = null }
-        if (hubWant && MtkVocoder.supported && f0?.kind == 0) runCatching { featMs = tryMtkRmvpe(featMs) }.onFailure { L.e("live 天玑 NPU 音高失败，留在 CPU", it) }
+        // mtknpu5：骁龙也一样（同一开关），卷积段走 QNN HTP，GRU 尾段留 CPU
+        if (hubWant && f0?.kind == 0 && (MtkVocoder.supported || qnnDirProvider != null))
+            runCatching { featMs = tryMtkRmvpe(featMs) }.onFailure { L.e("live NPU 音高失败，留在 CPU", it) }
         LEN = if (sameSession && fixed == null) pick.blockMs / 10 + XF_FR
               else synExec.measure { runNetG(phFor(netG!!), pi, pf).size / UPP }
         CUT = if (tier == 3 && LEN == 35) 5 else 0
@@ -2291,7 +2295,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     /** 天玑 NPU RMVPE（alpha.7 测试中）：卷积段在 NPU，GRU 尾段是单独的小 ORT 会话；CPU 的 RMVPE 会话 f0 仍保留 */
-    @Volatile private var mtkRm: MtkRmvpe.Rm? = null
+    @Volatile private var mtkRm: NpuRmvpe? = null
     @Volatile private var mtkRmWarnT = -1
 
     private fun noteRm(s: String) { hubNpuNote = listOf(hubNpuNote, s).filter { it.isNotEmpty() }.joinToString(" · ") }
@@ -2314,9 +2318,16 @@ class LiveRvc(private val open0: (String) -> Any?) {
         runCatching { mtkRm?.close() }; mtkRm = null
         val f = open(ModelStore.RMVPE) as? File ?: return featMs
         val t0 = System.nanoTime()
-        val rm = MtkRmvpe.open(f, t, env, mels.map { it.first }, frames, { flat -> ortRmvpeFlat(cpu, flat, t) },
-            { tf -> affinity.featurePool(effF) { OrtLoad.create(env, tf.absolutePath) { sessionOptions(effF, true) } } },
-            { s -> s.closeOwned() }) ?: run { noteRm("音高 NPU：本机不可用"); return featMs }
+        val refF: (FloatArray) -> FloatArray = { flat -> ortRmvpeFlat(cpu, flat, t) }
+        val mkTail: (File) -> OrtSession = { tf -> affinity.featurePool(effF) { OrtLoad.create(env, tf.absolutePath) { sessionOptions(effF, true) } } }
+        val closeTail: (OrtSession) -> Unit = { s -> s.closeOwned() }
+        val who = if (MtkVocoder.supported) "天玑" else "骁龙"
+        val rm: NpuRmvpe = (if (MtkVocoder.supported) MtkRmvpe.open(f, t, env, mels.map { it.first }, frames, refF, mkTail, closeTail)
+            else {
+                val dir = runCatching { qnnDirProvider?.invoke() }.getOrNull()
+                if (dir == null || !QnnVocoder.init(dir)) { noteRm("音高 NPU：还没有 NPU 组件"); return featMs }
+                QnnRmvpe.open(env, dir, f, t, mels.map { it.first }, frames, refF, mkTail, closeTail)
+            }) ?: run { noteRm("音高 NPU：本机不可用"); return featMs }
         mtkRm = rm
         var ms = 0L
         try {
@@ -2325,9 +2336,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
         } catch (e: Throwable) { mtkRm = null; runCatching { rm.close() }; noteRm("音高 NPU：试跑出错"); throw e }
         if (mtkRm !== rm) { noteRm("音高 NPU：试跑出错"); return featMs }
         ms /= 3_000_000
-        L.i("live 天玑 NPU 音高（RMVPE）就绪：${ms}ms（含 mel；CPU ${f0Ms}ms），用时 ${(System.nanoTime() - t0) / 1_000_000}ms；${rm.desc}")
-        if (f0Ms > 0 && ms >= f0Ms * 2) { L.w("live 天玑 NPU 音高比 CPU 慢一倍以上，不用"); mtkRm = null; rm.close(); noteRm("音高 NPU：比 CPU 慢，未用"); return featMs }
-        noteRm("音高天玑 NPU ${ms}ms")
+        L.i("live ${who} NPU 音高（RMVPE）就绪：${ms}ms（含 mel；CPU ${f0Ms}ms），用时 ${(System.nanoTime() - t0) / 1_000_000}ms；${rm.desc}")
+        if (f0Ms > 0 && ms >= f0Ms * 2) { L.w("live ${who} NPU 音高比 CPU 慢一倍以上，不用"); mtkRm = null; rm.close(); noteRm("音高 NPU：比 CPU 慢，未用"); return featMs }
+        noteRm("音高${who} NPU ${ms}ms")
         val nf = if (f0Ms > 0) featMs - f0Ms + ms else featMs
         benchFeatMs = nf; f0Ms = ms
         return nf

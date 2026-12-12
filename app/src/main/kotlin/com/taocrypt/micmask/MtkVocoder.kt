@@ -307,7 +307,8 @@ object MtkVocoder {
         val dir = base.parentFile ?: return true
         crashedHere(dir)?.let { L.w("$what：本机之前在天玑 NPU 编译 / 试跑时进程崩溃（$it），不再尝试，用 CPU；删除 ${crashFile(dir).name} 可重试"); return false }
         val mark = File(base.path + ".running")
-        val n = if (mark.isFile) runCatching { mark.readText().trim().toInt() }.getOrDefault(1) else 0
+        // 标记内容「次数 pid」（mtknpu5 起带 pid，App 据上次退出原因按 pid 清除，见 clearStaleMarks）
+        val n = if (mark.isFile) runCatching { mark.readText().trim().split(' ')[0].toInt() }.getOrDefault(1) else 0
         if (n >= CRASH_LIMIT) {
             val why = "连续 $n 次在编译 / 试跑 ${base.name} 时进程退出（多半是联发科 Neuron 编译器崩溃）· ${soc()}"
             L.w("$what：$why；判定本机不可用，之后用 CPU（删除 ${meta.name} 和 ${crashFile(dir).name} 可重试）")
@@ -316,10 +317,54 @@ object MtkVocoder {
             mark.delete(); return false
         }
         if (n > 0) L.w("$what：上次编译 / 试跑 ${base.name} 时进程退出（第 $n 次），再试一次；连续 $CRASH_LIMIT 次就不再试")
-        runCatching { mark.writeText((n + 1).toString()) }
+        runCatching { mark.writeText("${n + 1} ${android.os.Process.myPid()}") }
+        synchronized(active) { active.add(base.path) }
         return true
     }
-    internal fun crashExit(base: File) { File(base.path + ".running").delete() }
+    internal fun crashExit(base: File) { File(base.path + ".running").delete(); synchronized(active) { active.remove(base.path) } }
+
+    // mtknpu5：用户退出 / 划掉后台 / 停止变声导致的进程结束不算崩溃。正在编译的标记记在 active 里，
+    // 主动退出（注入进程自清理 guardExit、App 进程正常结束）前调 [clearRunningMarks] 删掉；只有原生崩溃（SIGSEGV 等）才会把标记留下。
+    private val active = HashSet<String>()
+    /** 主动退出前调用：删掉本进程正在编译 / 试跑的「进行中」标记，返回删了几个 */
+    fun clearRunningMarks(why: String): Int {
+        val xs = synchronized(active) { active.toList().also { active.clear() } }
+        for (p in xs) File("$p.running").delete()
+        if (xs.isNotEmpty()) L.i("天玑 / 骁龙 NPU：主动退出（$why），清除 ${xs.size} 个编译进行中标记，不计为崩溃")
+        return xs.size
+    }
+    /**
+     * App 启动时：上次结束的 App 进程不是崩溃（用户结束 / 划掉后台 / 系统回收等）时，删掉那个 pid 写下的「进行中」标记。
+     * 按 pid 匹配，注入进程（shell）留下的标记不受影响（它自己的主动退出在 guardExit 里清）。
+     */
+    fun clearStaleMarks(dirs: List<File>, pids: Set<Int>, why: String): Int {
+        if (pids.isEmpty()) return 0
+        var c = 0
+        for (dir in dirs) if (dir.isDirectory) dir.walkTopDown().maxDepth(3)
+            .filter { it.isFile && it.name.endsWith(".running") && (".mtk" in it.name || ".qnnrmv" in it.name) }
+            .forEach { f -> val pid = runCatching { f.readText().trim().split(' ').getOrNull(1)?.toInt() }.getOrNull(); if (pid != null && pid in pids) { f.delete(); c++ } }
+        if (c > 0) L.i("天玑 / 骁龙 NPU：上次 App 进程是$why，清除 $c 个编译进行中标记（不计为崩溃）")
+        return c
+    }
+
+    /** 先写 <名>.tmp 再改名：中途被杀只会留下 .tmp，下次重写 */
+    internal fun atomicWrite(out: File, write: (File) -> Unit) {
+        val tmp = File(out.path + ".tmp"); tmp.delete()
+        try { write(tmp) } catch (e: Throwable) { tmp.delete(); throw e }
+        out.delete(); require(tmp.renameTo(out)) { "写 ${out.name} 失败" }
+    }
+
+    /**
+     * 编译缓存完整性：编译 / 试跑成功后才在缓存旁写 <缓存>.ok。打开前缓存非空却没有 .ok = 上次编译到一半进程没了，
+     * 整个缓存删掉重编（以前会直接拿半截缓存去加载）。缓存为空时顺手删掉旧 .ok。
+     */
+    internal fun cacheGuard(cache: File, what: String) {
+        val ok = File(cache.path + ".ok")
+        val has = !cache.listFiles().isNullOrEmpty()
+        if (has && !ok.isFile) { L.w("$what：编译缓存不完整（上次编译中途退出），删掉重编"); cache.deleteRecursively() }
+        if (!has) ok.delete()
+    }
+    internal fun cacheOk(cache: File) { runCatching { File(cache.path + ".ok").writeText(System.currentTimeMillis().toString()) } }
 
     private fun openBody(split: NeonVocoder.Split, t: Int, samples: List<Triple<FloatArray, FloatArray, FloatArray?>>?,
              ref: ((FloatArray, Int, FloatArray, FloatArray?) -> FloatArray)?): Dec? {
@@ -353,6 +398,7 @@ object MtkVocoder {
             }
             cache.deleteRecursively()
         }
+        cacheGuard(cache, "天玑 NPU 声码器")
         cache.mkdirs()
         val fresh = cache.listFiles().isNullOrEmpty()
         runCatching { android.system.Os.setenv("TMPDIR", cache.absolutePath, true) }
@@ -403,6 +449,7 @@ object MtkVocoder {
             if (!ok) { dec.close(); cache.deleteRecursively(); tfl.delete(); rejectSnr.set(snr); return null }
         }
         verdicts.putIfAbsent(base.path, true)
+        cacheOk(cache)
         return dec
     }
 }

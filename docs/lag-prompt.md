@@ -227,3 +227,14 @@
 - 「live 天玑 NPU 音高：本次 X 帧与图（T 帧）不同，这段用 CPU」：窗口长度变了（换档），当次走 CPU。
 - 「live 天玑 NPU 音高推理出错，改用 CPU」；「天玑 NPU 音高：建模型失败 / 试跑失败 / 写图失败 / 尾段（GRU）建会话失败」：写 .json 结论不再试（删除 rmvpe_q8.mtkrmv*.json 可重试）。
 
+## NPU 特征模型准备中断 / 骁龙 NPU 音高（2.1.4-alpha.7 第五版起，测试中）
+
+- 「准备 NPU 特征模型（首次约 10–40 秒）…」：引擎加载时的状态（开关打开就会出现；有缓存时一闪而过）。
+- 「天玑 / 骁龙 NPU：主动退出（…），清除 N 个编译进行中标记，不计为崩溃」：注入进程自清理（App 退出 / 划掉）时正在编译。
+- 「天玑 / 骁龙 NPU：上次 App 进程是正常结束（用户结束 / 系统回收），清除 N 个编译进行中标记（不计为崩溃）」：App 启动时按上次退出的 pid 清。
+- 「…：编译缓存不完整（上次编译中途退出），删掉重编」：缓存旁没有 .ok 完成标记。mtknpu4 及以前生成的缓存都没有，升级后第一次会各重编一次。
+- 「骁龙 NPU 音高：已写出 rmvpe_q8.qnnrmv<T>_<arch>_<QNN 版本>.head.onnx（N 个节点，权重 M MB，Tms）」→「已生成 QNN 上下文 ….ctx.onnx（N MB，Tms）；QNN 分区 a 个，CPU 节点 b 个（…）」：b 应为 0；不为 0 说明有算子没上 HTP（这时 .head.onnx.data 会保留给 CPU 节点读）。
+- 「骁龙 NPU 音高：骁龙 NPU（QNN … HTP）fp16 · SoC · T=128 · 首次生成 / 从缓存加载 · 单次（含 CPU 尾段）Yms」；「骁龙 NPU 音高校验：与 CPU 版 salience 平均余弦 c（阈值 0.97）」。
+- 「live 骁龙 NPU 音高（RMVPE）就绪：Yms（含 mel；CPU Zms）」：之后块日志 rmvpe= 是这条路；「音高 NPU：还没有 NPU 组件」= 没下载 QNN 组件。
+- 「骁龙 NPU 音高：生成 QNN 上下文失败 / 试跑失败（QNN 错误名）/ 写图失败」：写 .json 结论不再试（删 rmvpe_q8.qnnrmv*.json 可重试）。
+

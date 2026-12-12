@@ -106,7 +106,14 @@ object L {
         if (Build.VERSION.SDK_INT >= 30) runCatching {
             val am = ctx.getSystemService(android.app.ActivityManager::class.java)
             // phone15：多记 importance（被杀时在前台/前台服务/后台…）、pss/rss、进程名、status，方便判断被谁杀（系统省电、厂商清理、内存不足）
-            am.getHistoricalProcessExitReasons(ctx.packageName, 0, 5).forEach { r ->
+            val exits = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 5)
+            // mtknpu5：非崩溃结束的 App 进程（用户结束、划掉后台、系统回收…）留下的 NPU 编译「进行中」标记不算崩溃
+            runCatching {
+                val crash = setOf(android.app.ApplicationExitInfo.REASON_CRASH, android.app.ApplicationExitInfo.REASON_CRASH_NATIVE, android.app.ApplicationExitInfo.REASON_ANR)
+                val pids = exits.filter { it.reason !in crash }.map { it.pid }.toSet()
+                MtkVocoder.clearStaleMarks(listOfNotNull(java.io.File(ctx.filesDir, "models"), ctx.getExternalFilesDir(null)?.let { java.io.File(it, "models") }), pids, "正常结束（用户结束 / 系统回收）")
+            }
+            exits.forEach { r ->
                 if (r.timestamp > System.currentTimeMillis() - 3 * 86400_000L)
                     sys(if (r.reason == android.app.ApplicationExitInfo.REASON_CRASH || r.reason == android.app.ApplicationExitInfo.REASON_ANR ||
                             r.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) 'W' else 'I',

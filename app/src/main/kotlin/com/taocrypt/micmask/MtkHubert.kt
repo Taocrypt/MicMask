@@ -354,6 +354,7 @@ object MtkHubert {
             L.i("天玑 NPU HuBERT：已写出 ${tfl.name}（${tfl.length() shr 20} MB，$nOps 个算子，${writeMs}ms）")
             cache.deleteRecursively()
         }
+        MtkVocoder.cacheGuard(cache, "天玑 NPU HuBERT")
         cache.mkdirs()
         val fresh = cache.listFiles().isNullOrEmpty()
         runCatching { android.system.Os.setenv("TMPDIR", cache.absolutePath, true) }
@@ -385,6 +386,7 @@ object MtkHubert {
             runCatching { meta.writeText(org.json.JSONObject().put("ok", ok).put("why", why).put("cos", cos).put("soc", soc).put("runMs", runMs).toString()) }
             if (!ok) { hub.close(); cache.deleteRecursively(); tfl.delete(); return null }
         }
+        MtkVocoder.cacheOk(cache)
         return hub
     }
 }
