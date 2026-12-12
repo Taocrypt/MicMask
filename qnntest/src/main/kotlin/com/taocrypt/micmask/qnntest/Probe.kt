@@ -23,7 +23,7 @@ object Probe {
     private val env by lazy { OrtEnvironment.getEnvironment() }
 
     fun header(out: (String) -> Unit, where: String) {
-        out("== MicMask NPU 测试 $VERSION · $where ==")
+        out("== MicMask 性能测试 $VERSION · $where ==")
         out("设备 ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
         if (android.os.Build.VERSION.SDK_INT >= 31) out("SoC ${android.os.Build.SOC_MANUFACTURER} ${android.os.Build.SOC_MODEL}")
         out("hardware ${android.os.Build.HARDWARE} · board ${android.os.Build.BOARD}")
