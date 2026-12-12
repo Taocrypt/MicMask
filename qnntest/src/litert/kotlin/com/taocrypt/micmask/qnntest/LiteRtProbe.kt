@@ -32,6 +32,7 @@ import java.nio.FloatBuffer
 object LiteRtProbe {
     const val AVAILABLE = true
     private const val VER = "2.4.2"
+    const val VERSION_NAME = "LiteRT $VER + litert-npu-runtime-mediatek $VER"
     private val ortEnv by lazy { OrtEnvironment.getEnvironment() }
     val NEURON_LIBS = listOf("libneuronusdk_adapter.mtk.so", "libneuronusdk_adapter.9.mtk.so", "libneuron_adapter_mgvi.so", "libneuron_sys_util.mtk.so", "libapuwareutils_v2.mtk.so")
 

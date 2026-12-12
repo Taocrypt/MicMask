@@ -59,8 +59,11 @@ class MainActivity : Activity() {
         btn("10. qnntest-8：档位压测 0.3 / 0.25 / 0.2 s（shell 进程，需 Shizuku，约 4 分钟）") { tierStress() }
         btn("11. qnntest-9：天玑 NPU · LiteRT（App 进程）") { appTest(tasks9(), 900_000L, q9 = true) }
         btn("12. qnntest-9：同上（shell 进程，需 Shizuku）") { shellTest9() }
-        btn("复制日志") {
-            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("qnn", sb.toString()))
+        btn("导出日志（zip，系统分享）") { exportLogs() }
+        btn("复制日志到剪贴板") {
+            // 剪贴板走 Binder，单次约 1 MB 上限：太长时只留最后 800k 字（完整内容用「导出日志」）
+            val t = sb.toString().let { if (it.length > 800_000) "（前面已截断，完整日志请用「导出日志」）\n" + it.takeLast(800_000) else it }
+            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("qnn", t))
             Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
         }
         log = TextView(this).apply { textSize = 11f; setTextIsSelectable(true) }
@@ -312,6 +315,59 @@ class MainActivity : Activity() {
     }
 
     // ---------------- qnntest-9 ----------------
+    /**
+     * 导出：本次界面里的全部输出（App / shell 两组、汇总行）+ 设备信息 + logcat 片段，打成 zip，经系统分享面板发出。
+     *   log.txt       界面日志全文
+     *   summary.txt   各组汇总与「汇总一行」、全部 RESULT 行
+     *   device.txt    机型 / SoC / Android / ORT 与 LiteRT 版本 / App 原生库目录 / 联发科 vendor 库是否存在
+     *   logcat-app.txt   本 App uid 的 logcat（含 :probe 进程，tag litert / tflite / onnxruntime 等）
+     *   logcat-shell.txt Shizuku 在线时以 shell 身份抓的 logcat（含 shell 进程测试与系统 neuron / apusys / 崩溃行）
+     */
+    private fun exportLogs() = bg {
+        val ts = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val dir = File(cacheDir, "export").also { d -> d.mkdirs(); d.listFiles()?.forEach { it.delete() } }
+        val zf = File(dir, "qnntest9-${android.os.Build.MODEL.replace(Regex("[^A-Za-z0-9_-]"), "_")}-$ts.zip")
+        val text = synchronized(all) { all.joinToString("\n") }
+        val lines = text.lines()
+        val keys = Regex("(?i)litert|tflite|onnxruntime|neuron|apusys|apuware|mtk_nn|mvpu|qnntest|probe|DEBUG|tombstone|FATAL|lowmemory|libc")
+        fun logcat(cmd: List<String>): String = runCatching {
+            val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val o = p.inputStream.bufferedReader().readLines().filter { keys.containsMatchIn(it) }.takeLast(20_000).joinToString("\n")
+            p.waitFor(); o
+        }.getOrElse { "抓取失败：$it" }
+        val dev = buildString {
+            appendLine("导出时间 $ts · ${Probe.VERSION} · 包 $packageName ${runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()}")
+            appendLine("机型 ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}（${android.os.Build.DEVICE}）· Android ${android.os.Build.VERSION.RELEASE}（SDK ${android.os.Build.VERSION.SDK_INT}）· 指纹 ${android.os.Build.FINGERPRINT}")
+            if (android.os.Build.VERSION.SDK_INT >= 31) appendLine("SoC ${android.os.Build.SOC_MANUFACTURER} ${android.os.Build.SOC_MODEL}")
+            appendLine("hardware ${android.os.Build.HARDWARE} · board ${android.os.Build.BOARD} · ABI ${android.os.Build.SUPPORTED_ABIS.joinToString()}")
+            appendLine("ORT ${runCatching { ai.onnxruntime.OrtEnvironment.getEnvironment().version }.getOrElse { "?" }} · ${LiteRtProbe.VERSION_NAME}")
+            appendLine("nativeLibraryDir $libDir：${File(libDir).list()?.sorted()?.joinToString() ?: "?"}")
+            for (n in listOf("libneuronusdk_adapter.mtk.so", "libneuronusdk_adapter.9.mtk.so", "libneuron_adapter_mgvi.so", "libneuron_sys_util.mtk.so", "libapuwareutils_v2.mtk.so"))
+                appendLine("  /vendor/lib64/$n 存在=${File("/vendor/lib64/$n").exists()}")
+            appendLine("模型目录 $modelDir：" + (modelDir.listFiles()?.sortedBy { it.name }?.joinToString { "${it.name}(${it.length()})" } ?: "?"))
+        }
+        val summary = lines.filter { it.startsWith("==") || it.startsWith("qnntest-") || it.contains("汇总") || it.startsWith("RESULT") || it.contains(" · ") && it.contains(": ") && !it.startsWith(" ") }.joinToString("\n")
+        val appCat = logcat(listOf("logcat", "-d", "-v", "threadtime"))
+        var shellCat = "Shizuku 未运行或未授权：没抓 shell 侧 logcat"
+        if (runCatching { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)) {
+            val b = StringBuilder()
+            runCatching { sh("logcat -d -v threadtime | grep -i -E '${keys.pattern.removePrefix("(?i)")}' | tail -n 20000") { b.append(it).append('\n') } }
+                .onFailure { b.append("抓取失败：$it") }
+            shellCat = b.toString()
+        }
+        java.util.zip.ZipOutputStream(zf.outputStream()).use { z ->
+            fun put(n: String, t: String) { z.putNextEntry(java.util.zip.ZipEntry(n)); z.write(t.toByteArray()); z.closeEntry() }
+            put("log.txt", text); put("summary.txt", summary); put("device.txt", dev); put("logcat-app.txt", appCat); put("logcat-shell.txt", shellCat)
+        }
+        out("已打包 ${zf.name}（%.1f KB）".format(zf.length() / 1024.0))
+        val uri = android.net.Uri.parse("content://${ExportProvider.AUTHORITY}/${zf.name}")
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "application/zip"; putExtra(Intent.EXTRA_STREAM, uri); putExtra(Intent.EXTRA_SUBJECT, zf.name)
+            clipData = ClipData.newRawUri(zf.name, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runOnUiThread { startActivity(Intent.createChooser(send, "导出 qnntest 日志").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+    }
+
     /** 有 .tflite 的模型（按 声码器 notail → 带尾巴 → hubert 排）× 四档；缺 .onnx / .inputs 的在测试里报 */
     private fun tasks9(): List<Pair<File?, String>> {
         val order = listOf("_dec_rw_notail", "_dec_rw.", "hubert_f32")

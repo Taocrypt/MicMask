@@ -38,6 +38,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- qnntest-9「导出日志」：只读分享 cacheDir/export 下的 zip -->
+        <provider
+            android:name=".ExportProvider"
+            android:authorities="${applicationId}.export"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <service android:name=".ProbeService" android:process=":probe" android:exported="false" />
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
