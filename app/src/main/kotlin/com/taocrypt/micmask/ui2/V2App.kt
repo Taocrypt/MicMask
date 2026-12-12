@@ -1094,6 +1094,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         }
     }
 
+    MeanVc2BenchUi(vm)
+
     // 音色独立配置总开关（2.1.4-alpha.5 草稿，默认关）：放在「恢复默认」上方，恢复默认的范围随它变
     SwitchPreference(checked = st.voiceCfgOn, onCheckedChange = { vm.setVoiceCfgEnabled(it) }, enabled = st.voicePending.isEmpty(),
         title = tr("音色独立配置"),
@@ -2907,5 +2909,45 @@ private fun PermModeCard(vm: MainViewModel, st: UiState, open: (String) -> Unit)
                 "partial" -> tr("模块已部分恢复，另一项仍关闭；点此查看")
                 else -> tr("上次开机异常，模块已自动关闭系统权限与进程内供音，点此恢复")
             }, onClick = { vm.showModuleRescue() })
+    }
+}
+
+/** MeanVC2 P0 测速（feat/meanvc2，实验）：从已添加的模型仓库下载 int8 套装（约 74 MB），用内置男声转女声测每块耗时、首出、端到端、断流 */
+@Composable
+private fun MeanVc2BenchUi(vm: MainViewModel) {
+    val prog by vm.mvcProgress.collectAsStateWithLifecycle()
+    val res by vm.mvcResult.collectAsStateWithLifecycle()
+    var ready by remember(res) { mutableStateOf(vm.mvcReady()) }
+    var ask by remember { mutableStateOf(false) }
+    val busy = prog != null
+    val player = remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { player.value?.release(); player.value = null } }
+    Text(tr("实验：MeanVC2 测速"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
+    Text(tr("测试新的「声纹变声」引擎 MeanVC2 在这台手机上跑不跑得动：用内置男声实时转成内置女声，记录每块耗时、首出延迟、端到端延迟和断流，结果写进日志。需要先停止变声；首次从已添加的模型仓库下载约 74 MB 模型"),
+        fontSize = 12.sp, color = Summary)
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (busy) TextButton(tr("停止"), onClick = { vm.mvcCancel() }, modifier = Modifier.weight(1f))
+        else {
+            TextButton(tr("测 1 分钟"), onClick = { if (ready) vm.mvcBench(60) else ask = true }, modifier = Modifier.weight(1f))
+            TextButton(tr("测 5 分钟"), onClick = { if (ready) vm.mvcBench(300) else ask = true }, modifier = Modifier.weight(1f))
+        }
+    }
+    (prog ?: res)?.let { Text(it, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp)) }
+    if (!busy && vm.mvcHasOutput()) Text(tr("试听转换结果（16 kHz）"), Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).clickable {
+        player.value?.release()
+        player.value = runCatching { android.media.MediaPlayer().apply { setDataSource(vm.mvcOutput().path); prepare(); start() } }.getOrNull()
+    }.padding(vertical = 4.dp), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
+    if (ready && !busy) Text(tr("删除 MeanVC2 模型（{0} MB）", vm.mvcSizeMb()), Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).clickable {
+        vm.mvcDelete(); ready = false
+    }.padding(vertical = 4.dp), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
+    if (ask) {
+        top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("下载 MeanVC2 模型"), onDismissRequest = { ask = false }) {
+            Text(tr("测速需要从已添加的模型仓库下载约 74 MB 的 MeanVC2 模型（Apache-2.0，来自 ASLP-lab/MeanVC2，ONNX 由 kiarina/MeanVC2-ONNX 导出），下载后校验完整性，只存在本机，可随时删除。"), fontSize = 14.sp)
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                top.yukonga.miuix.kmp.basic.TextButton(tr("取消"), onClick = { ask = false }, modifier = Modifier.weight(1f))
+                top.yukonga.miuix.kmp.basic.TextButton(tr("下载并测 1 分钟"), onClick = { ask = false; vm.mvcBench(60) },
+                    modifier = Modifier.weight(1f), colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
+            }
+        }
     }
 }

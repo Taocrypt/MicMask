@@ -1830,6 +1830,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---- 音高算法（2.1.1-alpha.27）：pref ai_f0 = "rmvpe"（默认）/ "fcpe"
     fun aiF0Fcpe(): Boolean = prefs.getString("ai_f0", "rmvpe") == "fcpe"
     fun fcpeReady(): Boolean = FcpeStore.ready(ctx)
+    // ---- MeanVC2 P0 测速（feat/meanvc2）：模型从已启用仓库 meanvc2/hashes.json 下载；测速在 App 进程跑，不经注入
+    val mvcProgress = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val mvcResult = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    @Volatile private var mvcJob: kotlinx.coroutines.Job? = null
+    @Volatile private var mvcStop = false
+    fun mvcBusy() = mvcJob?.isActive == true
+    fun mvcReady() = MeanVc2Store.ready(ctx)
+    fun mvcSizeMb() = MeanVc2Store.sizeMb(ctx)
+    fun mvcHasOutput() = MeanVc2Bench.outFile(ctx).let { it.isFile && it.length() > 44 }
+    fun mvcOutput() = MeanVc2Bench.outFile(ctx)
+    fun mvcDelete() { if (!mvcBusy()) { MeanVc2Store.delete(ctx); MeanVc2Bench.outFile(ctx).delete(); mvcResult.value = null; L.i("MeanVC2 模型已删除") } }
+    fun mvcCancel() { mvcStop = true }
+    /** 下载（没有时）+ 测速；[seconds] 实时段时长。变声中不跑（抢 CPU 会让两边结果都失真） */
+    fun mvcBench(seconds: Int) {
+        if (mvcBusy()) return
+        if (com.taocrypt.micmask.inject.MicInjector.liveOn || _state.value.liveOn) { mvcResult.value = tr("请先停止变声再测速"); return }
+        mvcStop = false; mvcResult.value = null
+        mvcJob = viewModelScope.launch(Dispatchers.IO) {
+            val r = try {
+                if (!MeanVc2Store.ready(ctx)) {
+                    com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("MeanVC2 模型"))
+                    try {
+                        mvcProgress.value = tr("准备下载…")
+                        MeanVc2Store.download(ctx, _state.value.repos.filter { it.on }.map { it.url }) { p, f ->
+                            mvcProgress.value = tr("下载中 {0}%", (p * 100).toInt()); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, f)
+                        }
+                    } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
+                }
+                MeanVc2Bench.run(ctx, seconds, { mvcStop }) { mvcProgress.value = it }
+            } catch (t: Throwable) {
+                L.e("MeanVC2 测速失败", t)
+                tr("失败：{0}", t.message ?: t.javaClass.simpleName) + dlNetNote(t)
+            }
+            mvcProgress.value = null; mvcResult.value = r
+        }
+    }
     val fcpeProgress = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     /** 仓库里拿不到 FCPE 时弹提示：true = 没添加/没启用模型仓库，false = 仓库里没有 FCPE；null = 不弹 */
     val fcpeMiss = kotlinx.coroutines.flow.MutableStateFlow<Boolean?>(null)
