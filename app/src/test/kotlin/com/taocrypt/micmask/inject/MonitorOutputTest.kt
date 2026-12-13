@@ -15,7 +15,8 @@ class MonitorOutputTest {
         repeat(40) { i ->
             val f = original.copyOfRange(i * 480, (i + 1) * 480)
             val before = f.clone()
-            check(output.offer(f, 480, 0, false) { p, at, count ->
+            // Unknown playback position bypasses MonQueue's intentional startup trim.
+            check(output.offer(f, 480, -1, false) { p, at, count ->
                 val accepted = when (writes++ % 7) {
                     0 -> if (i < 35) 0 else count
                     1 -> if (i < 35) minOf(127, count) else count
@@ -46,7 +47,11 @@ class MonitorOutputTest {
         check(!output.offer(f, 480, 480, false) { _, _, _ -> -6 })
         output.reset()
         check(a.written == 0L && output.pending == 0)
-        repeat(11) { check(output.offer(f, 480, 0, false) { _, _, _ -> 0 }) }
+        repeat(11) { check(output.offer(f, 480, -1, false) { _, _, _ -> 0 }) }
         check(output.pending == 4800 && output.dropped == 480L)
+
+        output.reset()
+        repeat(11) { check(output.offer(f, 480, 0, false) { _, _, _ -> 0 }) }
+        check(output.pending == 1920 && output.dropped == 0L)
     }
 }
