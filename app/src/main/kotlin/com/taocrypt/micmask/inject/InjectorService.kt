@@ -204,6 +204,9 @@ class InjectorService : Binder {
     @Volatile private var pcm: ByteArray = ByteArray(0)
     @Volatile private var policy: Any? = null
     @Volatile private var track: AudioTrack? = null
+    @Volatile private var mixRate = SR
+    @Volatile private var capture16Compat = false
+    @Volatile private var capture16Failed = false
     /** 进程内供音：App 经 TX_SINK 选了共享通道（实时变声开始时才真正打开） */
     @Volatile private var sinkWant = 0
     /** 本次实时变声正走共享通道（不注册 AudioPolicy、不建注入轨道） */
@@ -689,6 +692,8 @@ class InjectorService : Binder {
     @Synchronized
     private fun arm(uids: IntArray, auto: Boolean, tmo: Long, live: Boolean = false): String? {
         disarm("re-arm")
+        capture16Compat = CpuPin.qualcomm && live && liveExternal && !linkRx
+        capture16Failed = false
         // round7 N12：系统应用（系统电话 com.android.phone uid 1001 等）不能被注入接管，给人话提示（App 侧已先过滤）
         if (uids.any { it < 10000 }) return "目标里有系统应用（uid ${uids.filter { it < 10000 }.joinToString()}，如系统电话），不能变声：只支持微信、QQ、游戏等网络语音"
         if (Build.VERSION.SDK_INT < 29) return "需要 Android 10 及以上"
@@ -735,6 +740,32 @@ class InjectorService : Binder {
 
     /** 建 AudioPolicy + mix 并注册、建注入轨道；成功返回 null。arm 和「通话开始后重新接管」共用 */
     private fun buildAndRegister(uids: IntArray, c: Context, audioManager: AudioManager): String? {
+        val rate = captureMixRate(uids)
+        val error = buildAndRegisterAtRate(uids, c, audioManager, rate)
+        if (error == null || rate == SR) return error
+        capture16Failed = true
+        slog('W', "16k 录音兼容通道建立失败，回退 48k：$error")
+        return buildAndRegisterAtRate(uids, c, audioManager, SR)
+    }
+
+    private fun captureMixRate(uids: IntArray): Int {
+        if (!capture16Compat || capture16Failed || shmActive) return SR
+        return runCatching {
+            val manager = am ?: return SR
+            val getUid = android.media.AudioRecordingConfiguration::class.java.getMethod("getClientUid")
+            val formats = manager.activeRecordingConfigurations.mapNotNull { r ->
+                val uid = getUid.invoke(r) as Int
+                if (uid < 0) return SR // Unknown clients must not inherit a reduced-bandwidth mix.
+                if (uid == Process.myUid() || uid == ShellAudioRecord.REC_UID || uid == callerUid ||
+                    telephonyRec(r) || (uids.isNotEmpty() && uid !in uids)) return@mapNotNull null
+                val f = r.clientFormat
+                CaptureMixRate.Format(r.clientAudioSource, f.sampleRate, f.channelCount)
+            }
+            CaptureMixRate.choose(formats, manager.mode == AudioManager.MODE_NORMAL)
+        }.getOrDefault(SR)
+    }
+
+    private fun buildAndRegisterAtRate(uids: IntArray, c: Context, audioManager: AudioManager, rate: Int): String? {
         try {
             val ruleCls = Class.forName("android.media.audiopolicy.AudioMixingRule")
             val ruleB = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder")
@@ -784,7 +815,7 @@ class InjectorService : Binder {
             }
 
             val fmt = AudioFormat.Builder()
-                .setSampleRate(SR)
+                .setSampleRate(rate)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .build()
@@ -811,6 +842,8 @@ class InjectorService : Binder {
             }
             t.play()
             track = t
+            mixRate = rate
+            if (rate != SR) slog('I', "16k 录音兼容：48k PCM 经 32k 注入通道转 16k，避开系统分段转换丢尾")
         } catch (t: Throwable) {
             unregister()
             lastError = describe(t)
@@ -2917,6 +2950,10 @@ class InjectorService : Binder {
                         // round7 N8：运营商电话（模式 2）走基带，不做串道检测 / 快速重新接管
                         if (m1 != AudioManager.MODE_IN_CALL) routeCheck(m1 == AudioManager.MODE_IN_COMMUNICATION, curRec)
                     }
+                    if (capture16Compat && !cycling && !trackRebuilding && policy != null &&
+                        captureMixRate(targetUids) != mixRate) {
+                        quickRetake("录音格式变化，切换 16k 兼容通道（当前 $mixRate Hz）")
+                    }
                     val r = curRec ?: continue
                     // 2.1.4-alpha.2 B2：按需占用。目标停录 3 s → 释放通话链路（耳机回媒体模式、视频 / 音乐恢复立体声），录音回落机身麦；
                     // 目标开麦 → 立即重新打开通话链路，建链期间（0.3–1 s）继续用机身麦顶上，通信设备已是蓝牙且过 0.5 s（最多等 1.5 s）再切到蓝牙麦。
@@ -4245,6 +4282,13 @@ class InjectorService : Binder {
             val t = runCatching { if (w == "src") srcTrack(pol, mix) else manualTrack(mix, w == "manual-LL") }
                 .onFailure { errs += "$w: ${describe(it)}" }.getOrNull()
             if (t != null && t.state == AudioTrack.STATE_INITIALIZED) {
+                // PCM and playback-head accounting stay at 48k, including after track rebuilds.
+                if (capture16Compat && t.sampleRate != SR &&
+                    runCatching { t.setPlaybackRate(SR) }.getOrNull() != AudioTrack.SUCCESS) {
+                    errs += "$w: 不能保持 48k PCM 写入速率"
+                    runCatching { t.release() }
+                    continue
+                }
                 if (trackWay != w) slog('I', "注入轨道建立方式：$w" + if (errs.isEmpty()) "" else "（之前失败：${errs.joinToString("；")}）")
                 trackWay = w
                 return t
@@ -4486,7 +4530,7 @@ class InjectorService : Binder {
         val gen = armGen
         val t0 = System.nanoTime()
         slog('W', "快速重新接管：$why")
-        val oldPol = policy; val oldTrack = track; val oldMix = mixObj
+        val oldPol = policy; val oldTrack = track; val oldMix = mixObj; val oldRate = mixRate
         policy = null   // buildAndRegister 失败时会 unregister() 当前 policy，先摘下旧的，别误撤
         val err = runCatching { buildAndRegister(targetUids, c, m) }.getOrElse { describe(it) }
         if (err == null && gen == armGen && running) {
@@ -4502,7 +4546,7 @@ class InjectorService : Binder {
         // 先建后撤不行（系统不许重复注册同类策略等）：还原旧的，再走「撤 → 立刻重建」
         slog('W', "快速重新接管：先建后撤失败（${err ?: "已停止"}），改为撤掉后立刻重建")
         if (policy != null && policy !== oldPol) unregister()
-        policy = oldPol; track = oldTrack; mixObj = oldMix
+        policy = oldPol; track = oldTrack; mixObj = oldMix; mixRate = oldRate
         if (!running || gen != armGen) return
         cycling = true
         try {
