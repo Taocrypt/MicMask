@@ -36,7 +36,18 @@ object OrtLoad {
         open(mk()) { env.createSession(path, it) }
 
     private fun ver() = runCatching { OrtEnvironment.getEnvironment().version }.getOrDefault("x").replace(Regex("[^0-9A-Za-z.]"), "")
-    private fun cacheOf(f: File) = File(File(f.parentFile, DIR), "${f.name}.${f.length()}.${f.lastModified()}.v${ver()}.ort")
+    internal fun cacheName(name: String, size: Long, modified: Long, version: String, policy: String = ""): String {
+        require(policy.matches(Regex("[A-Za-z0-9-]*")))
+        return "$name.$size.$modified.v$version${if (policy.isEmpty()) "" else ".policy-$policy"}.ort"
+    }
+
+    internal fun sameCachePolicy(name: String, policy: String): Boolean {
+        val file = name.removeSuffix(".tmp")
+        return if (policy.isEmpty()) !Regex("\\.policy-[A-Za-z0-9-]+\\.ort$").containsMatchIn(file)
+        else file.endsWith(".policy-$policy.ort")
+    }
+
+    private fun cacheOf(f: File, policy: String = "") = File(File(f.parentFile, DIR), cacheName(f.name, f.length(), f.lastModified(), ver(), policy))
 
     /** 删掉某个模型的全部 .ort 缓存（删模型时调用，不然缓存会孤零零留着占空间） */
     fun dropCache(f: File) {
@@ -45,7 +56,12 @@ object OrtLoad {
 
     /** mk 每次都要返回一个新的 SessionOptions（这里会往里加配置项） */
     fun create(env: OrtEnvironment, f: File, mk: () -> OrtSession.SessionOptions): OrtSession {
-        val c = cacheOf(f)
+        return create(env, f, "", mk)
+    }
+
+    /** Graph-transform policies need separate caches: existing ORT files do not rerun ONNX optimization. */
+    fun create(env: OrtEnvironment, f: File, cachePolicy: String, mk: () -> OrtSession.SessionOptions): OrtSession {
+        val c = cacheOf(f, cachePolicy)
         if (c.isFile && c.length() > 0) {
             val t = System.nanoTime()
             val s = runCatching {
@@ -63,7 +79,7 @@ object OrtLoad {
         val dir = c.parentFile
         val tmp = File(dir, c.name + ".tmp")
         val canSave = runCatching { dir!!.mkdirs(); dir.isDirectory && dir.canWrite() }.getOrDefault(false)
-        if (canSave) cleanup(f, dir!!)
+        if (canSave) cleanup(f, dir!!, cachePolicy)
         val s = runCatching {
             open(mk()) { options ->
                 if (canSave) {
@@ -97,11 +113,12 @@ object OrtLoad {
     fun corruptMsg(name: String) = "模型文件损坏：$name，请删除后从模型仓库重新下载"
 
     /** 删掉本模型的旧缓存，以及原模型已不存在的缓存 */
-    private fun cleanup(f: File, dir: File) = runCatching {
-        val keepName = cacheOf(f).name
+    private fun cleanup(f: File, dir: File, policy: String) = runCatching {
+        val keepName = cacheOf(f, policy).name
         dir.listFiles()?.forEach { x ->
             val base = x.name.substringBefore(".onnx.", "")
-            val stale = base.isEmpty() || !File(f.parentFile, "$base.onnx").exists() || (x.name.startsWith(f.name + ".") && x.name != keepName)
+            val stale = base.isEmpty() || !File(f.parentFile, "$base.onnx").exists() ||
+                (x.name.startsWith(f.name + ".") && sameCachePolicy(x.name, policy) && x.name != keepName)
             if (stale) x.delete()
         }
     }

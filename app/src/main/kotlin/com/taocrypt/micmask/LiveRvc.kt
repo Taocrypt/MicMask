@@ -435,6 +435,25 @@ class LiveRvc(private val open0: (String) -> Any?) {
         affinity.ortWorkers(feature, threads)?.let { addConfigEntry("session.intra_op_thread_affinities", it) }
     }
 
+    private fun loadCpuVocoder(source: Any, name: String, threads: Int): OrtSession {
+        val policy = RvcVocoderPolicy.forModel(CpuPin.qualcomm, name)
+        fun options(): OrtSession.SessionOptions {
+            val options = sessionOptions(threads)
+            if (policy.isEmpty()) return options
+            try {
+                options.addConfigEntry("session.graph_optimizations_loop_level", "2")
+                options.addConfigEntry("optimization.disable_specified_optimizers", "SkipLayerNormFusion")
+                return options
+            } catch (failure: Exception) {
+                runCatching { options.close() }
+                throw failure
+            }
+        }
+        if (policy.isNotEmpty()) L.i("RVC_CPU_VOCODER model=$name policy=$policy")
+        return if (source is File) OrtLoad.create(env, source, policy, ::options)
+            else OrtLoad.create(env, source.toString(), ::options)
+    }
+
     fun configureTrial(config: RvcProfile) {
         check(!running && netG == null && hubert == null && f0 == null) { "配置改变需要新建推理引擎" }
         require(config.model in NETG_FILES && config.backend in setOf("ORT", "NEON"))
@@ -694,7 +713,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private fun pickKey() = (NETG_FILES + listOf(ModelStore.HUBERT, ModelStore.RMVPE, ModelStore.LIVE_INDEX)).joinToString(",") { n ->
         "$n:" + ((open(n) as? File)?.let { "${it.absolutePath}/${it.length()}@${it.lastModified()}" } ?: "-")
     } + "|v4/${android.os.Build.FINGERPRINT}/${env.version}/${CpuPin.topology().key}" +
-        "|t$tier f$effF s$effS serial=$serial voc=$vocoder fused=$fusedNeon hub=$hubWant pl=$phaseLock" + (if (f0Want == 1) "|fcpe" else "")
+        "|t$tier f$effF s$effS serial=$serial voc=$vocoder fused=$fusedNeon hub=$hubWant pl=$phaseLock" + (if (f0Want == 1) "|fcpe" else "") +
+        RvcVocoderPolicy.keySuffix(CpuPin.qualcomm, NETG_FILES.filter { open(it) != null })
 
     private fun pickRows() = pickCache?.takeIf { it.isFile && it.length() <= 256 * 1024 }
         ?.readLines()?.chunked(4).orEmpty().filter { it.size == 4 }
@@ -794,7 +814,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             val f = need(n); val t = System.nanoTime()
             val feature = n == ModelStore.HUBERT || n == ModelStore.RMVPE || n == ModelStore.FCPE
             val th = if (feature) effF else effS
-            val create = { when (f) {
+            val create = { if (!feature) loadCpuVocoder(f, n, th) else when (f) {
                 is File -> OrtLoad.create(env, f) { sessionOptions(th, feature) }
                 else -> OrtLoad.create(env, f.toString()) { sessionOptions(th, feature) }
             } }
@@ -1221,7 +1241,6 @@ class LiveRvc(private val open0: (String) -> Any?) {
         var best: OrtSession? = null
         var prepared: VocPath? = null
         try {
-            fun opts() = sessionOptions(effS)
             val ph = FloatArray(T * emb)
             val pi = LongArray(T) { 120 }; val pf = FloatArray(T) { 300f }
             var bestName = ""; var bestFile: Any? = null; var bestLen = Int.MAX_VALUE
@@ -1231,7 +1250,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val f = open(n) ?: continue
                 val sess = runCatching {
                     affinity.synthPool(effS) {
-                        if (f is File) OrtLoad.create(env, f, ::opts) else OrtLoad.create(env, f.toString(), ::opts)
+                        loadCpuVocoder(f, n, effS)
                     }
                 }.onFailure { L.e("live 加载 $n 失败", it) }.getOrNull() ?: continue
                 val len = runCatching {
@@ -1554,7 +1573,6 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private fun hotSwap0(onLog: (String) -> Unit, onLive: () -> Unit, stale: () -> Boolean): String? {
         val t0 = System.nanoTime()
         fun ms(t: Long) = (System.nanoTime() - t) / 1_000_000
-        fun opts() = sessionOptions(effS)
         val key = pickKey()
         val previousVoiceStandard = originalStandard
         // 有测速配置时（sidefx 修正）：沿用当前配置的合成器槽位、块长、线程与后端，不查按音色的选择缓存
@@ -1569,7 +1587,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         onLog("加载合成器 …")
         val f = open(pick) ?: return "缺模型 $pick"
         val tl = System.nanoTime()
-        val ns = try { affinity.synthPool(effS) { if (f is File) OrtLoad.create(env, f, ::opts) else OrtLoad.create(env, f.toString(), ::opts) } }
+        val ns = try { affinity.synthPool(effS) { loadCpuVocoder(f, pick, effS) } }
                  catch (t: Throwable) { L.e("live 热切换：加载 $pick 失败", t); return "加载 $pick 失败" }
         var owned = false   // ns 交给流水线后由流水线负责关闭
         var newHub: OrtSession? = null

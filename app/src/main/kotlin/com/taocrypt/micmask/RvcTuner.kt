@@ -32,6 +32,7 @@ object RvcTuner {
             topology.key,
             Runtime.getRuntime().availableProcessors().toString())
         if (Build.VERSION.SDK_INT >= 31) parts += listOf(Build.SOC_MANUFACTURER, Build.SOC_MODEL)
+        RvcVocoderPolicy.keySuffix(CpuPin.qualcomm, models.keys).takeIf { it.isNotEmpty() }?.let { parts += it }
         return RvcProfileCache.key(parts, models, settings)
     }
 
