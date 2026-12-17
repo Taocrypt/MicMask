@@ -11,7 +11,8 @@ import java.util.concurrent.TimeUnit
  *    以前的 adb forward tcp:47311 tcp:47310 连进去的其实是 adbd 的 reverse 监听、又绕回电脑，设计上走不通，已去掉。
  *    现在手机（2.1.4-alpha.3 起）检测到这种占用会进「USB 接收」：手机发送连接声明 CAP_RECV，电脑「发送」对这台手机时
  *    复用手机连进来的接收会话（DeskLink.duplexCandidate，按设备 ID 或 127.0.0.1 认），同一条连接双向。
- * 找 adb：设置 adb_path → PATH → ANDROID_HOME / ANDROID_SDK_ROOT / %LOCALAPPDATA%\Android\Sdk 的 platform-tools；12-09 起跳过版本 < 1.0.32（不支持 reverse）的。
+ * 找 adb：设置 adb_path → 一键下载的 %LOCALAPPDATA%\MicMask\platform-tools\adb.exe（12-17，AdbDownload）→ PATH → ANDROID_HOME / ANDROID_SDK_ROOT / %LOCALAPPDATA%\Android\Sdk 的 platform-tools；
+ * 12-09 起跳过版本 < 1.0.32（不支持 reverse）的。
  * 「USB 自动连接」开着时每 3 秒看一次 adb devices，新出现的已授权设备自动做映射（找不到 adb 时什么都不跑）。
  * 12-09（A2）：映射只在电脑「接收」开着时做，并且会撤销 —— reverse 让手机上的 adbd 占住手机自己的 47310，
  * 以前映射默认开、从不撤销：插着充电的手机（开着 USB 调试）一直被占，手机「接收」只能退化成「USB 接收」，MicMask 退出后照样占着。
@@ -92,11 +93,12 @@ object DeskAdb {
 
     private fun verText(v: Triple<Int, Int, Int>?) = v?.let { "${it.first}.${it.second}.${it.third}" } ?: "?"
 
-    /** 候选 adb：设置 adb_path → PATH 全部条目 → SDK 目录（去重，只留存在的文件） */
+    /** 候选 adb：设置 adb_path → 一键下载的（12-17）→ PATH 全部条目 → SDK 目录（去重，只留存在的文件） */
     fun candidates(): List<File> {
         val exe = if (System.getProperty("os.name").startsWith("Windows")) "adb.exe" else "adb"
         val c = ArrayList<File>()
         Settings.get("adb_path").takeIf { it.isNotBlank() }?.let { c += File(it.trim().trim('"')) }
+        c += AdbDownload.adbExe
         (System.getenv("PATH") ?: "").split(File.pathSeparatorChar).filter { it.isNotBlank() }.forEach { c += File(it.trim().trim('"'), exe) }
         listOfNotNull(System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT"),
             System.getenv("LOCALAPPDATA")?.let { "$it\\Android\\Sdk" }).forEach { c += File(it, "platform-tools/$exe") }
@@ -146,8 +148,21 @@ object DeskAdb {
     }
 
     /** 没有可用 adb 时给界面 / 检查连接的一句话 */
-    fun missingText(): String = tooOld?.let { (v, path) -> tr("找到的 adb 太旧（版本 {0}，路径 {1}），不支持 USB 映射；请装 Android SDK Platform-Tools 或在设置里指定 adb 路径", v, path) }
-        ?: tr("没找到 adb：请安装 Android SDK Platform-Tools 并加入 PATH（MicMask 不附带 adb）")
+    fun missingText(): String = tooOld?.let { (v, path) -> tr("找到的 adb 太旧（版本 {0}，路径 {1}），不支持 USB 映射；可点「一键下载」从 Google 官方下载 Platform-Tools，或在设置里指定 adb 路径", v, path) }
+        ?: tr("没找到 adb：可点「一键下载」从 Google 官方下载 Platform-Tools，或自行安装并加入 PATH（MicMask 安装包不附带 adb）")
+
+    /**
+     * 12-17：一键下载完成后立即重新探测（清缓存、映射失败退避重置），自动映射线程没起来就起；
+     * 电脑「接收」开着时马上做一次映射（同手动，不受退避限制）。后台线程调用。
+     */
+    fun retryAfterDownload() {
+        pathChanged()
+        val adb = find()
+        DeskLog.i(AdbDownload.TAG, "重新探测 adb：${adb?.path ?: "仍然没有可用的 adb"}${if (DeskLink.rxOn) "；接收开着，立即重试映射" else ""}")
+        if (adb == null) return
+        startWatch()
+        if (DeskLink.rxOn) runCatching { status = connectAll(startRx = false, manual = true) }
+    }
 
     /** 设置里改了 adb 路径：清缓存，下次重新找 */
     fun pathChanged() { synchronized(this) { failAt.clear() }; lastPick = ""; tooOld = null; synchronized(skipLogged) { skipLogged.clear() }; kick() }

@@ -512,6 +512,7 @@ object DeskLink {
         rxPeer = null; rxStatus = tr("已关闭"); rxStats = ""; rxRows = emptyList(); rxFullNote = ""
         rxLevel.reset()
         rxTemp = false; rxFails = 0
+        rxDedup.clear()
         addLog("接收关闭")
         DeskAdb.onRxChanged(false)
         bg("rx-stop") { srv?.stop(); Discovery.unregister(); playBuf.clear(); mixer.clear() }
@@ -532,10 +533,29 @@ object DeskLink {
      */
     private fun onRxPcm(s: MmSession, pcm: ShortArray, ch: Int = 1) {
         if (!rxOn || s.closed) return
-        if (rxVia !== s) {
-            rxVia = s
-            if (s === txSession && s.isClient) { rxPeer = "${s.peerName}（${s.peerIp.hostAddress}）"; rxStatus = tr("已连接 {0}（双向：同一条连接）", s.peerName); addLog("接收：${s.peerName} 在发送会话上回传声音（双向）") }
+        // 12-17：同一台手机两路音频去重（见 RxDedup）。发送会话（电脑是客户端）上的回传优先；同一台手机普通接收会话的音频丢弃，
+        // 只保留「输入通道 = 手机麦克风」的转发（它正是代为变声的输入，丢了回传就断了）
+        val now = System.currentTimeMillis()
+        val back = s === txSession && s.isClient
+        val key = devKey(s)
+        if (back) {
+            if (rxDedup.onBack(key, now)) {
+                rxPeer = "${s.peerName}（${s.peerIp.hostAddress}）"
+                rxStatus = if (vcReq) tr("代为变声中：播放手机在发送连接上回传的变声声音") else tr("已连接 {0}（双向：同一条连接）", s.peerName)
+                addLog("接收：${s.peerName} 开始在发送会话上回传声音（${if (vcReq) "代为变声" else "双向"}）；同一台手机另一条普通接收连接的声音此期间忽略")
+            }
+        } else {
+            val d = rxDedup.onRx(key, now)
+            if (d != 0) {
+                if (d == 2) {
+                    rxStatus = if (vcReq) tr("代为变声中：只播放变声回传，手机自己的发送已忽略") else tr("双向：只播放发送连接上的回传，手机自己的发送已忽略")
+                    addLog("接收：${s.peerName} 自己的发送连接也在送声音，与发送会话上的回传是同一台手机：只播放回传，这一路丢弃（连接不断、统计照常；回传停止约 ${rxDedup.holdMs} ms 后恢复）")
+                }
+                if (txRelay && (!rxMultiActive || primaryOf()?.let { it === s } != false)) relay(s, pcm, ch)
+                return
+            }
         }
+        if (rxVia !== s) rxVia = s
         // B2 / B7：接收音量与静音只作用在本机播放（和耳返）上；回传给手机的耳返流、转发给发送目标的仍是原声
         val out = if (rxMuted) ShortArray(pcm.size) else if (rxGain.gainDb != 0f) pcm.copyOf().also { rxGain.process(it) } else pcm
         if (rxMultiActive) mixer.add(s).buf.writeCh(out, ch) else if (ch == 1) playBuf.write(out) else playBuf.writeCh(out, ch)
@@ -545,7 +565,8 @@ object DeskLink {
         // 第 6 轮：手机请求了监听流（它本机没有变声结果可听）→ 把收到的声音低码率回传给它当耳返
         if (s.peerWantsMonitor) { val m = if (ch == 1) pcm else MmDsp.downmix(pcm, 0, pcm.size / ch, ch); if (m.size == MmLink.FRAME) s.sendMonitor(m, s.rxPos - MmLink.FRAME) }
         // B9a：多台接收时只转发「主手机」（不转发混音，避免把别的手机的声音回送）
-        if (txRelay && (!rxMultiActive || primaryOf()?.let { it === s } != false)) relay(s, pcm, ch)
+        // 12-17：代为变声的回传（变声结果）不再当「手机麦克风」输入转发回同一条发送会话（会把变声结果再送去变声）
+        if (txRelay && !(back && vcReq) && (!rxMultiActive || primaryOf()?.let { it === s } != false)) relay(s, pcm, ch)
     }
 
     /**
@@ -573,6 +594,18 @@ object DeskLink {
     var relaySame by mutableStateOf(false); private set
     /** 实际转发出去的音频电平（日志「已发」行用） */
     val relayLevel = AudioIO.Level()
+    /** 12-17：同一台手机两路音频去重 */
+    val rxDedup = RxDedup()
+    /** 去重用的设备键：设备 ID（hex），取不到时 名字@IP */
+    private fun devKey(s: MmSession): String = s.peerHello.deviceId.takeIf { it.isNotEmpty() }?.let { hex(it) } ?: "${s.peerName}@${s.peerIp.hostAddress}"
+    /** rxMonitor 每秒调：回传停止超过 1 秒的手机记一次日志、恢复普通接收的状态文字 */
+    private fun dedupTick() {
+        for ((k, hadDrop) in rxDedup.expired(System.currentTimeMillis())) {
+            val ses = server?.sessions()?.firstOrNull { !it.closed && devKey(it) == k }
+            addLog("接收：发送会话上的回传停止（${ses?.peerName ?: k.take(8)}）${if (hadDrop) "，恢复播放它自己的发送连接" else ""}")
+            if (ses != null) { rxPeer = "${ses.peerName}（${ses.peerIp.hostAddress}）"; rxStatus = if (rxMultiActive) tr("已连接 {0} 台手机（多台同时接收）", server?.sessions()?.size ?: 1) else tr("已连接 {0}", ses.peerName) }
+        }
+    }
     /** 当前收声会话：接收服务端的；没有时用双向的发送会话 */
     private fun rxSession(): MmSession? = server?.current?.takeIf { !it.closed } ?: rxVia?.takeIf { !it.closed && it.rxPackets > 0 }
     /** 发送和接收是不是同一条会话（双向）；多台接收时看所有接收会话 */
@@ -633,6 +666,7 @@ object DeskLink {
                 bg("fw-check") { fwApply(FwCheck.run()) }
             }
             if (rxMultiActive) runCatching { multiTick(n) }.onFailure { addLog("接收：混音统计出错：$it") }
+            runCatching { dedupTick() }
             val s = rxSession() ?: continue
             if (fwIssues.isNotEmpty()) fwIssues = emptyList()   // 有人连进来了：不再提示
             // B9a：多台接收时主统计看最近接入那台自己的缓冲

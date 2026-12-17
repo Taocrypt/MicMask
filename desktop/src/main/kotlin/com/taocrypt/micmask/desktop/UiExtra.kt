@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -206,18 +207,18 @@ fun CheckDialog() {
                         SelectionContainer { Text(it.detail, fontSize = S12, color = if (it.lv == ConnCheck.Lv.FAIL) errC() else sub()) }
                         when (it.action) {
                             "rx-on" -> if (!DeskLink.rxOn) Link(tr("打开接收")) { DeskLink.startReceive(); ConnCheck.start() }
-                            "fw-fix" -> Row {
+                            "fw-fix" -> { Row {
                                 Link(if (fixing) tr("处理中…（请在 Windows 权限确认里点「是」）") else tr("一键处理（需要管理员）"), enabled = !fixing && AutoStart.supported) {
                                     fixing = true
                                     scope.launch { val ok = withContext(Dispatchers.IO) { ConnCheck.fixFirewall(DeskLink.fwFixProfiles()) }; fixing = false; ConnCheck.start(); if (!ok) DeskLink.fwRecheck() }
                                 }
                                 Link(tr("打开「允许应用通过防火墙」")) { FwCheck.openAllowedApps() }
-                            }
+                            }; FwFixNote(fixing) }
                             "net-settings" -> Link(tr("打开网络设置（改成专用网络）")) { FwCheck.openNetworkSettings() }
                             "sound-settings" -> Link(tr("打开声音设置")) { openSoundSettings() }
                             "cable" -> Link(tr("去安装 VB-CABLE")) { ConnCheck.open = false; Ui.page = 0; CardJump.target = "cable" }
                             "latency" -> Link(tr("改延迟模式")) { ConnCheck.open = false; Ui.page = 0; CardJump.target = "rx" }
-                            "adb-dl" -> Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
+                            "adb-dl" -> Row { AdbDlLink(); Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) } }
                         }
                     }
                 }
@@ -257,7 +258,16 @@ fun FwNotice() {
             if (iss.any { it.code == "public" }) Link(tr("改成专用网络")) { FwCheck.openNetworkSettings() }
             Link(tr("忽略")) { DeskLink.fwIssues = emptyList() }
         }
+        FwFixNote(fixing)
     }
+}
+
+/** 12-17：防火墙一键处理没成功时说明原因（UAC 被取消 / 部分步骤失败，详情在日志） */
+@Composable
+fun FwFixNote(fixing: Boolean) {
+    val r = FwCheck.lastFix ?: return
+    if (fixing || r.ok) return
+    Hint(if (r.uac) tr("没有获得管理员权限（UAC 被取消），防火墙规则没有改动") else tr("一键处理没有完全成功（每一步的结果已写进日志「网络」），可改用「打开「允许应用通过防火墙」」手动勾选 MicMask"), errC())
 }
 
 // ================================================================ B2 / B4：接收音量、延迟模式
@@ -516,4 +526,81 @@ fun StereoTxRows(busy: Boolean) {
     if (DeskLink.stereoTx) WindowDropdownPreference(items = DeskLink.STEREO_KBPS.map { if (it == 128) tr("{0} kbps（默认）", it) else tr("{0} kbps", it) },
         selectedIndex = DeskLink.STEREO_KBPS.indexOf(DeskLink.stereoKbps).coerceAtLeast(0), title = tr("立体声 Opus 码率"), enabled = !busy,
         summary = tr("下次连接生效"), onSelectedIndexChange = { DeskLink.changeStereoKbps(DeskLink.STEREO_KBPS[it]) })
+}
+
+// ================================================================ 12-17：一键下载 adb（Platform-Tools，未真机）
+
+/** 「打开官方下载页」旁边的「一键下载」（已下载时写「重新下载」） */
+@Composable
+fun AdbDlLink() {
+    val running = AdbDownload.phase == AdbDownload.Phase.RUNNING
+    Link(if (running) tr("正在下载 adb…") else if (AdbDownload.installedText != null) tr("重新下载 adb") else tr("一键下载 adb")) { AdbDownload.request() }
+}
+
+/** 确认 → 进度（可取消）→ 结果（失败保留「打开官方下载页」） */
+@Composable
+fun AdbDlDialog() {
+    val ph = AdbDownload.phase
+    Overlay({ AdbDownload.close() }) {
+        Text(tr("下载 adb（Android SDK Platform-Tools）"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        when (ph) {
+            AdbDownload.Phase.IDLE -> {
+                Hint(tr("将从 Google 官方地址下载 Android SDK Platform-Tools（约 7 MB），只取出 adb.exe、AdbWinApi.dll、AdbWinUsbApi.dll，放到：{0}", AdbDownload.dir.path))
+                Hint(tr("下载地址：{0}", AdbDownload.URL))
+                Hint(tr("MicMask 安装包不附带 adb。下载并使用即表示你同意 Android SDK Platform-Tools 的许可条款。"))
+                Row {
+                    Link(tr("查看条款")) { openUrl(AdbDownload.TERMS_URL) }
+                    Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(tr("取消"), onClick = { AdbDownload.close() }, modifier = Modifier.weight(1f))
+                    TextButton(tr("同意并下载"), modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = { AdbDownload.start() })
+                }
+            }
+            AdbDownload.Phase.RUNNING -> {
+                Hint(AdbDownload.message)
+                val f = if (AdbDownload.total > 0) (AdbDownload.got.toFloat() / AdbDownload.total).coerceIn(0f, 1f) else 0f
+                Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(sub().copy(alpha = 0.2f))) {
+                    Box(Modifier.fillMaxWidth(f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(pri()))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(tr("后台下载"), onClick = { AdbDownload.close() }, modifier = Modifier.weight(1f))
+                    TextButton(tr("取消下载"), modifier = Modifier.weight(1f), onClick = { AdbDownload.cancel() })
+                }
+            }
+            AdbDownload.Phase.DONE -> {
+                Hint(AdbDownload.message)
+                Hint(tr("位置：{0}", AdbDownload.dir.path))
+                TextButton(tr("关闭"), onClick = { AdbDownload.close() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
+            }
+            AdbDownload.Phase.FAILED -> {
+                Hint(AdbDownload.message, errC())
+                Hint(tr("也可以打开官方页面手动下载，解压后在设置里填 adb 路径。"))
+                Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(tr("关闭"), onClick = { AdbDownload.close() }, modifier = Modifier.weight(1f))
+                    TextButton(tr("重试"), modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = { AdbDownload.start() })
+                }
+            }
+        }
+    }
+}
+
+/** 设置页「adb 路径」下：已下载时显示版本与「重新下载 / 删除」 */
+@Composable
+fun AdbDlSettingsRow() {
+    androidx.compose.runtime.LaunchedEffect(Unit) { withContext(Dispatchers.IO) { AdbDownload.refreshInstalled() } }
+    val scope = rememberCoroutineScope()
+    var deleting by remember { mutableStateOf(false) }
+    val txt = AdbDownload.installedText
+    if (txt != null) {
+        Hint(tr("已下载：{0}（{1}）", txt, AdbDownload.dir.path))
+        Row {
+            AdbDlLink()
+            Link(if (deleting) tr("正在删除…") else tr("删除已下载的 adb"), enabled = !deleting && AdbDownload.phase != AdbDownload.Phase.RUNNING) {
+                deleting = true
+                scope.launch { withContext(Dispatchers.IO) { AdbDownload.delete() }; deleting = false }
+            }
+        }
+    }
 }

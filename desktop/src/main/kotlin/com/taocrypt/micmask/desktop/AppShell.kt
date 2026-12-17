@@ -245,8 +245,9 @@ object AppTray {
         item(m, (if (DeskLink.rxMuted) tr("取消接收静音") else tr("静音接收")) + hk(Hotkeys.Action.RX_MUTE)) { DeskLink.toggleRxMute("托盘菜单") }
         item(m, (if (DeskLink.txMuted) tr("取消发送静音") else tr("静音发送")) + hk(Hotkeys.Action.TX_MUTE)) { DeskLink.toggleTxMute("托盘菜单") }
         m.addSeparator()
-        item(m, tr("检查连接…")) { ConnCheck.show(); ConnCheck.start() }
+        // 12-17（用户定）：「打开设置」放在「检查连接…」前面
         item(m, tr("打开设置")) { Ui.show(); Ui.page = 1 }
+        item(m, tr("检查连接…")) { ConnCheck.show(); ConnCheck.start() }
         item(m, tr("导出日志…")) { ExportUi.request() }
         item(m, tr("退出 MicMask")) { AppExit.quit() }
         return m

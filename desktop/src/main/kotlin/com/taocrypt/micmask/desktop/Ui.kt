@@ -126,9 +126,10 @@ fun Root() {
         if (ExportUi.open) ExportDialog()
         HkUi.capture?.let { HotkeyCaptureDialog(it) }
         if (RebootUi.confirm) RebootDialog()
+        if (AdbDownload.open) AdbDlDialog()
         // 弹窗排队：同意框 / 公告 / 其它对话框优先，更新弹窗等它们关掉；正在下载安装时更新弹窗在最上，公告先不弹
         val otherDlg = Dlg.codePeer != null || Dlg.codeSaved != null || Dlg.rename != null || Dlg.linkCode != null || Dlg.delete != null || Ui.closePrompt || ExportUi.open ||
-            ConnCheck.open || HkUi.capture != null || RebootUi.confirm
+            ConnCheck.open || HkUi.capture != null || RebootUi.confirm || AdbDownload.open
         val beacon = BeaconOverlays(hold = AutoUpdate.installing && AutoUpdate.prompt != null)
         UpdateOverlay(blocked = beacon || otherDlg)
     }
@@ -586,7 +587,8 @@ private fun TargetsCard() {
             }
             if (usb.isNotEmpty()) Hint(usb)
             // 12-09：adb 太旧 / 没装时给官方下载页（只开官方页，不随包分发 adb）
-            if (usb.isNotEmpty() && (DeskAdb.tooOld != null || usb == DeskAdb.missingText())) Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
+            // 12-17：旁边加「一键下载」（用户点了、在确认框同意后才从 Google 官方地址下载）
+            if (usb.isNotEmpty() && (DeskAdb.tooOld != null || usb == DeskAdb.missingText())) Row { AdbDlLink(); Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) } }
             CodeField(code) { code = it }
             val why = when { busy -> tr("正在发送，先停止"); host.isBlank() -> tr("先填手机 IP"); code.length != 6 -> tr("先填 6 位配对码"); else -> null }
             TextButton(tr("连接并发送"), enabled = why == null, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
@@ -1227,15 +1229,17 @@ private fun SettingsPage() {
             UpdateMirrorSettings()
             var usbAuto by remember { mutableStateOf(DeskAdb.auto) }
             SwitchPreference(checked = usbAuto, onCheckedChange = { usbAuto = it; DeskAdb.auto = it }, title = tr("USB 自动连接"),
-                summary = tr("电脑上装了 adb 时：电脑「接收」开着，USB 连着并允许调试的手机自动做端口映射（adb reverse {0}），手机发送填 127.0.0.1 即可；关闭接收、关掉这个开关或退出 MicMask 时撤销映射（不再一直占着手机的 {0} 端口）。MicMask 不附带 adb", MmLink.DEFAULT_PORT))
+                summary = tr("电脑上装了 adb 时：电脑「接收」开着，USB 连着并允许调试的手机自动做端口映射（adb reverse {0}），手机发送填 127.0.0.1 即可；关闭接收、关掉这个开关或退出 MicMask 时撤销映射（不再一直占着手机的 {0} 端口）。MicMask 安装包不附带 adb（可在下方一键从 Google 官方下载）", MmLink.DEFAULT_PORT))
             // 12-09：指定 adb 路径（PATH 里只有旧 adb 时用；留空 = 自动找，低于 1.0.32 的跳过）
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 var adbPath by remember { mutableStateOf(Settings.get("adb_path")) }
-                TextField(value = adbPath, onValueChange = { adbPath = it.take(260) }, label = tr("adb 路径（留空 = 自动找；需要 1.0.32 以上）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+                TextField(value = adbPath, onValueChange = { adbPath = it.take(260) }, label = tr("adb 路径（留空 = 自动找：一键下载的 → PATH → SDK；需要 1.0.32 以上）"), singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row {
                     Link(tr("保存 adb 路径")) { Settings.set("adb_path", adbPath.trim().trim('"')); DeskAdb.pathChanged(); Thread({ DeskAdb.startWatch() }, "mm-adb-start").apply { isDaemon = true; start() } }
+                    if (AdbDownload.installedText == null) AdbDlLink()
                     Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
                 }
+                AdbDlSettingsRow()
                 if (DeskAdb.tooOld != null) Hint(DeskAdb.missingText(), errC())
             }
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {

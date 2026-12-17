@@ -240,6 +240,81 @@ object SelfTest {
             require(DeskAdb.hasReverse("UsbFfs tcp:47310 tcp:47310\n", 47310) && !DeskAdb.hasReverse("UsbFfs tcp:47311 tcp:47311\n", 47310) && !DeskAdb.hasReverse("", 47310)) { "reverse --list 解析不对" }
             "ok"
         }
+        // ---- 12-17（纯逻辑 / 本地文件，不联网、不调 tr）：一键下载 adb 的解压与替换、同一台手机两路音频去重、防火墙一键处理结果解析
+        check("adb-dl-install") {
+            val root = java.nio.file.Files.createTempDirectory("mm-adbdl").toFile()
+            try {
+                fun mkZip(name: String, files: Map<String, String>): File = File(root, name).also { f ->
+                    java.util.zip.ZipOutputStream(f.outputStream()).use { z -> for ((k, v) in files) { z.putNextEntry(java.util.zip.ZipEntry(k)); z.write(v.toByteArray()); z.closeEntry() } }
+                }
+                val dest = File(root, "MicMask/platform-tools")
+                val z1 = mkZip("a.zip", mapOf("platform-tools/adb.exe" to "ADB-1", "platform-tools/AdbWinApi.dll" to "API-1", "platform-tools/AdbWinUsbApi.dll" to "USB-1",
+                    "platform-tools/fastboot.exe" to "FB", "platform-tools/source.properties" to "Pkg.UserSrc=false\nPkg.Revision=35.0.2\n"))
+                val rev = AdbDownload.installFromZip(z1, dest, onBusy = {})
+                require(rev == "35.0.2") { "source.properties 版本没取到：$rev" }
+                require(File(dest, "adb.exe").readText() == "ADB-1" && File(dest, "AdbWinApi.dll").readText() == "API-1" && File(dest, "AdbWinUsbApi.dll").readText() == "USB-1") { "首次解压内容不对" }
+                require(!File(dest, "fastboot.exe").exists()) { "不该取出 adb 以外的文件" }
+                // 重新下载：整目录替换，不留 .new / .old
+                val z2 = mkZip("b.zip", mapOf("platform-tools/adb.exe" to "ADB-2", "platform-tools/AdbWinApi.dll" to "API-2"))
+                AdbDownload.installFromZip(z2, dest, onBusy = {})
+                require(File(dest, "adb.exe").readText() == "ADB-2" && !File(dest, "AdbWinUsbApi.dll").exists()) { "替换后内容不对" }
+                require(dest.parentFile.listFiles()!!.map { it.name }.sorted() == listOf("platform-tools")) { "替换后留下了临时目录：${dest.parentFile.list()?.toList()}" }
+                // 坏包：没有 adb.exe / 不是 zip → 抛异常，已装的不动
+                val z3 = mkZip("c.zip", mapOf("platform-tools/AdbWinApi.dll" to "X"))
+                require(runCatching { AdbDownload.installFromZip(z3, dest, onBusy = {}) }.isFailure) { "缺 adb.exe 的包应当失败" }
+                val z4 = File(root, "d.zip").apply { writeText("<html>not a zip</html>") }
+                require(runCatching { AdbDownload.installFromZip(z4, dest, onBusy = {}) }.isFailure) { "不是 zip 应当失败" }
+                require(File(dest, "adb.exe").readText() == "ADB-2" && dest.parentFile.list()!!.size == 1) { "失败后已装的被动了 / 留下临时目录" }
+                require(AdbDownload.describe("Android Debug Bridge version 1.0.41\nVersion 35.0.2-12147458\nInstalled as C:\\x\\adb.exe\n") == "Platform-Tools 35.0.2（adb 1.0.41）") { "版本描述不对" }
+                require(AdbDownload.describe("garbage") == null) { "取不到版本应为 null" }
+                "ok；下载目录 ${AdbDownload.dir.path}"
+            } finally { root.deleteRecursively() }
+        }
+        check("rx-dedup") {
+            // 同一台手机：普通接收会话（手机自己的发送）+ 发送会话上的代为变声回传，各 10 ms 一包，播放器每 10 ms 读 10 ms，模拟 10 秒
+            fun sim(dedup: Boolean): Pair<Long, Long> {
+                val pb = DeskPlayout(); val g = RxDedup()
+                val fr = ShortArray(MmLink.FRAME) { ((it % 48) * 600 - 14000).toShort() }
+                val dst = ShortArray(MmLink.FRAME)
+                for (i in 0 until 1000) {
+                    val now = i * 10L
+                    if (!dedup || g.onRx("dev-a", now) == 0) pb.write(fr)
+                    g.onBack("dev-a", now); pb.write(fr)
+                    pb.read(dst, MmLink.FRAME)
+                }
+                return pb.trimmedMs to g.dropped
+            }
+            val (bad, _) = sim(false)
+            val (good, dropped) = sim(true)
+            require(bad > 3000) { "不去重时应当持续裁剪（复现 12-17 日志），实际 $bad ms" }
+            require(good < 200 && dropped >= 990) { "去重后不该持续裁剪：裁剪 $good ms，丢弃 $dropped 包" }
+            val g = RxDedup(1000)
+            require(g.onRx("a", 0) == 0) { "没有回传时照常播放" }
+            require(g.onBack("a", 0) && !g.onBack("a", 10)) { "开始回传只报一次" }
+            require(g.onRx("a", 20) == 2 && g.onRx("a", 30) == 1) { "第一次丢弃报 2，之后报 1" }
+            require(g.onRx("b", 30) == 0) { "别的手机不受影响" }
+            require(g.expired(500).isEmpty() && g.onRx("a", 1009) == 1) { "1 秒内仍在回传" }
+            require(g.onRx("a", 1011) == 0) { "回传停止约 1 秒后恢复普通接收" }
+            require(g.expired(1011) == listOf("a" to true) && g.expired(1012).isEmpty()) { "回传停止只报一次" }
+            require(g.onBack("a", 2000)) { "再次回传应重新报开始" }
+            "ok；不去重裁剪 $bad ms / 去重后 $good ms（丢弃 $dropped 包）"
+        }
+        check("fw-fixlog") {
+            val ok = FwCheck.parseFixLog("\uFEFFSTART\t2026-12-17T20:14:05\tuser\tadmin=True\nEXE\tC:\\Program Files\\MicMask\\MicMask.exe\texists=True\nBLOCK\t0\n" +
+                "NEW\tTCP\tok\t{abc}\tPrivate, Public\nNEW\tUDP\tok\t{def}\tPrivate, Public\nVERIFY\t2\tC:\\Program Files\\MicMask\\MicMask.exe\nNAMED\t2\nEND\n")
+            require(ok.ran && ok.ok && !ok.uac && ok.detail.contains("2/2")) { "成功结果解析不对：$ok" }
+            val bad = FwCheck.parseFixLog("START\tx\tu\tadmin=True\nNEW\tTCP\tfail\tAccess is denied.\nNEW\tUDP\tok\t{d}\tAny\nEND\n")
+            require(bad.ran && !bad.ok && bad.detail.contains("Access is denied")) { "失败结果解析不对：$bad" }
+            val cut = FwCheck.parseFixLog("START\tx\tu\tadmin=True\n")
+            require(cut.ran && !cut.ok && cut.detail.contains("没跑完")) { "没跑完的结果解析不对：$cut" }
+            val uac = FwCheck.parseFixLog(null)
+            require(!uac.ran && uac.uac && !uac.ok) { "没有结果文件应判为 UAC 被取消" }
+            val r = FwCheck.parse("NET\tWLAN\tPrivate\nRULE\tTrue\tAllow\tPrivate\t%ProgramFiles%\\MicMask\\MicMask.exe\nRULES-DONE\nNAMED\tTrue\tAllow\tAny\tInbound\tC:\\old\\MicMask.exe\nNAMED\tTrue\tAllow\tAny\tOutbound\tx\n")
+            require(r.rules.size == 1 && r.progs == listOf("%ProgramFiles%\\MicMask\\MicMask.exe") && r.named.size == 1 && r.named[0].second == "C:\\old\\MicMask.exe") { "检测输出解析不对：$r" }
+            val sc = FwCheck.fixScript("C:\\Program Files\\Mic'Mask\\MicMask.exe", listOf("Private", "Public"), "C:\\T\\micmask-fw-1.txt")
+            require(sc.contains("ErrorActionPreference = 'Stop'") && sc.contains("'C:\\Program Files\\Mic''Mask\\MicMask.exe'") && sc.contains("-Profile Private,Public") && !sc.contains("§") && !sc.contains("{{")) { "处理脚本不对" }
+            "ok"
+        }
         check("autostart-relaunch") {
             require(AutoStart.command("C:\\Program Files\\MicMask\\MicMask.exe") == "\"C:\\Program Files\\MicMask\\MicMask.exe\" --tray") { "启动项命令不对" }
             val q = WinProc.quote(AutoStart.command("C:\\Program Files\\MicMask\\MicMask.exe"))
@@ -298,7 +373,7 @@ object SelfTest {
             require(ok.isEmpty()) { "专用网络 + 放行规则应无问题：$ok" }
             require(FwCheck.assess(FwCheck.parse("NET\tWLAN\tPublic\nFW\tPublic\tFalse\nRULES-DONE\n")).isEmpty()) { "防火墙关着不应报问题" }
             require(FwCheck.assess(FwCheck.parse("NET\tWLAN\tPrivate\nFW\tPrivate\tTrue\nRULE\tTrue\tAllow\tAny\nRULES-DONE\n")).isEmpty()) { "Any 规则应覆盖" }
-            require(FwCheck.script("C:\\it's\\MicMask.exe").contains("'C:\\it''s\\MicMask.exe'") && FwCheck.fixScript("D:\\M.exe", listOf("Private", "Public")).contains("-Profile Private,Public")) { "脚本引号 / 配置文件不对" }
+            require(FwCheck.script("C:\\it's\\MicMask.exe").contains("'C:\\it''s\\MicMask.exe'") && FwCheck.fixScript("D:\\M.exe", listOf("Private", "Public"), "C:\\T\\fw.txt").contains("-Profile Private,Public")) { "脚本引号 / 配置文件不对" }
             "ok"
         }
         check("usb-same-device") {

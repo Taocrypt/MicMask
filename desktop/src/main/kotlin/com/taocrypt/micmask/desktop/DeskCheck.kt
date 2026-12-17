@@ -22,10 +22,22 @@ private val isWinOs = System.getProperty("os.name").startsWith("Windows")
 object FwCheck {
     data class Net(val alias: String, val category: String)
     data class Rule(val enabled: Boolean, val action: String, val profiles: String)
-    data class Result(val nets: List<Net>, val fwOn: Map<String, Boolean>, val rules: List<Rule>, val rulesKnown: Boolean, val error: String = "")
+    data class Result(val nets: List<Net>, val fwOn: Map<String, Boolean>, val rules: List<Rule>, val rulesKnown: Boolean, val error: String = "",
+                      /** 12-17：按显示名（含 MicMask）兜底查到的入站规则与它们存的 Program 原文（只记日志，不参与判断） */
+                      val named: List<Pair<Rule, String>> = emptyList(),
+                      /** 12-17：按 Program 匹配到的规则存的 Program 原文（看路径存储形式：环境变量 / 大小写 / 短路径） */
+                      val progs: List<String> = emptyList())
 
     /** 问题代码：block = 有阻止 MicMask 的入站规则；noallow = 当前网络的类别没有放行规则；public = 当前网络是「公用」 */
     data class Issue(val code: String, val nets: List<String> = emptyList())
+
+    /**
+     * PowerShell 里判断规则的 Program 是不是 [exe]（12-17）：先展开环境变量（Windows 弹窗建的规则常存成 %ProgramFiles%\…）再不分大小写比较；
+     * 还不等时按 8.3 短路径 / 长路径各取一次全名再比（Get-Item 取不到就算不等）
+     */
+    private const val MATCH_FN = "function MmMatch(\$p) { if (-not \$p) { return \$false }; \$x = [Environment]::ExpandEnvironmentVariables(\$p); if (\$x -ieq \$exe) { return \$true }; " +
+        "if ((\$x -notlike '*~*') -and (\$exe -notlike '*~*')) { return \$false }; " +
+        "try { return ((Get-Item -LiteralPath \$x -ErrorAction Stop).FullName -ieq (Get-Item -LiteralPath \$exe -ErrorAction Stop).FullName) } catch { return \$false } }"
 
     /** 检测脚本（PowerShell 5，输出制表符分隔的行，表头随系统语言变也不影响） */
     fun script(exe: String?): String = buildString {
@@ -34,25 +46,33 @@ object FwCheck {
         appendLine("Get-NetFirewallProfile | ForEach-Object { \"FW`t\$(\$_.Name)`t\$(\$_.Enabled)\" }")
         if (exe != null) {
             appendLine("\$exe = '${exe.replace("'", "''")}'")
-            appendLine("Get-NetFirewallApplicationFilter | Where-Object { \$_.Program -ieq \$exe } | Get-NetFirewallRule | Where-Object { \"\$(\$_.Direction)\" -eq 'Inbound' } | ForEach-Object { \"RULE`t\$(\$_.Enabled)`t\$(\$_.Action)`t\$(\$_.Profile)\" }")
+            appendLine(MATCH_FN)
+            // 按 Program 匹配（展开环境变量 / 大小写 / 短路径）；第 5 列是规则里存的 Program 原文
+            appendLine("Get-NetFirewallApplicationFilter | Where-Object { MmMatch \$_.Program } | ForEach-Object { \$pg = \$_.Program; \$_ | Get-NetFirewallRule | Where-Object { \"\$(\$_.Direction)\" -eq 'Inbound' } | ForEach-Object { \"RULE`t\$(\$_.Enabled)`t\$(\$_.Action)`t\$(\$_.Profile)`t\$pg\" } }")
             appendLine("'RULES-DONE'")
+            // 兜底：按显示名找（不管 Program），日志里分别列出，看 Program 存的形式和 MicMask.exe 实际路径哪里不一样
+            appendLine("Get-NetFirewallRule -DisplayName '*MicMask*' | ForEach-Object { \$af = \$_ | Get-NetFirewallApplicationFilter; \"NAMED`t\$(\$_.Enabled)`t\$(\$_.Action)`t\$(\$_.Profile)`t\$(\$_.Direction)`t\$(\$af.Program)\" }")
         }
     }
 
     /** 解析脚本输出（纯函数）。NetworkCategory 可能输出成数字（0 公用 / 1 专用 / 2 域） */
     fun parse(out: String): Result {
         val nets = ArrayList<Net>(); val fw = LinkedHashMap<String, Boolean>(); val rules = ArrayList<Rule>()
+        val named = ArrayList<Pair<Rule, String>>(); val progs = LinkedHashSet<String>()
         var known = false
         for (raw in out.lines()) {
             val p = raw.trim().split('\t')
             when (p[0]) {
                 "NET" -> if (p.size >= 3) nets += Net(p[1], when (p[2].trim()) { "0" -> "Public"; "1" -> "Private"; "2" -> "DomainAuthenticated"; else -> p[2].trim() })
                 "FW" -> if (p.size >= 3) fw[p[1].trim()] = p[2].trim().equals("True", true) || p[2].trim() == "1"
-                "RULE" -> if (p.size >= 4) rules += Rule(p[1].trim().equals("True", true) || p[1].trim() == "1", p[2].trim(), p[3].trim())
+                "RULE" -> if (p.size >= 4) { rules += Rule(p[1].trim().equals("True", true) || p[1].trim() == "1", p[2].trim(), p[3].trim()); if (p.size >= 5 && p[4].isNotBlank()) progs += p[4].trim() }
                 "RULES-DONE" -> known = true
+                // 12-17：按显示名兜底（只要入站）：NAMED 启用 动作 配置文件 方向 Program
+                "NAMED" -> if (p.size >= 5 && p[4].trim().let { it == "Inbound" || it == "1" })
+                    named += Rule(p[1].trim().equals("True", true) || p[1].trim() == "1", p[2].trim(), p[3].trim()) to (p.getOrNull(5)?.trim() ?: "")
             }
         }
-        return Result(nets, fw, rules, known)
+        return Result(nets, fw, rules, known, named = named, progs = progs.toList())
     }
 
     /** 网络类别 → 防火墙配置文件名（纯函数） */
@@ -90,34 +110,99 @@ object FwCheck {
             .getOrElse { return Result(emptyList(), emptyMap(), emptyList(), false, it.message ?: "powershell") }
         val r = parse(o)
         DeskLog.i("网络", "防火墙检测（退出码 $c）：网络 ${r.nets.joinToString { "${it.alias}=${it.category}" }.ifEmpty { "无" }}；防火墙 ${r.fwOn}；" +
-            (if (r.rulesKnown) "MicMask 入站规则 ${r.rules.joinToString { "${if (it.enabled) "启用" else "停用"} ${it.action} ${it.profiles}" }.ifEmpty { "无" }}" else "入站规则未查（非安装版或超时）") +
+            (if (r.rulesKnown) "MicMask 入站规则（按程序路径 ${exe ?: "?"} 匹配）${r.rules.joinToString { "${if (it.enabled) "启用" else "停用"} ${it.action} ${it.profiles}" }.ifEmpty { "无" }}" +
+                (if (r.progs.isNotEmpty()) "（规则里存的路径 ${r.progs.joinToString(" | ")}）" else "") +
+                "；按显示名 *MicMask* 兜底查到的入站规则 ${r.named.joinToString { (x, pg) -> "${if (x.enabled) "启用" else "停用"} ${x.action} ${x.profiles} 路径「${pg.ifEmpty { "任意" }}」" }.ifEmpty { "无" }}"
+            else "入站规则未查（非安装版或超时）") +
             "；问题 ${assess(r).joinToString { it.code + it.nets }.ifEmpty { "无" }}")
         return if (c < 0 && r.nets.isEmpty()) r.copy(error = "timeout") else r
     }
 
-    /** 一键处理（弹 UAC）：删掉阻止 MicMask 的入站规则，为当前网络的类别加放行规则（TCP + UDP，只限 MicMask.exe） */
-    fun fixScript(exe: String, profiles: List<String>): String {
-        val q = exe.replace("'", "''")
+    /**
+     * 一键处理（弹 UAC）：删掉阻止 MicMask 的入站规则，为当前网络的类别加放行规则（TCP + UDP，只限 MicMask.exe）。
+     * 12-17（用户实测：退出码 0 但复查一直「入站规则 无」）：以前 ErrorActionPreference = SilentlyContinue，失败看不见。
+     * 现在 Stop + 每步 try/catch，每步结果写到 [logPath]（%TEMP%\micmask-fw-<时间>.txt，制表符分隔）：
+     *   START 时间 用户 是否管理员 / EXE 路径 是否存在 / BLOCK 删掉的阻止规则数（或 BLOCK-ERR 原因）/ NEW 协议 ok 规则名（或 fail 原因）/
+     *   VERIFY 按程序路径查到的规则数 Program 原文 / NAMED 按显示名查到的数 / END。外层等结束后读回写进日志。
+     */
+    fun fixScript(exe: String, profiles: List<String>, logPath: String): String {
         val prof = profiles.distinct().ifEmpty { listOf("Private") }.joinToString(",")
         return """
-            ${'$'}ErrorActionPreference = 'SilentlyContinue'
-            ${'$'}exe = '$q'
-            Get-NetFirewallApplicationFilter | Where-Object { ${'$'}_.Program -ieq ${'$'}exe } | Get-NetFirewallRule | Where-Object { "${'$'}(${'$'}_.Direction)" -eq 'Inbound' -and "${'$'}(${'$'}_.Action)" -eq 'Block' } | Remove-NetFirewallRule
-            New-NetFirewallRule -DisplayName 'MicMask' -Direction Inbound -Action Allow -Program ${'$'}exe -Protocol TCP -LocalPort ${MmLink.DEFAULT_PORT} -Profile $prof | Out-Null
-            New-NetFirewallRule -DisplayName 'MicMask' -Direction Inbound -Action Allow -Program ${'$'}exe -Protocol UDP -LocalPort ${MmLink.DEFAULT_PORT} -Profile $prof | Out-Null
-        """.trimIndent()
+§ErrorActionPreference = 'Stop'
+§log = '{{LOG}}'
+function W(§s) { try { Add-Content -LiteralPath §log -Value §s -Encoding UTF8 } catch { } }
+§admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+W "START`t§(Get-Date -Format o)`t§env:USERNAME`tadmin=§admin"
+§exe = '{{EXE}}'
+W "EXE`t§exe`texists=§(Test-Path -LiteralPath §exe)"
+{{MATCH}}
+try {
+  §blk = @(Get-NetFirewallApplicationFilter | Where-Object { MmMatch §_.Program } | Get-NetFirewallRule | Where-Object { "§(§_.Direction)" -eq 'Inbound' -and "§(§_.Action)" -eq 'Block' })
+  if (§blk.Count -gt 0) { §blk | Remove-NetFirewallRule }
+  W "BLOCK`t§(§blk.Count)"
+} catch { W "BLOCK-ERR`t§(§_.Exception.Message)" }
+foreach (§pr in @('TCP', 'UDP')) {
+  try {
+    §r = New-NetFirewallRule -DisplayName 'MicMask' -Direction Inbound -Action Allow -Program §exe -Protocol §pr -LocalPort {{PORT}} -Profile {{PROF}}
+    W "NEW`t§pr`tok`t§(§r.Name)`t§(§r.Profile)"
+  } catch { W "NEW`t§pr`tfail`t§(§_.Exception.Message)" }
+}
+try {
+  §f = @(Get-NetFirewallApplicationFilter | Where-Object { MmMatch §_.Program })
+  W "VERIFY`t§(§f.Count)`t§((§f | ForEach-Object { §_.Program } | Select-Object -Unique) -join ' | ')"
+} catch { W "VERIFY-ERR`t§(§_.Exception.Message)" }
+try { W "NAMED`t§(@(Get-NetFirewallRule -DisplayName '*MicMask*' -ErrorAction SilentlyContinue).Count)" } catch { W "NAMED-ERR`t§(§_.Exception.Message)" }
+W "END"
+""".trim().replace("{{MATCH}}", MATCH_FN.replace("\$", "§")).replace("{{LOG}}", logPath.replace("'", "''")).replace("{{EXE}}", exe.replace("'", "''"))
+            .replace("{{PORT}}", MmLink.DEFAULT_PORT.toString()).replace("{{PROF}}", prof).replace("§", "\$")
     }
 
-    /** 以管理员身份执行 [fixScript]，等它结束；返回 true = 脚本跑完（用户点了 UAC 的「是」） */
+    /** 一键处理的结果：ok = 提权脚本跑到了并且两条放行规则都建成功；uac = 没拿到管理员权限（没有结果文件）；detail = 给日志 / 界面的一句话 */
+    data class FixOutcome(val ran: Boolean, val ok: Boolean, val uac: Boolean, val detail: String)
+
+    /** 解析提权脚本写的结果文件（纯函数，自测覆盖）；[txt] = null 表示文件不存在 = UAC 被取消 */
+    fun parseFixLog(txt: String?): FixOutcome {
+        if (txt == null) return FixOutcome(false, false, true, "没有获得管理员权限（UAC 被取消）")
+        val lines = txt.removePrefix("\uFEFF").lines().map { it.trim().split('\t') }.filter { it.isNotEmpty() && it[0].isNotEmpty() }
+        val news = lines.filter { it[0] == "NEW" }
+        val newOk = news.count { it.getOrNull(2) == "ok" }
+        val fails = news.filter { it.getOrNull(2) == "fail" }.map { "${it.getOrNull(1)}：${it.getOrNull(3) ?: "?"}" }
+        val parts = ArrayList<String>()
+        lines.firstOrNull { it[0] == "START" }?.let { parts += "用户 ${it.getOrNull(2) ?: "?"}，${it.getOrNull(3) ?: ""}" }
+        lines.firstOrNull { it[0] == "EXE" }?.let { parts += "程序 ${it.getOrNull(1) ?: "?"}（${it.getOrNull(2) ?: ""}）" }
+        lines.firstOrNull { it[0] == "BLOCK" }?.let { parts += "删除阻止规则 ${it.getOrNull(1) ?: "?"} 条" }
+        lines.firstOrNull { it[0] == "BLOCK-ERR" }?.let { parts += "删除阻止规则出错：${it.getOrNull(1) ?: "?"}" }
+        parts += "新建放行规则 $newOk/${news.size} 条成功" + (if (fails.isNotEmpty()) "（失败：${fails.joinToString("；")}）" else "")
+        lines.firstOrNull { it[0] == "VERIFY" }?.let { parts += "按程序路径能查到 ${it.getOrNull(1) ?: "?"} 条规则" + (it.getOrNull(2)?.takeIf { p -> p.isNotBlank() }?.let { p -> "（路径 $p）" } ?: "") }
+        lines.firstOrNull { it[0] == "VERIFY-ERR" }?.let { parts += "查规则出错：${it.getOrNull(1) ?: "?"}" }
+        lines.firstOrNull { it[0] == "NAMED" }?.let { parts += "显示名含 MicMask 的规则 ${it.getOrNull(1) ?: "?"} 条" }
+        val end = lines.any { it[0] == "END" }
+        if (!end) parts += "脚本没跑完"
+        return FixOutcome(true, end && news.isNotEmpty() && newOk == news.size, false, parts.joinToString("；"))
+    }
+
+    /** 最近一次一键处理的结果（界面显示，日志里也有） */
+    var lastFix by mutableStateOf<FixOutcome?>(null); private set
+
+    /** 以管理员身份执行 [fixScript]，等它结束，读回结果文件；返回 true = 提权脚本跑了（之后照常轮询复查），false = 没拿到管理员权限 / 不是安装版 */
     fun fix(profiles: List<String>): Boolean {
         val exe = AutoStart.exe ?: return false
-        val enc = java.util.Base64.getEncoder().encodeToString(fixScript(exe, profiles).toByteArray(Charsets.UTF_16LE))
+        val tmp = System.getenv("TEMP")?.takeIf { it.isNotBlank() } ?: System.getProperty("java.io.tmpdir")
+        val logFile = java.io.File(tmp, "micmask-fw-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt")
+        runCatching { logFile.delete() }
+        val enc = java.util.Base64.getEncoder().encodeToString(fixScript(exe, profiles, logFile.absolutePath).toByteArray(Charsets.UTF_16LE))
         val sys = System.getenv("SystemRoot") ?: "C:\\Windows"
         val ps = "$sys\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
         val outer = "Start-Process -FilePath '$ps' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-EncodedCommand','$enc' -Verb RunAs -Wait -WindowStyle Hidden"
         val (c, o) = runCatching { execCapture(listOf(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", outer), 120, Charsets.UTF_8) }.getOrDefault(-1 to "")
-        DeskLog.i("网络", "防火墙一键处理（${profiles.joinToString()}）：退出码 $c ${o.trim().take(200)}")
-        return c == 0
+        val txt = if (logFile.isFile) runCatching { logFile.readText(Charsets.UTF_8) }.getOrNull() else null
+        val r = parseFixLog(txt)
+        lastFix = r
+        val msg = "防火墙一键处理（${profiles.joinToString()}）：外层退出码 $c${o.trim().take(200).let { if (it.isEmpty()) "" else "（$it）" }}；" +
+            (if (txt == null) "没有结果文件 ${logFile.path}：没有获得管理员权限（UAC 被取消）" else "结果文件 ${logFile.path}：${r.detail}")
+        if (r.ok) DeskLog.i("网络", msg) else DeskLog.w("网络", msg)
+        if (txt != null) runCatching { logFile.delete() }
+        return r.ran
     }
 
     /**
