@@ -653,7 +653,8 @@ private fun ReceiveCard() {
         StereoRxRow()
         MultiRxBlock()
         // 协议修订 2（E8）：连着的手机的音色（多台时每台一行）
-        if (DeskLink.rxOn) PhoneVoiceBlock(DeskLink.rxPeerKeys())
+        // 同一台手机正被发送卡显示（发送中，如「请手机代为变声」）时，这里不再重复列出
+        if (DeskLink.rxOn) { val txK = DeskLink.txPeerKey; PhoneVoiceBlock(DeskLink.rxPeerKeys().filter { it != txK }) }
         // B4（12-09 第二批）：延迟模式（接收缓冲），马上生效
         LatencyModeRow()
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
