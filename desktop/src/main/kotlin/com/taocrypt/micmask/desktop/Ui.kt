@@ -585,6 +585,17 @@ private fun TargetsCard() {
                     if (!DeskLink.connectPeer(p)) Dlg.codePeer = p
                 }
             }
+            // 12-17 fb405：经 USB 的手机（adb forward 电脑 127.0.0.1:47320… → 手机「接收」47310），WLAN 断了也能从电脑连手机
+            UsbFwd.targets.forEach { t ->
+                val sv = UsbFwd.idOf(t.serial)?.let { SavedDevices.byId(it) } ?: SavedDevices.list.firstOrNull { UsbFwd.targetFor(it) == t }
+                val title = (sv?.title ?: t.model.ifEmpty { t.serial }) + tr("（USB）")
+                val cur = busy && DeskLink.txTarget == title
+                DevRow(title, "127.0.0.1:${t.port} · " + tr("USB（adb forward → 手机「接收」{0}）", MmLink.DEFAULT_PORT) + (if (sv != null) tr(" · 已保存") else ""),
+                    action = if (cur) tr("发送中") else if (sv?.code?.length == 6) tr("连接") else tr("添加"), enabled = !busy, disabledWhy = tr("正在发送，先停止")) {
+                    val pd = PeerDevice(title, "127.0.0.1", t.port, "android", sv?.id?.take(8) ?: "")
+                    if (!DeskLink.connectPeer(pd)) Dlg.codePeer = pd
+                }
+            }
             if (found.any { it.platform == "windows" }) Hint(tr("电脑 ↔ 电脑（两台都装 MicMask 电脑版）协议上可用，但还没有真机验证过"))
             TailnetPeers(busy)
             Spacer(Modifier.height(4.dp))
@@ -628,7 +639,7 @@ private fun TargetsCard() {
             if (cl != null && linkText.isBlank() && !busy) Link(tr("剪贴板里有「{0}」的链接，点这里导入", cl.name.ifEmpty { cl.hosts.first() })) { if (!DeskLink.connectLink(cl)) Dlg.linkCode = cl }
             Spacer(Modifier.height(4.dp))
             Text(tr("手动连接（IP）"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("对方 IP（可带端口，如 192.168.1.5:47310；USB：手机先「发送」连 127.0.0.1，这里填 127.0.0.1）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("对方 IP（可带端口，如 192.168.1.5:47310；USB：插着手机时填 127.0.0.1 会改走 USB，也可在上面列表选「（USB）」）"), singleLine = true, modifier = Modifier.fillMaxWidth())
             var usb by remember { mutableStateOf(DeskAdb.status) }
             var usbBusy by remember { mutableStateOf(false) }
             val usbScope = rememberCoroutineScope()
@@ -644,6 +655,10 @@ private fun TargetsCard() {
                 }
             }
             if (usb.isNotEmpty()) Hint(usb)
+            // 12-17 fb405：USB 两路状态（手机→电脑 reverse；电脑→手机 forward）
+            val usbTs = UsbFwd.targets
+            DeskAdb.lastDevs.filter { d -> d.state == "device" && (usbTs.any { it.serial == d.serial } || DeskAdb.isMapped(d.serial)) }
+                .forEach { d -> Hint("USB " + DeskAdb.label(d) + "：" + UsbFwd.twoWay(d.serial)) }
             // 12-09：adb 太旧 / 没装时给官方下载页（只开官方页，不随包分发 adb）
             // 12-17：旁边加「一键下载」（用户点了、在确认框同意后才从 Google 官方地址下载）
             if (usb.isNotEmpty() && (DeskAdb.tooOld != null || usb == DeskAdb.missingText())) Row { AdbDlLink(); Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) } }
@@ -1330,6 +1345,11 @@ private fun SettingsPage() {
             var usbAuto by remember { mutableStateOf(DeskAdb.auto) }
             SwitchPreference(checked = usbAuto, onCheckedChange = { usbAuto = it; DeskAdb.auto = it }, title = tr("USB 自动连接"),
                 summary = tr("电脑上装了 adb 时：电脑「接收」开着，USB 连着并允许调试的手机自动做端口映射（adb reverse {0}），手机发送填 127.0.0.1 即可；关闭接收、关掉这个开关或退出 MicMask 时撤销映射（不再一直占着手机的 {0} 端口）。MicMask 安装包不附带 adb（可在下方一键从 Google 官方下载）", MmLink.DEFAULT_PORT))
+            // 12-17 fb405：自动连接走哪路
+            var usbRoute by remember { mutableStateOf(UsbFwd.routePref) }
+            WindowDropdownPreference(items = listOf(tr("WLAN 优先，断了走 USB"), tr("USB 优先"), tr("只用 WLAN")), selectedIndex = usbRoute, title = tr("自动连接走 USB"),
+                summary = tr("USB 连着并允许调试的手机，电脑还会做 adb forward（电脑 127.0.0.1:{0} 起 → 手机「接收」{1}），列表里显示「（USB）」，电脑发送 / 请手机代为变声可直接走 USB。自动连接：默认 WLAN 连不上时改走 USB，WLAN 恢复后不打断正在进行的连接", UsbFwd.BASE, MmLink.DEFAULT_PORT),
+                onSelectedIndexChange = { usbRoute = it; UsbFwd.routePref = it; DeskLink.addLog("自动连接走 USB：${listOf("WLAN 优先，断了走 USB", "USB 优先", "只用 WLAN")[it]}") })
             // 12-09：指定 adb 路径（PATH 里只有旧 adb 时用；留空 = 自动找，低于 1.0.32 的跳过）
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 var adbPath by remember { mutableStateOf(Settings.get("adb_path")) }
@@ -1503,8 +1523,9 @@ private fun AboutPage() {
                 Hint(tr("更新通道：{0}（在「设置」里切换）", if (Updater.beta) tr("测试版") else tr("正式版")))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Link(tr("QQ 交流群 {0}", "780988679")) { openUrl("https://qm.qq.com/q/WHDZb3bXws") }
-                    Link(tr("腾讯频道 {0}（QQ 群满了请加频道）", "MicMask001")) { openUrl("https://pd.qq.com/s/0u1o5c1sow?b=9") }
+                    Link(tr("腾讯频道 {0}（QQ 群满了请加频道）", QqChannel.NO)) { QqChannel.note = if (QqChannel.open()) "" else tr("没能打开浏览器，已复制频道号 {0}，请在 QQ 里搜索加入", QqChannel.NO) }
                 }
+                if (QqChannel.note.isNotEmpty()) Hint(QqChannel.note)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Link(tr("使用说明")) { Ui.openManual() }
                     Link(tr("问题反馈（GitHub Issues）")) { openUrl("https://github.com/Taocrypt/MicMask/issues") }
@@ -1741,7 +1762,13 @@ internal fun ExportDialog() {
 /** E3：问题类型（存中文）→ 界面文字 */
 fun problemTypeText(k: String) = when (k) { "连不上" -> tr("连不上"); "没声音" -> tr("没声音"); "延迟" -> tr("延迟"); "卡顿" -> tr("卡顿"); else -> tr("其它") }
 
-fun openUrl(u: String) { runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(u)) }.onFailure { DeskLink.addLog("打开链接失败：$u") } }
+fun openUrl(u: String) { openUrlOk(u) }
+
+/** 用系统浏览器打开；失败返回 false（并记日志） */
+fun openUrlOk(u: String): Boolean = runCatching {
+    require(java.awt.Desktop.isDesktopSupported() && java.awt.Desktop.getDesktop().isSupported(java.awt.Desktop.Action.BROWSE)) { "Desktop.browse 不可用" }
+    java.awt.Desktop.getDesktop().browse(java.net.URI(u))
+}.onFailure { DeskLink.addLog("打开链接失败：$u（${it.message}）") }.isSuccess
 
 // ================================================================ 远程连接（Tailscale，实验）
 

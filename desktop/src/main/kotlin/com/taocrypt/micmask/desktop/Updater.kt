@@ -160,10 +160,17 @@ object Updater {
 
     fun isPre(v: String) = Regex("(?i)(alpha|beta|rc|dev)").containsMatchIn(v)
 
+    /**
+     * 比较键：核心版本三段 + 阶段 + 序号。阶段：alpha 1 < beta 2 < rc 3 < **dev 4** < 正式 5（其它未知标签 0）。
+     * 12-17 fb405（用户 dev.68 / dev.69 日志反复「自动检查（测试版 通道）：发现 win-v0.1.0-alpha.8」并弹框）：以前 dev 排 0，
+     * 0.1.0-dev.69 被当成比 0.1.0-alpha.8 还旧。dev 是分支上的测试构建，总是基于已发布的同核心预发布之后的代码，
+     * 所以改为：dev 比同一核心版本的所有 alpha / beta / rc 都新、比同核心正式版旧；dev 之间按序号比；核心版本更高的任何版本都更新。
+     * 强制更新 [mustUpdate] 同一规则：min=0.1.0-alpha.x / rc.x 时 dev 不强制，min=0.1.0（正式）或更高核心时强制。
+     */
     private fun verKey(v: String): List<Int> {
         val core = v.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }.let { it + List((3 - it.size).coerceAtLeast(0)) { 0 } }
-        val pre = v.substringAfter('-', "")
-        val rank = when { pre.isEmpty() -> 4; pre.startsWith("rc") -> 3; pre.startsWith("beta") -> 2; pre.startsWith("alpha") -> 1; else -> 0 }
+        val pre = v.substringAfter('-', "").lowercase()
+        val rank = when { pre.isEmpty() -> 5; pre.startsWith("dev") -> 4; pre.startsWith("rc") -> 3; pre.startsWith("beta") -> 2; pre.startsWith("alpha") -> 1; else -> 0 }
         val n = Regex("\\d+").find(pre)?.value?.toIntOrNull() ?: 0
         return core.take(3) + rank + n
     }

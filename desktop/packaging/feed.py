@@ -33,11 +33,12 @@ def min_from_notes(notes: str):
 
 
 def ver_key(v: str):
-    """与 App Updater.verKey 相同：数字段 + alpha<beta<rc<正式 + 预发布序号"""
+    """与 App Updater.verKey 相同：数字段 + alpha<beta<rc<dev<正式 + 预发布序号（12-17 起 dev 测试构建排在同核心 rc 之后、正式版之前）"""
     core, _, pre = v.partition('-')
+    pre = pre.lower()
     c = [int(x) if x.isdigit() else 0 for x in core.split('.')][:3]
     c += [0] * (3 - len(c))
-    rank = 4 if not pre else 3 if pre.startswith('rc') else 2 if pre.startswith('beta') else 1 if pre.startswith('alpha') else 0
+    rank = 5 if not pre else 4 if pre.startswith('dev') else 3 if pre.startswith('rc') else 2 if pre.startswith('beta') else 1 if pre.startswith('alpha') else 0
     n = re.search(r'\d+', pre)
     return c + [rank, int(n.group()) if n else 0]
 
@@ -72,6 +73,7 @@ def write(ver, tag, repo, dist, notes_file, out, min_ver=None):
 
 def selftest():
     os.environ.pop("MM_MIN_VERSION", None)
+    assert ver_key("0.1.0-dev.69") > ver_key("0.1.0-alpha.8") and ver_key("0.1.0-dev.1") > ver_key("0.1.0-rc.9") and ver_key("0.1.0") > ver_key("0.1.0-dev.99") and ver_key("0.1.1-alpha.1") > ver_key("0.1.0-dev.99")
     assert kind("0.1.0-alpha.8") == 'pre' and kind("0.2.0-beta.1") == 'pre' and kind("1.0.0-rc.1") == 'pre' and kind("0.1.0-dev.99") == 'pre'
     assert kind("0.1.0") == 'stable' and kind("1.2.3") == 'stable'
     with tempfile.TemporaryDirectory() as d:
@@ -101,7 +103,7 @@ def selftest():
                 write("1.0.0", "win-v1.0.0", "o/r", dist, notes, os.path.join(d, "f"), bad); raise AssertionError("应拒绝 " + bad)
             except SystemExit:
                 pass
-        assert ver_key("0.1.0-dev.68") < ver_key("0.1.0-alpha.9") < ver_key("0.1.0-beta.1") < ver_key("0.1.0")
+        assert ver_key("0.1.0-alpha.9") < ver_key("0.1.0-beta.1") < ver_key("0.1.0-dev.68") < ver_key("0.1.0")
     print("feed selftest OK（正式版写 win-stable.json 且不标 prerelease；测试版只写 win-beta.json；最低可用版本默认 null、--min / 说明行可写）")
 
 

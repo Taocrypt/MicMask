@@ -38,7 +38,9 @@ object FwCheck {
                       /** 已知手机地址（已发现 / 已保存 / 上次发送的地址）；空 = 不按网段筛网卡 */
                       val peers: List<String> = emptyList(),
                       /** true = 非提权检测没看到放行规则，以一键处理时提权脚本的核对结果为准 */
-                      val adminVerified: Boolean = false)
+                      val adminVerified: Boolean = false,
+                      /** 12-17 fb405：COM 接口列规则跑完了（COM-DONE） */
+                      val comOk: Boolean = false)
 
     /** 问题代码：block = 有阻止 MicMask 的入站规则；noallow = 当前网络的类别没有放行规则；public = 当前网络是「公用」 */
     data class Issue(val code: String, val nets: List<String> = emptyList())
@@ -64,6 +66,8 @@ object FwCheck {
         val s = StringBuilder()
         s.appendLine("""
 §ErrorActionPreference = 'Continue'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding §false } catch { }
+§OutputEncoding = New-Object System.Text.UTF8Encoding §false
 §mmErr = 0
 function E(§where, §e) { §script:mmErr++; §m = ("§(§e.Exception.Message)" -replace "[`r`n`t]+", ' ').Trim(); "ERR`t§where`t§m`t§(§e.FullyQualifiedErrorId)`t§(§e.CategoryInfo.Category)" }
 §adm = §false; try { §adm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { }
@@ -118,7 +122,7 @@ exit ([int](§mmErr -gt 0))
         var known = false; var comKnown = false; var ctx = ""
         fun b(x: String) = x.trim().equals("True", true) || x.trim() == "1"
         for (raw in out.lines()) {
-            val p = raw.trim().split('\t')
+            val p = raw.trim().removePrefix("\uFEFF").split('\t')
             when (p[0]) {
                 "NET" -> if (p.size >= 3) nets += Net(p[1], when (p[2].trim()) { "0" -> "Public"; "1" -> "Private"; "2" -> "DomainAuthenticated"; else -> p[2].trim() })
                 "FW" -> if (p.size >= 3) fw[p[1].trim()] = b(p[2])
@@ -137,7 +141,21 @@ exit ([int](§mmErr -gt 0))
         }
         val useCom = comKnown && (!known || (rules.isEmpty() && com.isNotEmpty()))
         return Result(nets, fw, if (useCom) com else rules, known || comKnown, named = named, progs = (if (useCom) comProgs else progs).toList(),
-            errs = errs, src = if (useCom) "com" else if (known) "cim" else "", ctx = ctx, addrs = addrs, peers = peers)
+            errs = errs, src = if (useCom) "com" else if (known) "cim" else "", ctx = ctx, addrs = addrs, peers = peers, comOk = comKnown)
+    }
+
+    /**
+     * 12-17 fb405（dev.69 实测：非提权进程里 Get-NetFirewallApplicationFilter / Get-NetFirewallRule 报 PermissionDenied（Windows System Error 5），
+     * COM 兜底查到了规则、界面正常，日志却记 W「防火墙检测出错」）：出错的步骤全是 NetSecurity 查规则（cim-*）、且 COM 跑完了 → 降为 I，写明可忽略；
+     * 其它步骤（网络类别 / 网卡地址 / 防火墙开关 / COM 本身）出错照旧 W。返回 (是否警告, 日志正文)；没有出错返回 null（纯函数，自测覆盖）。
+     */
+    fun errLog(c: Int, r: Result): Pair<Boolean, String>? {
+        if (r.errs.isEmpty()) return null
+        val steps = r.errs.filter { !it.startsWith("\$Error:") }.map { it.substringBefore(" | ").trim() }
+        val covered = r.comOk && steps.isNotEmpty() && steps.all { it.startsWith("cim-") }
+        val detail = r.errs.joinToString("；").take(1200)
+        return if (covered) false to "防火墙检测：NetSecurity 命令查规则出错（退出码 $c，非提权进程常见的拒绝访问），已由 COM 接口查到，可忽略：$detail"
+        else true to "防火墙检测出错（退出码 $c）：$detail"
     }
 
     // ---- 12-17 第二轮（d）：只看和手机同网段的网卡
@@ -207,12 +225,12 @@ exit ([int](§mmErr -gt 0))
         val exe = AutoStart.exe
         val enc = java.util.Base64.getEncoder().encodeToString(script(exe).toByteArray(Charsets.UTF_16LE))
         val sys = System.getenv("SystemRoot") ?: "C:\\Windows"
-        val (c, o) = runCatching { execCapture(listOf("$sys\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc), 25, Charsets.UTF_8) }
+        val (c, o) = runCatching { execCapture(listOf("$sys\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc), 25, null) }
             .getOrElse { return Result(emptyList(), emptyMap(), emptyList(), false, it.message ?: "powershell") }
         val raw = parse(o, peerHosts())
         val r = withAdmin(raw, adminVerify)
         DeskLog.i("网络", logLine(c, exe, raw, r))
-        if (r.errs.isNotEmpty()) DeskLog.w("网络", "防火墙检测出错（退出码 $c）：" + r.errs.joinToString("；").take(1200))
+        errLog(c, r)?.let { (warn, msg) -> if (warn) DeskLog.w("网络", msg) else DeskLog.i("网络", msg) }
         return if (c < 0 && r.nets.isEmpty()) r.copy(error = "timeout") else r
     }
 
@@ -357,7 +375,7 @@ W "END"
         val sys = System.getenv("SystemRoot") ?: "C:\\Windows"
         val ps = "$sys\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
         val outer = "Start-Process -FilePath '$ps' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-EncodedCommand','$enc' -Verb RunAs -Wait -WindowStyle Hidden"
-        val (c, o) = runCatching { execCapture(listOf(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", outer), 120, Charsets.UTF_8) }.getOrDefault(-1 to "")
+        val (c, o) = runCatching { execCapture(listOf(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", outer), 120, null) }.getOrDefault(-1 to "")
         val txt = if (logFile.isFile) runCatching { logFile.readText(Charsets.UTF_8) }.getOrNull() else null
         val r = parseFixLog(txt)
         lastFix = r
@@ -549,13 +567,15 @@ object ConnCheck {
                     ok.size > 1 -> Item(tr("USB（adb）"), Lv.WARN, tr("{0} 台 USB 手机：{1}。USB 同时只支持一台", ok.size, ok.joinToString { DeskAdb.label(it) }))
                     ok.size == 1 -> {
                         val d = ok[0]; val fail = DeskAdb.lastFail(d.serial)
+                        // 12-17 fb405：两路都写（手机→电脑 reverse；电脑→手机 forward）
+                        val tw = "；" + UsbFwd.twoWay(d.serial)
                         when {
-                            DeskAdb.isMapped(d.serial) -> DeskAdb.phonePort(d.serial).let { pp -> if (pp == MmLink.DEFAULT_PORT) Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + tr("；已映射 {0}", MmLink.DEFAULT_PORT))
-                                else Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + "；" + tr("手机的「接收」开着占用了 {0}，已改映射到 127.0.0.1:{1}，手机「发送」请填这个地址", MmLink.DEFAULT_PORT, pp)) }
+                            DeskAdb.isMapped(d.serial) -> DeskAdb.phonePort(d.serial).let { pp -> if (pp == MmLink.DEFAULT_PORT) Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + tw)
+                                else Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + tw + "；" + tr("手机的「接收」开着占用了 {0}，已改映射到 127.0.0.1:{1}，手机「发送」请填这个地址", MmLink.DEFAULT_PORT, pp)) }
                             // 12-09：接收开着但映射失败时不再说「接收开着时才映射」，报 WARN 并给失败原因首行
-                            DeskLink.rxOn && fail != null -> Item(tr("USB（adb）"), Lv.WARN, tr("{0}；映射失败：{1}（adb：{2}）", DeskAdb.label(d), fail, adb.path), "adb-dl")
-                            DeskLink.rxOn -> Item(tr("USB（adb）"), Lv.INFO, DeskAdb.label(d) + tr("；还没映射（自动映射每 3 秒检查一次，也可点「USB 一键连接」）"))
-                            else -> Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + tr("；没映射（电脑「接收」开着时才映射）"))
+                            DeskLink.rxOn && fail != null -> Item(tr("USB（adb）"), Lv.WARN, tr("{0}；映射失败：{1}（adb：{2}）", DeskAdb.label(d), fail, adb.path) + tw, "adb-dl")
+                            DeskLink.rxOn -> Item(tr("USB（adb）"), Lv.INFO, DeskAdb.label(d) + tr("；还没映射（自动映射每 3 秒检查一次，也可点「USB 一键连接」）") + tw)
+                            else -> Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + tw)
                         }
                     }
                     devs.any { it.state == "unauthorized" } -> Item(tr("USB（adb）"), Lv.WARN, tr("手机上还没允许 USB 调试：解锁手机，在弹窗里点「允许」"))

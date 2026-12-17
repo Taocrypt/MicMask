@@ -9,6 +9,9 @@ import java.util.concurrent.TimeUnit
  *  - adb reverse tcp:47310 tcp:47310：手机访问 127.0.0.1:47310 = 电脑的接收端口（手机「发送」填 127.0.0.1）。
  *  - 电脑 → 手机也走这一条：reverse 让手机上的 adbd 占住了 47310，手机自己的「接收」监听必然绑不上（EADDRINUSE），
  *    以前的 adb forward tcp:47311 tcp:47310 连进去的其实是 adbd 的 reverse 监听、又绕回电脑，设计上走不通，已去掉。
+ *    12-17 fb405：手机「接收」开着时 reverse 会落到备用端口（47312…），手机自己的 47310 是它的接收在听，这时
+ *    adb forward tcp:47320 tcp:47310 真正连到手机接收（电脑发送 / 代为变声走 USB），见 [UsbFwd] / [syncForwards]；
+ *    reverse 用的是 47310 时仍不做 forward（会绕回电脑自己）。
  *    现在手机（2.1.4-alpha.3 起）检测到这种占用会进「USB 接收」：手机发送连接声明 CAP_RECV，电脑「发送」对这台手机时
  *    复用手机连进来的接收会话（DeskLink.duplexCandidate，按设备 ID 或 127.0.0.1 认），同一条连接双向。
  * 找 adb：设置 adb_path → 一键下载的 %LOCALAPPDATA%\MicMask\platform-tools\adb.exe（12-17，AdbDownload）→ PATH → ANDROID_HOME / ANDROID_SDK_ROOT / %LOCALAPPDATA%\Android\Sdk 的 platform-tools；
@@ -56,7 +59,7 @@ object DeskAdb {
         get() = Settings.getBool("usb_auto", true)
         set(v) {
             Settings.setBool("usb_auto", v)
-            if (v) { startWatch(); kick() } else Thread({ removeAll("关闭了「USB 自动连接」") }, "mm-adb-rm").apply { isDaemon = true; start() }
+            if (v) { startWatch(); kick() } else Thread({ removeAll("关闭了「USB 自动连接」"); removeForwards("关闭了「USB 自动连接」") }, "mm-adb-rm").apply { isDaemon = true; start() }
         }
 
     /** 接收开 / 关（DeskLink 调）：开 → 马上看一次 USB 设备并映射；关 → 撤销本次的映射 */
@@ -258,14 +261,16 @@ object DeskAdb {
                 }
             }
             if (r.first == 0) {
+                val same = d.serial in mapped && (phonePorts[d.serial] ?: p) == used
                 done += d.serial; mapped += d.serial
                 if (used == p) phonePorts.remove(d.serial) else phonePorts[d.serial] = used
                 if (failAt.remove(d.serial) != null) DeskLink.addLog("USB：$name 映射恢复正常")
                 if (used != p) {
-                    DeskLink.addLog("USB：$name 手机的「接收」开着，占用了手机的 $p（reverse tcp:$p 报 cannot bind listener: Address already in use），" +
+                    // 12-17 fb405：同一台、同一备用端口重复映射（反复点「USB 一键连接」）不再每次记一行
+                    if (!same) DeskLink.addLog("USB：$name 手机的「接收」开着，占用了手机的 $p（reverse tcp:$p 报 cannot bind listener: Address already in use），" +
                         "已改映射到手机 127.0.0.1:$used → 电脑 $p（reverse tcp:$used tcp:$p）；手机「发送」请填 127.0.0.1:$used")
                     altNotes += tr("{0}：手机的「接收」开着占用了 {1}，已改映射到 127.0.0.1:{2}，手机「发送」请填这个地址", name, p, used)
-                } else DeskLink.addLog("USB：$name 已映射（reverse $p；电脑 → 手机走手机发起的同一条连接）")
+                } else if (!same) DeskLink.addLog("USB：$name 已映射（reverse $p；电脑 → 手机走手机发起的同一条连接）")
                 name
             } else if (busyAll) {
                 val first = tr("手机的「接收」正在占用 {0}（双向 / 为对方变声时），备用端口 {1} 也被占用，USB 映射做不了；请先关手机接收再插 USB，或继续用 WLAN", p, ALT_PORTS.joinToString("/"))
@@ -288,6 +293,8 @@ object DeskAdb {
             }
         }
         val names = res.filterNotNull()
+        // 12-17 fb405：顺手把电脑 → 手机的 forward 也做好（手机接收开着、reverse 落到备用端口时，电脑发送可直接选「（USB）」）
+        runCatching { syncForwards(adb, ok) }
         lastOk = names.isNotEmpty()
         status = rxNote + (if (names.isEmpty()) tr("端口映射失败：{0}", todo.mapNotNull { failAt[it.serial]?.first }.distinct().joinToString("；").ifEmpty { tr("详见日志") })
             else (if (altNotes.isNotEmpty()) altNotes.joinToString("\n") + "\n" + tr("（关闭接收或退出 MicMask 时自动撤销映射）")
@@ -296,6 +303,89 @@ object DeskAdb {
             // A12：adb reverse 对多台设备用同一个电脑端口，手机连进来时都是 127.0.0.1，分不出是哪一台
             (if (names.size > 1) "\n" + tr("检测到 {0} 台 USB 手机：USB 同时只支持一台（手机经 USB 连进来时都是 127.0.0.1，电脑分不出是哪一台），请只插一台，或在「已保存的设备」里点那台手机连接", names.size) else "")
         return status
+    }
+
+    // ---------------------------------------------------------------- 12-17 fb405：电脑 → 手机（adb forward），见 UsbFwd
+
+    @Volatile private var fwdCleaned = false
+    /** 序列号 → 本程序建的 forward 电脑端口 */
+    private val fwd = LinkedHashMap<String, Int>()
+    private val fwdFail = HashMap<String, Long>()
+
+    /** 启动后第一次看到 adb 时：撤销本程序端口段里遗留的 forward（上次没正常退出时留下的；别的端口不动） */
+    private fun cleanStaleForwards(adb: File) {
+        val (c, o) = runCatching { run(adb, "forward", "--list", timeoutS = 5) }.getOrDefault(-1 to "")
+        if (c != 0) return
+        for ((sn, port) in UsbFwd.ownForwards(o)) {
+            val r = runCatching { run(adb, "-s", sn, "forward", "--remove", "tcp:$port", timeoutS = 3) }.getOrDefault(-1 to "")
+            DeskLink.addLog("USB：清理上次遗留的 forward（$sn tcp:$port → 手机 ${MmLink.DEFAULT_PORT}）${if (r.first == 0) "成功" else "失败：" + r.second.trim().take(120)}")
+        }
+    }
+
+    /**
+     * 让每台在线的手机都有一条 forward（电脑 127.0.0.1:47320… → 手机 47310），拔掉的忘掉（adb 断开时自己会删）。
+     * 手机 47310 被我们的 reverse 占着（reverse 用的是 47310）时不做、已有的撤掉：那时 forward 进去会绕回电脑自己。
+     */
+    @Synchronized fun syncForwards(adb: File, online: List<Dev>) {
+        val now = System.currentTimeMillis()
+        val ids = online.map { it.serial }.toSet()
+        for (sn in fwd.keys.toList()) if (sn !in ids) {
+            val port = fwd.remove(sn)
+            runCatching { run(adb, "-s", sn, "forward", "--remove", "tcp:$port", timeoutS = 3) }
+            DeskLink.addLog("USB：$sn 已拔出（或关了 USB 调试），电脑→手机的 forward $port 撤销")
+        }
+        for (d in online) {
+            val loops = d.serial in mapped && (phonePorts[d.serial] ?: MmLink.DEFAULT_PORT) == MmLink.DEFAULT_PORT
+            val have = fwd[d.serial]
+            if (loops) {
+                if (have != null) {
+                    fwd.remove(d.serial)
+                    val r = runCatching { run(adb, "-s", d.serial, "forward", "--remove", "tcp:$have", timeoutS = 3) }.getOrDefault(-1 to "")
+                    DeskLink.addLog("USB：${label(d)} 的手机 ${MmLink.DEFAULT_PORT} 现在被 reverse 占着（手机接收没开），forward $have 会绕回电脑自己，已撤销${if (r.first == 0) "" else "（" + r.second.trim().take(80) + "）"}；电脑→手机改走手机连进来的同一条连接")
+                }
+                continue
+            }
+            if (have != null) continue
+            if ((fwdFail[d.serial] ?: 0L) > now) continue
+            var port: Int? = null; var last = ""
+            val tried = HashSet<Int>()
+            for (attempt in 0 until 3) {
+                val p = UsbFwd.pickPort(fwd.values.toSet() + tried, UsbFwd::localFree) ?: break
+                tried += p
+                val r = runCatching { run(adb, "-s", d.serial, "forward", "--no-rebind", "tcp:$p", "tcp:${MmLink.DEFAULT_PORT}", timeoutS = 5) }.getOrElse { -1 to (it.message ?: "") }
+                if (r.first == 0) { port = p; break }
+                last = r.second.trim().lines().firstOrNull { it.isNotBlank() }?.take(160) ?: "退出码 ${r.first}"
+                // 电脑本地端口被占（别的程序 / 别的 forward）才换下一个端口；其它错误（设备掉线等）这轮不再试
+                if (!UsbFwd.isLocalBusy(r.second)) break
+            }
+            val ok = port
+            if (ok != null) {
+                fwd[d.serial] = ok; fwdFail.remove(d.serial)
+                DeskLink.addLog("USB：${label(d)} 电脑→手机已映射（adb forward tcp:$ok tcp:${MmLink.DEFAULT_PORT}）：列表里选「${d.model.ifEmpty { d.serial }}（USB）」或自动连接 WLAN 不通时经 127.0.0.1:$ok 连手机「接收」")
+            } else {
+                val first = fwdFail[d.serial] == null
+                fwdFail[d.serial] = now + 30_000
+                if (first) DeskLink.addLog("USB：${label(d)} 电脑→手机的 forward 没建成（试了 ${tried.joinToString("/").ifEmpty { "无空闲端口" }}）：${last.ifEmpty { "端口 ${UsbFwd.RANGE.first}–${UsbFwd.RANGE.last} 都被占用" }}；30 秒后再试")
+            }
+        }
+        publishTargets(online)
+    }
+
+    private fun publishTargets(online: List<Dev>) {
+        val t = online.mapNotNull { d -> fwd[d.serial]?.let { UsbFwd.Target(d.serial, d.model, it) } }
+        if (t != UsbFwd.targets) UsbFwd.targets = t
+    }
+
+    /** 撤销本程序建的全部 forward（关掉「USB 自动连接」/ 退出 MicMask） */
+    fun removeForwards(why: String) {
+        val list = synchronized(this) { fwd.toList().also { fwd.clear(); fwdFail.clear() } }
+        UsbFwd.targets = emptyList()
+        if (list.isEmpty()) return
+        val adb = find() ?: return
+        for ((sn, port) in list) {
+            val r = runCatching { run(adb, "-s", sn, "forward", "--remove", "tcp:$port", timeoutS = 3) }.getOrElse { -1 to (it.message ?: "") }
+            DeskLink.addLog("USB：$why，撤销 $sn 电脑→手机的 forward（--remove tcp:$port）${if (r.first == 0) "成功" else "：" + r.second.trim().take(120).ifEmpty { "退出码 ${r.first}" }}")
+        }
     }
 
     /** 自动模式：电脑「接收」开着时，新插上的已授权设备自动映射；没有 adb 时线程直接结束 */
@@ -318,6 +408,7 @@ object DeskAdb {
                         val all = parseDevices(out); lastDevs = all
                         val now = all.filter { it.state == "device" }.map { it.serial }.toSet()
                         synchronized(this) { done.retainAll(now); mapped.retainAll(now); phonePorts.keys.retainAll(now); staleChecked.retainAll(now); failAt.keys.retainAll(now) }
+                        if (!fwdCleaned) { fwdCleaned = true; cleanStaleForwards(adb) }
                         if (DeskLink.rxOn) { if (now.any { it !in done }) connectAll() }
                         else for (sn in now.filter { synchronized(this) { staleChecked.add(it) } }) {
                             // 接收没开：旧版本（12-09 之前）映射了从不撤销，手机的 47310 可能还被 adbd 占着 → 撤掉
@@ -329,6 +420,8 @@ object DeskAdb {
                                 DeskLink.addLog("USB：$sn 上有之前留下的 $pp 映射（电脑接收没开），已撤销${if (r.first == 0) "" else "失败：" + r.second.trim().take(120)}")
                             }
                         }
+                        // 12-17 fb405：电脑 → 手机的 adb forward（不论电脑接收开没开；只占电脑本地端口，不占手机端口）
+                        syncForwards(adb, all.filter { it.state == "device" })
                     }
                 }
                 try { Thread.sleep(3000) } catch (_: InterruptedException) { }
@@ -341,12 +434,35 @@ object DeskAdb {
  * 跑外部命令并收集输出，真正限时：旧写法先 readText() 再 waitFor(超时)，子进程（或它拉起的 adb server 继承了输出管道）不退出时
  * readText 永远不返回，超时形同虚设。现在输出由读线程收集，主调用只等 [timeoutS] 秒，超时强杀并返回 -1 和已读到的部分。
  */
-fun execCapture(cmd: List<String>, timeoutS: Long, cs: java.nio.charset.Charset = Charsets.UTF_8): Pair<Int, String> {
+/**
+ * 子进程输出解码（12-17 fb405）：[cs] = null 时自动——先按 UTF-8 严格解码，不是合法 UTF-8 就按系统代码页
+ * （PowerShell 管道默认用 OEM 代码页，中文 Windows 是 GBK / 936）再解一次；以前固定 UTF-8，「拒绝访问。」变成乱码。纯函数，自测覆盖。
+ */
+fun decodeOut(b: ByteArray, cs: java.nio.charset.Charset? = null, fallback: () -> java.nio.charset.Charset = ::systemCodePage): String {
+    if (cs != null) return String(b, cs)
+    val utf = runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(b)).toString() }.getOrNull()
+    if (utf != null) return utf.removePrefix("\uFEFF")
+    return String(b, fallback())
+}
+
+/** 控制台 / 子进程用的代码页：sun.stdout.encoding / sun.jnu.encoding / native.encoding 里第一个不是 UTF-8 的；都没有时中文环境按 GBK */
+fun systemCodePage(): java.nio.charset.Charset {
+    for (k in listOf("sun.stdout.encoding", "sun.jnu.encoding", "native.encoding")) {
+        val n = System.getProperty(k)?.trim().orEmpty()
+        if (n.isEmpty()) continue
+        val c = runCatching { java.nio.charset.Charset.forName(n) }.getOrNull() ?: continue
+        if (c != Charsets.UTF_8) return c
+    }
+    return if (java.util.Locale.getDefault().language == "zh") runCatching { java.nio.charset.Charset.forName("GBK") }.getOrDefault(Charsets.ISO_8859_1) else Charsets.ISO_8859_1
+}
+
+fun execCapture(cmd: List<String>, timeoutS: Long, cs: java.nio.charset.Charset? = Charsets.UTF_8): Pair<Int, String> {
     val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
     val buf = java.io.ByteArrayOutputStream()
     val rd = Thread({ runCatching { p.inputStream.use { i -> val b = ByteArray(8192); while (true) { val n = i.read(b); if (n < 0) break; synchronized(buf) { buf.write(b, 0, n) } } } } }, "mm-exec-rd").apply { isDaemon = true; start() }
     val ok = p.waitFor(timeoutS, TimeUnit.SECONDS)
     if (!ok) { p.destroyForcibly(); rd.join(300) } else rd.join(2000)
-    val out = synchronized(buf) { String(buf.toByteArray(), cs) }
+    val out = synchronized(buf) { decodeOut(buf.toByteArray(), cs) }
     return (if (ok) p.exitValue() else -1) to out
 }

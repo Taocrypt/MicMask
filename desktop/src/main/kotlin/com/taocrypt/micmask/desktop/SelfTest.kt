@@ -341,6 +341,18 @@ object SelfTest {
             require(ov.adminVerified && FwCheck.assess(ov).map { it.code } == listOf("public") && FwCheck.fixedFor(ov, listOf("Private", "Public"))) { "提权核对覆盖时应按已放行：$ov" }
             require(!FwCheck.withAdmin(none, FwCheck.AdminVerify(setOf("Private"), 1L)).adminVerified) { "提权核对没覆盖 Public 时不该放行" }
             require(!FwCheck.withAdmin(none, null).adminVerified) { "没有提权核对不该放行" }
+            // 12-17 fb405：COM 兜底成功时 cim-* 出错降为 I（可忽略）；其它步骤出错 / COM 没跑完照旧 W
+            val q = FwCheck.errLog(1, r) ?: error("有出错应有日志")
+            require(!q.first && q.second.contains("已由 COM 接口查到，可忽略") && q.second.contains("Access is denied")) { "COM 兜底成功应降为 I：$q" }
+            val gbkErr = FwCheck.parse(out.replace("Access is denied.", "拒绝访问。") + "ERR\tcim-named\t拒绝访问。\tx\tPermissionDenied\n", listOf("192.168.139.150"))
+            require(FwCheck.errLog(1, gbkErr)?.first == false) { "多个 cim-* 出错、COM 成功也应降为 I" }
+            require(FwCheck.errLog(1, FwCheck.parse(out + "ERR\tfwprofile\tx\ty\tz\n"))?.first == true) { "非规则步骤出错应仍为 W" }
+            require(FwCheck.errLog(1, dead)?.first == true && FwCheck.errLog(0, none) == null) { "COM 也失败应为 W；没出错不记" }
+            require(FwCheck.script(null).contains("[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding \$false")) { "检测脚本没设 UTF-8 输出" }
+            val gbk = java.nio.charset.Charset.forName("GBK")
+            require(decodeOut("拒绝访问。".toByteArray(gbk), null) { gbk } == "拒绝访问。" && decodeOut("\uFEFF拒绝访问。".toByteArray(Charsets.UTF_8), null) { gbk } == "拒绝访问。" &&
+                decodeOut("ERR\tcim-rules".toByteArray(Charsets.US_ASCII), null) { gbk } == "ERR\tcim-rules") { "输出解码不对（GBK / UTF-8 BOM / ASCII）" }
+            require(FwCheck.parse("\uFEFFCTX\tu\tadmin=False\n").ctx.startsWith("u")) { "首行 BOM 没去掉" }
             val blk = none.copy(rules = listOf(FwCheck.Rule(true, "Block", "Any")))
             require(FwCheck.withAdmin(blk, v) == blk) { "看得到阻止规则时不覆盖" }
             val sees = none.copy(rules = listOf(FwCheck.Rule(true, "Allow", "Private")))
@@ -360,6 +372,38 @@ object SelfTest {
             val fs = FwCheck.fixScript("D:\\M.exe", listOf("Private", "Public"), "C:\\T\\fw.txt")
             require(fs.contains("Get-NetFirewallPortFilter") && fs.contains("-eq '47310'") && fs.contains("if (\$newOk -eq 2)") && fs.contains("VERIFY2") && fs.indexOf("New-NetFirewallRule") < fs.indexOf("\$old | Remove-NetFirewallRule")) { "去重脚本不对（应先建后删、只删端口 47310 的）" }
             "ok"
+        }
+        // ---- 12-17 fb405（离线，纯函数）：电脑 → 手机走 USB（adb forward）
+        check("usb-forward") {
+            require(UsbFwd.pickPort(setOf(47320), { it != 47321 }) == 47322 && UsbFwd.pickPort(emptySet(), { true }) == 47320 && UsbFwd.pickPort(emptySet(), { false }) == null &&
+                UsbFwd.pickPort(UsbFwd.RANGE.toSet() - 47339, { true }) == 47339) { "forward 端口选择不对" }
+            require(UsbFwd.ownForwards("R5CT tcp:47320 tcp:47310\nR5CT tcp:5555 tcp:47310\nX tcp:47321 tcp:8000\nY tcp:47339 tcp:47310\n") == listOf("R5CT" to 47320, "Y" to 47339)) { "forward --list 解析不对（只认本程序端口段 → 47310）" }
+            require(UsbFwd.isLocalBusy("error: cannot bind listener: cannot bind to 127.0.0.1:47320: 通常每个套接字地址只允许使用一次。 (10048)") && !UsbFwd.isLocalBusy("error: device offline")) { "本地端口被占识别不对" }
+            val t1 = UsbFwd.Target("10ADB", "V2329A", 47320); val t2 = UsbFwd.Target("R5CT", "SM S9180", 47321)
+            // 手填 127.0.0.1（用户 22:17 实测：先填 127.0.0.1 被拒、再填 127.0.0.1:47312 被拒绝连接）
+            require(UsbFwd.manual("127.0.0.1", 47310, listOf(t1)) == UsbFwd.Manual.ToUsb(t1) && UsbFwd.manual("127.0.0.1", 47312, listOf(t1)) == UsbFwd.Manual.ToUsb(t1) &&
+                UsbFwd.manual("localhost", 9999, listOf(t1)) == UsbFwd.Manual.ToUsb(t1)) { "有 USB 手机时 127.0.0.1 应改连 forward" }
+            require(UsbFwd.manual("127.0.0.1", 47310, emptyList()) == UsbFwd.Manual.NoUsb && UsbFwd.manual("127.0.0.1", 47312, emptyList()) == UsbFwd.Manual.NoUsb &&
+                UsbFwd.manual("127.0.0.1", 5555, emptyList()) == UsbFwd.Manual.Keep) { "没有 USB 手机时 47310 / 备用端口应提示、其它端口照连" }
+            require(UsbFwd.manual("127.0.0.1", 47320, listOf(t1)) == UsbFwd.Manual.Keep && UsbFwd.manual("192.168.1.5", 47310, listOf(t1)) == UsbFwd.Manual.Keep &&
+                UsbFwd.manual("127.0.0.1", 47310, listOf(t1, t2)) == UsbFwd.Manual.Multi) { "forward 端口 / 非回环 / 多台 USB 判断不对" }
+            // 自动连接走哪路：0 WLAN 优先 / 1 USB 优先 / 2 只用 WLAN
+            require(UsbFwd.route(0, true, false, 5_000, 47320) == "usb" && UsbFwd.route(0, true, true, 5_000, 47320) == "wlan" && UsbFwd.route(0, true, false, null, 47320) == "wlan" &&
+                UsbFwd.route(0, true, false, 70_000, 47320) == "wlan" && UsbFwd.route(0, false, false, null, 47320) == "usb" && UsbFwd.route(0, true, false, 1_000, null) == "wlan" &&
+                UsbFwd.route(1, true, true, null, 47320) == "usb" && UsbFwd.route(2, true, false, 1_000, 47320) == "wlan" && UsbFwd.route(2, false, false, null, 47320) == "none" &&
+                UsbFwd.route(0, false, false, null, null) == "none") { "WLAN / USB 选路不对" }
+            // 已保存设备 ↔ USB 手机
+            val id = "0873d604" + "0".repeat(24)
+            require(UsbFwd.match(id, "MicMask-V2329A", listOf(t1, t2), emptyMap()) == t1 && UsbFwd.match(id, "MicMask-V2329A", listOf(t1), mapOf("10ADB" to id)) == t1 &&
+                UsbFwd.match(id, "MicMask-V2329A", listOf(t1), mapOf("10ADB" to "ffff0000" + "0".repeat(24))) == null &&
+                UsbFwd.match(id, "MicMask-V2329A", listOf(t1, t1.copy(serial = "B")), emptyMap()) == null && UsbFwd.match(id, "Pad", listOf(t1), emptyMap()) == null &&
+                UsbFwd.match(id, "x", listOf(t2), mapOf("R5CT" to id)) == t2) { "USB 手机关联不对" }
+            require(UsbFwd.isNetFail(java.net.NoRouteToHostException("x")) && UsbFwd.isNetFail(com.taocrypt.micmask.link.MmConnectFail(3, 0, "无法到达", null)) &&
+                !UsbFwd.isNetFail(com.taocrypt.micmask.link.MmConnectFail(4, 1, "握手超时", null)) && !UsbFwd.isNetFail(IllegalStateException("x"))) { "WLAN 网络失败分类不对" }
+            var n = 0
+            UsbFwd.logOnce("st", 1000) { n++ }; UsbFwd.logOnce("st", 20_000) { n++ }; UsbFwd.logOnce("st", 31_001) { n++ }; UsbFwd.logOnce("st2", 31_002) { n++ }
+            require(n == 3) { "30 秒内同一原因只记一次不对：$n" }
+            "ok；端口选择 / 遗留清理解析 / 手填 127.0.0.1 改写 / WLAN↔USB 选路 10 组 / 设备关联 / 日志限频"
         }
         check("adb-portbusy") {
             val e = "adb.exe: error: cannot bind listener: Address already in use"
@@ -1080,7 +1124,14 @@ object SelfTest {
 
     /** 12-17 强制更新（离线）：低于 / 等于 / 高于最低可用版本、清单拉取失败不拦、「跳过此版本」不影响强制、发布说明里的最低版本、feed 字段名 */
     private fun forceUpdateTest(): String {
-        require(Updater.mustUpdate("0.1.0-dev.68", "0.1.0-alpha.9") && !Updater.mustUpdate("0.1.0-alpha.9", "0.1.0-alpha.9") && !Updater.mustUpdate("0.1.0", "0.1.0-alpha.9") && !Updater.mustUpdate("0.1.0-dev.68", "")) { "版本比较不对" }
+        require(Updater.mustUpdate("0.1.0-alpha.8", "0.1.0-alpha.9") && !Updater.mustUpdate("0.1.0-alpha.9", "0.1.0-alpha.9") && !Updater.mustUpdate("0.1.0", "0.1.0-alpha.9") && !Updater.mustUpdate("0.1.0-dev.68", "")) { "版本比较不对" }
+        // 12-17 fb405：dev 构建比同核心 alpha / beta / rc 都新、比同核心正式版旧（以前 dev 排最低，dev.69 被提示「发现 alpha.8」）
+        val newer = listOf("0.1.0-dev.69" to "0.1.0-alpha.8", "0.1.0-dev.69" to "0.1.0-alpha.199", "0.1.0-dev.1" to "0.1.0-beta.3", "0.1.0-dev.1" to "0.1.0-rc.2",
+            "0.1.0-dev.70" to "0.1.0-dev.69", "0.1.0" to "0.1.0-dev.99", "0.1.1-alpha.1" to "0.1.0-dev.99", "0.2.0-dev.1" to "0.1.9", "0.1.0-rc.1" to "0.1.0-beta.9", "0.1.0-beta.1" to "0.1.0-alpha.9")
+        newer.forEach { (a, b) -> require(Updater.isNewer(a, b) && !Updater.isNewer(b, a)) { "版本比较不对：应 $a > $b" } }
+        require(!Updater.isNewer("0.1.0-dev.69", "0.1.0-dev.69") && Updater.shouldPrompt("0.1.0", "") ) { "同版本不该算更新" }
+        require(!Updater.mustUpdate("0.1.0-dev.69", "0.1.0-alpha.8") && !Updater.mustUpdate("0.1.0-dev.69", "0.1.0-rc.1") && Updater.mustUpdate("0.1.0-dev.69", "0.1.0") &&
+            Updater.mustUpdate("0.1.0-dev.69", "0.1.1-alpha.1") && Updater.mustUpdate("0.1.0-dev.68", "0.1.0-dev.69") && !Updater.mustUpdate("0.1.0-dev.69", "0.1.0-dev.69")) { "dev 包强制更新判断不对" }
         val feedTxt = """{"version":"0.1.0-alpha.9","tag":"win-v0.1.0-alpha.9","notes":"x\n最低支持版本: 0.1.0-alpha.8","min_supported_version":"v0.1.0-alpha.9","assets":[{"name":"MicMask-0.1.0-alpha.9-windows-x64.msi","url":"u","size":1}]}"""
         val f = Updater.parseFeed(feedTxt)
         require(f.minVersion == "0.1.0-alpha.9" && f.rel?.version == "0.1.0-alpha.9") { "清单解析不对：$f" }
@@ -1095,21 +1146,22 @@ object SelfTest {
             require(AutoUpdate.checkForced(null, true, "0.1.0-dev.1") == null && AutoUpdate.forced == null) { "离线时不该拦" }
             AutoUpdate.testSkip("0.1.0-alpha.9")
             AutoUpdate.feedProbe = { f }
-            val lo = AutoUpdate.checkForced(null, true, "0.1.0-dev.68") ?: error("低于最低版本应强制")
+            val lo = AutoUpdate.checkForced(null, true, "0.1.0-alpha.8") ?: error("低于最低版本应强制")
             require(lo.min == "0.1.0-alpha.9" && lo.rel?.version == "0.1.0-alpha.9" && AutoUpdate.badge) { "强制结果不对：$lo（跳过记录不应影响）" }
             AutoUpdate.later(); AutoUpdate.skip()
             require(AutoUpdate.forced != null && AutoUpdate.prompt == null) { "稍后 / 跳过不该解除强制" }
             // 已知强制后又离线：沿用本次运行里的结果
             AutoUpdate.feedProbe = { throw java.io.IOException("offline") }
-            require(AutoUpdate.checkForced(null, true, "0.1.0-dev.68") != null) { "本次运行已知的强制结果应保留" }
+            require(AutoUpdate.checkForced(null, true, "0.1.0-alpha.8") != null) { "本次运行已知的强制结果应保留" }
             AutoUpdate.feedProbe = { f }
             require(AutoUpdate.checkForced(null, true, "0.1.0-alpha.9") == null && AutoUpdate.forced == null) { "等于最低版本不该强制" }
             require(AutoUpdate.checkForced(null, true, "0.1.0-beta.1") == null) { "高于最低版本不该强制" }
+            require(AutoUpdate.checkForced(null, true, "0.1.0-dev.69") == null && AutoUpdate.forced == null) { "dev 包（同核心）不该被 alpha 最低版本锁死" }
             // 发布说明里的最低版本高于清单
             val rel = Updater.Release("win-v0.1.0-alpha.10", "0.1.0-alpha.10", true, "最低支持版本: 0.1.0-alpha.10", "p", emptyList())
             val byNotes = AutoUpdate.checkForced(rel, true, "0.1.0-alpha.9") ?: error("发布说明里的最低版本应生效")
             require(byNotes.min == "0.1.0-alpha.10" && byNotes.rel?.version == "0.1.0-alpha.10") { "发布说明强制不对：$byNotes" }
-            return "ok；低于 / 等于 / 高于、离线不拦、跳过无效、说明行"
+            return "ok；低于 / 等于 / 高于、离线不拦、跳过无效、说明行；dev vs alpha / beta / rc / 正式 ${newer.size} 组、dev 不被 alpha 最低版本锁死、min=0.1.0 时强制"
         } finally {
             AutoUpdate.feedProbe = oldProbe; AutoUpdate.testForced(null); AutoUpdate.testSkip(oldSkip)
         }
@@ -1177,6 +1229,15 @@ object SelfTest {
             reply = 429 to ""
             val e429 = DeskBeacon.sendFeedback("太频繁的反馈")
             require(!e429.ok && e429.err == "429" && FeedbackUi.errorCode(e429.err) == "too_frequent") { "429 不对：$e429" }
+            // 12-17 fb405：405（空响应体 / 带 error 字段）→ 弹窗引导去腾讯频道；1405 / 4050 之类不算
+            reply = 405 to ""
+            val e405 = DeskBeacon.sendFeedback("405 的反馈")
+            require(!e405.ok && e405.err == "405" && FeedbackUi.is405(e405.err) && FeedbackUi.errorCode(e405.err) == "svc405" && FeedbackUi.errorText(e405.err).contains("405")) { "405 不对：$e405" }
+            reply = 405 to """{"error":"method_not_allowed"}"""
+            val e405b = DeskBeacon.sendFeedback("405 带 error 的反馈", null, listOf(tmp))
+            require(!e405b.ok && e405b.err == "method_not_allowed (405)" && FeedbackUi.is405(e405b.err)) { "405（multipart、带 error）不对：$e405b" }
+            require(!FeedbackUi.is405("1405") && !FeedbackUi.is405("4050") && !FeedbackUi.is405(null) && !FeedbackUi.is405("network") && FeedbackUi.is405("HTTP 405")) { "405 匹配规则不对" }
+            require(QqChannel.WEB.startsWith("https://pd.qq.com/qqweb/qunpro/share?") && QqChannel.WEB.contains("inviteCode=2ShAXwM1bvp") && !QqChannel.WEB.contains("0u1o5c1sow") && QqChannel.NO == "MicMask001") { "频道链接不对" }
             reply = 200 to "{}"
             require(!DeskBeacon.sendFeedback("200 不算成功").ok) { "只有 201 算成功" }
             // 网络错误
@@ -1185,7 +1246,7 @@ object SelfTest {
             val en = DeskBeacon.sendFeedback("网络错误的反馈")
             require(!en.ok && en.err == "network" && FeedbackUi.errorCode(en.err) == "network") { "网络错误不对：$en" }
             require(FeedbackUi.errorCode("disabled") == "disabled") { "未启用分类不对" }
-            return "ok；JSON / multipart（${rm.body.size} B）/ 201 / 413 / 429 / 200 / 网络错误"
+            return "ok；JSON / multipart（${rm.body.size} B）/ 201 / 413 / 429 / 405（两种形态 → 引导腾讯频道）/ 200 / 网络错误"
         } finally {
             DeskBeacon.enableAnalytics(oldA); DeskBeacon.testOverride = null; runCatching { ss.close() }; cleanBeaconFiles(); tmp.delete()
         }

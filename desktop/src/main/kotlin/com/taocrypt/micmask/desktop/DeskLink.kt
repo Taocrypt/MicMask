@@ -912,8 +912,32 @@ object DeskLink {
         if (host.isBlank()) { txError = tr("请先在上面选择一台手机，或手动输入手机 IP"); return }
         if (!auto) { userStopped = false; savedId?.let { resumeTakeover(it, "手动连接") } }
         txError = ""; txErrAction = ""; txErrHost = ""
+        // 12-17 fb405：127.0.0.1 / 127.0.0.1:端口 → 有 USB 手机时改连它的 adb forward 端口（电脑 → 手机）；
+        // 手机已经经 reverse 连进来（且不是请代为变声）时照旧复用那条会话（txLoop 里 duplexCandidate）
+        var host = host; var port = port; var label = label; var savedId = savedId
+        var usbNote = ""
+        if ((UsbRule.isLoop(host) || host == "localhost") && !(UsbFwd.isOurPort(port) && UsbFwd.serialForPort(port) != null) && (vcReq || sameDevice(host, savedId) == null)) {
+            when (val m = UsbFwd.manual(host, port, UsbFwd.targets)) {
+                is UsbFwd.Manual.ToUsb -> {
+                    val sid = savedId ?: UsbFwd.idOf(m.t.serial)
+                    val name = sid?.let { SavedDevices.byId(it)?.title } ?: m.t.model.ifEmpty { m.t.serial }
+                    addLog("发送：$host:$port 是电脑本机；USB 上有手机 ${m.t.model.ifEmpty { m.t.serial }}（${m.t.serial}），改连 adb forward 127.0.0.1:${m.t.port} → 手机「接收」${MmLink.DEFAULT_PORT}")
+                    host = "127.0.0.1"; port = m.t.port; savedId = sid; label = label.ifEmpty { tr("{0}（USB）", name) }
+                    usbNote = tr("127.0.0.1 是电脑本机，已经由 USB 连接手机")
+                }
+                UsbFwd.Manual.Multi -> {
+                    txError = tr("现在有 {0} 台 USB 手机，127.0.0.1 分不出是哪一台：请在设备列表里选要连的那台「（USB）」", UsbFwd.targets.size); return
+                }
+                UsbFwd.Manual.NoUsb -> {
+                    txError = tr("127.0.0.1 是本机，USB 连接请插上手机并开 USB 调试，或直接在列表里选「（USB）」")
+                    UsbFwd.logOnce("self:$port") { addLog("发送：$host:$port 是本机（端口 $port 不是手机），也没有经 USB 映射的手机，不连接自己（同一原因 30 秒内只记一次）") }
+                    return
+                }
+                UsbFwd.Manual.Keep -> Unit
+            }
+        }
         txPhase = TxPhase.CONNECTING; txTarget = label.ifEmpty { host }
-        txStatus = tr("正在连接 {0}（{1}:{2}）…", txTarget, host, port)
+        txStatus = (if (usbNote.isNotEmpty()) "$usbNote · " else "") + tr("正在连接 {0}（{1}:{2}）…", txTarget, host, port)
         val gen = ++txGen
         val mode = codecMode
         Thread({ txLoop(gen, host, port, label, code6, auto, savedId, mode) }, "mm-tx").apply { isDaemon = true }.start()
@@ -936,7 +960,7 @@ object DeskLink {
                     tr("现在有 {0} 台手机经 USB 映射，连进来的都是 127.0.0.1，分不出是哪一台：请在「已保存的设备」里点那台手机连接（按设备 ID 认），或只插一台", DeskAdb.mappedCount)
                     else tr("127.0.0.1:{0} 是电脑自己的接收端口。USB 连接时请先在手机「发送」里连 127.0.0.1（手机「接收」开着），再在这里点发送，会走同一条连接传回手机", MmLink.DEFAULT_PORT)
                 txStatus = ""
-                addLog("发送：$host:$port 是本机接收端口，且没有手机从这里连进来（USB 下请先让手机发送连 127.0.0.1），不连接自己")
+                UsbFwd.logOnce("self-rx:$port") { addLog("发送：$host:$port 是本机接收端口，且没有手机从这里连进来（USB 下请先让手机发送连 127.0.0.1，或插着 USB 时在列表里选「（USB）」），不连接自己（同一原因 30 秒内只记一次）") }
                 return
             }
             val s = if (dup != null) {
@@ -967,16 +991,31 @@ object DeskLink {
             if (gen != txGen) { if (!reused) s.close(tr("电脑端已停止")); return }
             val id = hex(s.peerHello.deviceId)
             peerId = id
+            // 12-17 fb405：经 USB forward 连的：核对是不是要连的那台；记住「序列号 → 设备 ID」；不改它在 WLAN 的已保存地址
+            val usbSn = if (!reused && UsbRule.isLoop(host) && UsbFwd.isOurPort(port)) UsbFwd.serialForPort(port) else null
+            if (usbSn != null && savedId != null && savedId.length >= 8 && !id.startsWith(savedId.take(8))) {
+                txError = tr("USB 上的手机不是「{0}」（对方是 {1}）：请在列表里直接选「（USB）」那一项", label.ifEmpty { savedId.take(8) }, s.peerName)
+                txStatus = ""
+                addLog("发送：经 USB（127.0.0.1:$port，$usbSn）握手成功，但对方是 ${s.peerName}（ID ${id.take(8)}），不是要连的 ${savedId.take(8)}，断开（按型号推断关联错了，不记住）")
+                return
+            }
+            if (usbSn != null) UsbFwd.learn(usbSn, id)
             if (!auto) resumeTakeover(id, "手动连接")
-            if (!reused) SavedDevices.remember(id, s.peerName, host, port, code6)
+            if (!reused) {
+                val old = SavedDevices.byId(id)
+                if (usbSn != null && old != null && old.host.isNotBlank() && !UsbRule.isLoop(old.host))
+                    SavedDevices.update(id) { it.copy(name = s.peerName, code = code6, lastOk = System.currentTimeMillis()) }
+                else SavedDevices.remember(id, s.peerName, host, port, code6)
+            }
+            if (usbSn == null && !reused) { UsbFwd.noteWlanOk(id); savedId?.let { UsbFwd.noteWlanOk(it) } }
             backoff.remove(id); savedId?.let { backoff.remove(it) }
             txSession = s
-            txPhase = TxPhase.ON; txTarget = SavedDevices.byId(id)?.title ?: s.peerName
+            txPhase = TxPhase.ON; txTarget = (SavedDevices.byId(id)?.title ?: s.peerName) + (if (usbSn != null) tr("（USB）") else "")
             txStatus = tr("已连接 {0}{1}", txTarget, if (auto) tr("（自动连接）") else "") + (if (reused) tr("（双向：同一条连接）") else "")
             val drift = TxDrift()
             openSource(s, drift)
             DeskBeacon.track("link_tx_start", mapOf("input" to inputKey.substringBefore(':'), "duplex" to reused, "auto" to auto, "agc" to gain.agc))
-            addLog("发送开始 → ${s.peerName}（$host:$port），输入通道 $inputKey · 引擎 ${txSource?.backend ?: "-"} · 增益 ${gain.gainDb} dB${if (gain.agc) " + AGC" else ""}${if (auto) "，自动连接" else ""}${if (reused) "，双向复用接收会话" else ""}")
+            addLog("发送开始 → ${s.peerName}（$host:$port），输入通道 $inputKey · 引擎 ${txSource?.backend ?: "-"} · 增益 ${gain.gainDb} dB${if (gain.agc) " + AGC" else ""}${if (auto) "，自动连接" else ""}${if (reused) "，双向复用接收会话" else ""}${if (usbSn != null) "，经 USB（adb forward 127.0.0.1:$port → 手机 ${MmLink.DEFAULT_PORT}，序列号 $usbSn）" else ""}")
             var n = 0
             var lastLevelLog = System.currentTimeMillis()
             while (gen == txGen && !s.closed) {
@@ -1049,6 +1088,8 @@ object DeskLink {
             txErrHost = if (port == MmLink.DEFAULT_PORT) host else "$host:$port"
             txErrAction = if (t is MmLinkException) "" else "check"
             addLog("发送连接失败（$host:$port）：${t.javaClass.simpleName}: ${t.message}")
+            val viaUsb = UsbRule.isLoop(host) && UsbFwd.isOurPort(port)
+            if (viaUsb && t !is MmLinkException) txError = tr("经 USB（127.0.0.1:{0}）连不上手机「接收」：请在手机「传音」页打开「接收」（协议选 MicMask 自有）；手机接收没开时也可以让手机「发送」连 127.0.0.1", port)
             val sid = savedId
             if (sid != null) {
                 if (t is MmLinkException && t.code == MmLink.E_BAD_CODE) {
@@ -1059,6 +1100,15 @@ object DeskLink {
                 val (_, iv) = backoff[sid] ?: (0L to 1000L)
                 val next = (iv * 2).coerceAtMost(60_000)
                 backoff[sid] = (System.currentTimeMillis() + next) to next
+                // 12-17 fb405：WLAN 到不了（无路由 / 超时 / 拒绝）而同一台手机 USB 在线 → 记下，下一轮自动连接改走 USB（马上试）
+                if (!viaUsb && UsbFwd.isNetFail(t)) {
+                    UsbFwd.noteWlanFail(sid, t.message ?: t.javaClass.simpleName)
+                    val d = SavedDevices.byId(sid); val ut = d?.let { UsbFwd.targetFor(it) }
+                    if (ut != null && UsbFwd.routePref != 2 && autoConnect && !userStopped) {
+                        backoff[sid] = (System.currentTimeMillis() + 300) to iv
+                        addLog("自动连接：${d.title} 的 WLAN 地址 $host 连不上，同一台手机 USB 在线（${ut.serial}），下一轮改走 USB（127.0.0.1:${ut.port}）")
+                    }
+                }
             }
         } finally {
             if (gen == txGen) stopSendInternal()
@@ -1556,12 +1606,28 @@ object DeskLink {
             if (now < next) continue
             val p = devices.firstOrNull { d.matches(it) }
             val host = p?.host ?: d.host
-            if (host.isBlank()) continue
-            // 没被 mDNS 看到的设备：上次地址最少 5 秒试一次
-            if (p == null && backoff[d.id] == null) backoff[d.id] = (now + 5000) to 4000L
-            addLog("自动连接 → ${d.title}（$host）")
-            startSend(host, p?.port ?: d.port, d.title, d.code, auto = true, savedId = d.id)
-            return "start:${d.id}"
+            // 12-17 fb405：WLAN 优先，断了走 USB（设置里可改 USB 优先 / 只用 WLAN）
+            val wlan = host.takeIf { it.isNotBlank() && !UsbRule.isLoop(it) && it != "localhost" }
+            val ut = UsbFwd.targetFor(d)
+            val wf = UsbFwd.wlanFail(d.id)
+            when (UsbFwd.route(UsbFwd.routePref, wlan != null, p != null, wf?.let { now - it.first }, ut?.port)) {
+                "usb" -> {
+                    val t = ut ?: continue
+                    val why = when { UsbFwd.routePref == 1 -> "设置为 USB 优先"; wlan == null -> "没有 WLAN 地址"; else -> "WLAN 刚连不上（${wf?.second?.take(80) ?: "?"}）" }
+                    addLog("自动连接 → ${d.title}（走 USB：127.0.0.1:${t.port} → 手机 ${MmLink.DEFAULT_PORT}，序列号 ${t.serial}；$why）")
+                    startSend("127.0.0.1", t.port, d.title, d.code, auto = true, savedId = d.id)
+                    return "start:${d.id}:usb"
+                }
+                "wlan" -> {
+                    val h = wlan ?: continue
+                    // 没被 mDNS 看到的设备：上次地址最少 5 秒试一次
+                    if (p == null && backoff[d.id] == null) backoff[d.id] = (now + 5000) to 4000L
+                    addLog("自动连接 → ${d.title}（$h${if (ut != null) "，走 WLAN；同一台手机 USB 也在线，WLAN 不通时改走 USB" else ""}）")
+                    startSend(h, p?.port ?: d.port, d.title, d.code, auto = true, savedId = d.id)
+                    return "start:${d.id}"
+                }
+                else -> continue
+            }
         }
         return if (skipped.isEmpty()) "none" else "none+takeover:" + skipped.joinToString(",")
     }
@@ -1598,7 +1664,7 @@ object DeskLink {
             "mdns" to { Discovery.stop(300) },
             "preview" to { stopPreview() },
             // A2（12-09）：退出时撤销本次做的 adb reverse 映射（只撤销自己映射过的设备，最多等总超时）
-            "adb" to { DeskAdb.removeAll("退出 MicMask") },
+            "adb" to { DeskAdb.removeAll("退出 MicMask"); DeskAdb.removeForwards("退出 MicMask") },
             "monitor" to { monPlayer?.stop(); monPlayer = null },
             "beacon" to { DeskBeacon.flush() },
         )
