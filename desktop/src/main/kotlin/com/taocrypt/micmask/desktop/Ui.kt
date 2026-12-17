@@ -127,11 +127,14 @@ fun Root() {
         HkUi.capture?.let { HotkeyCaptureDialog(it) }
         if (RebootUi.confirm) RebootDialog()
         if (AdbDownload.open) AdbDlDialog()
+        if (FeedbackUi.open) FeedbackDialog()
         // 弹窗排队：同意框 / 公告 / 其它对话框优先，更新弹窗等它们关掉；正在下载安装时更新弹窗在最上，公告先不弹
         val otherDlg = Dlg.codePeer != null || Dlg.codeSaved != null || Dlg.rename != null || Dlg.linkCode != null || Dlg.delete != null || Ui.closePrompt || ExportUi.open ||
-            ConnCheck.open || HkUi.capture != null || RebootUi.confirm || AdbDownload.open
-        val beacon = BeaconOverlays(hold = AutoUpdate.installing && AutoUpdate.prompt != null)
+            ConnCheck.open || HkUi.capture != null || RebootUi.confirm || AdbDownload.open || FeedbackUi.open
+        val beacon = BeaconOverlays(hold = (AutoUpdate.installing && AutoUpdate.prompt != null) || AutoUpdate.forced != null)
         UpdateOverlay(blocked = beacon || otherDlg)
+        // 12-17 强制更新：不可关闭，盖在所有弹框之上；传音中也弹（不自动断开）
+        AutoUpdate.forced?.let { ForceUpdateDialog(it) }
     }
 }
 
@@ -259,13 +262,68 @@ fun LinkPage() {
         GuideCard()
         if (DeskLink.devNotice.isNotEmpty()) Notice(DeskLink.devNotice) { DeskLink.devNotice = "" }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            if (maxWidth >= 760.dp) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("tx") { SendCard() }; Jump("targets") { TargetsCard() } }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
-            } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("tx") { SendCard() }; Jump("targets") { TargetsCard() }; Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
+            // 12-17 第二轮（用户截图：全屏时左栏比右栏短，参考图上方左侧空一大块）：宽屏双栏改为瀑布式 —— 两栏各自往下排、不按行对齐，
+            // 「耳返」「虚拟麦克风（VB-CABLE）」两张卡放到哪一栏按实测高度选，使两栏高度差最小；参考图仍整宽，放在两栏下面
+            if (maxWidth >= 760.dp) MasonryCards(listOf(
+                MasonryCard(0) { Jump("tx") { SendCard() } }, MasonryCard(0) { Jump("targets") { TargetsCard() } },
+                MasonryCard(1) { Jump("rx") { ReceiveCard() } }, MasonryCard(-1) { MonitorCard() }, MasonryCard(-1) { Jump("cable") { CableCard() } },
+            ))
+            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("tx") { SendCard() }; Jump("targets") { TargetsCard() }; Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
         }
         Jump("graph") { DeviceGraphCard() }
         SlotCard("home_bottom")
+    }
+}
+
+/** 瀑布式双栏里的一张卡：col = 0 固定左栏、1 固定右栏、-1 按高度选（见 [Masonry.assign]） */
+internal class MasonryCard(val col: Int, val content: @Composable () -> Unit)
+
+/** 瀑布式双栏的分栏算法（纯函数，自测覆盖）与最近一次排版结果（自测 / 截图核对用） */
+internal object Masonry {
+    /** 最近一次排版：左栏高、右栏高（px）、每张卡在哪一栏 */
+    @Volatile var last: Triple<Int, Int, List<Int>>? = null
+
+    /**
+     * 给每张卡选栏：固定的照放，可选的（col = -1）枚举放左 / 右，取两栏高度差最小的；差一样时取「可选卡尽量放右栏」（原来的排法）。
+     * 每栏内卡片保持原顺序。[heights] 已含卡间距。返回每张卡的栏号。
+     */
+    fun assign(cols: List<Int>, heights: List<Int>, prev: List<Int>? = null, keepPx: Int = 0): List<Int> {
+        val flex = cols.indices.filter { cols[it] < 0 }
+        var best: List<Int>? = null; var bestDiff = Int.MAX_VALUE; var bestLeft = Int.MAX_VALUE
+        for (mask in 0 until (1 shl flex.size)) {
+            val c = cols.toMutableList()
+            flex.forEachIndexed { k, i -> c[i] = if (mask and (1 shl k) != 0) 0 else 1 }
+            val l = heights.indices.filter { c[it] == 0 }.sumOf { heights[it] }
+            val r = heights.indices.filter { c[it] == 1 }.sumOf { heights[it] }
+            val d = kotlin.math.abs(l - r); val nl = Integer.bitCount(mask)
+            if (d < bestDiff || (d == bestDiff && nl < bestLeft)) { best = c; bestDiff = d; bestLeft = nl }
+        }
+        val b = best ?: cols.map { if (it < 0) 1 else it }
+        // 防抖：卡片内容变化（展开 / 收起、状态文字换行）时，新排法只比现排法好不到 [keepPx] 就不换栏，免得卡片来回跳
+        if (prev != null && prev.size == cols.size && prev.indices.all { cols[it] < 0 || prev[it] == cols[it] } && prev != b) {
+            val l = heights.indices.filter { prev[it] == 0 }.sumOf { heights[it] }; val r = heights.indices.filter { prev[it] == 1 }.sumOf { heights[it] }
+            if (kotlin.math.abs(l - r) - bestDiff < keepPx) return prev
+        }
+        return b
+    }
+}
+
+/** 宽屏双栏（瀑布式）：每张卡按栏宽量一次，选栏后两栏各自从上往下排（栏间 16dp、卡间 12dp），总高 = 较高那栏 */
+@Composable
+private fun MasonryCards(cards: List<MasonryCard>) {
+    val prev = remember { arrayOfNulls<List<Int>>(1) }
+    androidx.compose.ui.layout.Layout(content = { cards.forEach { c -> Box { c.content() } } }, modifier = Modifier.fillMaxWidth()) { ms, cons ->
+        val gapX = 16.dp.roundToPx(); val gapY = 12.dp.roundToPx()
+        val colW = ((cons.maxWidth - gapX) / 2).coerceAtLeast(0)
+        val ps = ms.map { it.measure(androidx.compose.ui.unit.Constraints(minWidth = colW, maxWidth = colW)) }
+        // 高度为 0 的卡（不显示）不占间距
+        val hs = ps.map { if (it.height > 0) it.height + gapY else 0 }
+        val col = Masonry.assign(cards.map { it.col }, hs, prev[0], 48.dp.roundToPx()).also { prev[0] = it }
+        var yl = 0; var yr = 0
+        val pos = ps.indices.map { i -> if (col[i] == 0) (0 to yl).also { yl += hs[i] } else (colW + gapX to yr).also { yr += hs[i] } }
+        val h = (maxOf(yl, yr) - gapY).coerceAtLeast(0)
+        Masonry.last = Triple((yl - gapY).coerceAtLeast(0), (yr - gapY).coerceAtLeast(0), col)
+        layout(cons.maxWidth, h) { ps.forEachIndexed { i, p -> p.place(pos[i].first, pos[i].second) } }
     }
 }
 
@@ -969,6 +1027,8 @@ internal fun BeaconOverlays(hold: Boolean = false): Boolean {
 /** 自测探针：更新弹窗当前是否在显示 */
 internal object UpdateProbe {
     @Volatile var shown = false
+    /** 强制更新框是否在显示 */
+    @Volatile var forcedShown = false
     /** 按钮排法：1 = 一行三个，2 = 「下载并安装」一行 + 另两个一行，3 = 竖排三行 */
     @Volatile var buttonRows = 0
     /** 量出的各按钮单行宽度（px），自测结果里打印 */
@@ -983,9 +1043,49 @@ internal object UpdateProbe {
 @Composable
 internal fun UpdateOverlay(blocked: Boolean) {
     val r = AutoUpdate.prompt
-    val show = r != null && (AutoUpdate.installing || (!blocked && (AutoUpdate.promptManual || !AutoUpdate.busy())))
+    val show = r != null && AutoUpdate.forced == null && (AutoUpdate.installing || (!blocked && (AutoUpdate.promptManual || !AutoUpdate.busy())))
     SideEffect { UpdateProbe.shown = show }
     if (show) UpdateDialog(r)
+}
+
+/**
+ * 12-17 强制更新框：当前版本低于通道清单里的最低可用版本。不可关闭（点遮罩 / Esc 无效），没有「稍后 / 跳过」，
+ * 只有「立即更新」（失败后变「重试」）和「退出」，另留「打开下载页」。传音中照弹，提示更新时 MicMask 会退出，但不自动断开传音。
+ */
+@Composable
+internal fun ForceUpdateDialog(f: AutoUpdate.Forced) {
+    SideEffect { UpdateProbe.forcedShown = true }
+    DisposableEffect(Unit) { onDispose { UpdateProbe.forcedShown = false } }
+    val inst = AutoUpdate.installing
+    val rel = f.rel
+    Overlay({ /* 不可关闭 */ }) {
+        Text(tr("需要更新"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(tr("当前版本已停用，需要更新才能继续使用"), fontSize = S14, fontWeight = FontWeight.SemiBold, color = errC())
+        Hint(tr("当前版本 {0}，最低可用版本 {1}", BuildInfo.VERSION, f.min))
+        if (rel != null) {
+            Hint(tr("可更新到 {0}", rel.version) + (if (rel.pre) tr("（测试版）") else ""))
+            val notes = remember(rel.tag) { Updater.notesForDialog(rel.notes, 1500) }
+            Box(Modifier.fillMaxWidth().heightIn(max = 180.dp).clip(RoundedCornerShape(8.dp)).background(sub().copy(alpha = 0.08f))) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(10.dp)) { SelectionContainer { Text(notes, fontSize = S12, color = MiuixTheme.colorScheme.onSurface) } }
+            }
+        } else Hint(tr("没找到可自动安装的新版本，请打开下载页手动下载安装"), errC())
+        if (AutoUpdate.busy()) Hint(tr("正在传音：不会自动断开；点「立即更新」后安装时 MicMask 会退出"))
+        if (AutoUpdate.progress.isNotEmpty()) {
+            Hint(AutoUpdate.progress, if (AutoUpdate.installError) errC() else sub())
+            val fr = AutoUpdate.fraction
+            if (inst && fr >= 0f) Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(pri().copy(alpha = 0.15f))) {
+                Box(Modifier.fillMaxWidth(fr).fillMaxHeight().background(pri()))
+            }
+        }
+        val canInstall = rel?.installer() != null
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TextButton(tr("退出"), enabled = !inst, modifier = Modifier.weight(1f), onClick = { DeskLog.i("更新", "强制更新框：用户点了「退出」"); AppExit.quit() })
+            TextButton(when { inst -> tr("下载中…"); AutoUpdate.installError -> tr("重试"); canInstall -> tr("立即更新"); else -> tr("打开下载页") },
+                enabled = !inst, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = { if (canInstall) AutoUpdate.install(rel!!) else openUrl(rel?.page ?: Updater.RELEASES) })
+        }
+        if (canInstall) Link(tr("打开下载页")) { openUrl(rel!!.page) }
+    }
 }
 
 @Composable
@@ -1583,6 +1683,8 @@ private fun LogPage() {
 @Composable
 private fun ExportLink() {
     Link(tr("导出日志")) { ExportUi.open = true }
+    // 12-17：软件内反馈（后台没启用时灰掉，悬停说明见文字）
+    Link(if (DeskBeacon.feedbackEnabled()) tr("反馈问题") else tr("反馈问题（未启用）"), enabled = DeskBeacon.feedbackEnabled()) { FeedbackUi.show() }
     if (ExportUi.lastMsg.isNotEmpty()) Text(ExportUi.lastMsg, fontSize = S12, color = sub())
 }
 

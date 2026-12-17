@@ -26,7 +26,19 @@ object FwCheck {
                       /** 12-17：按显示名（含 MicMask）兜底查到的入站规则与它们存的 Program 原文（只记日志，不参与判断） */
                       val named: List<Pair<Rule, String>> = emptyList(),
                       /** 12-17：按 Program 匹配到的规则存的 Program 原文（看路径存储形式：环境变量 / 大小写 / 短路径） */
-                      val progs: List<String> = emptyList())
+                      val progs: List<String> = emptyList(),
+                      /** 12-17 第二轮：脚本里每一步的异常（ERR 行：步骤、信息、FullyQualifiedErrorId、类别），以前被 SilentlyContinue 吞掉 */
+                      val errs: List<String> = emptyList(),
+                      /** 规则来源：cim = NetSecurity 命令；com = 防火墙 COM 接口（HNetCfg.FwPolicy2，不提权也能列全部规则）；空 = 没查到 */
+                      val src: String = "",
+                      /** 检测进程的上下文（CTX 行：用户 / 是否管理员 / PowerShell 版本 / 64 位） */
+                      val ctx: String = "",
+                      /** 网卡别名 → IPv4「地址/前缀」（ADDR 行），判断哪张网卡和手机同网段 */
+                      val addrs: Map<String, List<String>> = emptyMap(),
+                      /** 已知手机地址（已发现 / 已保存 / 上次发送的地址）；空 = 不按网段筛网卡 */
+                      val peers: List<String> = emptyList(),
+                      /** true = 非提权检测没看到放行规则，以一键处理时提权脚本的核对结果为准 */
+                      val adminVerified: Boolean = false)
 
     /** 问题代码：block = 有阻止 MicMask 的入站规则；noallow = 当前网络的类别没有放行规则；public = 当前网络是「公用」 */
     data class Issue(val code: String, val nets: List<String> = emptyList())
@@ -39,40 +51,120 @@ object FwCheck {
         "if ((\$x -notlike '*~*') -and (\$exe -notlike '*~*')) { return \$false }; " +
         "try { return ((Get-Item -LiteralPath \$x -ErrorAction Stop).FullName -ieq (Get-Item -LiteralPath \$exe -ErrorAction Stop).FullName) } catch { return \$false } }"
 
-    /** 检测脚本（PowerShell 5，输出制表符分隔的行，表头随系统语言变也不影响） */
-    fun script(exe: String?): String = buildString {
-        appendLine("\$ErrorActionPreference = 'SilentlyContinue'")
-        appendLine("Get-NetConnectionProfile | ForEach-Object { \"NET`t\$(\$_.InterfaceAlias)`t\$(\$_.NetworkCategory)\" }")
-        appendLine("Get-NetFirewallProfile | ForEach-Object { \"FW`t\$(\$_.Name)`t\$(\$_.Enabled)\" }")
+    /**
+     * 检测脚本（PowerShell 5，输出制表符分隔的行，表头随系统语言变也不影响）。
+     * 12-17 第二轮（用户实测 dev.68：提权核对能查到 10 / 12 条，同一进程随后的非提权检测退出码 1、两种查法都「无」，重启后又查得到）：
+     *  - 不再全局 SilentlyContinue：每一步 try/catch，异常输出成 ERR 行（步骤、信息、FullyQualifiedErrorId、类别）写进日志；
+     *    显示名查不到（ObjectNotFound）不算错；有 ERR 时退出码 1，否则 0；末尾 ERRS 行给出 $Error 总数，ERRX 列出前 5 条原文；
+     *  - CTX 行记检测进程的用户 / 是否管理员 / PowerShell 版本 / 64 位；ADDR 行记每张网卡的 IPv4 地址与前缀；
+     *  - 另用防火墙 COM 接口（HNetCfg.FwPolicy2.Rules）按程序路径列入站规则（CRULE 行）：资料显示 Get-NetFirewall*Filter 在非提权进程里
+     *    可能被拒绝访问（SilentlyContinue 下就是「无」），而 COM 接口不提权也能列全部规则。NetSecurity 查不到或出错时以 COM 结果为准。
+     */
+    fun script(exe: String?): String {
+        val s = StringBuilder()
+        s.appendLine("""
+§ErrorActionPreference = 'Continue'
+§mmErr = 0
+function E(§where, §e) { §script:mmErr++; §m = ("§(§e.Exception.Message)" -replace "[`r`n`t]+", ' ').Trim(); "ERR`t§where`t§m`t§(§e.FullyQualifiedErrorId)`t§(§e.CategoryInfo.Category)" }
+§adm = §false; try { §adm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { }
+"CTX`t§env:USERNAME`tadmin=§adm`tps=§(§PSVersionTable.PSVersion)`tx64=§([Environment]::Is64BitProcess)"
+try { Get-NetConnectionProfile -ErrorAction Stop | ForEach-Object { "NET`t§(§_.InterfaceAlias)`t§(§_.NetworkCategory)" } } catch { E 'net' §_ }
+try { Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | ForEach-Object { "ADDR`t§(§_.InterfaceAlias)`t§(§_.IPAddress)`t§(§_.PrefixLength)" } } catch { E 'addr' §_ }
+try { Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object { "FW`t§(§_.Name)`t§(§_.Enabled)" } } catch { E 'fwprofile' §_ }
+""".trim().replace("§", "$")).appendLine()
         if (exe != null) {
-            appendLine("\$exe = '${exe.replace("'", "''")}'")
-            appendLine(MATCH_FN)
-            // 按 Program 匹配（展开环境变量 / 大小写 / 短路径）；第 5 列是规则里存的 Program 原文
-            appendLine("Get-NetFirewallApplicationFilter | Where-Object { MmMatch \$_.Program } | ForEach-Object { \$pg = \$_.Program; \$_ | Get-NetFirewallRule | Where-Object { \"\$(\$_.Direction)\" -eq 'Inbound' } | ForEach-Object { \"RULE`t\$(\$_.Enabled)`t\$(\$_.Action)`t\$(\$_.Profile)`t\$pg\" } }")
-            appendLine("'RULES-DONE'")
-            // 兜底：按显示名找（不管 Program），日志里分别列出，看 Program 存的形式和 MicMask.exe 实际路径哪里不一样
-            appendLine("Get-NetFirewallRule -DisplayName '*MicMask*' | ForEach-Object { \$af = \$_ | Get-NetFirewallApplicationFilter; \"NAMED`t\$(\$_.Enabled)`t\$(\$_.Action)`t\$(\$_.Profile)`t\$(\$_.Direction)`t\$(\$af.Program)\" }")
+            s.appendLine("\$exe = '${exe.replace("'", "''")}'")
+            s.appendLine(MATCH_FN)
+            s.appendLine("""
+§cimOk = §true
+try {
+  §af = @(Get-NetFirewallApplicationFilter -ErrorAction Stop | Where-Object { MmMatch §_.Program })
+  foreach (§a in §af) { §pg = §a.Program; §a | Get-NetFirewallRule -ErrorAction Stop | Where-Object { "§(§_.Direction)" -eq 'Inbound' } | ForEach-Object { "RULE`t§(§_.Enabled)`t§(§_.Action)`t§(§_.Profile)`t§pg" } }
+} catch { §cimOk = §false; E 'cim-rules' §_ }
+if (§cimOk) { 'RULES-DONE' }
+try {
+  Get-NetFirewallRule -DisplayName '*MicMask*' -ErrorAction Stop | ForEach-Object { §p2 = ''; try { §p2 = (§_ | Get-NetFirewallApplicationFilter -ErrorAction Stop).Program } catch { E 'cim-named-app' §_ }; "NAMED`t§(§_.Enabled)`t§(§_.Action)`t§(§_.Profile)`t§(§_.Direction)`t§p2" }
+} catch { if ("§(§_.CategoryInfo.Category)" -ne 'ObjectNotFound') { E 'cim-named' §_ } }
+try {
+  §names = @{ 1 = 'Domain'; 2 = 'Private'; 4 = 'Public' }
+  foreach (§r in (New-Object -ComObject HNetCfg.FwPolicy2).Rules) {
+    if (§r.Direction -ne 1) { continue }
+    if (-not (MmMatch §r.ApplicationName)) { continue }
+    §act = if (§r.Action -eq 1) { 'Allow' } else { 'Block' }
+    §mask = [int]§r.Profiles
+    §pr = if ((§mask -band 7) -eq 7) { 'Any' } else { (@(1, 2, 4) | Where-Object { §mask -band §_ } | ForEach-Object { §names[§_] }) -join ', ' }
+    "CRULE`t§(§r.Enabled)`t§act`t§pr`t§(§r.ApplicationName)`t§(§r.Name)"
+  }
+  'COM-DONE'
+} catch { E 'com-rules' §_ }
+""".trim().replace("§", "$")).appendLine()
         }
+        s.appendLine("""
+"ERRS`t§mmErr`t§(§Error.Count)"
+foreach (§x in @(§Error | Select-Object -First 5)) { "ERRX`t§((("§x") -replace "[`r`n`t]+", ' ').Trim())" }
+exit ([int](§mmErr -gt 0))
+""".trim().replace("§", "$"))
+        return s.toString()
     }
 
-    /** 解析脚本输出（纯函数）。NetworkCategory 可能输出成数字（0 公用 / 1 专用 / 2 域） */
-    fun parse(out: String): Result {
-        val nets = ArrayList<Net>(); val fw = LinkedHashMap<String, Boolean>(); val rules = ArrayList<Rule>()
-        val named = ArrayList<Pair<Rule, String>>(); val progs = LinkedHashSet<String>()
-        var known = false
+    /**
+     * 解析脚本输出（纯函数）。NetworkCategory 可能输出成数字（0 公用 / 1 专用 / 2 域）。
+     * 规则来源：NetSecurity（RULE + RULES-DONE）查到了就用它；没跑完（出错）或一条也没有、而 COM（CRULE + COM-DONE）列到了，就用 COM 的。
+     */
+    fun parse(out: String, peers: List<String> = emptyList()): Result {
+        val nets = ArrayList<Net>(); val fw = LinkedHashMap<String, Boolean>(); val rules = ArrayList<Rule>(); val com = ArrayList<Rule>()
+        val named = ArrayList<Pair<Rule, String>>(); val progs = LinkedHashSet<String>(); val comProgs = LinkedHashSet<String>()
+        val errs = ArrayList<String>(); val addrs = LinkedHashMap<String, MutableList<String>>()
+        var known = false; var comKnown = false; var ctx = ""
+        fun b(x: String) = x.trim().equals("True", true) || x.trim() == "1"
         for (raw in out.lines()) {
             val p = raw.trim().split('\t')
             when (p[0]) {
                 "NET" -> if (p.size >= 3) nets += Net(p[1], when (p[2].trim()) { "0" -> "Public"; "1" -> "Private"; "2" -> "DomainAuthenticated"; else -> p[2].trim() })
-                "FW" -> if (p.size >= 3) fw[p[1].trim()] = p[2].trim().equals("True", true) || p[2].trim() == "1"
-                "RULE" -> if (p.size >= 4) { rules += Rule(p[1].trim().equals("True", true) || p[1].trim() == "1", p[2].trim(), p[3].trim()); if (p.size >= 5 && p[4].isNotBlank()) progs += p[4].trim() }
+                "FW" -> if (p.size >= 3) fw[p[1].trim()] = b(p[2])
+                "RULE" -> if (p.size >= 4) { rules += Rule(b(p[1]), p[2].trim(), p[3].trim()); if (p.size >= 5 && p[4].isNotBlank()) progs += p[4].trim() }
                 "RULES-DONE" -> known = true
                 // 12-17：按显示名兜底（只要入站）：NAMED 启用 动作 配置文件 方向 Program
                 "NAMED" -> if (p.size >= 5 && p[4].trim().let { it == "Inbound" || it == "1" })
-                    named += Rule(p[1].trim().equals("True", true) || p[1].trim() == "1", p[2].trim(), p[3].trim()) to (p.getOrNull(5)?.trim() ?: "")
+                    named += Rule(b(p[1]), p[2].trim(), p[3].trim()) to (p.getOrNull(5)?.trim() ?: "")
+                "CRULE" -> if (p.size >= 4) { com += Rule(b(p[1]), p[2].trim(), p[3].trim()); if (p.size >= 5 && p[4].isNotBlank()) comProgs += p[4].trim() }
+                "COM-DONE" -> comKnown = true
+                "ERR" -> if (p.size >= 2) errs += p.drop(1).filter { it.isNotBlank() }.joinToString(" | ")
+                "ERRX" -> if (p.size >= 2 && p[1].isNotBlank() && errs.none { e -> e.contains(p[1].trim().take(60)) }) errs += "\$Error: " + p[1].trim()
+                "CTX" -> ctx = p.drop(1).joinToString(" ")
+                "ADDR" -> if (p.size >= 4) addrs.getOrPut(p[1]) { ArrayList() } += p[2].trim() + "/" + p[3].trim()
             }
         }
-        return Result(nets, fw, rules, known, named = named, progs = progs.toList())
+        val useCom = comKnown && (!known || (rules.isEmpty() && com.isNotEmpty()))
+        return Result(nets, fw, if (useCom) com else rules, known || comKnown, named = named, progs = (if (useCom) comProgs else progs).toList(),
+            errs = errs, src = if (useCom) "com" else if (known) "cim" else "", ctx = ctx, addrs = addrs, peers = peers)
+    }
+
+    // ---- 12-17 第二轮（d）：只看和手机同网段的网卡
+
+    private fun v4(ip: String): Long? {
+        val p = ip.trim().split('.'); if (p.size != 4) return null
+        var v = 0L; for (x in p) { val n = x.toIntOrNull() ?: return null; if (n !in 0..255) return null; v = (v shl 8) or n.toLong() }
+        return v
+    }
+    private fun inNet(ip: Long, net: Long, prefix: Int): Boolean { if (prefix !in 0..32) return false; val m = if (prefix == 0) 0L else (0xFFFFFFFFL shl (32 - prefix)) and 0xFFFFFFFFL; return (ip and m) == (net and m) }
+    private fun cgnat(ip: Long) = inNet(ip, v4("100.64.0.0")!!, 10)
+
+    /**
+     * 与已知手机地址同网段的网卡别名（纯函数，自测覆盖）：网卡任一「地址/前缀」覆盖手机地址即算；两边都在 100.64.0.0/10（Tailscale 等 CGNAT 组网，
+     * Windows 上常是 /32）也算。没有手机地址、或一张都对不上时返回 null = 不筛（照旧看全部网卡）。回环 / 非 IPv4 地址忽略。
+     */
+    fun relevantNets(r: Result): Set<String>? {
+        val ps = r.peers.mapNotNull { h -> v4(h.substringBefore(':'))?.takeIf { (it ushr 24) != 127L } }.distinct()
+        if (ps.isEmpty() || r.addrs.isEmpty()) return null
+        val hit = r.nets.map { it.alias }.filter { alias ->
+            r.addrs[alias].orEmpty().any { a ->
+                val ip = v4(a.substringBefore('/')) ?: return@any false
+                val pre = a.substringAfter('/', "32").toIntOrNull() ?: 32
+                ps.any { pe -> inNet(pe, ip, pre) || (cgnat(pe) && cgnat(ip)) }
+            }
+        }.toSet()
+        return hit.ifEmpty { null }
     }
 
     /** 网络类别 → 防火墙配置文件名（纯函数） */
@@ -87,7 +179,9 @@ object FwCheck {
     /** 评估（纯函数）：只看「防火墙开着」的配置文件；规则不可知（非安装版）时不报规则问题 */
     fun assess(r: Result): List<Issue> {
         val out = ArrayList<Issue>()
-        val active = r.nets.map { it to profileOf(it.category) }.filter { (_, prof) -> r.fwOn[prof] != false }
+        // 12-17 第二轮：知道手机地址时只看和手机同网段的网卡（VPN 虚拟网卡如 sing-box 的 tun0 常是「公用」，不在用就不报）
+        val rel = relevantNets(r)
+        val active = r.nets.filter { rel == null || it.alias in rel }.map { it to profileOf(it.category) }.filter { (_, prof) -> r.fwOn[prof] != false }
         if (active.isEmpty()) return out
         if (r.rulesKnown) {
             val blocked = active.filter { (_, prof) -> r.rules.any { it.enabled && it.action.equals("Block", true) && covers(it.profiles, prof) } }
@@ -100,6 +194,13 @@ object FwCheck {
         return out
     }
 
+    /** 已知手机地址（检测时带进 Result，只用来判断哪张网卡在用）：已发现的设备、已保存的设备、上次手动发送的地址、正在连着的接收会话 */
+    fun peerHosts(): List<String> = runCatching {
+        (DeskLink.devices.map { it.host } + SavedDevices.list.map { it.host } + listOf(Settings.get("tx_host")) +
+            (DeskLink.rxPeer?.let { Regex("""(\d{1,3}(?:\.\d{1,3}){3})""").find(it)?.value }?.let { listOf(it) } ?: emptyList()))
+            .map { it.trim().substringBefore(':') }.filter { it.isNotBlank() }.distinct()
+    }.getOrDefault(emptyList())
+
     /** 跑一次检测（后台线程；PowerShell 枚举规则可能要几秒，最多等 25 秒） */
     fun run(): Result {
         if (!isWinOs) return Result(emptyList(), emptyMap(), emptyList(), false, "not Windows")
@@ -108,14 +209,24 @@ object FwCheck {
         val sys = System.getenv("SystemRoot") ?: "C:\\Windows"
         val (c, o) = runCatching { execCapture(listOf("$sys\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc), 25, Charsets.UTF_8) }
             .getOrElse { return Result(emptyList(), emptyMap(), emptyList(), false, it.message ?: "powershell") }
-        val r = parse(o)
-        DeskLog.i("网络", "防火墙检测（退出码 $c）：网络 ${r.nets.joinToString { "${it.alias}=${it.category}" }.ifEmpty { "无" }}；防火墙 ${r.fwOn}；" +
-            (if (r.rulesKnown) "MicMask 入站规则（按程序路径 ${exe ?: "?"} 匹配）${r.rules.joinToString { "${if (it.enabled) "启用" else "停用"} ${it.action} ${it.profiles}" }.ifEmpty { "无" }}" +
-                (if (r.progs.isNotEmpty()) "（规则里存的路径 ${r.progs.joinToString(" | ")}）" else "") +
-                "；按显示名 *MicMask* 兜底查到的入站规则 ${r.named.joinToString { (x, pg) -> "${if (x.enabled) "启用" else "停用"} ${x.action} ${x.profiles} 路径「${pg.ifEmpty { "任意" }}」" }.ifEmpty { "无" }}"
-            else "入站规则未查（非安装版或超时）") +
-            "；问题 ${assess(r).joinToString { it.code + it.nets }.ifEmpty { "无" }}")
+        val raw = parse(o, peerHosts())
+        val r = withAdmin(raw, adminVerify)
+        DeskLog.i("网络", logLine(c, exe, raw, r))
+        if (r.errs.isNotEmpty()) DeskLog.w("网络", "防火墙检测出错（退出码 $c）：" + r.errs.joinToString("；").take(1200))
         return if (c < 0 && r.nets.isEmpty()) r.copy(error = "timeout") else r
+    }
+
+    /** 检测结果的日志行（纯函数；[raw] = 未套用提权核对的原始结果） */
+    fun logLine(c: Int, exe: String?, raw: Result, r: Result): String {
+        val rel = relevantNets(r)
+        return "防火墙检测（退出码 $c${if (raw.ctx.isNotEmpty()) "，" + raw.ctx else ""}）：网络 ${r.nets.joinToString { "${it.alias}=${it.category}" + (r.addrs[it.alias]?.let { a -> " " + a.joinToString("/") { x -> x } } ?: "") }.ifEmpty { "无" }}；防火墙 ${r.fwOn}；" +
+            (if (raw.rulesKnown) "MicMask 入站规则（按程序路径 ${exe ?: "?"} 匹配，来源 ${if (raw.src == "com") "防火墙 COM 接口" else "NetSecurity"}）${raw.rules.joinToString { "${if (it.enabled) "启用" else "停用"} ${it.action} ${it.profiles}" }.ifEmpty { "无" }}" +
+                (if (raw.progs.isNotEmpty()) "（规则里存的路径 ${raw.progs.joinToString(" | ")}）" else "") +
+                "；按显示名 *MicMask* 兜底查到的入站规则 ${raw.named.joinToString { (x, pg) -> "${if (x.enabled) "启用" else "停用"} ${x.action} ${x.profiles} 路径「${pg.ifEmpty { "任意" }}」" }.ifEmpty { "无" }}"
+            else "入站规则未查到（${if (raw.errs.isNotEmpty()) "查询出错，见下一行" else "非安装版或超时"}）") +
+            (if (r.adminVerified) "；非提权检测没看到放行规则，以一键处理时管理员核对的结果为准（${adminVerify?.profiles?.joinToString(", ") ?: "?"}）" else "") +
+            (if (rel != null) "；只看与手机同网段的网卡 ${rel.joinToString()}（忽略 ${r.nets.map { it.alias }.filter { it !in rel }.joinToString().ifEmpty { "无" }}）" else "") +
+            "；问题 ${assess(r).joinToString { it.code + it.nets }.ifEmpty { "无" }}"
     }
 
     /**
@@ -123,10 +234,14 @@ object FwCheck {
      * 12-17（用户实测：退出码 0 但复查一直「入站规则 无」）：以前 ErrorActionPreference = SilentlyContinue，失败看不见。
      * 现在 Stop + 每步 try/catch，每步结果写到 [logPath]（%TEMP%\micmask-fw-<时间>.txt，制表符分隔）：
      *   START 时间 用户 是否管理员 / EXE 路径 是否存在 / BLOCK 删掉的阻止规则数（或 BLOCK-ERR 原因）/ NEW 协议 ok 规则名（或 fail 原因）/
-     *   VERIFY 按程序路径查到的规则数 Program 原文 / NAMED 按显示名查到的数 / END。外层等结束后读回写进日志。
+     *   DEDUP 清掉的旧 MicMask 放行规则数（或 DEDUP-ERR）/ VERIFY 按程序路径查到的规则数 Program 原文 /
+     *   VERIFY2 启用的放行规则数 覆盖的配置文件 启用的阻止规则数 / NAMED 按显示名查到的数 / END。外层等结束后读回写进日志。
+     * 12-17 第二轮（c）：用户机器上一键处理点了 6 次，同样的规则攒了 12 条。现在先记下本 exe 已有的「本程序建的」放行入站规则
+     * （显示名含 MicMask、Program 指向本 exe、本地端口正好是 47310 —— Windows 首次弹窗建的规则端口是「任意」，不动它们），
+     * 两条新规则都建成功后再删旧的（先建后删：建失败时旧规则还在）；新规则的配置文件 = 这次要的 ∪ 旧规则原有的，不会因去重少放行。
      */
     fun fixScript(exe: String, profiles: List<String>, logPath: String): String {
-        val prof = profiles.distinct().ifEmpty { listOf("Private") }.joinToString(",")
+        val prof = profiles.distinct().ifEmpty { listOf("Private") }.joinToString(",") { "'$it'" }
         return """
 §ErrorActionPreference = 'Stop'
 §log = '{{LOG}}'
@@ -141,15 +256,32 @@ try {
   if (§blk.Count -gt 0) { §blk | Remove-NetFirewallRule }
   W "BLOCK`t§(§blk.Count)"
 } catch { W "BLOCK-ERR`t§(§_.Exception.Message)" }
+§profs = @({{PROF}})
+§old = @()
+try {
+  §old = @(Get-NetFirewallApplicationFilter | Where-Object { MmMatch §_.Program } | Get-NetFirewallRule | Where-Object {
+    "§(§_.Direction)" -eq 'Inbound' -and "§(§_.Action)" -eq 'Allow' -and "§(§_.DisplayName)" -like '*MicMask*' -and ((@(§_ | Get-NetFirewallPortFilter).LocalPort | Select-Object -Unique) -join ',') -eq '{{PORT}}' })
+  foreach (§o in §old) { §op = "§(§o.Profile)"; if (§op -eq 'Any') { §profs += @('Domain', 'Private', 'Public') } else { §profs += @(§op -split ',\s*') } }
+} catch { W "DEDUP-ERR`t§(§_.Exception.Message)"; §old = @() }
+§profs = @(§profs | Where-Object { §_ } | Select-Object -Unique)
+§newOk = 0
 foreach (§pr in @('TCP', 'UDP')) {
   try {
-    §r = New-NetFirewallRule -DisplayName 'MicMask' -Direction Inbound -Action Allow -Program §exe -Protocol §pr -LocalPort {{PORT}} -Profile {{PROF}}
+    §r = New-NetFirewallRule -DisplayName 'MicMask' -Description 'MicMask one-click fix' -Direction Inbound -Action Allow -Program §exe -Protocol §pr -LocalPort {{PORT}} -Profile (§profs -join ',')
+    §newOk++
     W "NEW`t§pr`tok`t§(§r.Name)`t§(§r.Profile)"
   } catch { W "NEW`t§pr`tfail`t§(§_.Exception.Message)" }
 }
+if (§newOk -eq 2) {
+  try { if (§old.Count -gt 0) { §old | Remove-NetFirewallRule }; W "DEDUP`t§(§old.Count)" } catch { W "DEDUP-ERR`t§(§_.Exception.Message)" }
+} else { W "DEDUP`t0`tskipped" }
 try {
   §f = @(Get-NetFirewallApplicationFilter | Where-Object { MmMatch §_.Program })
   W "VERIFY`t§(§f.Count)`t§((§f | ForEach-Object { §_.Program } | Select-Object -Unique) -join ' | ')"
+  §vr = @(§f | Get-NetFirewallRule | Where-Object { "§(§_.Direction)" -eq 'Inbound' -and "§(§_.Enabled)" -eq 'True' })
+  §al = @(§vr | Where-Object { "§(§_.Action)" -eq 'Allow' }); §bl = @(§vr | Where-Object { "§(§_.Action)" -eq 'Block' })
+  §cov = @(foreach (§p in @('Domain', 'Private', 'Public')) { if (@(§al | Where-Object { §q = "§(§_.Profile)"; §q -eq 'Any' -or @(§q -split ',\s*') -contains §p }).Count -gt 0) { §p } })
+  W "VERIFY2`t§(§al.Count)`t§(§cov -join ',')`t§(§bl.Count)"
 } catch { W "VERIFY-ERR`t§(§_.Exception.Message)" }
 try { W "NAMED`t§(@(Get-NetFirewallRule -DisplayName '*MicMask*' -ErrorAction SilentlyContinue).Count)" } catch { W "NAMED-ERR`t§(§_.Exception.Message)" }
 W "END"
@@ -157,8 +289,12 @@ W "END"
             .replace("{{PORT}}", MmLink.DEFAULT_PORT.toString()).replace("{{PROF}}", prof).replace("§", "\$")
     }
 
-    /** 一键处理的结果：ok = 提权脚本跑到了并且两条放行规则都建成功；uac = 没拿到管理员权限（没有结果文件）；detail = 给日志 / 界面的一句话 */
-    data class FixOutcome(val ran: Boolean, val ok: Boolean, val uac: Boolean, val detail: String)
+    /**
+     * 一键处理的结果：ok = 提权脚本跑到了并且两条放行规则都建成功；uac = 没拿到管理员权限（没有结果文件）；detail = 给日志 / 界面的一句话；
+     * verified = 提权核对（VERIFY2）时启用的放行规则覆盖的配置文件（没有这一行 = null）；verifyBlock = 提权核对时启用的阻止规则数；dedup = 清掉的重复旧规则数
+     */
+    data class FixOutcome(val ran: Boolean, val ok: Boolean, val uac: Boolean, val detail: String,
+                          val verified: Set<String>? = null, val verifyBlock: Int = 0, val dedup: Int? = null)
 
     /** 解析提权脚本写的结果文件（纯函数，自测覆盖）；[txt] = null 表示文件不存在 = UAC 被取消 */
     fun parseFixLog(txt: String?): FixOutcome {
@@ -173,16 +309,43 @@ W "END"
         lines.firstOrNull { it[0] == "BLOCK" }?.let { parts += "删除阻止规则 ${it.getOrNull(1) ?: "?"} 条" }
         lines.firstOrNull { it[0] == "BLOCK-ERR" }?.let { parts += "删除阻止规则出错：${it.getOrNull(1) ?: "?"}" }
         parts += "新建放行规则 $newOk/${news.size} 条成功" + (if (fails.isNotEmpty()) "（失败：${fails.joinToString("；")}）" else "")
+        val dd = lines.firstOrNull { it[0] == "DEDUP" }
+        dd?.let { parts += if (it.getOrNull(2) == "skipped") "没建成功，旧规则保留" else "清理本程序建的重复旧规则 ${it.getOrNull(1) ?: "?"} 条" }
+        lines.firstOrNull { it[0] == "DEDUP-ERR" }?.let { parts += "清理旧规则出错：${it.getOrNull(1) ?: "?"}" }
         lines.firstOrNull { it[0] == "VERIFY" }?.let { parts += "按程序路径能查到 ${it.getOrNull(1) ?: "?"} 条规则" + (it.getOrNull(2)?.takeIf { p -> p.isNotBlank() }?.let { p -> "（路径 $p）" } ?: "") }
+        val v2 = lines.firstOrNull { it[0] == "VERIFY2" }
+        val verified = v2?.let { l -> (l.getOrNull(2) ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet() }
+        val vBlock = v2?.getOrNull(3)?.trim()?.toIntOrNull() ?: 0
+        v2?.let { parts += "管理员核对：启用的放行规则 ${it.getOrNull(1) ?: "?"} 条，覆盖 ${verified!!.joinToString(", ").ifEmpty { "无" }}" + (if (vBlock > 0) "，启用的阻止规则 $vBlock 条" else "") }
         lines.firstOrNull { it[0] == "VERIFY-ERR" }?.let { parts += "查规则出错：${it.getOrNull(1) ?: "?"}" }
         lines.firstOrNull { it[0] == "NAMED" }?.let { parts += "显示名含 MicMask 的规则 ${it.getOrNull(1) ?: "?"} 条" }
         val end = lines.any { it[0] == "END" }
         if (!end) parts += "脚本没跑完"
-        return FixOutcome(true, end && news.isNotEmpty() && newOk == news.size, false, parts.joinToString("；"))
+        return FixOutcome(true, end && news.isNotEmpty() && newOk == news.size, false, parts.joinToString("；"),
+            verified, vBlock, dd?.takeIf { it.getOrNull(2) != "skipped" }?.getOrNull(1)?.trim()?.toIntOrNull())
     }
 
     /** 最近一次一键处理的结果（界面显示，日志里也有） */
     var lastFix by mutableStateOf<FixOutcome?>(null); private set
+
+    /** 提权核对过的放行覆盖（本次运行内有效）：profiles = 覆盖的配置文件，at = 核对时间 */
+    data class AdminVerify(val profiles: Set<String>, val at: Long)
+    @Volatile var adminVerify: AdminVerify? = null; private set
+
+    /**
+     * 12-17 第二轮（b）：非提权检测没看到任何启用的放行规则（查询出错 / 查不到 / 规则不可知），而一键处理时提权脚本核对到的放行规则
+     * 覆盖了当前所有（开着防火墙的）网络类别、且没有启用的阻止规则 → 以提权核对为准：补一条合成的 Allow 规则，标 [Result.adminVerified]。
+     * 非提权检测看得到规则（哪怕不全）时以它为准，不覆盖。纯函数，自测覆盖。
+     */
+    fun withAdmin(r: Result, v: AdminVerify?): Result {
+        if (v == null || v.profiles.isEmpty()) return r
+        val seesAllow = r.rulesKnown && r.rules.any { it.enabled && it.action.equals("Allow", true) }
+        if (seesAllow || r.rules.any { it.enabled && it.action.equals("Block", true) }) return r
+        val rel = relevantNets(r)
+        val need = r.nets.filter { rel == null || it.alias in rel }.map { profileOf(it.category) }.filter { r.fwOn[it] != false }.distinct()
+        if (need.isEmpty() || !need.all { it in v.profiles }) return r
+        return r.copy(rules = r.rules + Rule(true, "Allow", v.profiles.joinToString(", ")), rulesKnown = true, adminVerified = true)
+    }
 
     /** 以管理员身份执行 [fixScript]，等它结束，读回结果文件；返回 true = 提权脚本跑了（之后照常轮询复查），false = 没拿到管理员权限 / 不是安装版 */
     fun fix(profiles: List<String>): Boolean {
@@ -198,11 +361,18 @@ W "END"
         val txt = if (logFile.isFile) runCatching { logFile.readText(Charsets.UTF_8) }.getOrNull() else null
         val r = parseFixLog(txt)
         lastFix = r
+        noteFix(r)
         val msg = "防火墙一键处理（${profiles.joinToString()}）：外层退出码 $c${o.trim().take(200).let { if (it.isEmpty()) "" else "（$it）" }}；" +
             (if (txt == null) "没有结果文件 ${logFile.path}：没有获得管理员权限（UAC 被取消）" else "结果文件 ${logFile.path}：${r.detail}")
         if (r.ok) DeskLog.i("网络", msg) else DeskLog.w("网络", msg)
         if (txt != null) runCatching { logFile.delete() }
         return r.ran
+    }
+
+    /** 记下提权核对结果（有阻止规则或没核对到放行时清掉）；自测可直接调 */
+    fun noteFix(r: FixOutcome, now: Long = System.currentTimeMillis()) {
+        if (!r.ran) return
+        adminVerify = r.verified?.takeIf { it.isNotEmpty() && r.verifyBlock == 0 }?.let { AdminVerify(it, now) }
     }
 
     /**
@@ -221,6 +391,8 @@ W "END"
 
     /**
      * 一键处理 + 等规则生效（后台线程）：[fix] 成功后先等约 2 s 再查，查不到就再等再查（最多 [FIX_POLLS] 次），看到规则就停。
+     * 12-17 第二轮：[check]（默认 [run]）已套用提权核对（[withAdmin]）—— 非提权查不到 / 出错而提权核对覆盖了当前网络类别时第一次复查就算处理好，
+     * 结果标「以管理员核对」；只有非提权仍查不到、提权核对也没覆盖时才在复查 [FIX_POLLS] 次后警告。
      * 返回最后一次检测结果（[fix] 失败 = null）。[sleep] 可替换（自测用）。
      */
     fun fixAndVerify(profiles: List<String>, sleep: (Long) -> Unit = { Thread.sleep(it) }, check: () -> Result = { run() }, doFix: () -> Boolean = { fix(profiles) }): Result? {
@@ -229,9 +401,13 @@ W "END"
         for (i in 1..FIX_POLLS) {
             sleep(if (i == 1) FIX_FIRST_WAIT_MS else FIX_POLL_MS)
             r = check()
-            if (fixedFor(r, profiles)) { DeskLog.i("网络", "防火墙一键处理后复查：第 $i 次看到放行规则"); return r }
+            val need = r.nets.map { profileOf(it.category) }.ifEmpty { profiles }
+            if (fixedFor(r, profiles) || (r.adminVerified && fixedFor(r, need))) {
+                DeskLog.i("网络", "防火墙一键处理后复查：第 $i 次" + (if (r.adminVerified) "：非提权检测仍没看到放行规则，以管理员核对结果为准，按已放行处理" else "看到放行规则"))
+                return r
+            }
         }
-        DeskLog.w("网络", "防火墙一键处理后复查 $FIX_POLLS 次仍没看到放行规则（共约 ${(FIX_FIRST_WAIT_MS + FIX_POLL_MS * (FIX_POLLS - 1)) / 1000} 秒 + 检测耗时）")
+        DeskLog.w("网络", "防火墙一键处理后复查 $FIX_POLLS 次仍没看到放行规则，提权核对也没覆盖当前网络类别（共约 ${(FIX_FIRST_WAIT_MS + FIX_POLL_MS * (FIX_POLLS - 1)) / 1000} 秒 + 检测耗时）")
         return r
     }
 
@@ -353,7 +529,9 @@ object ConnCheck {
         r += when {
             fw.error.isNotEmpty() && fw.nets.isEmpty() -> Item(tr("防火墙 / 网络类别"), Lv.INFO, tr("没能检测（{0}）", fw.error))
             issues.isEmpty() -> Item(tr("防火墙 / 网络类别"), Lv.OK, fw.nets.joinToString("；") { it.alias + " · " + categoryText(it.category) } +
-                (if (!fw.rulesKnown) "；" + tr("没有查放行规则（不是安装版）") else ""))
+                (if (fw.adminVerified) "；" + tr("已放行（以管理员核对）") else "") +
+                (if (!fw.rulesKnown) "；" + (if (fw.errs.isNotEmpty()) tr("放行规则没查到（查询出错，详见日志「网络」）") else tr("没有查放行规则（不是安装版）")) else "") +
+                (FwCheck.relevantNets(fw)?.let { rel -> fw.nets.map { it.alias }.filter { it !in rel }.takeIf { it.isNotEmpty() }?.let { "；" + tr("只看与手机同网段的网卡，忽略 {0}", it.joinToString()) } } ?: ""))
             else -> Item(tr("防火墙 / 网络类别"), if (issues.any { it.code != "public" }) Lv.FAIL else Lv.WARN, issues.joinToString("；") { fwIssueText(it) }, if (issues.any { it.code != "public" }) "fw-fix" else "net-settings")
         }
         // 4 mDNS
@@ -372,7 +550,8 @@ object ConnCheck {
                     ok.size == 1 -> {
                         val d = ok[0]; val fail = DeskAdb.lastFail(d.serial)
                         when {
-                            DeskAdb.isMapped(d.serial) -> Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + tr("；已映射 {0}", MmLink.DEFAULT_PORT))
+                            DeskAdb.isMapped(d.serial) -> DeskAdb.phonePort(d.serial).let { pp -> if (pp == MmLink.DEFAULT_PORT) Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + tr("；已映射 {0}", MmLink.DEFAULT_PORT))
+                                else Item(tr("USB（adb）"), Lv.OK, DeskAdb.label(d) + "；" + tr("手机的「接收」开着占用了 {0}，已改映射到 127.0.0.1:{1}，手机「发送」请填这个地址", MmLink.DEFAULT_PORT, pp)) }
                             // 12-09：接收开着但映射失败时不再说「接收开着时才映射」，报 WARN 并给失败原因首行
                             DeskLink.rxOn && fail != null -> Item(tr("USB（adb）"), Lv.WARN, tr("{0}；映射失败：{1}（adb：{2}）", DeskAdb.label(d), fail, adb.path), "adb-dl")
                             DeskLink.rxOn -> Item(tr("USB（adb）"), Lv.INFO, DeskAdb.label(d) + tr("；还没映射（自动映射每 3 秒检查一次，也可点「USB 一键连接」）"))

@@ -107,16 +107,48 @@ object Updater {
      * GitHub API 不通时：读通道清单。用户镜像与直连按顺序，再（自动模式）并发试候选镜像。
      * 直连返回 404 = 这个通道还没有清单（例如电脑版还没发过正式版，win-stable.json 不存在）→ 返回 null（没有新版本），不当成失败
      */
-    private fun fetchFeed(beta: Boolean): Release? {
+    private fun fetchFeed(beta: Boolean): Release? = fetchFeedFull(beta).rel
+
+    // ------------------------------------------------------------ 12-17 强制更新：通道清单里的「最低可用版本」
+    /**
+     * 通道清单解析结果：rel = 清单里的版本（清单为空 null）；minVersion = 最低可用版本（没写 = 空 = 不强制）。
+     * 字段名与手机端 update.json 一致用 `min_supported_version`（feed.py 一直写着 null），也认 `minVersion`；值可带 v / win-v 前缀。
+     */
+    data class Feed(val rel: Release?, val minVersion: String)
+
+    /** 纯函数（自测覆盖）：解析通道清单（含最低可用版本）；不是 JSON 抛异常 */
+    fun parseFeed(text: String): Feed {
+        val j = org.json.JSONObject(text)
+        val min = listOf("min_supported_version", "minVersion").map { j.optString(it).trim() }.firstOrNull { it.isNotEmpty() && it != "null" } ?: ""
+        return Feed(runCatching { fromFeed(text) }.getOrNull(), normMin(min))
+    }
+
+    private fun normMin(v: String) = v.trim().removePrefix(TAG_PREFIX).removePrefix("v").removePrefix("V").trim()
+
+    /** 发布说明里的「最低支持版本: x」行（与手机端 / feed.py 同一写法；纯函数）；没有返回空 */
+    private val minRe = Regex("""(?m)^[ \t]*(?:<!--[ \t]*)?(?:[-*][ \t]*)?(?:最低支持版本|最低可用版本|min-version|min_supported_version|minVersion)[ \t]*[:：][ \t]*(?:win-v|[vV])?([0-9][0-9A-Za-z.\-]*)""")
+    fun minFromNotes(notes: String): String = minRe.find(notes)?.groupValues?.get(1)?.trimEnd('.', '-') ?: ""
+
+    /** 纯函数（自测覆盖）：当前版本 [current] 低于最低可用版本 [min] 时必须更新（比较规则同 [isNewer]；[min] 空 = 不强制；等于不强制） */
+    fun mustUpdate(current: String, min: String): Boolean = min.isNotBlank() && isNewer(min, current)
+
+    /** 两个最低版本取较高的（空的忽略；纯函数） */
+    fun maxMin(a: String, b: String): String = when { a.isBlank() -> b; b.isBlank() -> a; isNewer(b, a) -> b; else -> a }
+
+    /**
+     * 拉通道清单（含最低可用版本）：用户镜像与直连按顺序，再（自动模式）并发试候选镜像；直连 404 = 该通道还没有清单 → Feed(null, "")。
+     * 都连不上抛异常（调用方：强制更新检查拉不到就不拦）。
+     */
+    fun fetchFeedFull(beta: Boolean): Feed {
         val u = feedJson(beta); var last: Exception = IllegalStateException(tr("网络不通"))
         for (m in userMirrors + listOf<String?>(null)) {
-            try { return fromFeed(getText(mirrorUrl(m, u), 6000)) } catch (e: Exception) {
+            try { return parseFeed(getText(mirrorUrl(m, u), 6000)) } catch (e: Exception) {
                 last = e
-                if (m == null && e is HttpFail && e.code == 404) { DeskLog.i("更新", "通道清单 ${u.substringAfterLast('/')} 不存在（该通道还没有发布）"); return null }
+                if (m == null && e is HttpFail && e.code == 404) { DeskLog.i("更新", "通道清单 ${u.substringAfterLast('/')} 不存在（该通道还没有发布）"); return Feed(null, "") }
             }
         }
         if (mode == 1) throw last
-        return firstOf(mirrorCandidates().map { m -> { fromFeed(getText(mirrorUrl(m, u), 8000)) } })
+        return firstOf(mirrorCandidates().map { m -> { parseFeed(getText(mirrorUrl(m, u), 8000)) } })
             ?: throw IllegalStateException(tr("GitHub 和镜像都连不上"))
     }
 
@@ -169,7 +201,7 @@ object Updater {
 
     /** 弹窗里的更新说明：去掉 Markdown 标题 / 粗体记号，超过 [max] 字截断（全文在发布页） */
     fun notesForDialog(notes: String, max: Int = 4000): String {
-        val t = notes.replace("\r", "").lines().joinToString("\n") { l -> l.replace(Regex("^#{1,6}\\s+"), "").replace("**", "") }.trim()
+        val t = notes.replace("\r", "").lines().filter { l -> minFromNotes(l).isEmpty() }.joinToString("\n") { l -> l.replace(Regex("^#{1,6}\\s+"), "").replace("**", "") }.trim()
         return when { t.isEmpty() -> tr("（这个版本没有写更新说明）"); t.length > max -> t.take(max).trimEnd() + "\n…" + tr("（内容较长，完整说明见发布页）"); else -> t }
     }
 

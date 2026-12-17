@@ -312,7 +312,61 @@ object SelfTest {
             val r = FwCheck.parse("NET\tWLAN\tPrivate\nRULE\tTrue\tAllow\tPrivate\t%ProgramFiles%\\MicMask\\MicMask.exe\nRULES-DONE\nNAMED\tTrue\tAllow\tAny\tInbound\tC:\\old\\MicMask.exe\nNAMED\tTrue\tAllow\tAny\tOutbound\tx\n")
             require(r.rules.size == 1 && r.progs == listOf("%ProgramFiles%\\MicMask\\MicMask.exe") && r.named.size == 1 && r.named[0].second == "C:\\old\\MicMask.exe") { "检测输出解析不对：$r" }
             val sc = FwCheck.fixScript("C:\\Program Files\\Mic'Mask\\MicMask.exe", listOf("Private", "Public"), "C:\\T\\micmask-fw-1.txt")
-            require(sc.contains("ErrorActionPreference = 'Stop'") && sc.contains("'C:\\Program Files\\Mic''Mask\\MicMask.exe'") && sc.contains("-Profile Private,Public") && !sc.contains("§") && !sc.contains("{{")) { "处理脚本不对" }
+            require(sc.contains("ErrorActionPreference = 'Stop'") && sc.contains("'C:\\Program Files\\Mic''Mask\\MicMask.exe'") && sc.contains("@('Private','Public')") && sc.contains("-Profile (") && !sc.contains("§") && !sc.contains("{{")) { "处理脚本不对" }
+            "ok"
+        }
+        // ---- 12-17 第二轮（离线，纯函数）：检测脚本出错可见 / COM 兜底 / 以管理员核对为准 / 去重 / 只看与手机同网段的网卡
+        check("fw-round2") {
+            val sc = FwCheck.script("D:\\Program Files\\MicMask\\MicMask.exe")
+            require(!sc.contains("SilentlyContinue") && sc.contains("ERR`t") && sc.contains("HNetCfg.FwPolicy2") && sc.contains("ObjectNotFound") && sc.contains("exit ([int]") && !sc.contains("§")) { "检测脚本不对" }
+            // dev.68 实测的失败形态：NetSecurity 查规则出错（没有 RULES-DONE），COM 列到了 → 用 COM
+            val out = "CTX\tGhost\tadmin=False\tps=5.1\tx64=True\nNET\tWLAN\tPrivate\nNET\ttun0\tPublic\nADDR\tWLAN\t192.168.139.59\t24\nADDR\ttun0\t172.18.0.1\t30\n" +
+                "FW\tDomain\tTrue\nFW\tPrivate\tTrue\nFW\tPublic\tTrue\nERR\tcim-rules\tAccess is denied.\tWindows System Error 5,Get-NetFirewallApplicationFilter\tPermissionDenied\n" +
+                "CRULE\tTrue\tAllow\tPrivate, Public\tD:\\Program Files\\MicMask\\MicMask.exe\tMicMask\nCOM-DONE\nERRS\t1\t1\nERRX\tAccess is denied.\n"
+            val r = FwCheck.parse(out, listOf("192.168.139.150"))
+            require(r.src == "com" && r.rulesKnown && r.rules.size == 1 && r.errs.size == 1 && r.errs[0].contains("Access is denied") && r.ctx.contains("admin=False")) { "COM 兜底解析不对：$r" }
+            require(FwCheck.relevantNets(r) == setOf("WLAN") && FwCheck.assess(r).isEmpty()) { "tun0（VPN）不和手机同网段，不该报 public：${FwCheck.assess(r)}" }
+            require(FwCheck.assess(r.copy(peers = emptyList())).map { it.code } == listOf("public")) { "不知道手机地址时照旧看全部网卡" }
+            require(FwCheck.relevantNets(r.copy(peers = listOf("10.0.0.9"))) == null) { "一张都对不上时不筛" }
+            val ts = r.copy(nets = listOf(FwCheck.Net("Tailscale", "Public")), addrs = mapOf("Tailscale" to listOf("100.101.1.2/32")), peers = listOf("100.88.7.6"))
+            require(FwCheck.relevantNets(ts) == setOf("Tailscale")) { "CGNAT 组网（/32）应算同网段" }
+            // 两边都失败：规则不可知
+            val dead = FwCheck.parse("NET\tWLAN\tPrivate\nFW\tPrivate\tTrue\nERR\tcim-rules\tx\nERR\tcom-rules\ty\n")
+            require(!dead.rulesKnown && dead.errs.size == 2) { "两种查法都出错应判为不可知" }
+            // （b）以管理员核对为准
+            val none = FwCheck.parse("NET\tWLAN\tPrivate\nNET\ttun0\tPublic\nFW\tPrivate\tTrue\nFW\tPublic\tTrue\nRULES-DONE\n")
+            require(FwCheck.assess(none).map { it.code } == listOf("noallow", "public")) { "没规则应报 noallow" }
+            val v = FwCheck.AdminVerify(setOf("Private", "Public"), 1L)
+            val ov = FwCheck.withAdmin(none, v)
+            require(ov.adminVerified && FwCheck.assess(ov).map { it.code } == listOf("public") && FwCheck.fixedFor(ov, listOf("Private", "Public"))) { "提权核对覆盖时应按已放行：$ov" }
+            require(!FwCheck.withAdmin(none, FwCheck.AdminVerify(setOf("Private"), 1L)).adminVerified) { "提权核对没覆盖 Public 时不该放行" }
+            require(!FwCheck.withAdmin(none, null).adminVerified) { "没有提权核对不该放行" }
+            val blk = none.copy(rules = listOf(FwCheck.Rule(true, "Block", "Any")))
+            require(FwCheck.withAdmin(blk, v) == blk) { "看得到阻止规则时不覆盖" }
+            val sees = none.copy(rules = listOf(FwCheck.Rule(true, "Allow", "Private")))
+            require(FwCheck.withAdmin(sees, v) == sees) { "非提权看得到放行规则时以它为准" }
+            var n = 0
+            val got = FwCheck.fixAndVerify(listOf("Private", "Public"), sleep = {}, check = { n++; FwCheck.withAdmin(dead, v) }, doFix = { true })
+            require(got != null && got.adminVerified && n == 1) { "非提权出错 + 提权核对覆盖：第一次复查就该结束（n=$n）" }
+            n = 0
+            val bad = FwCheck.fixAndVerify(listOf("Private"), sleep = {}, check = { n++; FwCheck.withAdmin(dead, null) }, doFix = { true })
+            require(bad != null && !bad.adminVerified && n == FwCheck.FIX_POLLS) { "都查不到时应复查满 ${FwCheck.FIX_POLLS} 次后警告" }
+            // 结果文件：VERIFY2 / DEDUP
+            val fl = FwCheck.parseFixLog("START\tx\tGhost\tadmin=True\nEXE\tD:\\M.exe\texists=True\nBLOCK\t0\nNEW\tTCP\tok\t{a}\tPrivate, Public\nNEW\tUDP\tok\t{b}\tPrivate, Public\n" +
+                "DEDUP\t10\nVERIFY\t4\tD:\\M.exe\nVERIFY2\t4\tPrivate,Public\t0\nNAMED\t4\nEND\n")
+            require(fl.ok && fl.dedup == 10 && fl.verified == setOf("Private", "Public") && fl.verifyBlock == 0 && fl.detail.contains("重复旧规则 10 条") && fl.detail.contains("管理员核对")) { "结果文件解析不对：$fl" }
+            val skip = FwCheck.parseFixLog("START\tx\tu\tadmin=True\nNEW\tTCP\tfail\tdenied\nNEW\tUDP\tok\t{b}\tAny\nDEDUP\t0\tskipped\nEND\n")
+            require(!skip.ok && skip.dedup == null && skip.verified == null && skip.detail.contains("旧规则保留")) { "新建失败时不该清旧规则：$skip" }
+            val fs = FwCheck.fixScript("D:\\M.exe", listOf("Private", "Public"), "C:\\T\\fw.txt")
+            require(fs.contains("Get-NetFirewallPortFilter") && fs.contains("-eq '47310'") && fs.contains("if (\$newOk -eq 2)") && fs.contains("VERIFY2") && fs.indexOf("New-NetFirewallRule") < fs.indexOf("\$old | Remove-NetFirewallRule")) { "去重脚本不对（应先建后删、只删端口 47310 的）" }
+            "ok"
+        }
+        check("adb-portbusy") {
+            val e = "adb.exe: error: cannot bind listener: Address already in use"
+            require(DeskAdb.isPhonePortBusy(e) && DeskAdb.isPhonePortBusy("error: cannot bind listener: EADDRINUSE") && !DeskAdb.isPhonePortBusy("error: device unauthorized") && !DeskAdb.isPhonePortBusy("cannot bind listener: Permission denied")) { "端口被占识别不对" }
+            require(DeskAdb.phoneAddr(47310) == "127.0.0.1" && DeskAdb.phoneAddr(47312) == "127.0.0.1:47312" && DeskAdb.ALT_PORTS.first() == 47312 && 47310 !in DeskAdb.ALT_PORTS) { "备用端口不对" }
+            require(DeskAdb.hasReverseOnPhone("UsbFfs tcp:47312 tcp:47310\n", 47312) && !DeskAdb.hasReverseOnPhone("UsbFfs tcp:47312 tcp:47310\n", 47310)) { "按手机端口识别映射不对" }
+            require(DeskAdb.phonePort("no-such-serial") == 47310) { "没映射过的设备应是默认端口" }
             "ok"
         }
         check("autostart-relaunch") {
@@ -373,7 +427,7 @@ object SelfTest {
             require(ok.isEmpty()) { "专用网络 + 放行规则应无问题：$ok" }
             require(FwCheck.assess(FwCheck.parse("NET\tWLAN\tPublic\nFW\tPublic\tFalse\nRULES-DONE\n")).isEmpty()) { "防火墙关着不应报问题" }
             require(FwCheck.assess(FwCheck.parse("NET\tWLAN\tPrivate\nFW\tPrivate\tTrue\nRULE\tTrue\tAllow\tAny\nRULES-DONE\n")).isEmpty()) { "Any 规则应覆盖" }
-            require(FwCheck.script("C:\\it's\\MicMask.exe").contains("'C:\\it''s\\MicMask.exe'") && FwCheck.fixScript("D:\\M.exe", listOf("Private", "Public"), "C:\\T\\fw.txt").contains("-Profile Private,Public")) { "脚本引号 / 配置文件不对" }
+            require(FwCheck.script("C:\\it's\\MicMask.exe").contains("'C:\\it''s\\MicMask.exe'") && FwCheck.fixScript("D:\\M.exe", listOf("Private", "Public"), "C:\\T\\fw.txt").contains("@('Private','Public')")) { "脚本引号 / 配置文件不对" }
             "ok"
         }
         check("usb-same-device") {
@@ -564,6 +618,22 @@ object SelfTest {
             require(frac < 0.10f && (qq.size - k) % 2 == 0) { "logo 遮挡 ${"%.1f".format(frac * 100)}% 太大或没居中" }
             "完整 ${u.length} 字符 → ${q.size}×${q.size}（M 级，旧）；二维码用 $cq（${cq.length} 字符）→ ${qq.size}×${qq.size}（H 级），logo ${k}×$k 模块占 ${"%.1f".format(frac * 100)}%"
         }
+        // 12-17 第二轮：传音页宽屏瀑布式双栏（纯函数）
+        check("masonry") {
+            // 左 tx 300 + targets 200 = 500；右 rx 400；耳返 100、VB-CABLE 500 → VB-CABLE 放左（1000 vs 500）还是 右（500 vs 1000）…… 最优：耳返 + CABLE 都放右？500 vs 1000；CABLE 左、耳返右 1000 vs 500；耳返左、CABLE 右 600 vs 900 → 差 300 最小
+            require(Masonry.assign(listOf(0, 0, 1, -1, -1), listOf(300, 200, 400, 100, 500)) == listOf(0, 0, 1, 0, 1)) { "选栏不对" }
+            // 用户截图的情形：左栏短、右栏长 → VB-CABLE 卡移到左栏
+            require(Masonry.assign(listOf(0, 0, 1, -1, -1), listOf(260, 160, 520, 0, 380)) == listOf(0, 0, 1, 1, 0)) { "左栏短时 VB-CABLE 应并入左栏：${Masonry.assign(listOf(0, 0, 1, -1, -1), listOf(260, 160, 520, 0, 380))}" }
+            // 一样差时保持原排法（可选卡在右栏）
+            require(Masonry.assign(listOf(0, 1, -1), listOf(100, 100, 0)) == listOf(0, 1, 1)) { "平局应保持原排法" }
+            // 防抖：新排法只好一点点时不换栏
+            val prev = listOf(0, 0, 1, 1, 1)
+            require(Masonry.assign(listOf(0, 0, 1, -1, -1), listOf(300, 200, 300, 100, 120), prev, 48) == prev) { "差别小于防抖阈值时不该换栏" }
+            require(Masonry.assign(listOf(0, 0, 1, -1, -1), listOf(300, 200, 400, 100, 500), prev, 48) == listOf(0, 0, 1, 0, 1)) { "差别大时应换栏" }
+            "ok"
+        }
+        check("force-update") { forceUpdateTest() }
+        check("beacon-feedback") { feedbackTest() }
         check("beacon") { beaconTest() }
         check("beacon-sponsor") { sponsorTest() }
         check("beacon-essential") { essentialTest() }
@@ -762,6 +832,14 @@ object SelfTest {
             require(n > 100) { "二维码（$mode）没画出来" }
             res += "qr-$mode 深色点 $n"
         }
+        // 12-17 第二轮：传音页宽屏瀑布式双栏，按用户窗口尺寸 1920×1000 / 1280×800 出图（另出整页高图看参考图上方有没有空洞）
+        for ((w, h) in listOf(1920 to 1000, 1280 to 800, 1920 to 2600, 1280 to 2800)) {
+            Masonry.last = null
+            shot("linkpage-${w}x$h", w, h) { MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Root() } }
+            val m = Masonry.last
+            res += "传音页 ${w}x$h " + (m?.let { (l, r, c) -> "双栏 左 $l / 右 $r px（差 ${kotlin.math.abs(l - r)}），栏号 $c" } ?: "单栏")
+        }
+        DeskLink.stopPreview()
         shot("export-dialog", 900, 640) {
             MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) { ExportDialog() } }
         }
@@ -997,6 +1075,119 @@ object SelfTest {
         } finally {
             DeskBeacon.enableAnalytics(oldA); DeskBeacon.testOverride = null; runCatching { ss.close() }
             runCatching { File(Settings.dir, "beacon_config.json").delete(); File(Settings.dir, "beacon_queue.json").delete() }
+        }
+    }
+
+    /** 12-17 强制更新（离线）：低于 / 等于 / 高于最低可用版本、清单拉取失败不拦、「跳过此版本」不影响强制、发布说明里的最低版本、feed 字段名 */
+    private fun forceUpdateTest(): String {
+        require(Updater.mustUpdate("0.1.0-dev.68", "0.1.0-alpha.9") && !Updater.mustUpdate("0.1.0-alpha.9", "0.1.0-alpha.9") && !Updater.mustUpdate("0.1.0", "0.1.0-alpha.9") && !Updater.mustUpdate("0.1.0-dev.68", "")) { "版本比较不对" }
+        val feedTxt = """{"version":"0.1.0-alpha.9","tag":"win-v0.1.0-alpha.9","notes":"x\n最低支持版本: 0.1.0-alpha.8","min_supported_version":"v0.1.0-alpha.9","assets":[{"name":"MicMask-0.1.0-alpha.9-windows-x64.msi","url":"u","size":1}]}"""
+        val f = Updater.parseFeed(feedTxt)
+        require(f.minVersion == "0.1.0-alpha.9" && f.rel?.version == "0.1.0-alpha.9") { "清单解析不对：$f" }
+        require(Updater.parseFeed("""{"tag":"win-v1.0.0","minVersion":"win-v0.9.0"}""").minVersion == "0.9.0" && Updater.parseFeed("""{"tag":"win-v1.0.0","min_supported_version":null}""").minVersion == "") { "minVersion / null 字段不对" }
+        require(Updater.minFromNotes("说明\n- 最低支持版本：v0.1.0-alpha.8\n") == "0.1.0-alpha.8" && Updater.minFromNotes("没有") == "") { "发布说明里的最低版本不对" }
+        require(Updater.maxMin("0.1.0-alpha.8", "0.1.0-alpha.9") == "0.1.0-alpha.9" && Updater.maxMin("", "1.0.0") == "1.0.0") { "取较高最低版本不对" }
+        require(!Updater.notesForDialog("a\n最低支持版本: 0.1.0\nb").contains("最低支持版本")) { "弹窗说明里应去掉最低版本行" }
+        val oldProbe = AutoUpdate.feedProbe; val oldSkip = Settings.get("upd_skip")
+        try {
+            AutoUpdate.testForced(null)
+            AutoUpdate.feedProbe = { throw java.io.IOException("offline") }
+            require(AutoUpdate.checkForced(null, true, "0.1.0-dev.1") == null && AutoUpdate.forced == null) { "离线时不该拦" }
+            AutoUpdate.testSkip("0.1.0-alpha.9")
+            AutoUpdate.feedProbe = { f }
+            val lo = AutoUpdate.checkForced(null, true, "0.1.0-dev.68") ?: error("低于最低版本应强制")
+            require(lo.min == "0.1.0-alpha.9" && lo.rel?.version == "0.1.0-alpha.9" && AutoUpdate.badge) { "强制结果不对：$lo（跳过记录不应影响）" }
+            AutoUpdate.later(); AutoUpdate.skip()
+            require(AutoUpdate.forced != null && AutoUpdate.prompt == null) { "稍后 / 跳过不该解除强制" }
+            // 已知强制后又离线：沿用本次运行里的结果
+            AutoUpdate.feedProbe = { throw java.io.IOException("offline") }
+            require(AutoUpdate.checkForced(null, true, "0.1.0-dev.68") != null) { "本次运行已知的强制结果应保留" }
+            AutoUpdate.feedProbe = { f }
+            require(AutoUpdate.checkForced(null, true, "0.1.0-alpha.9") == null && AutoUpdate.forced == null) { "等于最低版本不该强制" }
+            require(AutoUpdate.checkForced(null, true, "0.1.0-beta.1") == null) { "高于最低版本不该强制" }
+            // 发布说明里的最低版本高于清单
+            val rel = Updater.Release("win-v0.1.0-alpha.10", "0.1.0-alpha.10", true, "最低支持版本: 0.1.0-alpha.10", "p", emptyList())
+            val byNotes = AutoUpdate.checkForced(rel, true, "0.1.0-alpha.9") ?: error("发布说明里的最低版本应生效")
+            require(byNotes.min == "0.1.0-alpha.10" && byNotes.rel?.version == "0.1.0-alpha.10") { "发布说明强制不对：$byNotes" }
+            return "ok；低于 / 等于 / 高于、离线不拦、跳过无效、说明行"
+        } finally {
+            AutoUpdate.feedProbe = oldProbe; AutoUpdate.testForced(null); AutoUpdate.testSkip(oldSkip)
+        }
+    }
+
+    /** 12-17 软件内反馈：本机模拟后台（按字节读请求）覆盖 JSON / multipart / 201 / 413 / 429 / 网络错误 / 未启用 / 本地检查 */
+    private fun feedbackTest(): String {
+        val r0 = DeskBeacon.requests
+        if (!DeskBeacon.enabled) {
+            val d = DeskBeacon.sendFeedback("未启用测试", null)
+            require(!d.ok && d.err == "disabled" && DeskBeacon.requests == r0 && !DeskBeacon.feedbackEnabled()) { "未启用时不该发请求：$d" }
+        }
+        data class Req(val line: String, val headers: List<String>, val body: ByteArray)
+        val got = java.util.concurrent.CopyOnWriteArrayList<Req>()
+        var reply = 201 to """{"ok":true}"""
+        val ss = java.net.ServerSocket(0, 10, java.net.InetAddress.getLoopbackAddress())
+        Thread({
+            runCatching {
+                while (true) ss.accept().use { c ->
+                    c.soTimeout = 5000
+                    val ins = java.io.BufferedInputStream(c.getInputStream())
+                    fun line(): String? { val b = java.io.ByteArrayOutputStream(); while (true) { val x = ins.read(); if (x < 0) return if (b.size() == 0) null else b.toString(Charsets.UTF_8); if (x == '\n'.code) break; if (x != '\r'.code) b.write(x) }; return b.toString(Charsets.UTF_8) }
+                    val first = line() ?: return@use
+                    val hs = ArrayList<String>(); var len = 0
+                    while (true) { val h = line() ?: break; if (h.isEmpty()) break; hs += h; if (h.lowercase().startsWith("content-length:")) len = h.substringAfter(':').trim().toInt() }
+                    val body = ByteArray(len); var o = 0; while (o < len) { val k = ins.read(body, o, len - o); if (k < 0) break; o += k }
+                    got += Req(first, hs, body)
+                    val (code, resp) = reply
+                    val rb = resp.toByteArray()
+                    c.getOutputStream().write(("HTTP/1.1 $code X\r\nContent-Type: application/json\r\nContent-Length: ${rb.size}\r\nConnection: close\r\n\r\n").toByteArray() + rb)
+                }
+            }
+        }, "feedback-mock").apply { isDaemon = true; start() }
+        val oldA = DeskBeacon.analytics
+        DeskBeacon.testOverride = Triple("http://127.0.0.1:${ss.localPort}", "selftest", "k")
+        val tmp = File.createTempFile("mm-fb-", ".png").apply { writeBytes(ByteArray(3000) { (it % 251).toByte() }); deleteOnExit() }
+        try {
+            require(DeskBeacon.feedbackCheck("a", emptyList()) == "content_length" && DeskBeacon.feedbackCheck("a".repeat(2001), emptyList()) == "content_length" && DeskBeacon.feedbackCheck("好的", emptyList()) == null) { "字数检查不对" }
+            require(DeskBeacon.feedbackCheck("问题描述", List(6) { tmp }) == "too_many_files") { "附件数检查不对" }
+            require(DeskBeacon.feedbackMeta(mapOf("a" to 1, "b" to 2, "c" to 3, "d" to 4)).length() <= 10) { "meta 超过 10 项" }
+            // JSON：统计关 → 不带 iid
+            DeskBeacon.enableAnalytics(false)
+            val j = DeskBeacon.sendFeedback("连不上电脑，测试中文", "qq 123")
+            val rj = got.last()
+            val bj = org.json.JSONObject(String(rj.body, Charsets.UTF_8))
+            require(j.ok && j.code == 201 && rj.line.startsWith("POST /v1/selftest/feedback") && rj.headers.any { it.equals("X-Client-Key: k", true) } && rj.headers.any { it.lowercase().startsWith("content-type: application/json") }) { "JSON 请求不对：$j ${rj.line} ${rj.headers}" }
+            require(bj.getString("content") == "连不上电脑，测试中文" && bj.getInt("ver") == 0 && bj.getString("contact") == "qq 123" && !bj.has("iid") &&
+                bj.getJSONObject("meta").let { m -> m.getString("vn") == BuildInfo.VERSION && m.getString("plat") == "windows" && m.getString("ch") == "windows" && m.has("os") }) { "JSON 内容不对：$bj" }
+            // multipart：统计开 → 带 iid；文件字节原样
+            DeskBeacon.enableAnalytics(true)
+            val m = DeskBeacon.sendFeedback("带截图的反馈", null, listOf(tmp))
+            val rm = got.last(); val raw = String(rm.body, Charsets.ISO_8859_1)
+            val ct = rm.headers.first { it.lowercase().startsWith("content-type:") }
+            require(m.ok && ct.contains("multipart/form-data; boundary=")) { "multipart 请求不对：$m $ct" }
+            val bnd = ct.substringAfter("boundary=").trim()
+            val u8 = { x: String -> String(x.toByteArray(Charsets.UTF_8), Charsets.ISO_8859_1) }
+            require(raw.contains("name=\"content\"\r\n\r\n" + u8("带截图的反馈")) && raw.contains("name=\"ver\"\r\n\r\n0\r\n") && raw.contains("name=\"iid\"\r\n\r\n${DeskBeacon.installId}") &&
+                raw.contains("name=\"file\"; filename=\"${tmp.name}\"") && raw.contains("Content-Type: image/png") && raw.trimEnd().endsWith("--$bnd--") && !raw.contains("name=\"contact\"")) { "multipart 字段不对" }
+            val fileStart = raw.indexOf("\r\n\r\n", raw.indexOf("filename=")) + 4
+            require(rm.body.copyOfRange(fileStart, fileStart + 3000).contentEquals(tmp.readBytes())) { "附件字节不对" }
+            // 413 / 429 / 其它错误
+            reply = 413 to """{"error":"file_too_large"}"""
+            val e413 = DeskBeacon.sendFeedback("太大的反馈", null, listOf(tmp))
+            require(!e413.ok && e413.err == "file_too_large (413)" && FeedbackUi.errorCode(e413.err) == "too_large") { "413 不对：$e413" }
+            reply = 429 to ""
+            val e429 = DeskBeacon.sendFeedback("太频繁的反馈")
+            require(!e429.ok && e429.err == "429" && FeedbackUi.errorCode(e429.err) == "too_frequent") { "429 不对：$e429" }
+            reply = 200 to "{}"
+            require(!DeskBeacon.sendFeedback("200 不算成功").ok) { "只有 201 算成功" }
+            // 网络错误
+            val dead = java.net.ServerSocket(0).let { val p = it.localPort; it.close(); p }
+            DeskBeacon.testOverride = Triple("http://127.0.0.1:$dead", "selftest", "k")
+            val en = DeskBeacon.sendFeedback("网络错误的反馈")
+            require(!en.ok && en.err == "network" && FeedbackUi.errorCode(en.err) == "network") { "网络错误不对：$en" }
+            require(FeedbackUi.errorCode("disabled") == "disabled") { "未启用分类不对" }
+            return "ok；JSON / multipart（${rm.body.size} B）/ 201 / 413 / 429 / 200 / 网络错误"
+        } finally {
+            DeskBeacon.enableAnalytics(oldA); DeskBeacon.testOverride = null; runCatching { ss.close() }; cleanBeaconFiles(); tmp.delete()
         }
     }
 

@@ -18,6 +18,11 @@ import java.util.concurrent.TimeUnit
  * 以前映射默认开、从不撤销：插着充电的手机（开着 USB 调试）一直被占，手机「接收」只能退化成「USB 接收」，MicMask 退出后照样占着。
  * 现在：关闭接收、关掉「USB 自动连接」、退出 MicMask 时对本次映射过的设备 adb reverse --remove tcp:47310；
  * 接收没开时，新插上的手机若带着旧版本留下的 47310 映射（reverse --list 里有）也顺手撤掉。
+ * 12-17 第二轮（用户实测 dev.68：一键下载的 adb 1.0.41 照样「cannot bind listener: Address already in use」）：
+ * 手机「接收」开着（双向 / 为对方变声时）手机自己正监听 0.0.0.0:47310，reverse tcp:47310 要在手机上占同一个端口，必然失败，换 adb 也一样。
+ * 手机「发送」的地址栏接受「host:port」（手机 MmNet.parseHostPort；127.0.0.1 不论端口都按 USB 走 TCP，只读手机代码确认，未改手机），
+ * 所以识别这个错误后改用备用手机端口 [ALT_PORTS]：reverse tcp:47312 tcp:47310（电脑这边仍是 47310），
+ * 日志与 USB 状态写明「手机发送请填 127.0.0.1:47312」；撤销按实际映射的手机端口撤。备用端口也都被占时写明原因，不再泛泛地说映射失败。
  */
 object DeskAdb {
     data class Dev(val serial: String, val state: String, val model: String)
@@ -30,6 +35,19 @@ object DeskAdb {
     private val done = HashSet<String>()
     /** 本次运行里做过 reverse 的设备（撤销时只动这些） */
     private val mapped = LinkedHashSet<String>()
+    /** 12-17 第二轮：设备映射用的手机端口（没有 = 默认 47310；手机接收占着 47310 时是 [ALT_PORTS] 之一） */
+    private val phonePorts = HashMap<String, Int>()
+    /** 手机 47310 被手机自己的「接收」占着时依次尝试的备用手机端口 */
+    val ALT_PORTS = intArrayOf(47312, 47313, 47314)
+    /** 设备映射用的手机端口（手机「发送」应填 127.0.0.1:这个端口；47310 时只填 127.0.0.1 即可） */
+    fun phonePort(serial: String): Int = synchronized(this) { phonePorts[serial] } ?: MmLink.DEFAULT_PORT
+
+    /** 纯函数（自测）：adb reverse 失败是不是「手机上这个端口被占用」（手机自己的接收在监听） */
+    fun isPhonePortBusy(out: String): Boolean = out.contains("cannot bind listener", true) &&
+        (out.contains("Address already in use", true) || out.contains("EADDRINUSE", true))
+
+    /** 纯函数（自测）：手机端口给用户看的地址（47310 = 127.0.0.1，其它 = 127.0.0.1:端口） */
+    fun phoneAddr(port: Int): String = if (port == MmLink.DEFAULT_PORT) "127.0.0.1" else "127.0.0.1:$port"
     /** 接收没开时已检查过旧映射的设备（每次插上查一次） */
     private val staleChecked = HashSet<String>()
     @Volatile private var watcher: Thread? = null
@@ -51,11 +69,10 @@ object DeskAdb {
 
     /** 撤销本次做过的 adb reverse（每台最多等 3 秒）；没映射过什么就什么都不跑 */
     fun removeAll(why: String) {
-        val list = synchronized(this) { mapped.toList().also { mapped.clear(); done.clear() } }
+        val list = synchronized(this) { mapped.map { it to (phonePorts[it] ?: MmLink.DEFAULT_PORT) }.also { mapped.clear(); done.clear(); phonePorts.clear() } }
         if (list.isEmpty()) return
         val adb = find() ?: return
-        val p = MmLink.DEFAULT_PORT
-        for (serial in list) {
+        for ((serial, p) in list) {
             val r = runCatching { run(adb, "-s", serial, "reverse", "--remove", "tcp:$p", timeoutS = 3) }.getOrElse { -1 to (it.message ?: "") }
             DeskLink.addLog("USB：$why，撤销 $serial 的映射（reverse --remove tcp:$p）${if (r.first == 0) "成功" else "：" + r.second.trim().take(120).ifEmpty { "退出码 ${r.first}" }}")
         }
@@ -79,6 +96,9 @@ object DeskAdb {
 
     /** reverse --list 的输出里有没有 tcp:<port> 的映射（纯函数，自测覆盖） */
     fun hasReverse(listOut: String, port: Int): Boolean = listOut.lines().any { l -> l.split(Regex("\\s+")).any { it == "tcp:$port" } }
+
+    /** reverse --list 里有没有「手机端口 = [port]」的映射（第 2 列；纯函数，自测覆盖）：「UsbFfs tcp:47312 tcp:47310」→ 47312 有、47310 没有 */
+    fun hasReverseOnPhone(listOut: String, port: Int): Boolean = listOut.lines().any { l -> l.trim().split(Regex("\\s+")).getOrNull(1) == "tcp:$port" }
 
     /** adb reverse 从这个版本起才有（更老的 adb 不认 reverse，只打印用法） */
     val MIN_VER = Triple(1, 0, 32)
@@ -221,14 +241,40 @@ object DeskAdb {
         // 自动模式：上次失败还在退避期的设备这轮跳过（手动「USB 一键连接」不受限）
         val todo = ok.filter { manual || (failAt[it.serial]?.next ?: 0L) <= now }
         if (todo.isEmpty()) return status
+        val altNotes = ArrayList<String>()
         val res = todo.map { d ->
             val p = MmLink.DEFAULT_PORT
-            val r = run(adb, "-s", d.serial, "reverse", "tcp:$p", "tcp:$p")
+            var r = run(adb, "-s", d.serial, "reverse", "tcp:$p", "tcp:$p")
+            var used = p
             val name = label(d)
+            // 12-17 第二轮：手机「接收」开着占了手机的 47310 → 换备用手机端口（电脑这边仍是 47310）
+            var busyAll = false
+            if (r.first != 0 && isPhonePortBusy(r.second)) {
+                busyAll = true
+                for (alt in ALT_PORTS) {
+                    val ra = run(adb, "-s", d.serial, "reverse", "tcp:$alt", "tcp:$p")
+                    if (ra.first == 0) { r = ra; used = alt; busyAll = false; break }
+                    if (!isPhonePortBusy(ra.second)) { r = ra; busyAll = false; break }
+                }
+            }
             if (r.first == 0) {
                 done += d.serial; mapped += d.serial
+                if (used == p) phonePorts.remove(d.serial) else phonePorts[d.serial] = used
                 if (failAt.remove(d.serial) != null) DeskLink.addLog("USB：$name 映射恢复正常")
-                DeskLink.addLog("USB：$name 已映射（reverse $p；电脑 → 手机走手机发起的同一条连接）"); name
+                if (used != p) {
+                    DeskLink.addLog("USB：$name 手机的「接收」开着，占用了手机的 $p（reverse tcp:$p 报 cannot bind listener: Address already in use），" +
+                        "已改映射到手机 127.0.0.1:$used → 电脑 $p（reverse tcp:$used tcp:$p）；手机「发送」请填 127.0.0.1:$used")
+                    altNotes += tr("{0}：手机的「接收」开着占用了 {1}，已改映射到 127.0.0.1:{2}，手机「发送」请填这个地址", name, p, used)
+                } else DeskLink.addLog("USB：$name 已映射（reverse $p；电脑 → 手机走手机发起的同一条连接）")
+                name
+            } else if (busyAll) {
+                val first = tr("手机的「接收」正在占用 {0}（双向 / 为对方变声时），备用端口 {1} 也被占用，USB 映射做不了；请先关手机接收再插 USB，或继续用 WLAN", p, ALT_PORTS.joinToString("/"))
+                val key = adb.path + "|busy"
+                val prev = failAt[d.serial]
+                val n = if (prev?.key == key) prev.n + 1 else 1
+                failAt[d.serial] = Fail(key, n, now + backoffS(n) * 1000, first)
+                if (prev?.key != key) DeskLink.addLog("USB：$name 映射失败（${adb.path}）：手机的「接收」占用了手机的 $p，备用端口 ${ALT_PORTS.joinToString("/")} 也报 Address already in use；请先关手机接收再插 USB，或继续用 WLAN")
+                null
             } else {
                 val first = r.second.trim().lines().firstOrNull { it.isNotBlank() }?.trim()?.take(160) ?: tr("退出码 {0}", r.first)
                 val key = adb.path + "|" + first
@@ -244,8 +290,9 @@ object DeskAdb {
         val names = res.filterNotNull()
         lastOk = names.isNotEmpty()
         status = rxNote + (if (names.isEmpty()) tr("端口映射失败：{0}", todo.mapNotNull { failAt[it.serial]?.first }.distinct().joinToString("；").ifEmpty { tr("详见日志") })
-            else tr("已通过 USB 映射：{0}。手机「发送」连 127.0.0.1 即可双向：手机的声音传到电脑，电脑对这台手机点发送时走同一条连接传回手机", names.joinToString()) +
-                tr("（关闭接收或退出 MicMask 时自动撤销映射）")) +
+            else (if (altNotes.isNotEmpty()) altNotes.joinToString("\n") + "\n" + tr("（关闭接收或退出 MicMask 时自动撤销映射）")
+                else tr("已通过 USB 映射：{0}。手机「发送」连 127.0.0.1 即可双向：手机的声音传到电脑，电脑对这台手机点发送时走同一条连接传回手机", names.joinToString()) +
+                tr("（关闭接收或退出 MicMask 时自动撤销映射）"))) +
             // A12：adb reverse 对多台设备用同一个电脑端口，手机连进来时都是 127.0.0.1，分不出是哪一台
             (if (names.size > 1) "\n" + tr("检测到 {0} 台 USB 手机：USB 同时只支持一台（手机经 USB 连进来时都是 127.0.0.1，电脑分不出是哪一台），请只插一台，或在「已保存的设备」里点那台手机连接", names.size) else "")
         return status
@@ -270,15 +317,16 @@ object DeskAdb {
                     if (code == 0) {
                         val all = parseDevices(out); lastDevs = all
                         val now = all.filter { it.state == "device" }.map { it.serial }.toSet()
-                        synchronized(this) { done.retainAll(now); mapped.retainAll(now); staleChecked.retainAll(now); failAt.keys.retainAll(now) }
+                        synchronized(this) { done.retainAll(now); mapped.retainAll(now); phonePorts.keys.retainAll(now); staleChecked.retainAll(now); failAt.keys.retainAll(now) }
                         if (DeskLink.rxOn) { if (now.any { it !in done }) connectAll() }
                         else for (sn in now.filter { synchronized(this) { staleChecked.add(it) } }) {
                             // 接收没开：旧版本（12-09 之前）映射了从不撤销，手机的 47310 可能还被 adbd 占着 → 撤掉
                             val p = MmLink.DEFAULT_PORT
                             val (lc, lo) = run(adb, "-s", sn, "reverse", "--list", timeoutS = 5)
-                            if (lc == 0 && hasReverse(lo, p)) {
-                                val r = run(adb, "-s", sn, "reverse", "--remove", "tcp:$p", timeoutS = 5)
-                                DeskLink.addLog("USB：$sn 上有之前留下的 47310 映射（电脑接收没开），已撤销${if (r.first == 0) "" else "失败：" + r.second.trim().take(120)}")
+                            // 12-17 第二轮：备用手机端口（47312…）上留下的映射也撤
+                            if (lc == 0) for (pp in listOf(p) + ALT_PORTS.toList()) if (hasReverseOnPhone(lo, pp)) {
+                                val r = run(adb, "-s", sn, "reverse", "--remove", "tcp:$pp", timeoutS = 5)
+                                DeskLink.addLog("USB：$sn 上有之前留下的 $pp 映射（电脑接收没开），已撤销${if (r.first == 0) "" else "失败：" + r.second.trim().take(120)}")
                             }
                         }
                     }

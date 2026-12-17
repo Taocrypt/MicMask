@@ -155,7 +155,7 @@ object InstanceRescue {
 object AppTray {
     /** 菜单里会出现的文字（字体检查用） */
     val SAMPLE get() = listOf("显示主窗口", "停止接收（接收中）", "开始接收（手机 → 电脑）", "开始发送（先在窗口里连一次手机）", "导出日志…", "退出 MicMask",
-        "静音接收", "取消接收静音", "静音发送", "取消发送静音", "发送到", "检查连接…", "打开设置").joinToString("") { tr(it) }
+        "静音接收", "取消接收静音", "静音发送", "取消发送静音", "发送到", "检查连接…", "打开设置", "反馈问题…", "需要更新：当前版本已停用（最低 {0}）…").joinToString("") { tr(it) }
     private val CANDIDATES = listOf("Microsoft YaHei UI", "Microsoft YaHei", "微软雅黑", "SimSun", "宋体", "DengXian", "Microsoft JhengHei UI", "Segoe UI")
 
     /** 选出的菜单字体（第一个真实存在且能显示 SAMPLE 全部字符的） */
@@ -224,6 +224,8 @@ object AppTray {
 
     fun buildMenu(): JPopupMenu {
         val m = JPopupMenu()
+        // 12-17 强制更新：当前版本已停用时菜单第一项提示（点开主窗口里的强制更新框）
+        AutoUpdate.forced?.let { f -> item(m, tr("需要更新：当前版本已停用（最低 {0}）…", f.min)) { Ui.show() }; m.addSeparator() }
         item(m, tr("显示主窗口")) { Ui.show() }
         m.addSeparator()
         item(m, if (DeskLink.rxOn) tr("停止接收（接收中）") else tr("开始接收（手机 → 电脑）")) { DeskLink.toggleReceive() }
@@ -248,6 +250,8 @@ object AppTray {
         // 12-17（用户定）：「打开设置」放在「检查连接…」前面
         item(m, tr("打开设置")) { Ui.show(); Ui.page = 1 }
         item(m, tr("检查连接…")) { ConnCheck.show(); ConnCheck.start() }
+        // 12-17：软件内反馈（后台没启用时灰掉）
+        item(m, tr("反馈问题…"), enabled = DeskBeacon.feedbackEnabled()) { FeedbackUi.show() }
         item(m, tr("导出日志…")) { ExportUi.request() }
         item(m, tr("退出 MicMask")) { AppExit.quit() }
         return m

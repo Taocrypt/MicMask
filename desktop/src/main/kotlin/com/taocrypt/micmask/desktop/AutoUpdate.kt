@@ -13,9 +13,15 @@ import androidx.compose.runtime.setValue
  *  - 发现新版本：自动检查跳过「跳过此版本」记下的版本（upd_skip，比它新的照样提示）；手动检查不受影响。
  *  - 弹窗时机（Ui.kt UpdateOverlay）：同意框 / 公告 / 其它对话框优先，它们关掉后再弹；正在传音（接收端有手机连着或正在发送）时不弹，
  *    只在左侧「关于」上显示红点，传音停了（空闲）再弹。手机连着时不打断通话 / 游戏里的声音。
+ *  - 12-17 强制更新：通道清单（win-beta.json / win-stable.json，按当前更新通道）里的「最低可用版本」min_supported_version（也认 minVersion），
+ *    或最新版本发布说明里的「最低支持版本: x」行，高于当前版本时 [forced] 非空：弹不可关闭的更新框（无「稍后 / 跳过」，「跳过此版本」对它无效），
+ *    只留「立即更新」和「退出」，下载失败可重试并保留「打开下载页」；传音中也照弹，但不自动断开传音。
+ *    清单拉不到（离线 / 镜像都不通）时不拦，只写日志 —— 不能因为离线把用户锁死；也不把强制状态存盘（下次启动重新判断）。
+ *    启动后约 [FIRST_DELAY_MS] 就查一次；「自动检查更新」关着时也查最低可用版本（只拉一个小清单），之后照原节奏。
  */
 object AutoUpdate {
-    const val FIRST_DELAY_MS = 8_000L
+    /** 12-17：以前 8 秒；强制更新要尽早判断，改为约 1 秒（在后台线程，不阻塞启动） */
+    const val FIRST_DELAY_MS = 1_000L
     const val INTERVAL_MS = 12 * 3600_000L
     private const val TICK_MS = 10 * 60_000L
 
@@ -41,8 +47,44 @@ object AutoUpdate {
     @Volatile var busyProbe: () -> Boolean = { DeskLink.rxPeer != null || DeskLink.txOn }
     fun busy() = runCatching { busyProbe() }.getOrDefault(false)
 
-    /** 左侧「关于」红点：有新版本且不是被跳过的那个 */
-    val badge: Boolean get() = found?.let { Updater.shouldPrompt(it.version, skipped) } == true
+    /** 左侧「关于」红点：有新版本且不是被跳过的那个；必须更新时总显示 */
+    val badge: Boolean get() = forced != null || found?.let { Updater.shouldPrompt(it.version, skipped) } == true
+
+    /** 12-17 强制更新：min = 最低可用版本，rel = 要装的版本（清单 / API 里最新的；可能为 null = 只能去下载页），src = 最低版本从哪来 */
+    data class Forced(val min: String, val rel: Updater.Release?, val src: String)
+    /** 非空 = 当前版本已停用，必须更新（不可关闭的更新框） */
+    var forced by mutableStateOf<Forced?>(null); private set
+    /** 拉通道清单（自测可替换；抛异常 = 拉不到） */
+    @Volatile var feedProbe: (Boolean) -> Updater.Feed = { Updater.fetchFeedFull(it) }
+
+    /**
+     * 判断要不要强制更新（阻塞，后台线程）：[rel] = 同一次检查里 GitHub API / 清单找到的最新版本（发布说明里的「最低支持版本」也算）。
+     * 清单拉不到：不拦（保持本次运行里已知的结果，启动时就是不拦），写日志。返回最新的 [forced]。
+     */
+    fun checkForced(rel: Updater.Release? = null, beta: Boolean = Updater.beta, current: String = BuildInfo.VERSION): Forced? {
+        val ch = if (beta) "测试版" else "正式版"
+        val feed = try { feedProbe(beta) } catch (t: Throwable) {
+            DeskLog.w("更新", "强制更新检查（$ch 通道）：拉取通道清单失败（${t.message ?: t.javaClass.simpleName}），不拦截（离线时不锁住）" +
+                (forced?.let { "；沿用本次运行里已知的最低可用版本 ${it.min}" } ?: ""))
+            return forced
+        }
+        val fromNotes = rel?.let { Updater.minFromNotes(it.notes) } ?: ""
+        val min = Updater.maxMin(feed.minVersion, fromNotes)
+        val src = when { min.isEmpty() -> ""; min == feed.minVersion -> "通道清单 ${if (beta) "win-beta" else "win-stable"}.json"; else -> "${rel?.tag} 发布说明" }
+        val f = if (Updater.mustUpdate(current, min)) {
+            val target = listOfNotNull(rel, feed.rel).filter { Updater.isNewer(it.version, current) }
+                .maxWithOrNull { x, y -> if (Updater.isNewer(x.version, y.version)) 1 else if (Updater.isNewer(y.version, x.version)) -1 else 0 }
+            Forced(min, target, src)
+        } else null
+        val prev = forced
+        if (f != null && (prev == null || prev.min != f.min || prev.rel?.tag != f.rel?.tag))
+            DeskLog.w("更新", "强制更新（$ch 通道）：当前版本 $current 低于最低可用版本 $min（来自 $src），已停用，需要更新" +
+                (f.rel?.let { "；可更新到 ${it.version}" } ?: "；没找到可安装的新版本，只能去下载页") + "（弹不可关闭的更新框，跳过记录对它无效）")
+        else if (f == null && prev != null) DeskLog.i("更新", "强制更新解除（$ch 通道）：最低可用版本 ${min.ifEmpty { "未设置" }}，当前 $current 可用")
+        else if (f == null && min.isNotEmpty()) DeskLog.i("更新", "最低可用版本 $min（来自 $src），当前 $current 可用")
+        forced = f
+        return f
+    }
 
     @Volatile private var started = false
     @Volatile private var lastAuto = 0L
@@ -56,9 +98,10 @@ object AutoUpdate {
             runCatching { Thread.sleep(FIRST_DELAY_MS) }
             while (true) {
                 try {
-                    if (Settings.getBool("upd_auto", true) && System.currentTimeMillis() - lastAuto >= INTERVAL_MS) {
+                    if (System.currentTimeMillis() - lastAuto >= INTERVAL_MS) {
                         lastAuto = System.currentTimeMillis()
-                        check(manual = false)
+                        // 「自动检查更新」关着时也查最低可用版本（只拉通道清单，不弹普通的新版本提示）
+                        if (Settings.getBool("upd_auto", true)) check(manual = false) else checkForced()
                     }
                 } catch (t: Throwable) { DeskLog.w("更新", "自动检查出错：$t") }
                 runCatching { Thread.sleep(TICK_MS) }
@@ -74,9 +117,10 @@ object AutoUpdate {
         if (manual || status.isEmpty()) status = tr("正在检查更新…")
         val ch = if (Updater.beta) "测试版" else "正式版"
         try {
-            val rel = Updater.check()
+            val rel = try { Updater.check() } catch (t: Throwable) { checkForced(); throw t }
             lastCheckAt = System.currentTimeMillis()
             found = rel
+            checkForced(rel)
             if (rel == null) {
                 status = tr("已是最新版本（{0}）", BuildInfo.VERSION)
                 DeskLog.i("更新", "${if (manual) "手动" else "自动"}检查（$ch 通道）：已是最新 ${BuildInfo.VERSION}")
@@ -84,7 +128,7 @@ object AutoUpdate {
                 status = tr("发现新版本 {0}", rel.version) + (if (rel.pre) tr("（测试版）") else "")
                 val show = manual || Updater.shouldPrompt(rel.version, skipped)
                 DeskLog.i("更新", "${if (manual) "手动" else "自动"}检查（$ch 通道）：发现 ${rel.tag}${if (show) "" else "（已跳过此版本，不弹窗）"}")
-                if (show) { promptManual = manual; prompt = rel }
+                if (show && forced == null) { promptManual = manual; prompt = rel }
             }
         } catch (t: Throwable) {
             DeskLog.w("更新", "${if (manual) "手动" else "自动"}检查失败（$ch 通道）：${t.message}")
@@ -93,14 +137,14 @@ object AutoUpdate {
     }
 
     /** 关于页「查看」：把已发现的版本再弹出来（等同手动） */
-    fun reopen() { found?.let { promptManual = true; prompt = it } }
+    fun reopen() { if (forced != null) return; found?.let { promptManual = true; prompt = it } }
 
-    /** 「稍后」：关掉弹窗，红点保留；下次定时检查（约 12 小时后）或重启后再提示 */
-    fun later() { if (installing) return; prompt?.let { DeskLog.i("更新", "稍后再说 ${it.version}") }; prompt = null; if (installError) { progress = ""; installError = false } }
+    /** 「稍后」：关掉弹窗，红点保留；下次定时检查（约 12 小时后）或重启后再提示（必须更新时没有「稍后」） */
+    fun later() { if (installing || forced != null) return; prompt?.let { DeskLog.i("更新", "稍后再说 ${it.version}") }; prompt = null; if (installError) { progress = ""; installError = false } }
 
     /** 「跳过此版本」：记住版本号，自动检查不再提示它（比它新的照样提示）；手动检查不受影响 */
     fun skip() {
-        if (installing) return
+        if (installing || forced != null) return
         val r = prompt ?: return
         Settings.set("upd_skip", r.version); skipped = r.version
         DeskLog.i("更新", "跳过版本 ${r.version}")
@@ -111,7 +155,8 @@ object AutoUpdate {
     fun install(rel: Updater.Release) {
         if (installing) return
         installing = true; installError = false; fraction = -1f; progress = tr("准备下载…")
-        promptManual = true; prompt = rel   // 关于页点的也用弹窗显示进度
+        if (forced == null) { promptManual = true; prompt = rel }   // 关于页点的也用弹窗显示进度（必须更新时进度显示在强制更新框里）
+        else DeskLog.i("更新", "强制更新：开始下载 ${rel.version}")
         Thread({
             runCatching {
                 Updater.downloadAndInstall(rel) { got, total, src ->
@@ -130,4 +175,6 @@ object AutoUpdate {
     internal fun testPrompt(r: Updater.Release?, manual: Boolean = false) { promptManual = manual; prompt = r; found = r }
     /** 自测用：恢复「跳过此版本」原值（空则删掉设置项的值） */
     internal fun testSkip(v: String) { Settings.set("upd_skip", v); skipped = v }
+    /** 自测用：清掉强制更新状态 */
+    internal fun testForced(f: Forced?) { forced = f }
 }

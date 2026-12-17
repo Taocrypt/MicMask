@@ -416,6 +416,106 @@ object DeskBeacon {
         }
     }
 
+    // ------------------------------------------------ 12-17 软件内反馈（照手机 beacon/Beacon.kt sendFeedback）
+    // POST {base}/v1/{appId}/feedback，X-Client-Key；无附件发 JSON {content, ver, meta, contact?, iid?}；有附件 multipart：字段 content / ver / meta(JSON 字符串) /
+    // contact / iid + 每个文件一个 name="file" 的部分；成功 = HTTP 201；错误带状态码，如 "file_too_large (413)"、"429"。
+    // ver：手机传 versionCode 整数，后台公告 / 开关按它比较（config 的 ver= 也是整数）；后台代码不在本仓库、无法确认是否收字符串，
+    // 电脑版统计上报（events）一直传 ver=0 + vn，这里同样 ver=0，真实版本放 meta.vn，另带 plat=windows、ch=windows、os / osv（Windows 版本）。
+    // iid 规则同统计：打开「匿名使用统计」才带。内容 2–2000 字、meta ≤10 项、附件 ≤5 个、单个 ≤8MB、合计 ≤12MB（同手机 / 后台限制，先在本地检查）。
+
+    const val FB_MIN = 2
+    const val FB_MAX = 2000
+    const val FB_MAX_FILES = 5
+    const val FB_MAX_FILE = 8L shl 20
+    const val FB_MAX_TOTAL = 12L shl 20
+
+    /** 反馈入口是否可用（后台 secrets 齐全） */
+    fun feedbackEnabled() = enabled
+
+    /** 反馈结果：ok = HTTP 201；err = network / disabled / content_length / too_many_files / file_too_large / 后台的 error (状态码) / 状态码 */
+    data class FbResult(val ok: Boolean, val err: String?, val code: Int)
+
+    /** 反馈 meta（纯函数，自测覆盖）：真实版本、平台、渠道、Windows 版本、架构、语言 + [extra]，最多 10 项 */
+    fun feedbackMeta(extra: Map<String, Any?> = emptyMap()): JSONObject {
+        val m = JSONObject().put("vn", BuildInfo.VERSION).put("plat", PLATFORM).put("ch", CHANNEL)
+            .put("os", System.getProperty("os.name").orEmpty().take(40)).put("osv", System.getProperty("os.version").orEmpty().take(40))
+            .put("arch", System.getProperty("os.arch").orEmpty().take(20)).put("lang", Locale.getDefault().toLanguageTag())
+        for ((k, v) in extra) { if (m.length() >= 10) break; when (v) { is String -> m.put(k, v.take(200)); is Number, is Boolean -> m.put(k, v); else -> {} } }
+        return m
+    }
+
+    /** 提交前的本地检查（纯函数）：不过返回错误代码，过了返回 null */
+    fun feedbackCheck(content: String, files: List<File>): String? {
+        val n = content.trim().length
+        if (n < FB_MIN || n > FB_MAX) return "content_length"
+        if (files.size > FB_MAX_FILES) return "too_many_files"
+        if (files.any { !it.isFile }) return "file_missing"
+        if (files.any { it.length() > FB_MAX_FILE } || files.sumOf { it.length() } > FB_MAX_TOTAL) return "file_too_large"
+        return null
+    }
+
+    /** 提交反馈（阻塞，后台线程调用）。结果写日志 tag「反馈」（只记字数、附件数和大小，不记内容） */
+    fun sendFeedback(content: String, contact: String? = null, files: List<File> = emptyList(), extra: Map<String, Any?> = emptyMap()): FbResult {
+        val r = sendFeedbackRaw(content, contact, files, extra)
+        val sz = files.sumOf { it.length() }
+        val msg = "提交反馈：${if (r.ok) "成功（HTTP 201）" else "失败（${r.err}）"}；描述 ${content.trim().length} 字，联系方式${if (contact.isNullOrBlank()) "未填" else "已填"}，附件 ${files.size} 个共 ${sz / 1024} KB"
+        if (r.ok) DeskLog.i("反馈", msg) else DeskLog.w("反馈", msg)
+        return r
+    }
+
+    private fun sendFeedbackRaw(content: String, contact: String?, files: List<File>, extra: Map<String, Any?>): FbResult {
+        if (!enabled) return FbResult(false, "disabled", 0)
+        feedbackCheck(content, files)?.let { return FbResult(false, it, 0) }
+        val text = content.trim()
+        val m = feedbackMeta(extra)
+        val iid = if (analytics) installId else null
+        val u = "$base/feedback"
+        requests++
+        val c = runCatching { URL(u).openConnection() as HttpURLConnection }.getOrElse { return FbResult(false, "network", -1) }
+        return try {
+            c.requestMethod = "POST"; c.connectTimeout = 8000; c.readTimeout = 60000; c.useCaches = false; c.doOutput = true
+            c.setRequestProperty("X-Client-Key", key); c.setRequestProperty("Accept", "application/json")
+            c.setRequestProperty("User-Agent", "MicMask-Desktop/${BuildInfo.VERSION}")
+            if (files.isEmpty()) {
+                val b = JSONObject().put("content", text).put("ver", 0).put("meta", m)
+                contact?.trim()?.takeIf { it.isNotEmpty() }?.let { b.put("contact", it.take(200)) }
+                iid?.let { b.put("iid", it) }
+                val bytes = b.toString().toByteArray(Charsets.UTF_8)
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8"); c.setFixedLengthStreamingMode(bytes.size)
+                c.outputStream.use { it.write(bytes) }
+            } else {
+                val boundary = "----mmdesk" + java.lang.Long.toHexString(SecureRandom().nextLong())
+                val fields = linkedMapOf("content" to text, "ver" to "0", "meta" to m.toString())
+                contact?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["contact"] = it.take(200) }
+                iid?.let { fields["iid"] = it }
+                val head = StringBuilder().apply { for ((k, v) in fields) append("--$boundary\r\nContent-Disposition: form-data; name=\"$k\"\r\n\r\n$v\r\n") }.toString().toByteArray(Charsets.UTF_8)
+                val parts = files.map { f ->
+                    val safe = f.name.replace("\"", "_").replace("\r", "").replace("\n", "")
+                    ("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$safe\"\r\nContent-Type: ${mimeOf(f.name)}\r\n\r\n").toByteArray(Charsets.UTF_8) to f
+                }
+                val tail = "--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+                val total = head.size.toLong() + parts.sumOf { it.first.size + it.second.length() + 2 } + tail.size
+                c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary"); c.setFixedLengthStreamingMode(total)
+                c.outputStream.use { out ->
+                    out.write(head)
+                    for ((h, f) in parts) { out.write(h); f.inputStream().use { it.copyTo(out, 64 * 1024) }; out.write("\r\n".toByteArray()) }
+                    out.write(tail)
+                }
+            }
+            val code = c.responseCode
+            val body = (if (code >= 400) c.errorStream else c.inputStream)?.use { String(it.readBytes(), Charsets.UTF_8) } ?: ""
+            if (code == 201) FbResult(true, null, code) else {
+                val e = runCatching { JSONObject(body).optString("error") }.getOrNull().orEmpty()
+                FbResult(false, if (e.isEmpty()) "$code" else "$e ($code)", code)
+            }
+        } catch (e: Exception) { FbResult(false, "network", -1) } finally { c.disconnect() }
+    }
+
+    private fun mimeOf(n: String) = when (n.substringAfterLast('.', "").lowercase()) {
+        "png" -> "image/png"; "jpg", "jpeg" -> "image/jpeg"; "webp" -> "image/webp"; "gif" -> "image/gif"
+        "zip" -> "application/zip"; "txt", "log" -> "text/plain"; else -> "application/octet-stream"
+    }
+
     /** 系统版本：统计开时报 os.name（JDK 21 能分出「Windows 10」「Windows 11」；os.version 两者都是 10.0）；
      *  只有基础统计时只报「Windows」，不带版本（同意框写明基础统计不含 Windows 版本，平台本来就随 plat 上报） */
     internal fun osLabel(full: Boolean): String {
