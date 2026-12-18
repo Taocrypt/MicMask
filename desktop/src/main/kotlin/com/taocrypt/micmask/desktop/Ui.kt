@@ -333,7 +333,10 @@ private fun ConnectCard() {
                         Row {
                             var copied by remember { mutableStateOf(false) }
                             LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
-                            Link(if (copied) tr("已复制") else tr("复制链接")) { copyText(link); copied = true }
+                            Link(if (copied) tr("已复制") else tr("复制")) { copyText(DeskLink.code); copied = true }
+                            var copiedL by remember { mutableStateOf(false) }
+                            LaunchedEffect(copiedL) { if (copiedL) { delay(1500); copiedL = false } }
+                            Link(if (copiedL) tr("已复制") else tr("复制链接")) { copyText(link); copiedL = true }
                             Link(tr("换一个"), enabled = DeskLink.rxPeer == null) { DeskLink.regenCode() }
                         }
                     }
@@ -616,6 +619,10 @@ private fun StatusCard() {
                 else -> tr("空闲")
             }
             if (line.isNotEmpty()) Text(line, fontSize = S13, fontWeight = if (DeskLink.txPhase == DeskLink.TxPhase.ON || DeskLink.rxPeer != null) FontWeight.SemiBold else FontWeight.Normal)
+            // 包数 / 丢包 / 缓冲 / 本机估算延迟（原发送卡、接收卡里的统计行，排查用）
+            if (DeskLink.duplex) Hint(tr("双向：和这台手机用同一条连接同时收发"), pri())
+            if (DeskLink.txPhase == DeskLink.TxPhase.ON && DeskLink.txStats.isNotEmpty()) Hint(DeskLink.txStats)
+            if (DeskLink.rxPeer != null && DeskLink.rxStats.isNotEmpty()) Hint(DeskLink.rxStats)
             // B5（12-09 第二批）：请手机代为变声时显示手机节点状态，偏慢偏热黄字、出错红字
             if (DeskLink.vcLine.isNotEmpty()) Text(DeskLink.vcLine, fontSize = S12, color = when (DeskLink.vcLevel) { 2 -> errC(); 1 -> Color(0xFFE08A00); else -> sub() })
             // 12-18 selfloop（提示不阻断，沿用定案）

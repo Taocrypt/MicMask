@@ -902,5 +902,6 @@
  "变声软件输入选你的麦克风、输出选扬声器 / 耳机": "set the voice changer's input to your mic and output to speakers / headphones",
  "让变声软件出声后，在「输入」里选它（或第二根虚拟线）": "once the voice changer is making sound, pick it (or a second virtual cable) under \"Input\"",
  "下一步：{0}": "Next: {0}",
- "；": "; "
+ "；": "; ",
+ "双向：和这台手机用同一条连接同时收发": "Two-way: sending and receiving with this phone over one connection"
 }
