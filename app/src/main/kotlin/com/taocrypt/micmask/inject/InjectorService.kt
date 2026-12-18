@@ -5013,6 +5013,29 @@ class InjectorService : Binder {
 
     /** 写注入轨道；写失败先重建一次再写，仍失败返回 false（结束变声） */
     private fun writeOut(b: ByteArray): Boolean {
+        if (!CpuPin.qualcomm) return writeOutLegacy(b)
+        if (cycling || trackRebuilding || !running) return true
+        var t = track ?: return cycling || trackRebuilding || !running
+        var failed = 0
+        val written = writePcmFully(b.size, { offset, count ->
+            if (cycling || trackRebuilding || !running) count else writePcmOnCurrentTrack(t, { track }, AudioTrack.ERROR_DEAD_OBJECT) { active ->
+                t = active
+                active.write(b, offset, count)
+            }.also {
+                failed = it
+                if (it in 1 until count) slog('W', "注入阻塞短写 $it/$count bytes，继续写剩余数据")
+            }
+        }, {
+            val w = failed
+            slog('W', "AudioTrack.write=$w，尝试重建注入轨道")
+            if (cycling || trackRebuilding || !running || !rebuildTrack()) false else track?.let { t = it; true } ?: false
+        })
+        if (cycling || trackRebuilding || !running) return true
+        if (written != b.size) { lastError = "AudioTrack.write=$written"; return false }
+        return true
+    }
+
+    private fun writeOutLegacy(b: ByteArray): Boolean {
         if (cycling) return true
         var t = track ?: return cycling
         var w = t.write(b, 0, b.size)
@@ -5074,7 +5097,8 @@ class InjectorService : Binder {
             outBusySinceNs = System.nanoTime()
             try { return writeOut(b) } finally { outBusySinceNs = 0L }
         }
-        var t = track ?: return cycling
+        val recoverHandoff = CpuPin.qualcomm
+        var t = track ?: return cycling || (recoverHandoff && (trackRebuilding || !running))
         val t0 = System.nanoTime()
         val stalled = stallT0 != 0L
         val idle = tgtRecNow == 0
@@ -5086,17 +5110,31 @@ class InjectorService : Binder {
         }
         val waitNs = (if (stalled || idle) STALL_WAIT_MS else WRITE_WAIT_MS) * 1_000_000L
         var off = 0
+        var rebuilt = false
         outBusySinceNs = t0
         try {
             while (off < b.size) {
-                val w = try { t.write(b, off, b.size - off, AudioTrack.WRITE_NON_BLOCKING) } catch (e: IllegalArgumentException) { AudioTrack.ERROR_BAD_VALUE }
+                val w = try {
+                    if (recoverHandoff) {
+                        writePcmOnCurrentTrack(t, { track }, AudioTrack.ERROR_DEAD_OBJECT) { active ->
+                            t = active
+                            active.write(b, off, b.size - off, AudioTrack.WRITE_NON_BLOCKING)
+                        }
+                    } else t.write(b, off, b.size - off, AudioTrack.WRITE_NON_BLOCKING)
+                } catch (e: IllegalArgumentException) { AudioTrack.ERROR_BAD_VALUE }
                 if (w < 0) {
+                    if (recoverHandoff && (cycling || trackRebuilding || !running)) {
+                        liveDropSamples += (b.size - off) / FRAME_BYTES
+                        return true
+                    }
                     if (cycling) return true
                     if (w == AudioTrack.ERROR_BAD_VALUE && off == 0) {
                         nbWrite = false
                         slog('W', "注入轨道不支持非阻塞写（$w），本次变声退回阻塞写")
                         return writeOut(b)
                     }
+                    if (recoverHandoff && rebuilt) { lastError = "AudioTrack.write=$w（重建后仍失败）"; return false }
+                    rebuilt = true
                     slog('W', "AudioTrack.write=$w，尝试重建注入轨道")
                     if (!rebuildTrack()) { lastError = "AudioTrack.write=$w"; return false }
                     t = track ?: return false
