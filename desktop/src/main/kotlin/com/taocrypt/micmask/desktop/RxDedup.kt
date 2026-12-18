@@ -11,6 +11,10 @@ package com.taocrypt.micmask.desktop
  * 规则：同一台手机（按设备 ID，取不到时按 名字@IP）在发送会话上回传时，发送会话那一路优先，丢弃它普通接收会话的音频
  * （连接不断、会话统计照常）；最近 [holdMs] 毫秒没再收到回传（关代为变声 / 发送停止）就恢复普通接收。
  * 别的手机不受影响（多台同时接收时照常混音）。纯逻辑、时间由调用方给，自测 rx-dedup 覆盖；不调 tr()。
+ *
+ * 12-18 selfloop：上面「回传优先」只在 [SelfLoop.preferBack] 为真时用（输入是电脑本机声源，或回传是另一台手机的代为变声结果）。
+ * 否则用「普通接收优先」：[noteRx] 记下手机自己的发送，[onBackNormalFirst] 在它还在送时丢弃发送会话上的回传
+ * （同样按设备、同样 [holdMs]），手机自己的发送停了回传才播放。两种模式不同时用于同一台手机。
  */
 class RxDedup(val holdMs: Long = 1000L) {
     private val backAt = HashMap<String, Long>()
@@ -42,5 +46,23 @@ class RxDedup(val holdMs: Long = 1000L) {
     }
 
     @Synchronized fun active(key: String, now: Long) = backAt[key]?.let { now - it <= holdMs } == true
-    @Synchronized fun clear() { backAt.clear(); dropping.clear() }
+
+    // ---- 12-18 selfloop：普通接收优先
+    private val rxAt = HashMap<String, Long>()
+    private val backDropping = HashSet<String>()
+    /** 普通接收优先时被丢弃的回传包数（日志 / 自测用） */
+    @Volatile var droppedBack = 0L; private set
+
+    /** 普通接收优先：[key] 的普通接收（手机自己的发送）来了一包，照常播放；同时清掉回传优先时记的状态（模式切换） */
+    @Synchronized fun noteRx(key: String, now: Long) { rxAt[key] = now; backAt.remove(key); dropping.remove(key) }
+
+    /** 普通接收优先：发送会话上 [key] 的一包回传。0 = 播放（手机自己的发送没在送）；1 = 丢弃；2 = 丢弃且这期间第一次 */
+    @Synchronized fun onBackNormalFirst(key: String, now: Long): Int {
+        val t = rxAt[key]
+        if (t == null || now - t > holdMs) { backDropping.remove(key); return 0 }
+        droppedBack++
+        return if (backDropping.add(key)) 2 else 1
+    }
+
+    @Synchronized fun clear() { backAt.clear(); dropping.clear(); rxAt.clear(); backDropping.clear() }
 }

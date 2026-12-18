@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
+import com.taocrypt.micmask.link.MmCaps
 import com.taocrypt.micmask.link.MmCrypto
 import com.taocrypt.micmask.link.MmLink
 import com.taocrypt.micmask.link.MmLinkClient
@@ -298,6 +299,74 @@ object SelfTest {
             require(g.expired(1011) == listOf("a" to true) && g.expired(1012).isEmpty()) { "回传停止只报一次" }
             require(g.onBack("a", 2000)) { "再次回传应重新报开始" }
             "ok；不去重裁剪 $bad ms / 去重后 $good ms（丢弃 $dropped 包）"
+        }
+        // 12-18 selfloop：输入 = 手机麦克风且目标就是来源手机时不请代为变声、去重改为普通接收优先（纯逻辑；连线部分见 self-loop-vc）
+        check("self-loop") {
+            val x = "0873d604aabbccddeeff001122334455"; val y = "46e15542aabbccddeeff001122334455"
+            require(SelfLoop.sameId(x, x.uppercase()) && SelfLoop.sameId(x, x.take(8)) && !SelfLoop.sameId(x, y) && !SelfLoop.sameId(x, null) && !SelfLoop.sameId("", "")) { "设备 ID 比较不对" }
+            // 输入 = 手机 X、目标 = 手机 X（USB 下地址都是 127.0.0.1，只按 ID）：自回环，不请代为变声
+            require(SelfLoop.isLoop("phone", x, x) && !SelfLoop.vcEffective(true, true)) { "手机 X → 手机 X 应判自回环" }
+            val iLoop = SelfLoop.intent(rx = true, vcReq = true, loop = true)
+            require(iLoop and MmLink.CAP_VC_REQ == 0 && iLoop and MmLink.CAP_SEND != 0 && iLoop and MmLink.CAP_RECV != 0) { "自回环意图不该带 CAP_VC_REQ：$iLoop" }
+            require(!SelfLoop.preferBack(relay = true, vcEff = false)) { "自回环时去重应普通接收优先" }
+            // 输入 = 电脑麦克风、目标 = 手机 X：照旧代为变声，回传优先
+            require(!SelfLoop.isLoop("pcmic", x, x)) { "电脑麦克风不是自回环" }
+            val iPc = SelfLoop.intent(rx = true, vcReq = true, loop = false)
+            require(iPc == DeskLink.txIntentOf(rx = true, vc = true) && iPc and MmLink.CAP_VC_REQ != 0) { "电脑麦克风 → 手机应照旧请代为变声：$iPc" }
+            require(SelfLoop.preferBack(relay = false, vcEff = true) && SelfLoop.preferBack(relay = false, vcEff = false)) { "电脑本机声源时回传优先" }
+            // 输入 = 手机 X、目标 = 手机 Y：不是自回环，代为变声照旧，回传（Y 的变声结果）优先
+            require(!SelfLoop.isLoop("phone", x, y) && SelfLoop.vcEffective(true, false) && SelfLoop.preferBack(relay = true, vcEff = true)) { "手机 X → 手机 Y 应照旧代为变声" }
+            require(!SelfLoop.isLoop("phone", null, x)) { "没有来源手机时不算自回环" }
+            // 去重：普通接收优先模式，同一台手机自己的发送 + 发送会话上的回传各 10 ms 一包，模拟 10 秒：只播放它自己的发送、不持续裁剪
+            val pb = DeskPlayout(); val g = RxDedup()
+            val own = ShortArray(MmLink.FRAME) { 1000 }; val back = ShortArray(MmLink.FRAME) { -1000 }
+            val dst = ShortArray(MmLink.FRAME)
+            var ownPlayed = 0; var backPlayed = 0
+            for (i in 0 until 1000) {
+                val now = i * 10L
+                g.noteRx("x", now); pb.write(own); ownPlayed++
+                if (g.onBackNormalFirst("x", now) == 0) { pb.write(back); backPlayed++ }
+                pb.read(dst, MmLink.FRAME)
+            }
+            require(backPlayed <= 1 && g.droppedBack >= 998 && pb.trimmedMs < 200) { "普通接收优先：回传应被丢（播放 $backPlayed 包 / 丢 ${g.droppedBack}），裁剪 ${pb.trimmedMs} ms" }
+            require(g.onBackNormalFirst("x", 9990 + 1001) == 0) { "手机自己的发送停了约 1 秒后应改播回传" }
+            require(g.onBackNormalFirst("y", 0) == 0) { "别的手机不受影响" }
+            // 模式切换：回传优先时记的状态在普通接收优先时不再丢手机自己的发送
+            val h = RxDedup(); h.onBack("x", 0); h.noteRx("x", 10)
+            require(h.onRx("x", 20) == 0) { "切到普通接收优先后不该再丢手机自己的发送" }
+            "ok；普通接收优先：播放自己的发送 $ownPlayed 包、丢回传 ${g.droppedBack} 包、裁剪 ${pb.trimmedMs} ms"
+        }
+        // 12-18：手机节点状态行的音色显示名（声纹音色 ID 换成列表里的名字，找不到显示 ID）
+        check("voice-label") {
+            val l = listOf("atri48" to "亚托莉", "vp20261216132930" to "我的声音", "x" to "")
+            require(VoiceLabel.of(l, "vp20261216132930") == "我的声音" && VoiceLabel.of(l, "atri48") == "亚托莉") { "按 id 找 label 不对" }
+            require(VoiceLabel.of(l, "vp1") == "vp1" && VoiceLabel.of(emptyList(), "vp1") == "vp1" && VoiceLabel.of(l, "x") == "x") { "找不到 / label 为空时应显示 id" }
+            require(DeskLink.voiceName("no-such-phone", "vp20261216132930") == "vp20261216132930") { "没有这台手机的列表时应显示 id" }
+            "ok"
+        }
+        // 12-18 selfloop：使用引导选「场景 1 手机当电脑麦克风」时关掉「请手机代为变声」，撤销能恢复
+        check("guide-scene1") {
+            val oldVc = DeskLink.vcReq; val oldKey = DeskLink.inputKey; val oldRx = DeskLink.rxOn; val oldOpen = Guide.open
+            try {
+                if (DeskLink.rxOn) DeskLink.stopReceive(remember = false)
+                DeskLink.setInput("pcmic")
+                DeskLink.changeVcReq(true)   // 会自动开接收
+                if (DeskLink.rxOn) DeskLink.stopReceive(remember = false)
+                Thread.sleep(800)   // 关端口在后台做，等它放开 47310
+                Guide.reopen()
+                Guide.apply(1); Guide.apply(0)
+                require(!DeskLink.vcReq && (Guide.step.contains("代为变声") || Guide.step.contains("change my voice"))) { "场景 1 应关掉代为变声并说明：vcReq=${DeskLink.vcReq} step=${Guide.step}" }
+                require(DeskLink.rxOn) { "场景 1 应打开接收" }
+                Guide.undoLast()
+                require(DeskLink.vcReq && !DeskLink.rxOn && DeskLink.inputKey == "pcmic") { "撤销应退回点场景之前（连点两个场景也是第一次之前）：vcReq=${DeskLink.vcReq} rx=${DeskLink.rxOn} input=${DeskLink.inputKey}" }
+                "ok；场景 1 关代为变声、撤销恢复（含连点场景 2→1）"
+            } finally {
+                if (DeskLink.vcReq != oldVc) DeskLink.changeVcReq(oldVc)
+                if (DeskLink.rxOn && !oldRx) DeskLink.stopReceive(remember = false)
+                DeskLink.setInput(oldKey)
+                if (oldOpen) Guide.reopen() else Guide.open = false
+                Thread.sleep(300)
+            }
         }
         check("fw-fixlog") {
             val ok = FwCheck.parseFixLog("\uFEFFSTART\t2026-12-17T20:14:05\tuser\tadmin=True\nEXE\tC:\\Program Files\\MicMask\\MicMask.exe\texists=True\nBLOCK\t0\n" +
@@ -685,6 +754,7 @@ object SelfTest {
         check("duplex-reuse") { duplexReuse() }
         check("auto-takeover") { autoTakeover() }
         check("relay-loop") { relayLoop() }
+        check("self-loop-vc") { selfLoopVc() }
         // alpha.6 之后：「播放到」与「输入通道」是同一根虚拟线两端时提示（原声会被录回去、与变声软件输出混在一起）
         check("cable-clash") {
             val ins = listOf("Microphone (Realtek(R) Audio)", "CABLE Output (VB-Audio Virtual Cable)", "CABLE-A Output (VB-Audio Cable A)")
@@ -1588,6 +1658,85 @@ object SelfTest {
             DeskLink.stopSend(); feeder?.interrupt(); phone?.close(); DeskLink.stopReceive(remember = false); DeskLink.setInput(oldKey)
             srvA.stop(); srvB.stop()
             SavedDevices.list.filter { it.name.startsWith("selftest-relay") }.forEach { SavedDevices.remove(it.id) }
+            Thread.sleep(500)
+        }
+    }
+
+    /**
+     * 12-18 selfloop（连线）：手机 A 往电脑「接收」发声音；「请手机代为变声」开着。
+     *  ① 输入 = 手机麦克风，另开连接发给 A（同设备 ID）：A 收到的意图从头到尾都不带 CAP_VC_REQ，界面标自回环，照常回传原声；
+     *  ② 输入 = 电脑本机声源（测试正弦），发给 A：意图带 CAP_VC_REQ（照旧代为变声）；
+     *  ③ 输入 = 手机麦克风，发给另一台 B：意图带 CAP_VC_REQ（不是自回环）。
+     */
+    private fun selfLoopVc(): String {
+        val oldKey = DeskLink.inputKey; val oldVc = DeskLink.vcReq
+        val idA = MmCrypto.random(16)
+        val code = "246802"
+        val vcSeenA = java.util.concurrent.atomic.AtomicBoolean(false); val capsA = AtomicInteger()
+        val vcSeenB = java.util.concurrent.atomic.AtomicBoolean(false); val capsB = AtomicInteger()
+        val gotA = AtomicInteger()
+        fun lst(seen: java.util.concurrent.atomic.AtomicBoolean, n: AtomicInteger, got: AtomicInteger?) = object : MmSessionListener {
+            override fun onPcm(s: MmSession, pcm: ShortArray) { got?.incrementAndGet() }
+            override fun onCaps(s: MmSession, peer: MmCaps) { n.incrementAndGet(); if (peer.vcReq) seen.set(true) }
+        }
+        val srvA = MmLinkServer(linkPort(), MmLinkConfig(idA, "selftest-loopA", "android", MmLink.CAP_RECV or MmLink.CAP_VC_NODE), { code }, { lst(vcSeenA, capsA, gotA) }, {})
+        val srvB = MmLinkServer(linkPort(), MmLinkConfig(MmCrypto.random(16), "selftest-loopB", "android", MmLink.CAP_RECV or MmLink.CAP_VC_NODE), { code }, { lst(vcSeenB, capsB, null) }, {})
+        srvA.start(); srvB.start()
+        DeskLink.startReceive()
+        var phone: MmSession? = null; var feeder: Thread? = null
+        val r = ArrayList<String>()
+        fun waitFor(ms: Long, c: () -> Boolean): Boolean { val end = System.currentTimeMillis() + ms; while (!c() && System.currentTimeMillis() < end) Thread.sleep(50); return c() }
+        try {
+            require(DeskLink.rxOn) { "接收没开起来：${DeskLink.rxStatus}" }
+            // 手机 A 只发（电脑会另开连接，与用户日志一致）
+            val ph = MmLinkClient.connect("127.0.0.1", MmLink.DEFAULT_PORT, MmLinkConfig(idA, "selftest-loopA", "android", MmLink.CAP_SEND), DeskLink.code, true, object : MmSessionListener {})
+            phone = ph
+            feeder = Thread({ val f = ShortArray(MmLink.FRAME) { (6000 * Math.sin(it / 8.0)).toInt().toShort() }; try { while (!ph.closed) { ph.sendPcm(f); Thread.sleep(10) } } catch (_: InterruptedException) {} }, "loop-feed").apply { isDaemon = true; start() }
+            Thread.sleep(600)
+            DeskLink.changeVcReq(true)
+            DeskLink.setInput("phone")
+            // ①（从设备列表点 = 带已保存设备 ID；USB 下地址都是 127.0.0.1，只按 ID 认）
+            DeskLink.startSend("127.0.0.1", srvA.boundPort, "selftest-loopA", code, savedId = DeskLink.hex(idA))
+            require(waitFor(9000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "①没连上：${DeskLink.txError}" }
+            require(waitFor(3000) { capsA.get() > 0 && DeskLink.txSelfLoop }) { "①没判出自回环（caps ${capsA.get()}，selfLoop=${DeskLink.txSelfLoop}）" }
+            val a0 = gotA.get(); Thread.sleep(1000)
+            require(!vcSeenA.get()) { "①发给来源手机时意图带了 CAP_VC_REQ（会被代为变声）" }
+            require(!DeskLink.txVc() && DeskLink.vcReq) { "①应只是这次不请，开关保留" }
+            require(gotA.get() - a0 >= 30) { "①没有回传原声：1 秒 ${gotA.get() - a0} 帧" }
+            r += "①手机A→手机A：意图无 CAP_VC_REQ（收到 CAPS ${capsA.get()} 次），回传原声 1 秒 ${gotA.get() - a0} 帧"
+            DeskLink.stopSend(); Thread.sleep(400)
+            // ②
+            vcSeenA.set(false)
+            DeskLink.setInput("test:sine")
+            DeskLink.startSend("127.0.0.1", srvA.boundPort, "selftest-loopA", code)
+            require(waitFor(9000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "②没连上：${DeskLink.txError}" }
+            require(waitFor(3000) { vcSeenA.get() }) { "②电脑本机声源发给手机应照旧请代为变声" }
+            require(!DeskLink.txSelfLoop && DeskLink.txVc()) { "②误判自回环" }
+            r += "②电脑声源→手机A：意图带 CAP_VC_REQ"
+            DeskLink.stopSend(); Thread.sleep(400)
+            // ③
+            DeskLink.setInput("phone")
+            DeskLink.startSend("127.0.0.1", srvB.boundPort, "selftest-loopB", code)
+            require(waitFor(9000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "③没连上：${DeskLink.txError}" }
+            require(waitFor(3000) { vcSeenB.get() }) { "③手机A→手机B 应照旧请代为变声" }
+            require(!DeskLink.txSelfLoop) { "③误判自回环" }
+            r += "③手机A→手机B：意图带 CAP_VC_REQ"
+            DeskLink.stopSend(); Thread.sleep(400)
+            // ④ 手填地址（不带设备 ID）发给手机 A：连上前猜不出，握手后按真实设备 ID 改成不请代为变声
+            DeskLink.startSend("127.0.0.1", srvA.boundPort, "selftest-loopA", code)
+            require(waitFor(9000) { DeskLink.txPhase == DeskLink.TxPhase.ON }) { "④没连上：${DeskLink.txError}" }
+            require(waitFor(3000) { DeskLink.txSelfLoop && !DeskLink.txVc() }) { "④握手后没改成自回环" }
+            val ses4 = srvA.sessions().lastOrNull()
+            require(waitFor(3000) { srvA.sessions().lastOrNull()?.peerCaps?.vcReq == false }) { "④手机 A 最后收到的意图仍带 CAP_VC_REQ：${ses4?.peerCaps}" }
+            r += "④手填地址→手机A：握手后撤掉 CAP_VC_REQ"
+            return r.joinToString("；")
+        } finally {
+            DeskLink.stopSend(); feeder?.interrupt(); phone?.close(); DeskLink.stopReceive(remember = false)
+            if (DeskLink.vcReq != oldVc) DeskLink.changeVcReq(oldVc)
+            if (DeskLink.rxOn) DeskLink.stopReceive(remember = false)
+            DeskLink.setInput(oldKey)
+            srvA.stop(); srvB.stop()
+            SavedDevices.list.filter { it.name.startsWith("selftest-loop") }.forEach { SavedDevices.remove(it.id) }
             Thread.sleep(500)
         }
     }

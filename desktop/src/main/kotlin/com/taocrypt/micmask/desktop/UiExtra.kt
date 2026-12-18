@@ -109,22 +109,30 @@ fun LinkStrip() {
 object Guide {
     var open by mutableStateOf(!Settings.getBool("guide_done", false))
     var step by mutableStateOf("")
-    private var undo: Triple<String, String, Boolean>? = null
+    /** 撤销用的原值：输入通道 / 播放到 / 接收开关 / 请手机代为变声。12-18：连续点几个场景时保留**第一次**点之前的原值（以前每点一次就覆盖，撤销只退回上一个场景） */
+    private data class Snap(val input: String, val out: String, val rx: Boolean, val vcReq: Boolean)
+    private var undo: Snap? = null
     var canUndo by mutableStateOf(false); private set
 
     fun close() { open = false; step = ""; canUndo = false; undo = null; Settings.setBool("guide_done", true) }
-    fun reopen() { open = true; step = ""; canUndo = false }
+    fun reopen() { open = true; step = ""; canUndo = false; undo = null }
 
     /** 只在用户点了某个场景后才改设置；改之前记下原值，可撤销 */
     fun apply(n: Int) {
-        undo = Triple(DeskLink.inputKey, DeskLink.outName, DeskLink.rxOn)
+        if (undo == null) undo = Snap(DeskLink.inputKey, DeskLink.outName, DeskLink.rxOn, DeskLink.vcReq)
         val cable = AudioIO.outList.firstOrNull { it.mixer != null && AudioIO.isCableInput(it.name) }
         val noCable = if (cable == null) "\n" + tr("还没装 VB-CABLE：先在右边「虚拟麦克风（VB-CABLE）」里一键安装（装完重启电脑）。") else ""
+        var vcOff = ""
         when (n) {
             0 -> {
                 if (!DeskLink.rxOn && cable != null) DeskLink.setOutput(cable.name)
                 if (!DeskLink.rxOn) DeskLink.startReceive()
-                step = tr("已打开「接收」，播放到 CABLE Input。下一步：手机 MicMask「传音 › 发送」选这台电脑（或扫右边的二维码）输入配对码；聊天 / 游戏里把麦克风选成「CABLE Output」。") + noCable
+                // 12-18 selfloop：这个场景只用「接收」；「请手机代为变声」开着会让手机把发回去的声音变声后再传回电脑（播放的就不是原声），关掉（可撤销）
+                if (DeskLink.vcReq) {
+                    DeskLink.changeVcReq(false)
+                    vcOff = "\n" + tr("已关闭「请手机代为变声」：这个场景用不到它；开着时手机会把电脑发回去的声音变声后再传回，电脑播放的就成了变声结果。需要时可在左边「发送」里重新打开，或点「撤销」。")
+                }
+                step = tr("已打开「接收」，播放到 CABLE Input。下一步：手机 MicMask「传音 › 发送」选这台电脑（或扫右边的二维码）输入配对码；聊天 / 游戏里把麦克风选成「CABLE Output」。") + vcOff + noCable
             }
             1 -> {
                 if (!DeskLink.txOn) DeskLink.setInput(if (NativeAudio.ready && NativeAudio.processLoopbackSupported) "sysmix" else "default")
@@ -137,14 +145,16 @@ object Guide {
             }
         }
         canUndo = true
-        DeskLink.addLog("使用引导：选了场景 ${n + 1}")
+        DeskLink.addLog("使用引导：选了场景 ${n + 1}${if (vcOff.isNotEmpty()) "（关闭了「请手机代为变声」）" else ""}")
     }
 
     fun undoLast() {
         val u = undo ?: return
-        if (!u.third && DeskLink.rxOn) DeskLink.stopReceive()
-        if (!DeskLink.txOn) DeskLink.setInput(u.first)
-        if (!DeskLink.rxOn) DeskLink.setOutput(u.second)
+        // 先恢复代为变声开关（打开它会自动开接收、并在输入是手机麦克风时改输入通道），再恢复接收 / 输入通道 / 播放到
+        if (u.vcReq != DeskLink.vcReq) DeskLink.changeVcReq(u.vcReq)
+        if (!u.rx && DeskLink.rxOn) DeskLink.stopReceive()
+        if (!DeskLink.txOn) DeskLink.setInput(u.input)
+        if (!DeskLink.rxOn) DeskLink.setOutput(u.out)
         undo = null; canUndo = false; step = ""
         DeskLink.addLog("使用引导：已撤销")
     }

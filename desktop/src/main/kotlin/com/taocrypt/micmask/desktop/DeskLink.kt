@@ -538,17 +538,29 @@ object DeskLink {
         val now = System.currentTimeMillis()
         val back = s === txSession && s.isClient
         val key = devKey(s)
-        if (back) {
+        // 12-18 selfloop：回传优先只在输入是电脑本机声源、或回传是（另一台手机的）代为变声结果时成立（SelfLoop.preferBack）；
+        // 输入是手机麦克风且没有有效的代为变声（例如目标就是来源手机）时，普通接收优先 = 继续播放手机自己的发送
+        val vcEff = txVc()
+        val preferBack = SelfLoop.preferBack(txRelay, vcEff)
+        if (back && preferBack) {
             if (rxDedup.onBack(key, now)) {
                 rxPeer = "${s.peerName}（${s.peerIp.hostAddress}）"
-                rxStatus = if (vcReq) tr("代为变声中：播放手机在发送连接上回传的变声声音") else tr("已连接 {0}（双向：同一条连接）", s.peerName)
-                addLog("接收：${s.peerName} 开始在发送会话上回传声音（${if (vcReq) "代为变声" else "双向"}）；同一台手机另一条普通接收连接的声音此期间忽略")
+                rxStatus = if (vcEff) tr("代为变声中：播放手机在发送连接上回传的变声声音") else tr("已连接 {0}（双向：同一条连接）", s.peerName)
+                addLog("接收：${s.peerName} 开始在发送会话上回传声音（${if (vcEff) "代为变声" else "双向"}）；同一台手机另一条普通接收连接的声音此期间忽略")
             }
+        } else if (back) {
+            val d = rxDedup.onBackNormalFirst(key, now)
+            if (d != 0) {
+                if (d == 2) addLog("接收：${s.peerName} 自己的发送连接在送声音，输入通道是手机麦克风${if (vcReq && !vcEff) "（目标就是声音来源，没请代为变声）" else ""}：播放它自己的发送，发送会话上的回传这一路丢弃（连接不断；它自己的发送停止约 ${rxDedup.holdMs} ms 后改播回传）")
+                return
+            }
+        } else if (!preferBack) {
+            rxDedup.noteRx(key, now)
         } else {
             val d = rxDedup.onRx(key, now)
             if (d != 0) {
                 if (d == 2) {
-                    rxStatus = if (vcReq) tr("代为变声中：只播放变声回传，手机自己的发送已忽略") else tr("双向：只播放发送连接上的回传，手机自己的发送已忽略")
+                    rxStatus = if (vcEff) tr("代为变声中：只播放变声回传，手机自己的发送已忽略") else tr("双向：只播放发送连接上的回传，手机自己的发送已忽略")
                     addLog("接收：${s.peerName} 自己的发送连接也在送声音，与发送会话上的回传是同一台手机：只播放回传，这一路丢弃（连接不断、统计照常；回传停止约 ${rxDedup.holdMs} ms 后恢复）")
                 }
                 if (txRelay && (!rxMultiActive || primaryOf()?.let { it === s } != false)) relay(s, pcm, ch)
@@ -566,7 +578,7 @@ object DeskLink {
         if (s.peerWantsMonitor) { val m = if (ch == 1) pcm else MmDsp.downmix(pcm, 0, pcm.size / ch, ch); if (m.size == MmLink.FRAME) s.sendMonitor(m, s.rxPos - MmLink.FRAME) }
         // B9a：多台接收时只转发「主手机」（不转发混音，避免把别的手机的声音回送）
         // 12-17：代为变声的回传（变声结果）不再当「手机麦克风」输入转发回同一条发送会话（会把变声结果再送去变声）
-        if (txRelay && !(back && vcReq) && (!rxMultiActive || primaryOf()?.let { it === s } != false)) relay(s, pcm, ch)
+        if (txRelay && !(back && vcEff) && (!rxMultiActive || primaryOf()?.let { it === s } != false)) relay(s, pcm, ch)
     }
 
     /**
@@ -589,6 +601,27 @@ object DeskLink {
     private fun setRelaySame(v: Boolean, name: String) {
         relaySame = v
         addLog(if (v) "发送：输入通道是手机麦克风，发送目标就是声音来源 $name（同一台手机），照常回传原声（手机接收注入时发送取真麦，不构成回环）" else "发送：声音来源换成 $name，与发送目标不同")
+        txSession?.let { updSelfLoop(it) }
+    }
+
+    // ---- 12-18 selfloop：输入通道 = 手机麦克风且发送目标就是来源手机时不请代为变声（见 SelfLoop）
+    /** 本次发送是自回环（按设备 ID，WLAN / USB 都算）；界面提示用 */
+    var txSelfLoop by mutableStateOf(false); private set
+    /** 实际是否在请手机代为变声（开关开着且不是自回环） */
+    fun txVc(): Boolean = SelfLoop.vcEffective(vcReq, txSelfLoop)
+    /** 连上前：按 [host] / [savedId] 猜的目标会不会被请代为变声（自回环时不会，见 SelfLoop） */
+    private fun selfLoopVcGuess(host: String, savedId: String?): Boolean =
+        SelfLoop.vcEffective(vcReq, SelfLoop.isLoop(inputKey, relaySrc()?.peerId, savedId ?: (if (UsbRule.isLoop(host) || host == "localhost") null else sameDevice(host, null)?.peerId)))
+    /** 转发的声音来源：多台接收时是主手机，否则当前接收会话 */
+    private fun relaySrc(): MmSession? = (if (rxMultiActive) primaryOf() else server?.current)?.takeIf { !it.closed }
+    /** 重新判断自回环；变了就更新发送意图（复用接收会话的不改）并记日志。[targetId] 连上前的猜测（已保存设备 ID / USB 序列号对应的 ID） */
+    private fun updSelfLoop(s: MmSession?, targetId: String? = null) {
+        val loop = SelfLoop.isLoop(inputKey, relaySrc()?.peerId, s?.peerId ?: targetId)
+        if (loop == txSelfLoop) return
+        txSelfLoop = loop
+        if (vcReq) addLog(if (loop) "发送：输入通道是手机麦克风，发送目标${s?.peerName?.let { " $it" } ?: ""}就是声音来源（同一台手机，按设备 ID）：不请它代为变声（否则手机会把它自己的原声变声后传回、电脑播放的变成变声结果），回传原声；「请手机代为变声」开关不改，换目标 / 换输入通道后照旧生效"
+            else "发送：发送目标与「手机麦克风」的来源不再是同一台手机，恢复请手机代为变声")
+        if (s != null && !s.closed && !txReused) s.updateIntent(txIntent())
     }
     /** 发送目标就是「手机麦克风」的来源手机：照常转发（回传的是原声），界面提示 */
     var relaySame by mutableStateOf(false); private set
@@ -916,7 +949,7 @@ object DeskLink {
         // 手机已经经 reverse 连进来（且不是请代为变声）时照旧复用那条会话（txLoop 里 duplexCandidate）
         var host = host; var port = port; var label = label; var savedId = savedId
         var usbNote = ""
-        if ((UsbRule.isLoop(host) || host == "localhost") && !(UsbFwd.isOurPort(port) && UsbFwd.serialForPort(port) != null) && (vcReq || sameDevice(host, savedId) == null)) {
+        if ((UsbRule.isLoop(host) || host == "localhost") && !(UsbFwd.isOurPort(port) && UsbFwd.serialForPort(port) != null) && (selfLoopVcGuess(host, savedId) || sameDevice(host, savedId) == null)) {
             when (val m = UsbFwd.manual(host, port, UsbFwd.targets)) {
                 is UsbFwd.Manual.ToUsb -> {
                     val sid = savedId ?: UsbFwd.idOf(m.t.serial)
@@ -951,8 +984,13 @@ object DeskLink {
         try {
             // 修订 2（A11）：发送偏好 txPref（对方是更旧版时用；固定编码另外加会话锁）与接收偏好 rxCodecId() 分开
             val prefer = when (mode) { 2 -> MmLink.CODEC_PCM16; 1 -> MmLink.CODEC_OPUS; else -> rxCodecId() }
+            // 12-18 selfloop：连上前先猜目标是不是「手机麦克风」的来源手机（已保存设备 ID / USB 序列号记住的 ID / 同地址的接收会话；
+            // 127.0.0.1 不按地址猜，USB 下所有手机都是这个地址），
+            // 是就一开始就不带 CAP_VC_REQ（免得手机先开「为对方变声」再关）；握手后按真实设备 ID 再核对一次
+            txSelfLoop = false
+            updSelfLoop(null, savedId ?: (if (UsbRule.isLoop(host) && UsbFwd.isOurPort(port)) UsbFwd.serialForPort(port)?.let { UsbFwd.idOf(it) } else null) ?: (if (UsbRule.isLoop(host)) null else sameDevice(host, null)?.peerId))
             // 请手机代为变声：手机只在它自己的监听端（电脑当客户端连过去）上为对方变声，所以不复用手机连进来的会话
-            val dup = if (vcReq) null else duplexCandidate(host, savedId)
+            val dup = if (txVc()) null else duplexCandidate(host, savedId)
             // USB：127.0.0.1:47310 是电脑自己的接收端口（adb reverse 的电脑端），连过去只会连到自己。
             // 电脑 → 手机要等手机「发送」先连 127.0.0.1，这里复用那条会话（上面 duplexCandidate）
             if (dup == null && rxOn && port == MmLink.DEFAULT_PORT && runCatching { java.net.InetAddress.getByName(host).isLoopbackAddress }.getOrDefault(false)) {
@@ -1010,6 +1048,7 @@ object DeskLink {
             if (usbSn == null && !reused) { UsbFwd.noteWlanOk(id); savedId?.let { UsbFwd.noteWlanOk(it) } }
             backoff.remove(id); savedId?.let { backoff.remove(it) }
             txSession = s
+            updSelfLoop(s)
             txPhase = TxPhase.ON; txTarget = (SavedDevices.byId(id)?.title ?: s.peerName) + (if (usbSn != null) tr("（USB）") else "")
             txStatus = tr("已连接 {0}{1}", txTarget, if (auto) tr("（自动连接）") else "") + (if (reused) tr("（双向：同一条连接）") else "")
             val drift = TxDrift()
@@ -1026,19 +1065,20 @@ object DeskLink {
                     // 来源手机断开后不再算「同一台」（等新的来源出现时 relay() 重新判断）
                     val src = rxSession()
                     if (relaySame && (src == null || !isSameDevice(s, src))) relaySame = false
+                    updSelfLoop(s)
                 }
                 if (++n % 2 == 0) {
                     // B5：手机节点状态（约 2 秒一次 MmVcStat）
                     val vs = s.peerVc
-                    if (vcReq && vs != null) {
+                    if (txVc() && vs != null) {
                         val stale = System.currentTimeMillis() - s.peerVcMs > 6000
                         vcLevel = if (stale) 1 else VcInfo.level(vs)
-                        vcLine = tr("手机节点：{0}", vcStateText(VcInfo.stateCode(vs.state))) + (if (vs.voice.isNotEmpty()) tr(" · 音色 {0}", vs.voice) else "") +
+                        vcLine = tr("手机节点：{0}", vcStateText(VcInfo.stateCode(vs.state))) + (if (vs.voice.isNotEmpty()) tr(" · 音色 {0}", voiceName(s.peerId, vs.voice)) else "") +
                             tr(" · 推理 {0} ms · 回传缓冲 {1} ms · CPU {2}%", vs.inferMs, vs.bufMs, vs.cpuPct) +
                             (vs.tempC?.let { tr(" · {0} °C", "%.1f".format(it)) } ?: "") + (if (vs.thermal >= 0) tr(" · 温控 {0}", thermalText(vs.thermal)) else "") +
                             (if (stale) tr(" · 状态 {0} 秒没更新", (System.currentTimeMillis() - s.peerVcMs) / 1000) else "")
                     } else if (vcLine.isNotEmpty()) { vcLine = ""; vcLevel = 0 }
-                    if (n % 20 == 0 && vcReq && vs != null) addLog("发送：手机节点 状态 ${vs.state} · 音色 ${vs.voice} · 推理 ${vs.inferMs} ms · 回传缓冲 ${vs.bufMs} ms · CPU ${vs.cpuPct}% · 温度 ${vs.tempC ?: "?"} · 温控 ${vs.thermal}")
+                    if (n % 20 == 0 && txVc() && vs != null) addLog("发送：手机节点 状态 ${vs.state} · 音色 ${voiceName(s.peerId, vs.voice).let { if (it == vs.voice) it else "$it（${vs.voice}）" }} · 推理 ${vs.inferMs} ms · 回传缓冲 ${vs.bufMs} ms · CPU ${vs.cpuPct}% · 温度 ${vs.tempC ?: "?"} · 温控 ${vs.thermal}")
                     val ps = s.peerStats
                     txStats = tr("已发 {0} 包 · {1} · {2} · RTT {3}", s.txPackets, if (s.udpTx) "UDP" else "TCP",
                         when (s.txCodec) { MmLink.CODEC_OPUS -> "Opus"; MmLink.CODEC_PCM16 -> "PCM"; else -> tr("等待对方能力") } +
@@ -1049,7 +1089,8 @@ object DeskLink {
                         (if (drift.dropped > 0) tr(" · 追帧 {0}", drift.dropped) else "") +
                         (if (duplex) tr(" · 双向") else "") + (if (!s.peerWantsAudio) tr(" · 手机没在收（对方没打开接收）") else "") +
                         (if (txRelay && relaySame) tr(" · 回传原声给来源手机") else "") +
-                        (if (vcReq) (if (s.peerCaps?.vcNode == true) tr(" · 手机正在代为变声") else if (s.peerCaps != null) tr(" · 手机没开「为对方变声」：发过去的原声不会被变声") else "") else "") +
+                        (if (vcReq && txSelfLoop) tr(" · 目标就是声音来源：没请它代为变声") else "") +
+                        (if (txVc()) (if (s.peerCaps?.vcNode == true) tr(" · 手机正在代为变声") else if (s.peerCaps != null) tr(" · 手机没开「为对方变声」：发过去的原声不会被变声") else "") else "") +
                         cryptoText(s).let { if (it.isEmpty()) "" else " · $it" }
                 }
                 if (System.currentTimeMillis() - lastLevelLog >= 10_000) {
@@ -1253,7 +1294,7 @@ object DeskLink {
 
     /** E2：「延迟太高？」用的当前读数 */
     fun latencyInput(): LatencyAdvice.In {
-        val rs = rxSession(); val t = txSession?.takeIf { !it.closed }; val ps = t?.peerStats; val vs = t?.peerVc?.takeIf { vcReq }
+        val rs = rxSession(); val t = txSession?.takeIf { !it.closed }; val ps = t?.peerStats; val vs = t?.peerVc?.takeIf { txVc() }
         val tot = rs?.let { it.rxPackets + it.rxLost } ?: 0
         return LatencyAdvice.In(rxBufMs = rs?.let { playBuf.sizeMs() }, jitterMs = rs?.jitterMs, lossPct = rs?.let { if (tot > 0) it.rxLost * 100f / tot else 0f },
             rttMs = (rs ?: t)?.rttMs?.takeIf { it >= 0 }, tcp = rs?.let { !it.rxViaUdp }, underruns = rs?.let { playBuf.underruns }, mode = latMode,
@@ -1286,7 +1327,7 @@ object DeskLink {
     private fun stopSendInternal() {
         txSource?.stop(); txSource = null
         txSink = null; txFails = 0; txTemp = false; txWantName = ""
-        txRelay = false; relaySame = false
+        txRelay = false; relaySame = false; txSelfLoop = false
         val s = txSession; txSession = null
         val reused = txReused; txReused = false
         if (s != null && !s.closed && !reused) bg("tx-close") { s.close(tr("电脑端已停止")) }
@@ -1385,6 +1426,8 @@ object DeskLink {
      * 才取列表 / 切换；只有 CAP_VOICE = 手机没允许；都没有 = 手机版本较旧（不发任何音色消息）。音色消息只走加密控制通道（共享层 SEALED）。
      */
     var phoneVoices by mutableStateOf(mapOf<String, PhoneVoice>()); private set
+    /** 12-18：手机节点状态里的音色 ID（声纹音色是 vp2026… 这类）→ 这台手机音色列表里的显示名；列表里没有（手机没允许切换 / 还没取到列表）时原样返回 ID */
+    fun voiceName(peerKey: String, id: String): String = VoiceLabel.of(phoneVoices[peerKey]?.items?.map { it.id to it.label } ?: emptyList(), id)
     private val voiceSes = ConcurrentHashMap<String, MmSession>()
     private val voiceReqId = java.util.concurrent.atomic.AtomicInteger(1)
     private val voiceLock = Any()
@@ -1502,8 +1545,8 @@ object DeskLink {
         if (v && !rxOn) startReceive()
         txSession?.takeIf { !it.closed && !txReused }?.updateIntent(txIntent())
     }
-    /** 发送会话的意图：发；接收开着或请手机代为变声时同时收（同一条会话回传）；请代为变声时带 CAP_VC_REQ */
-    fun txIntent() = txIntentOf(rxOn, vcReq)
+    /** 发送会话的意图：发；接收开着或请手机代为变声时同时收（同一条会话回传）；请代为变声时带 CAP_VC_REQ（12-18：自回环时不带，见 SelfLoop） */
+    fun txIntent() = SelfLoop.intent(rxOn, vcReq, txSelfLoop)
     fun txIntentOf(rx: Boolean, vc: Boolean) = MmLink.CAP_SEND or (if (rx || vc) MmLink.CAP_RECV else 0) or (if (vc) MmLink.CAP_VC_REQ else 0)
 
     // ================================================================ 耳返（0.1.0-alpha.6）
@@ -1547,7 +1590,7 @@ object DeskLink {
     }
 
     /** 按规则选耳返放哪一路：返回 "rx" / "tx" / ""（自测可传入状态） */
-    fun monPick(rx: Boolean = rxOn && rxPeer != null, tx: Boolean = txPhase == TxPhase.ON && !txRelay, vc: Boolean = vcReq, mode: Int = monSrcMode, processed: Boolean = inputIsProcessed()): String = when {
+    fun monPick(rx: Boolean = rxOn && rxPeer != null, tx: Boolean = txPhase == TxPhase.ON && !txRelay, vc: Boolean = txVc(), mode: Int = monSrcMode, processed: Boolean = inputIsProcessed()): String = when {
         mode == 1 -> if (rx) "rx" else ""
         mode == 2 -> if (tx) "tx" else ""
         vc -> if (rx) "rx" else ""

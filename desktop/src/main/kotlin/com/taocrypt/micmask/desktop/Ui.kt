@@ -386,6 +386,7 @@ private fun SendCard() {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (key == "phone") {
                 if (busy && DeskLink.relaySame) Hint(tr("正在把手机原声回传给同一台手机（手机接收注入时发送用真麦，不会回环）。回传的是原声，没经过电脑上的变声软件。"))
+                if (busy && DeskLink.vcReq && DeskLink.txSelfLoop) Hint(tr("发送目标就是「手机麦克风」的来源手机：这次没请它代为变声（否则它会把自己的原声变声后传回，电脑播放的就成了变声结果）。「请手机代为变声」开关保留，发给另一台手机时照旧生效。"), pri())
                 // 正在出声的其它程序（多半就是变声软件）：一键改成按应用抓它的输出
                 if (!busy && NativeAudio.ready && NativeAudio.processLoopbackSupported) {
                     val me = ProcessHandle.current().pid()
@@ -447,7 +448,8 @@ private fun SendCard() {
         // 0.1.0-alpha.6：请手机代为变声（电脑发原声，手机用它的音色变声后传回，播放到右边所选设备）
         SwitchPreference(checked = DeskLink.vcReq, onCheckedChange = { DeskLink.changeVcReq(it) }, title = tr("请手机代为变声"),
             summary = tr("电脑把「输入通道」的原声发给手机，手机（要在传音「高级」打开「为对方变声」）用它的音色变声后传回，电脑按右边「接收」播放到所选设备（默认 CABLE Input）。会自动打开接收") +
-                if (DeskLink.vcReq && !DeskLink.rxOn) "\n" + tr("⚠ 接收已关：传回的变声声音没地方放，请打开右边「接收」") else "")
+                (if (DeskLink.vcReq && !DeskLink.rxOn) "\n" + tr("⚠ 接收已关：传回的变声声音没地方放，请打开右边「接收」") else "") +
+                (if (DeskLink.vcReq && key == "phone") "\n" + tr("输入通道是「手机麦克风」：发给声音来源那台手机时不会请它代为变声（按设备 ID 判断，WLAN / USB 都算），只在发给另一台手机时生效") else ""))
         // 高级：折叠；标题行列出改过默认值的项，收起时也看得到
         val changed = listOfNotNull(
             if (key != "phone" && DeskLink.gainDb != 0f) tr("增益 {0} dB", "%+.1f".format(DeskLink.gainDb)) else null,
