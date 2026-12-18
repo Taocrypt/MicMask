@@ -2894,6 +2894,8 @@ class InjectorService : Binder {
     private var monSeen: AudioTrack? = null
     private var monUnderLast = -1
     private val monZeros = ShortArray(SR / 10)
+    private val monitorOutput = if (CpuPin.qualcomm)
+        MonitorOutput(monQ, aecAlign, SR * (WRITE_WAIT_MS.toInt() + MON_TARGET_MS) / 1000) else null
     /** AEC 兜底半双工压低；liveLoop 线程用 */
     private val aecDuck = com.taocrypt.micmask.AecDuck()
     /** round16：参考预延迟（外放有系统未报告的出声延迟时，按 AEC3 估计延迟把参考往后推）；liveLoop 线程用 */
@@ -3007,7 +3009,9 @@ class InjectorService : Binder {
     private fun tap(mono: ShortArray, n: Int) {
         monTrack?.let { t ->
             if (t !== monSeen) {
-                monSeen = t; aecAlign.reset(); monQ.reset(); monTsFrame = -1L; monTsPoll = 0
+                monSeen = t
+                if (monitorOutput != null) monitorOutput.reset() else { aecAlign.reset(); monQ.reset() }
+                monTsFrame = -1L; monTsPoll = 0
                 monUnderLast = if (Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
             }
             // 2.1.1-alpha.7：耳返排队稳定——第一次写先垫 40 ms 静音，欠载后补回 40 ms；整秒都多出 25 ms 以上就少写几毫秒拉回来。
@@ -3017,22 +3021,35 @@ class InjectorService : Binder {
             val ur = if (Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
             val underran = ur >= 0 && monUnderLast >= 0 && ur > monUnderLast
             if (ur >= 0) monUnderLast = ur
-            // round16：播放头还没走（新 AudioTrack 头几十 ms）时不预填、限量写，走了才预填；开始后 300 ms 内的排队不计入统计
-            monQ.plan(queued, underran, n, headMoving = head > 0)
-            var pre = monQ.prefill
-            while (pre > 0) {
-                val zw = t.write(monZeros, 0, minOf(pre, monZeros.size), AudioTrack.WRITE_NON_BLOCKING)
-                if (zw <= 0) break
-                aecAlign.writeZeros(zw); pre -= zw
-            }
-            val off = monQ.skip.coerceIn(0, n)
-            val w = t.write(mono, off, n - off, AudioTrack.WRITE_NON_BLOCKING)
-            if (w < 0) setMonitor(false)
-            else {
-                // 2.1.1-alpha.6：软件 AEC 的参考只记实际写进耳返的样本（缓冲满时没写进去的不会外放，以前照记 n 个，参考与真实外放逐渐错位）
-                if (w < n - off) { aecMonDrop += (n - off - w).toLong(); aecMonPartial++ }
-                // 不论 AEC 开没开都记（记的是这个 AudioTrack 的帧号，排队和对齐都靠它）
-                if (w > 0) aecAlign.write(mono, off, w)
+            val output = monitorOutput
+            if (output != null) {
+                val before = output.dropped
+                val ok = output.offer(mono, n, head, underran) { data, offset, size ->
+                    t.write(data, offset, size, AudioTrack.WRITE_NON_BLOCKING)
+                }
+                if (!ok && monTrack === t) setMonitor(false)
+                if (output.dropped > before) {
+                    aecMonDrop += output.dropped - before
+                    aecMonPartial++
+                }
+            } else {
+                // round16：播放头还没走（新 AudioTrack 头几十 ms）时不预填、限量写，走了才预填；开始后 300 ms 内的排队不计入统计
+                monQ.plan(queued, underran, n, headMoving = head > 0)
+                var pre = monQ.prefill
+                while (pre > 0) {
+                    val zw = t.write(monZeros, 0, minOf(pre, monZeros.size), AudioTrack.WRITE_NON_BLOCKING)
+                    if (zw <= 0) break
+                    aecAlign.writeZeros(zw); pre -= zw
+                }
+                val off = monQ.skip.coerceIn(0, n)
+                val w = t.write(mono, off, n - off, AudioTrack.WRITE_NON_BLOCKING)
+                if (w < 0) setMonitor(false)
+                else {
+                    // 2.1.1-alpha.6：软件 AEC 的参考只记实际写进耳返的样本（缓冲满时没写进去的不会外放，以前照记 n 个，参考与真实外放逐渐错位）
+                    if (w < n - off) { aecMonDrop += (n - off - w).toLong(); aecMonPartial++ }
+                    // 不论 AEC 开没开都记（记的是这个 AudioTrack 的帧号，排队和对齐都靠它）
+                    if (w > 0) aecAlign.write(mono, off, w)
+                }
             }
         }
         val done = synchronized(capLock) {
