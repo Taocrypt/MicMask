@@ -1622,6 +1622,8 @@ object DeskLink {
     // ---------------------------------------------------------------- 自动连接 / 重连
 
     @Volatile private var autoThread: Thread? = null
+    /** 12-18 autoskip：已记过「跳过来源手机」日志的设备 ID（不跳过时移除，下次再跳过重新记） */
+    private val autoLoopLogged = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile private var running = true
 
     @Synchronized fun startAuto() {
@@ -1635,7 +1637,7 @@ object DeskLink {
     }
 
     /**
-     * 自动连接的一轮（每 2 秒）。返回做了什么（自测用）：off / busy（已有发送或正在连，含双向复用会话）/ start:<id> / none[+被接管跳过的 id]。
+     * 自动连接的一轮（每 2 秒）。返回做了什么（自测用）：off / busy（已有发送或正在连，含双向复用会话）/ start:<id> / none[+被接管或自回环跳过的 id，自回环记作 selfloop:<id>]。
      * 已有活动发送会话时绝不再发起新连接（txPhase 之外再看 txSession 是否还活着，防止状态复位前的空档）。
      */
     @Synchronized fun autoTick(now: Long = System.currentTimeMillis()): String {
@@ -1645,6 +1647,13 @@ object DeskLink {
         val skipped = ArrayList<String>()
         for (d in cand) {
             if (d.id in takenOver) { skipped += d.id; continue }
+            // 12-18 autoskip：输入通道是手机麦克风时，自动连接不连回声音来源那台手机（手动连接照旧，见 SelfLoop.autoSkip）
+            if (SelfLoop.autoSkip(inputKey, relaySrc()?.peerId, d.id)) {
+                skipped += "selfloop:${d.id}"
+                if (autoLoopLogged.add(d.id)) addLog("自动连接：跳过 ${d.title}——它就是「手机麦克风」的声音来源，自动连回去只会把它自己的声音发回给它；要这样用请手动连接（同一台只记一次，换输入通道或来源后重新判断）")
+                continue
+            }
+            autoLoopLogged.remove(d.id)
             val (next, _) = backoff[d.id] ?: (0L to 1000L)
             if (now < next) continue
             val p = devices.firstOrNull { d.matches(it) }

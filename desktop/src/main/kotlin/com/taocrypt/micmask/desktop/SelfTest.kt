@@ -301,6 +301,16 @@ object SelfTest {
             "ok；不去重裁剪 $bad ms / 去重后 $good ms（丢弃 $dropped 包）"
         }
         // 12-18 selfloop：输入 = 手机麦克风且目标就是来源手机时不请代为变声、去重改为普通接收优先（纯逻辑；连线部分见 self-loop-vc）
+        // 12-18 autoskip：自动连接跳过「手机麦克风」的来源手机，手动不受影响（纯逻辑）
+        check("self-loop-auto") {
+            val x = "0873d604aabbccddeeff001122334455"; val y = "46e15542aabbccddeeff001122334455"
+            require(SelfLoop.autoSkip("phone", x, x)) { "输入 = 手机 X 时自动连接应跳过手机 X" }
+            require(SelfLoop.autoSkip("phone", x, x.take(8))) { "只有 ID 前缀的已保存设备也应跳过" }
+            require(!SelfLoop.autoSkip("phone", x, y)) { "输入 = 手机 X 时手机 Y 照常自动连接" }
+            require(!SelfLoop.autoSkip("pcmic", x, x)) { "输入是电脑麦克风时照常自动连接" }
+            require(!SelfLoop.autoSkip("phone", null, x)) { "没有来源手机时照常自动连接" }
+            "ok"
+        }
         check("self-loop") {
             val x = "0873d604aabbccddeeff001122334455"; val y = "46e15542aabbccddeeff001122334455"
             require(SelfLoop.sameId(x, x.uppercase()) && SelfLoop.sameId(x, x.take(8)) && !SelfLoop.sameId(x, y) && !SelfLoop.sameId(x, null) && !SelfLoop.sameId("", "")) { "设备 ID 比较不对" }

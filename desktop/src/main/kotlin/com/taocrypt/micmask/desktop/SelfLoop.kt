@@ -39,6 +39,12 @@ object SelfLoop {
 
     /** 规则 3：去重时发送会话上的回传是否优先。[relay] = 输入通道是手机麦克风（转发中）；[vcEff] = 实际在请代为变声 */
     fun preferBack(relay: Boolean, vcEff: Boolean): Boolean = !relay || vcEff
+
+    /**
+     * 12-18 autoskip（用户 23:57 同意）：自动连接跳过「手机麦克风」的来源手机，免得电脑自己把手机原声发回同一台手机；
+     * 手动连接照旧（提示不阻断，见规则 2）。[inputKey] 输入通道；[srcId] 正在转发的来源手机 ID；[savedId] 候选的已保存设备 ID。
+     */
+    fun autoSkip(inputKey: String, srcId: String?, savedId: String?): Boolean = isLoop(inputKey, srcId, savedId)
 }
 
 /** 12-18：音色 ID → 显示名（纯逻辑，自测 voice-label）：按 id 找 label，label 为空或找不到时用 id */
