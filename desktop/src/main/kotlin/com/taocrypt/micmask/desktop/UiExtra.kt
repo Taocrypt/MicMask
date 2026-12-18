@@ -52,100 +52,133 @@ import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /*
- * 12-09 电脑端优化第二批（未真机）的界面部分：顶部链路状态条（C3）、首次使用引导（C10）、检查连接（A8 / E2）、防火墙提示（A6）、
+ * 12-09 电脑端优化第二批（未真机）的界面部分：首次使用引导（C10，12-19 起扩展为传音页「② 用途」）、检查连接（A8 / E2）、防火墙提示（A6）、
  * 接收音量与延迟模式（B2 / B4）、快捷键（B7）、外观（C5）、设置备份与恢复（E4）、VB-CABLE 默认设备提示与重启（C12 / D6）。
  */
 
 private val YELLOW = Color(0xFFE08A00)
-private val GREEN = Color(0xFF2EB84F)
+internal val GREEN = Color(0xFF2EB84F)
 
-// ================================================================ C3：顶部「当前链路」状态条
+// ================================================================ 卡片跳转
 
-/** 卡片跳转（点状态条某一段 → 滚到对应卡片） */
+/** 卡片跳转（「检查连接」里的按钮 → 滚到传音页对应卡片；12-19 起 id：connect / use / status / adv） */
 object CardJump {
     var target by mutableStateOf("")
 }
 
-@Composable
-private fun Seg(text: String, color: Color, onClick: () -> Unit) {
-    Row(Modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.12f)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(color))
-        Text(text, Modifier.padding(start = 6.dp), fontSize = S12, maxLines = 1)
-    }
-}
-
-@Composable
-private fun Arrow(text: String) { Text(" ─$text▶ ", fontSize = S12, color = sub(), maxLines = 1) }
+// ================================================================ C10 → 12-19：传音页「② 用途」（原首次使用引导的三个场景扩展成三问 + 常用组合）
 
 /**
- * 只读的整条链路：对方 ─接收▶ 播放到 ─(变声软件)▶ 输入通道 ─发送▶ 对方。每段绿 / 黄 / 灰 / 红，点一段滚到对应卡片。
- * 不是可编辑的拓扑图（用户否掉过）；详细接线看「声音设备参考图」。
+ * 用途 → 设置（逻辑在 [Purpose]，这里只负责改 DeskLink 的开关、记撤销、写「下一步」）。
+ * 沿用原引导的做法：只在用户点了以后才改设置；改之前记下原值，可撤销（连点几次退回第一次之前）。
+ * 设置键：guide_done（首次提示，沿用）、use_sel（最近一次选的用途，"src,vc,dst"）、use_free（在「高级 › 手动设置」里改过 = 自由模式）。
  */
-@Composable
-fun LinkStrip() {
-    val grey = sub()
-    val rxC = when { DeskLink.rxOn && DeskLink.rxMuted -> errC(); DeskLink.rxOn && DeskLink.rxPeer != null -> GREEN; DeskLink.rxOn -> YELLOW; DeskLink.rxError.isNotEmpty() -> errC(); else -> grey }
-    val txC = when { DeskLink.txOn && DeskLink.txSilent() -> errC(); DeskLink.txPhase == DeskLink.TxPhase.ON -> GREEN; DeskLink.txPhase == DeskLink.TxPhase.CONNECTING -> YELLOW; DeskLink.txError.isNotEmpty() -> errC(); else -> grey }
-    val outs = AudioIO.outList
-    val play = DeskLink.resolveOutput(outs.ifEmpty { listOf(AudioIO.Dev("", null, isDefault = true)) })?.name.orEmpty().ifEmpty { tr("系统默认播放设备") }
-    val peerRx = DeskLink.rxPeer?.substringBefore('（') ?: if (DeskLink.rxOn) tr("等待连接") else tr("接收关")
-    val peerTx = when (DeskLink.txPhase) { DeskLink.TxPhase.IDLE -> tr("发送关"); else -> DeskLink.txTarget }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).clip(RoundedCornerShape(10.dp)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f))
-        .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Seg(peerRx, rxC) { CardJump.target = "rx" }
-        Arrow(if (DeskLink.rxMuted) tr("接收（静音）") else tr("接收"))
-        Seg(tr("播放到 {0}", play.take(28)), rxC) { CardJump.target = "rx" }
-        if (DeskLink.inputIsProcessed()) { Arrow(""); Seg(tr("变声软件"), if (DeskLink.txOn) txC else grey) { CardJump.target = "graph" } }
-        Arrow("")
-        Seg(tr("输入 {0}", DeskLink.inputLabel(DeskLink.inputKey).take(28)), if (DeskLink.txOn) txC else grey) { CardJump.target = "tx" }
-        Arrow(if (DeskLink.txSilent() && DeskLink.txOn) (if (Hotkeys.pttActive) tr("发送（按住说话）") else tr("发送（静音）")) else tr("发送"))
-        Seg(peerTx, txC) { CardJump.target = "targets" }
-    }
-}
-
-// ================================================================ C10：首次使用引导
-
 object Guide {
+    /** 首次提示（原「开始使用：选一个场景」卡；guide_done 沿用） */
     var open by mutableStateOf(!Settings.getBool("guide_done", false))
     var step by mutableStateOf("")
-    /** 撤销用的原值：输入通道 / 播放到 / 接收开关 / 请手机代为变声。12-18：连续点几个场景时保留**第一次**点之前的原值（以前每点一次就覆盖，撤销只退回上一个场景） */
-    private data class Snap(val input: String, val out: String, val rx: Boolean, val vcReq: Boolean)
+    /** 当前用途（已应用的那一个）；null = 还没选过 */
+    var use by mutableStateOf(Purpose.decode(Settings.get("use_sel"))); private set
+    /** 自由模式：在「高级 › 手动设置」里手动改过输入通道 / 播放到 / 接收 / 代为变声 */
+    var free by mutableStateOf(Settings.getBool("use_free", false)); private set
+    /** 撤销用的原值。12-18：连续点几次时保留**第一次**点之前的原值 */
+    private data class Snap(val input: String, val out: String, val rx: Boolean, val vcReq: Boolean, val mon: Int, val use: String, val free: Boolean)
     private var undo: Snap? = null
     var canUndo by mutableStateOf(false); private set
 
-    fun close() { open = false; step = ""; canUndo = false; undo = null; Settings.setBool("guide_done", true) }
+    fun close() { open = false; Settings.setBool("guide_done", true) }
     fun reopen() { open = true; step = ""; canUndo = false; undo = null }
 
-    /** 只在用户点了某个场景后才改设置；改之前记下原值，可撤销 */
-    fun apply(n: Int) {
-        if (undo == null) undo = Snap(DeskLink.inputKey, DeskLink.outName, DeskLink.rxOn, DeskLink.vcReq)
-        val cable = AudioIO.outList.firstOrNull { it.mixer != null && AudioIO.isCableInput(it.name) }
-        val noCable = if (cable == null) "\n" + tr("还没装 VB-CABLE：先在右边「虚拟麦克风（VB-CABLE）」里一键安装（装完重启电脑）。") else ""
-        var vcOff = ""
-        when (n) {
-            0 -> {
-                if (!DeskLink.rxOn && cable != null) DeskLink.setOutput(cable.name)
-                if (!DeskLink.rxOn) DeskLink.startReceive()
-                // 12-18 selfloop：这个场景只用「接收」；「请手机代为变声」开着会让手机把发回去的声音变声后再传回电脑（播放的就不是原声），关掉（可撤销）
-                if (DeskLink.vcReq) {
-                    DeskLink.changeVcReq(false)
-                    vcOff = "\n" + tr("已关闭「请手机代为变声」：这个场景用不到它；开着时手机会把电脑发回去的声音变声后再传回，电脑播放的就成了变声结果。需要时可在左边「发送」里重新打开，或点「撤销」。")
-                }
-                step = tr("已打开「接收」，播放到 CABLE Input。下一步：手机 MicMask「传音 › 发送」选这台电脑（或扫右边的二维码）输入配对码；聊天 / 游戏里把麦克风选成「CABLE Output」。") + vcOff + noCable
-            }
-            1 -> {
-                if (!DeskLink.txOn) DeskLink.setInput(if (NativeAudio.ready && NativeAudio.processLoopbackSupported) "sysmix" else "default")
-                step = tr("输入通道已设为电脑播放的声音。下一步：手机打开「传音 › 接收」，在下面「设备」里点那台手机连接；只发某个程序（变声软件）的声音就把输入通道改成「应用：…」。")
-            }
-            else -> {
-                if (!DeskLink.rxOn && cable != null) DeskLink.setOutput(cable.name)
-                if (!DeskLink.rxOn) DeskLink.startReceive()
-                step = tr("已打开「接收」，播放到 CABLE Input。下一步：变声软件输入选「CABLE Output」、输出选扬声器 / 耳机；让它开始出声后，左边输入通道选「应用：变声软件」；再在「设备」里点同一台手机发送。") + noCable
+    /** 已连着的对方全是电脑（另一台 MicMask 电脑版） */
+    fun peerIsPc(): Boolean = DeskLink.liveSessions().let { l -> l.isNotEmpty() && l.all { it.peerHello.platform == "windows" } }
+
+    /** 当前用途的计划（只用来决定提示 / 电平看哪路，不锁定任何开关）；手动改过 / 没选时 null */
+    fun plan(): Purpose.Plan? = if (free) null else use?.let { Purpose.plan(it) }
+
+    /**
+     * 手动改了接收 / 输入通道 / 播放到 / 请手机代为变声：场景高亮消失（用途只是填充器，不锁定、不再自动改）。
+     * 撤销仍可用（退回点场景之前）。
+     */
+    fun markFree() {
+        if (free) return
+        free = true; Settings.setBool("use_free", true)
+        LinkUi.src = null; LinkUi.vc = null; LinkUi.dst = null
+        DeskLink.addLog("传音用途：手动改了设置，取消场景高亮")
+    }
+
+    /** 「电脑上的变声软件」一键配好：正在出声的程序（不含 MicMask）优先，没有就用第二根虚拟线（不是「播放到」那根的录音端） */
+    fun autoApp(playTo: String): String? {
+        val me = ProcessHandle.current().pid()
+        LinkUi.apps.firstOrNull { it.active && it.pid.toLong() != me && !it.exe.equals("MicMask.exe", ignoreCase = true) }?.let { return "app:" + it.exe }
+        val ins = AudioIO.inList.filter { it.mixer != null }
+        val cap = DeskGraph.captureSideOf(playTo, ins.map { it.name })
+        return ins.firstOrNull { DeskLink.isVirtualName(it.name, it.kind) && !it.name.equals(cap, ignoreCase = true) }?.let { "dev:" + it.name }
+    }
+
+    /** 兼容原引导的场景序号（自测在用）：0 手机当电脑麦克风、1 电脑的声音发到手机、2 手机麦 → 电脑变声软件 → 回手机、3 电脑麦 → 手机变声 → 电脑当麦克风 */
+    fun apply(n: Int) { applyUse(Purpose.PRESETS[n.coerceIn(0, Purpose.PRESETS.lastIndex)]) }
+
+    /** 填充一个用途（任何组合都填，只改开关、不锁定；少见组合由界面给一行提示）。[appKey] = 指定的输入通道 */
+    fun applyUse(u: Purpose.Use, appKey: String? = null): Boolean {
+        val p = Purpose.plan(u)
+        if (undo == null) undo = Snap(DeskLink.inputKey, DeskLink.outName, DeskLink.rxOn, DeskLink.vcReq, DeskLink.monSrcMode, Settings.get("use_sel"), free)
+        val notes = ArrayList<String>()
+        // 播放到：要当电脑麦克风时改成 VB-CABLE（接收开着时改不了，和原引导一样只提示）
+        if (p.cable) {
+            val cable = AudioIO.outList.firstOrNull { it.mixer != null && AudioIO.isCableInput(it.name) }
+            when {
+                cable == null -> notes += tr("还没装 VB-CABLE：在「③ 声音」里一键安装（装完重启电脑）。")
+                !DeskLink.rxOn -> DeskLink.setOutput(cable.name)
+                DeskLink.resolveOutput()?.name != cable.name -> notes += tr("接收开着，「播放到」没改：先关掉「接收」再选一次。")
             }
         }
+        // 输入通道（先于代为变声：打开代为变声时输入是手机麦克风会被改成系统默认）
+        var needApp = false
+        var picked = ""
+        val key = DeskLink.inputKey
+        val ok = Purpose.inputOk(p.input, key) && !(p.input == "pcmic" && DeskLink.inputIsProcessed(key))
+        when {
+            appKey != null -> if (!DeskLink.txOn) DeskLink.setInput(appKey) else notes += tr("正在发送，输入通道没改：先点「停止」再选一次。")
+            ok -> {}
+            DeskLink.txOn -> notes += tr("正在发送，输入通道没改：先点「停止」再选一次。")
+            p.input == "app" -> {
+                val cand = autoApp(DeskLink.resolveOutput()?.name ?: "")
+                if (cand != null) { DeskLink.setInput(cand); picked = DeskLink.inputLabel(cand) } else needApp = true
+            }
+            p.input == "app-or-sysmix" -> if (NativeAudio.ready && NativeAudio.processLoopbackSupported) DeskLink.setInput("sysmix") else needApp = true
+            p.input != null -> DeskLink.setInput(p.input)
+        }
+        // 请手机代为变声（12-18 selfloop：用不到时关掉并说明，撤销可恢复）
+        if (p.vcReq != DeskLink.vcReq) {
+            DeskLink.changeVcReq(p.vcReq)
+            if (!p.vcReq) notes += tr("已关闭「请手机代为变声」：这个用途用不到它（开着时手机会把发回去的声音变声后再传回）。")
+        }
+        // 默认一条双向连接：接收（让对方连进来）一律打开
+        if (!DeskLink.rxOn) DeskLink.startReceive()
+        DeskLink.changeMonSrc(p.mon)
+        use = u; Settings.set("use_sel", Purpose.encode(u))
+        if (free) { free = false; Settings.setBool("use_free", false) }
+        if (picked.isNotEmpty()) notes += tr("输入已选「{0}」，不对就在「输入」里换。", picked)
+        step = nextStep(u, p, needApp) + (if (notes.isEmpty()) "" else "\n" + notes.joinToString("\n"))
         canUndo = true
-        DeskLink.addLog("使用引导：选了场景 ${n + 1}${if (vcOff.isNotEmpty()) "（关闭了「请手机代为变声」）" else ""}")
+        DeskLink.addLog("传音用途：${u.src} / ${u.vc} / ${u.dst} → 输入 ${DeskLink.inputKey}，代为变声 ${if (DeskLink.vcReq) "开" else "关"}，接收 ${if (DeskLink.rxOn) "开" else "关"}，耳返来源 ${p.mon}${if (notes.isNotEmpty()) "；${notes.size} 条提示" else ""}")
+        return true
+    }
+
+    private fun nextStep(u: Purpose.Use, p: Purpose.Plan, needApp: Boolean): String {
+        val s = ArrayList<String>()
+        s += when {
+            !p.tx -> tr("对方扫「① 连接」里的二维码连这台电脑")
+            u.src == Purpose.Src.PEER_MIC -> tr("对方扫二维码连进来，再在列表里点要发去的设备（可以是同一台）")
+            else -> tr("在「① 连接」的列表里点对方（手机要开「接收」）")
+        }
+        if (u.src == Purpose.Src.PEER_MIC && u.vc == Purpose.Vc.PEER) s += tr("手机里打开变声")
+        if (u.src == Purpose.Src.PEER_MIC && u.vc == Purpose.Vc.NONE) s += tr("手机不开变声")
+        if (p.vcReq) s += tr("手机在传音「高级」打开「为对方变声」")
+        if (u.vc == Purpose.Vc.PC_APP) s += if (u.src == Purpose.Src.PEER_MIC) tr("变声软件输入选「CABLE Output」、输出选扬声器 / 耳机") else tr("变声软件输入选你的麦克风、输出选扬声器 / 耳机")
+        if (needApp) s += tr("让变声软件出声后，在「输入」里选它（或第二根虚拟线）")
+        if (u.dst == Purpose.Dst.PC) s += tr("聊天 / 游戏的麦克风选「CABLE Output」")
+        return tr("下一步：{0}", s.joinToString(tr("；")))
     }
 
     fun undoLast() {
@@ -155,41 +188,11 @@ object Guide {
         if (!u.rx && DeskLink.rxOn) DeskLink.stopReceive()
         if (!DeskLink.txOn) DeskLink.setInput(u.input)
         if (!DeskLink.rxOn) DeskLink.setOutput(u.out)
+        DeskLink.changeMonSrc(u.mon)
+        use = Purpose.decode(u.use); Settings.set("use_sel", u.use)
+        free = u.free; Settings.setBool("use_free", u.free)
         undo = null; canUndo = false; step = ""
-        DeskLink.addLog("使用引导：已撤销")
-    }
-}
-
-@Composable
-fun GuideCard() {
-    if (!Guide.open) return
-    Section(tr("开始使用：选一个场景")) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Hint(tr("点一个最接近你用法的场景，MicMask 帮你设好输入通道 / 播放到 / 接收，并告诉你下一步；可以撤销。"))
-            val items = listOf(
-                tr("手机当电脑麦克风") to tr("手机说话 → 电脑「接收」→ CABLE Input → 聊天 / 游戏里选麦克风 CABLE Output"),
-                tr("电脑声音 / 变声软件发到手机") to tr("电脑播放的声音或某个程序的声音 → 「发送」→ 手机注入目标应用"),
-                tr("手机麦 → 电脑变声软件 → 回手机") to tr("手机原声到电脑，经电脑上的 RVC 等处理后再发回同一台手机"),
-            )
-            // 宽窗口三张并排（不把收发卡片挤到下面太远），窄窗口竖排
-            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val wide = maxWidth >= 700.dp
-                @Composable fun card(i: Int, t: String, d: String, m: Modifier) =
-                    Column(m.clip(RoundedCornerShape(10.dp)).background(pri().copy(alpha = 0.08f)).clickable { Guide.apply(i) }.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                        Text(t, fontSize = S14, fontWeight = FontWeight.SemiBold, color = pri())
-                        Hint(d)
-                    }
-                if (wide) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items.forEachIndexed { i, (t, d) -> card(i, t, d, Modifier.weight(1f)) } }
-                else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { items.forEachIndexed { i, (t, d) -> card(i, t, d, Modifier.fillMaxWidth()) } }
-            }
-            if (Guide.step.isNotEmpty()) Text(Guide.step, fontSize = S13, color = MiuixTheme.colorScheme.onSurface)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (Guide.canUndo) Link(tr("撤销")) { Guide.undoLast() }
-                Link(tr("使用说明")) { Ui.openManual() }
-                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-                Link(tr("不再显示（设置里可重新打开）")) { Guide.close() }
-            }
-        }
+        DeskLink.addLog("传音用途：已撤销")
     }
 }
 
@@ -226,8 +229,8 @@ fun CheckDialog() {
                             }; FwFixNote(fixing) }
                             "net-settings" -> Link(tr("打开网络设置（改成专用网络）")) { FwCheck.openNetworkSettings() }
                             "sound-settings" -> Link(tr("打开声音设置")) { openSoundSettings() }
-                            "cable" -> Link(tr("去安装 VB-CABLE")) { ConnCheck.open = false; Ui.page = 0; CardJump.target = "cable" }
-                            "latency" -> Link(tr("改延迟模式")) { ConnCheck.open = false; Ui.page = 0; CardJump.target = "rx" }
+                            "cable" -> Link(tr("去安装 VB-CABLE")) { ConnCheck.open = false; Ui.page = 0; LinkUi.adv = true; CardJump.target = "adv" }
+                            "latency" -> Link(tr("改延迟模式")) { ConnCheck.open = false; Ui.page = 0; LinkUi.adv = true; CardJump.target = "adv" }
                             "adb-dl" -> Row { AdbDlLink(); Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) } }
                         }
                     }

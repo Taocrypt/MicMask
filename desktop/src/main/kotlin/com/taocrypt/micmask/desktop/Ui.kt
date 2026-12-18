@@ -156,12 +156,15 @@ private fun NavRail() {
         NavItem(2, MiuixIcons.Info, tr("关于"))
         NavItem(3, MiuixIcons.Notes, tr("日志"))
         Spacer(Modifier.weight(1f))
-        // 底部：当前收发状态
-        val st = listOfNotNull(
-            if (DeskLink.rxOn) (if (DeskLink.rxPeer != null) tr("● 接收中") else tr("○ 等待手机连接")) else null,
-            when (DeskLink.txPhase) { DeskLink.TxPhase.ON -> tr("● 发送中 → {0}", DeskLink.txTarget); DeskLink.TxPhase.CONNECTING -> tr("… 正在连接"); else -> null },
-        )
-        Text(if (st.isEmpty()) tr("空闲") else st.joinToString("\n"), fontSize = S12, color = sub(), modifier = Modifier.padding(start = 8.dp))
+        // 底部：连接状态（12-19 起不分收 / 发：一条双向连接）
+        val names = connectedNames()
+        val st = when {
+            names.isNotEmpty() -> tr("● 已连接 · {0}", names.joinToString(" / "))
+            DeskLink.txPhase == DeskLink.TxPhase.CONNECTING -> tr("… 正在连接")
+            DeskLink.rxOn -> tr("○ 等待连接")
+            else -> tr("空闲")
+        }
+        Text(st, fontSize = S12, color = sub(), modifier = Modifier.padding(start = 8.dp))
         if (DeskLink.rxMuted || DeskLink.txMuted) Text(listOfNotNull(if (DeskLink.rxMuted) tr("接收已静音") else null, if (DeskLink.txMuted) tr("发送已静音") else null).joinToString("\n"),
             fontSize = S12, color = errC(), modifier = Modifier.padding(start = 8.dp))
     }
@@ -247,31 +250,522 @@ internal fun LevelBar(src: () -> AudioIO.Level?, silentHint: String, label: Stri
 
 // ================================================================ 传音页
 
+/*
+ * 12-19 ui/desktop-simple（用户同意的简化，**未真机**）：传音页从「发送 / 设备 / 接收 / 耳返 / VB-CABLE / 参考图 + 链路条 + 引导」改成三张卡：
+ *  ① 连接：接收开关（单独可关）+ 二维码 / 配对码 + 一个设备列表（点了 = 连过去发送），连上显示「已连接 · 名称」；
+ *  ② 用途：常用组合 + 三问（声音从哪来 / 谁来变声 / 变好的声音去哪），**只是填充器**（[Purpose] / [Guide.applyUse]）：
+ *     点了只改 ①③ 里的开关，不置灰、不锁定；之后手动改任何一项，场景高亮自动消失；
+ *  ③ 声音：输入、播放到、请手机代为变声（这五项底层开关始终在主界面、互不互斥）+ 电平、一行状态、停止、耳返。
+ * 只有真正少改的（编码、码率、立体声、增益、加密、耳返设备 / 来源、延迟、多台接收、USB 路由、自动连接）收进默认收起的「高级」。
+ * 12-19 00:17 用户修正：12-01 的「四选一模式 / 三栏控制台」把能同时开的拆成互斥、把电脑做处理置灰，更难用；这次守住「独立开关 + 场景只做一键填充」。
+ * 内部仍是原来的发送 / 接收机制，设置键都不变。
+ */
+
+/** 传音页折叠状态与「② 用途」草稿（只在本次运行里记住，不写设置） */
+internal object LinkUi {
+    var adv by mutableStateOf(false)
+    var help by mutableStateOf(false)
+    var graph by mutableStateOf(false)
+    var more by mutableStateOf(false)
+    var manage by mutableStateOf(false)
+    var src by mutableStateOf<Purpose.Src?>(Guide.use?.src)
+    var vc by mutableStateOf<Purpose.Vc?>(Guide.use?.vc)
+    var dst by mutableStateOf<Purpose.Dst?>(Guide.use?.dst)
+    /** 正在用声音的程序（传音页开着时 3 秒刷新；输入下拉与「电脑上的变声软件」一键配好共用） */
+    var apps by mutableStateOf(emptyList<NativeAudio.AppSession>())
+    fun syncFromGuide() { Guide.use?.let { src = it.src; vc = it.vc; dst = it.dst } }
+}
+
 @Composable
 fun LinkPage() {
     // 声卡枚举（javax.sound + 注册表）不在界面线程做：用户机器上它和其它启动工作叠在一起时首帧被拖到 20 s
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { AudioIO.refresh() } }
-    Page(tr("传音"), tr("电脑和手机 MicMask 互传声音：左边把电脑的声音发到手机，右边把手机的声音收进电脑")) {
+    LaunchedEffect(Unit) { while (true) { awaitWindowShown(); LinkUi.apps = withContext(Dispatchers.IO) { runCatching { NativeAudio.sessions() }.getOrDefault(emptyList()) }; delay(3000) } }
+    Page(tr("传音")) {
         NoticeBanners()
-        // C3（12-09 第二批）：整条链路一眼看清；点一段滚到对应卡片
-        LinkStrip()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Link(tr("检查连接")) { ConnCheck.show(DeskLink.txErrHost); ConnCheck.start() }
-            if (!Guide.open) Link(tr("使用引导")) { Guide.reopen() }
-        }
-        GuideCard()
         if (DeskLink.devNotice.isNotEmpty()) Notice(DeskLink.devNotice) { DeskLink.devNotice = "" }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // 12-17 第二轮（用户截图：全屏时左栏比右栏短，参考图上方左侧空一大块）：宽屏双栏改为瀑布式 —— 两栏各自往下排、不按行对齐，
-            // 「耳返」「虚拟麦克风（VB-CABLE）」两张卡放到哪一栏按实测高度选，使两栏高度差最小；参考图仍整宽，放在两栏下面
-            if (maxWidth >= 760.dp) MasonryCards(listOf(
-                MasonryCard(0) { Jump("tx") { SendCard() } }, MasonryCard(0) { Jump("targets") { TargetsCard() } },
-                MasonryCard(1) { Jump("rx") { ReceiveCard() } }, MasonryCard(-1) { MonitorCard() }, MasonryCard(-1) { Jump("cable") { CableCard() } },
-            ))
-            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("tx") { SendCard() }; Jump("targets") { TargetsCard() }; Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
+            // 宽屏两栏：左 ① 连接，右 ② 用途 + ③ 声音；窄时上下排
+            if (maxWidth >= 900.dp) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(Modifier.weight(1f)) { Jump("connect") { ConnectCard() } }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("use") { UseCard() }; Jump("status") { StatusCard() } }
+            } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("connect") { ConnectCard() }; Jump("use") { UseCard() }; Jump("status") { StatusCard() } }
         }
-        Jump("graph") { DeviceGraphCard() }
+        Jump("adv") { AdvancedCard() }
         SlotCard("home_bottom")
+    }
+}
+
+/** 已连着的对方（去重，按名字）；读 rxPeer / txPhase / rxRows 让界面跟着刷新 */
+@Composable
+private fun connectedNames(): List<String> {
+    @Suppress("UNUSED_VARIABLE") val dep = Triple(DeskLink.rxPeer, DeskLink.txPhase, DeskLink.rxRows)
+    return DeskLink.liveSessions().map { it.peerName }.filter { it.isNotBlank() }.distinct()
+}
+
+// ---------------------------------------------------------------- ① 连接设备
+
+@Composable
+private fun ConnectCard() {
+    val busy = DeskLink.txOn
+    Section(tr("① 连接")) {
+        // 接收（让对方连进来）：单独可关（只发不收的场景要用）；手动改 = 取消场景高亮
+        SwitchPreference(checked = DeskLink.rxOn, onCheckedChange = { Guide.markFree(); if (it) DeskLink.startReceive() else DeskLink.stopReceive() }, title = tr("接收（让对方连进来）"),
+            summary = if (!DeskLink.rxOn) tr("关着时对方连不进来，这台电脑仍可连过去发送") else null)
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val names = connectedNames()
+            when {
+                names.isNotEmpty() -> Text(tr("已连接 · {0}", names.joinToString(" / ")), fontSize = S14, fontWeight = FontWeight.SemiBold, color = GREEN)
+                DeskLink.txPhase == DeskLink.TxPhase.CONNECTING -> Text(DeskLink.txStatus.ifEmpty { tr("… 正在连接") }, fontSize = S14, color = pri())
+                else -> Text(tr("还没连接"), fontSize = S14, color = sub())
+            }
+            if (DeskLink.rxOn) {
+                // A4（12-09）：换网后（Discovery.netRev 变化）二维码 / 链接里的地址跟着刷新
+                val net = Discovery.netRev
+                val link = remember(DeskLink.code, DeskLink.deviceName, DeskLink.rxOn, net) { LinkUri.build(LinkUri.forReceiver()) }
+                val qrText = remember(DeskLink.code, DeskLink.rxOn, net) { LinkUri.buildQr(LinkUri.forReceiver()) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    QrImage(qrText, 136.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Hint(tr("手机 MicMask「传音」扫码即可连上"))
+                        SelectionContainer { Text(DeskLink.code.chunked(3).joinToString(" "), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = pri(), fontFamily = FontFamily.Monospace) }
+                        Hint(tr("配对码"))
+                        Row {
+                            var copied by remember { mutableStateOf(false) }
+                            LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
+                            Link(if (copied) tr("已复制") else tr("复制链接")) { copyText(link); copied = true }
+                            Link(tr("换一个"), enabled = DeskLink.rxPeer == null) { DeskLink.regenCode() }
+                        }
+                    }
+                }
+            } else {
+                if (DeskLink.rxError.isNotEmpty()) {
+                    Text(DeskLink.rxError, fontSize = S13, color = errC())
+                    Link(tr("检查连接")) { ConnCheck.show(); ConnCheck.start() }
+                }
+            }
+            // A6：开着接收 60 秒没人连进来时的防火墙 / 网络类别提示
+            FwNotice()
+            DeviceList(busy)
+            Link(if (LinkUi.more) tr("其他连接方式 ▴") else tr("其他连接方式 ▾")) { LinkUi.more = !LinkUi.more }
+            if (LinkUi.more) OtherConnect(busy)
+        }
+    }
+}
+
+/** 设备列表：局域网 / USB / Tailscale 里发现的设备 + 不在线的已保存设备。点「连接」= 这台电脑连过去（内部是原来的「发送」，能复用对方连进来的那条连接） */
+@Composable
+private fun DeviceList(busy: Boolean) {
+    // 不按用途锁定：任何时候都能点（连接中除外）
+    val canTx = !busy
+    val why = tr("连接中")
+    val found = DeskLink.devices
+    val usbTs = UsbFwd.targets
+    var scanAt by remember { mutableStateOf(System.currentTimeMillis()) }
+    var tick by remember { mutableStateOf(0) }
+    LaunchedEffect(found.isEmpty()) { while (found.isEmpty()) { delay(5000); tick++ } }
+    if (found.isEmpty() && usbTs.isEmpty()) {
+        val waited = tick >= 0 && System.currentTimeMillis() - scanAt > 30_000
+        if (!waited) Hint(tr("正在找同一 Wi-Fi 里开着 MicMask 的设备…"))
+        else {
+            Hint(tr("还没找到：对方要开着 MicMask「传音」、和电脑在同一 Wi-Fi；扫码、粘贴链接或手动填 IP 也能连"), errC())
+            Row {
+                Link(tr("重新扫描")) { scanAt = System.currentTimeMillis(); Thread({ Discovery.rescan(DeskLink::addLog) }, "mdns-rescan").apply { isDaemon = true; start() }; DeskLink.probeSaved("重新扫描") }
+                Link(tr("检查连接")) { ConnCheck.show(); ConnCheck.start() }
+            }
+        }
+    }
+    found.forEach { p ->
+        val sv = SavedDevices.match(p)
+        val cur = busy && (DeskLink.txTarget == (sv?.title ?: p.name))
+        DevRow(sv?.title ?: p.name, (if (p.platform == "windows") tr("电脑") else tr("手机")) + (if (sv != null) tr(" · 已保存") else ""),
+            action = if (cur) tr("已连接") else if (sv?.code?.length == 6) tr("连接") else tr("添加"), enabled = canTx, disabledWhy = if (cur) tr("已连接") else why) {
+            if (!DeskLink.connectPeer(p)) Dlg.codePeer = p
+        }
+    }
+    // 12-17 fb405：经 USB 的手机（adb forward 电脑 127.0.0.1:47320… → 手机「接收」47310），WLAN 断了也能从电脑连手机
+    usbTs.forEach { t ->
+        val sv = UsbFwd.idOf(t.serial)?.let { SavedDevices.byId(it) } ?: SavedDevices.list.firstOrNull { UsbFwd.targetFor(it) == t }
+        val title = (sv?.title ?: t.model.ifEmpty { t.serial }) + tr("（USB）")
+        val cur = busy && DeskLink.txTarget == title
+        DevRow(title, tr("手机") + " · USB" + (if (sv != null) tr(" · 已保存") else ""),
+            action = if (cur) tr("已连接") else if (sv?.code?.length == 6) tr("连接") else tr("添加"), enabled = canTx, disabledWhy = if (cur) tr("已连接") else why) {
+            val pd = PeerDevice(title, "127.0.0.1", t.port, "android", sv?.id?.take(8) ?: "")
+            if (!DeskLink.connectPeer(pd)) Dlg.codePeer = pd
+        }
+    }
+    TailnetPeers(!canTx)
+    // 已保存但现在没发现的设备
+    val saved = SavedDevices.list
+    saved.filter { d -> found.none { d.matches(it) } }.forEach { d ->
+        DevRow(d.title, tr("未发现") + (if (d.code.length != 6) tr(" · 需要重新输入配对码") else "") + (if (d.id in DeskLink.takenOver) tr(" · 已被接管，自动连接已暂停") else ""),
+            action = if (d.code.length == 6) tr("连接") else tr("输入配对码"), enabled = canTx, disabledWhy = why) { if (!DeskLink.connectSaved(d)) Dlg.codeSaved = d }
+    }
+    if (saved.isNotEmpty()) {
+        Link(if (LinkUi.manage) tr("完成") else tr("管理已保存的设备")) { LinkUi.manage = !LinkUi.manage }
+        if (LinkUi.manage) saved.forEach { d ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MiuixTheme.colorScheme.secondaryContainer).padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(d.title, Modifier.weight(1f), fontSize = S14)
+                Link(if (d.auto) tr("自动连接：开") else tr("自动连接：关")) { SavedDevices.update(d.id) { it.copy(auto = !it.auto) } }
+                Link(tr("重命名")) { Dlg.rename = d }
+                Link(tr("删除")) { Dlg.delete = d }
+            }
+        }
+    }
+}
+
+/** ① 里收起的「其他连接方式」：粘贴链接、手动 IP + 配对码、USB 一键连接、本机地址 */
+@Composable
+private fun OtherConnect(busy: Boolean) {
+    var host by remember { mutableStateOf(Settings.get("tx_host")) }
+    var code by remember { mutableStateOf("") }
+    var linkText by remember { mutableStateOf("") }
+    var clipLink by remember { mutableStateOf<LinkUri.Link?>(null) }
+    // C9（12-09 第二批）：只在窗口获得焦点时读一次剪贴板
+    LaunchedEffect(Ui.focusTick) { clipLink = withContext(Dispatchers.IO) { clipboardLink() } }
+    TextField(value = linkText, onValueChange = { linkText = it.take(600) }, label = tr("粘贴对方分享的链接（micmask://link?…）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+    val parsed = LinkUri.parse(linkText)
+    if (linkText.isNotBlank() && parsed == null) Hint(tr("不是 MicMask 链接：应以 micmask://link? 开头，带 h=地址"), errC())
+    if (parsed != null) TextButton(tr("导入并连接"), enabled = !busy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
+        if (!DeskLink.connectLink(parsed)) Dlg.linkCode = parsed
+        linkText = ""
+    })
+    val cl = clipLink
+    if (cl != null && linkText.isBlank() && !busy) Link(tr("剪贴板里有「{0}」的链接，点这里导入", cl.name.ifEmpty { cl.hosts.first() })) { if (!DeskLink.connectLink(cl)) Dlg.linkCode = cl }
+    TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("对方 IP（可带端口，如 192.168.1.5:47310）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+    CodeField(code) { code = it }
+    val why = when { busy -> tr("连接中"); host.isBlank() -> tr("先填对方 IP"); code.length != 6 -> tr("先填 6 位配对码"); else -> null }
+    TextButton(tr("连接"), enabled = why == null, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
+        Settings.set("tx_host", host)
+        val hh = host.substringBefore(':'); val pp = host.substringAfter(':', "").toIntOrNull() ?: MmLink.DEFAULT_PORT
+        DeskLink.startSend(hh, pp, "", code)
+    })
+    var usb by remember { mutableStateOf(DeskAdb.status) }
+    var usbBusy by remember { mutableStateOf(false) }
+    val usbScope = rememberCoroutineScope()
+    Link(if (usbBusy) tr("正在映射…") else tr("USB 一键连接（用电脑上已装的 adb）"), enabled = !usbBusy) {
+        usbBusy = true
+        usbScope.launch {
+            usb = withContext(Dispatchers.IO) { DeskAdb.connectAll(startRx = true) }
+            // 电脑 → 手机：USB 下复用手机连进来的会话（同一条连接），地址填 127.0.0.1 即可认出它
+            if (DeskAdb.lastOk) host = "127.0.0.1"
+            usbBusy = false
+        }
+    }
+    if (usb.isNotEmpty()) Hint(usb)
+    // 12-17 fb405：USB 两路状态（手机→电脑 reverse；电脑→手机 forward）
+    val usbTs = UsbFwd.targets
+    DeskAdb.lastDevs.filter { d -> d.state == "device" && (usbTs.any { it.serial == d.serial } || DeskAdb.isMapped(d.serial)) }
+        .forEach { d -> Hint("USB " + DeskAdb.label(d) + "：" + UsbFwd.twoWay(d.serial)) }
+    // 12-09：adb 太旧 / 没装时给官方下载页；12-17：旁边加「一键下载」
+    if (usb.isNotEmpty() && (DeskAdb.tooOld != null || usb == DeskAdb.missingText())) Row { AdbDlLink(); Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) } }
+    // 本机地址（对方手动填 IP 用）
+    Text(tr("本机「{0}」· 端口 {1}", DeskLink.deviceName, MmLink.DEFAULT_PORT), fontSize = S12, color = sub())
+    val addrs0 by produceState<List<LocalAddr>?>(null, DeskLink.rxOn, Discovery.netRev) { value = withContext(Dispatchers.IO) { Discovery.addrs() } }
+    val addrs = addrs0 ?: emptyList()
+    if (addrs0 != null && addrs.isEmpty()) Hint(tr("没有可用的网络：请连上 Wi-Fi / 网线"), errC())
+    SelectionContainer {
+        Column {
+            addrs.forEach { a -> Text("${a.ip.hostAddress}  ·  ${a.ifName}" + (if (a.vpn) tr("（虚拟网卡 / 组网）") else ""), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
+            if (DeskTailscale.phase == DeskTailscale.Phase.RUNNING) DeskTailscale.ips.forEach { Text("$it  ·  " + tr("Tailscale（插件）"), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- ② 用途
+
+@Composable
+private fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(10.dp)
+    Box(modifier.clip(shape).background(if (selected) pri().copy(alpha = 0.16f) else MiuixTheme.colorScheme.secondaryContainer)
+        .then(if (selected) Modifier.border(1.dp, pri(), shape) else Modifier)
+        .clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+        Text(text, fontSize = S13, maxLines = 2, color = (if (selected) pri() else MiuixTheme.colorScheme.onSurface),
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+    }
+}
+
+/** 少见组合的一行提示（不阻断，照样填好；代码见 [Purpose.reason]） */
+private fun reasonText(r: String): String = when (r) {
+    Purpose.R_LOCAL -> tr("声音不离开这台电脑：其实在变声 / 聊天软件里直接选设备就行")
+    Purpose.R_VC_BACK -> tr("手机替电脑变声后只传回电脑（手机不注入），已按「回这台电脑」填好")
+    Purpose.R_APP_IS_VC -> tr("把这个程序当作变声软件：按程序抓它的输出发出去")
+    Purpose.R_TWO_CABLES -> tr("变声软件要输出到第二根虚拟线，聊天软件的麦克风选它")
+    Purpose.R_PC_NO_VC -> tr("对方是电脑：电脑版不提供变声，对方电脑上的变声软件可以")
+    else -> r
+}
+
+private fun presetText(i: Int): String = when (i) {
+    0 -> tr("手机麦 → 手机变声 → 电脑当麦克风")
+    1 -> tr("电脑的声音 → 发到手机")
+    2 -> tr("手机麦 → 电脑变声软件 → 回手机")
+    else -> tr("电脑麦 → 手机变声 → 电脑当麦克风")
+}
+
+@Composable
+private fun UseCard() {
+    val peerPc = Guide.peerIsPc()
+    val cur = if (Guide.free) null else Guide.use
+    Section(tr("② 用途")) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (Guide.open) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("第一次用：点一个常用组合，或回答下面三问"), Modifier.weight(1f), fontSize = S13, color = pri())
+                Link(tr("知道了")) { Guide.close() }
+            }
+            // 常用组合（一键）：两列
+            val pre = Purpose.PRESETS
+            for (row in pre.indices.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (i in row) Chip(presetText(i), selected = cur == pre[i], modifier = Modifier.weight(1f)) {
+                    LinkUi.src = pre[i].src; LinkUi.vc = pre[i].vc; LinkUi.dst = pre[i].dst
+                    Guide.applyUse(pre[i])
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+            // 三问
+            fun pick() {
+                val s = LinkUi.src; val v = LinkUi.vc; val d = LinkUi.dst
+                if (s != null && v != null && d != null) Guide.applyUse(Purpose.Use(s, v, d))
+            }
+            Text(tr("声音从哪来"), fontSize = S13, color = sub())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(Purpose.Src.PC_MIC to tr("这台电脑的麦"), Purpose.Src.PEER_MIC to tr("对方的麦"), Purpose.Src.APP to tr("某个程序的声音")).forEach { (o, t) ->
+                    Chip(t, LinkUi.src == o, Modifier.weight(1f)) { LinkUi.src = o; pick() }
+                }
+            }
+            Text(tr("谁来变声"), fontSize = S13, color = sub())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(Purpose.Vc.PEER to tr("对方手机"), Purpose.Vc.PC_APP to tr("电脑上的变声软件"), Purpose.Vc.NONE to tr("不变声")).forEach { (o, t) ->
+                    Chip(t, LinkUi.vc == o, Modifier.weight(1f)) { LinkUi.vc = o; pick() }
+                }
+            }
+            Text(tr("变好的声音去哪"), fontSize = S13, color = sub())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(Purpose.Dst.PC to tr("这台电脑当麦克风"), Purpose.Dst.PEER to tr("对方（手机 / 另一台电脑）")).forEach { (o, t) ->
+                    Chip(t, LinkUi.dst == o, Modifier.weight(1f)) { LinkUi.dst = o; pick() }
+                }
+            }
+            // 少见组合：一行提示（不阻断，已照样填好）
+            val s = LinkUi.src; val v = LinkUi.vc; val d = LinkUi.dst
+            val why = if (s != null && v != null && d != null && !Guide.free) Purpose.reason(Purpose.Use(s, v, d), peerPc) else null
+            if (why != null) Hint(reasonText(why), pri())
+            if (Guide.step.isNotEmpty() && !Guide.free) Text(Guide.step, fontSize = S13, color = MiuixTheme.colorScheme.onSurface)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (Guide.canUndo) Link(tr("撤销")) { Guide.undoLast(); LinkUi.syncFromGuide() }
+                Link(if (LinkUi.help) tr("收起说明 ▴") else tr("? 说明")) { LinkUi.help = !LinkUi.help }
+            }
+            if (LinkUi.help) UseHelp()
+        }
+    }
+}
+
+/** ② 的「? 说明」：完整解释 + 声音设备参考图（原来单独一张卡） */
+@Composable
+private fun UseHelp() {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Hint(tr("对方的麦：手机（或另一台电脑）连进来发声音；手机可以先自己变声再发。"))
+        Hint(tr("请手机代为变声：电脑把麦克风原声发给手机，手机（传音「高级」打开「为对方变声」）变声后传回。"))
+        Hint(tr("电脑上的变声软件（RVC 等）：输出选扬声器 / 耳机，MicMask 按程序抓它的输出发出去，不会混进原声。"))
+        Hint(tr("这台电脑当麦克风：声音播放到「CABLE Input」，聊天 / 游戏里把麦克风选成「CABLE Output」。"))
+        Hint(tr("耳返听的是负责变声那台的结果，在「③ 声音」里打开。"))
+        Hint(tr("手机 → 手机不经过电脑：在两台手机的「传音」里直接连。"))
+        Row {
+            Link(if (LinkUi.graph) tr("收起声音设备参考图 ▴") else tr("声音设备参考图 ▾")) { LinkUi.graph = !LinkUi.graph }
+            Link(tr("使用说明")) { Ui.openManual() }
+        }
+    }
+    if (LinkUi.graph) DeviceGraph()
+}
+
+// ---------------------------------------------------------------- ③ 状态
+
+@Composable
+private fun StatusCard() {
+    val busy = DeskLink.txOn
+    val key = DeskLink.inputKey
+    val toPc = Guide.plan()?.let { !it.tx || it.vcReq } ?: (!busy || DeskLink.vcReq)
+    // 发出去那路的电平：没在连时也开着所选输入看电平（窗口关掉 / 切页时停）
+    val showTx = !toPc
+    DisposableEffect(key, busy, showTx) {
+        if (showTx && !busy) DeskLink.startPreview(key)
+        onDispose { DeskLink.stopPreview() }
+    }
+    Section(tr("③ 声音")) {
+        // 底层开关（始终在主界面，手动改 = 取消场景高亮）：输入（发出去的）、播放到（收到的）、请手机代为变声
+        val choices = inputChoices(AudioIO.inList, LinkUi.apps)
+        WindowDropdownPreference(items = choices.map { it.second }, selectedIndex = choices.indexOfFirst { it.first == key }.coerceAtLeast(0), title = tr("输入（发出去的声音）"),
+            summary = if (busy) tr("发送中不能更换，先停止发送") else null, enabled = !busy, onSelectedIndexChange = { Guide.markFree(); DeskLink.setInput(choices[it].first) })
+        val outs = AudioIO.outList
+        val sel = DeskLink.resolveOutput(outs.ifEmpty { listOf(AudioIO.Dev("", null, isDefault = true)) })
+        WindowDropdownPreference(items = outs.map { AudioIO.label(it, outs, false) }.ifEmpty { listOf(tr("系统默认播放设备")) }, selectedIndex = outs.indexOf(sel).coerceAtLeast(0), title = tr("播放到（收到的声音）"),
+            summary = if (DeskLink.rxOn) tr("接收中不能更换，先关闭接收") else if (sel?.let { AudioIO.isCableInput(it.name) } == true) tr("聊天 / 游戏的麦克风选「CABLE Output」") else null,
+            enabled = !DeskLink.rxOn, onSelectedIndexChange = { Guide.markFree(); DeskLink.setOutput(outs[it].name) })
+        SwitchPreference(checked = DeskLink.vcReq, onCheckedChange = { Guide.markFree(); DeskLink.changeVcReq(it) }, title = tr("请手机代为变声"),
+            summary = if (DeskLink.vcReq && key == "phone") tr("发给声音来源那台手机时不会请它代为变声，只在发给另一台手机时生效")
+                else if (DeskLink.vcReq && !DeskLink.rxOn) tr("⚠ 接收已关：传回的变声声音没地方放，请打开「接收」") else null)
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // VB-CABLE：只在没装且要当电脑麦克风（接收开着 / 用途要它）时出现
+            if (DeskLink.rxOn || Guide.plan()?.cable == true) CableBlock(onlyMissing = true)
+            if (showTx) LevelBar({ DeskLink.meter() }, if (key == "phone") tr("没有收到手机的声音：确认手机已连上并在说话") else tr("所选音源几乎没有信号：换一个输入试试"), tr("发出电平"))
+            else LevelBar({ if (DeskLink.rxPeer != null) DeskLink.rxLevel else null }, tr("连上了但没有声音：对方可能静音或没在说话"), tr("收到电平"))
+            DeskLink.previewError()?.let { if (!busy && showTx) Hint(tr("打不开这个录音设备：{0}", it), errC()) }
+            // 一行状态
+            val line = when {
+                DeskLink.txPhase != DeskLink.TxPhase.IDLE -> DeskLink.txStatus
+                DeskLink.rxOn -> DeskLink.rxStatus
+                else -> tr("空闲")
+            }
+            if (line.isNotEmpty()) Text(line, fontSize = S13, fontWeight = if (DeskLink.txPhase == DeskLink.TxPhase.ON || DeskLink.rxPeer != null) FontWeight.SemiBold else FontWeight.Normal)
+            // B5（12-09 第二批）：请手机代为变声时显示手机节点状态，偏慢偏热黄字、出错红字
+            if (DeskLink.vcLine.isNotEmpty()) Text(DeskLink.vcLine, fontSize = S12, color = when (DeskLink.vcLevel) { 2 -> errC(); 1 -> Color(0xFFE08A00); else -> sub() })
+            // 12-18 selfloop（提示不阻断，沿用定案）
+            if (busy && key == "phone" && DeskLink.relaySame) Hint(tr("正在把手机原声回传给同一台手机"))
+            if (busy && DeskLink.vcReq && DeskLink.txSelfLoop) Hint(tr("目标就是声音来源那台手机：这次没请它代为变声"), pri())
+            DeskLink.cableClash()?.let { cap -> Hint(tr("输入 {0} 正是「播放到」那根虚拟线的录音端：收到的声音会被录回去发出。详见「? 说明」里的参考图", cap), errC()) }
+            if (NativeAudio.ready && !NativeAudio.available) Hint(tr("音频引擎：DirectSound（兼容模式）。{0}", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") }))
+            if (DeskLink.srcError.isNotEmpty()) Hint(DeskLink.srcError, errC())
+            // B7：静音 / 按住说话
+            if (busy && DeskLink.txSilent()) Hint(if (DeskLink.txMuted) tr("发送已静音：发的是静音帧，连接不断") else tr("按住说话：按住「{0}」时才发出声音", Hotkeys.get(Hotkeys.Action.PTT)?.let { Hotkeys.format(it) } ?: ""), errC())
+            if (DeskLink.rxMuted) Hint(tr("接收已静音（播放静音，连接不断）"), errC())
+            if (DeskLink.txError.isNotEmpty()) {
+                Text(DeskLink.txError, fontSize = S13, color = errC())
+                // C11：错误带下一步
+                val act = DeskLink.txErrAction
+                if (act == "check") Link(tr("检查连接")) { ConnCheck.show(DeskLink.txErrHost); ConnCheck.start() }
+                else if (act.startsWith("code:")) SavedDevices.byId(act.removePrefix("code:"))?.let { d -> Link(tr("重新输入配对码")) { Dlg.codeSaved = d } }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 静音：结果在这台电脑时静音接收，否则静音发出去的
+                val rxSide = toPc || !busy
+                Link(if (if (rxSide) DeskLink.rxMuted else DeskLink.txMuted) tr("取消静音") else tr("静音")) { if (rxSide) DeskLink.toggleRxMute("状态卡") else DeskLink.toggleTxMute("状态卡") }
+                Spacer(Modifier.weight(1f))
+                TextButton(if (DeskLink.txPhase == DeskLink.TxPhase.CONNECTING) tr("取消连接") else tr("停止"), enabled = busy || DeskLink.rxOn,
+                    onClick = { if (busy) DeskLink.stopSend(); if (DeskLink.rxOn) DeskLink.stopReceive() })
+            }
+        }
+        // 协议修订 2（E8）：连着的手机的音色（手机允许时可在这里切换）
+        if (busy || DeskLink.rxOn) PhoneVoiceBlock((listOfNotNull(DeskLink.txPeerKey) + DeskLink.rxPeerKeys()).distinct())
+        SwitchPreference(checked = DeskLink.monOn, onCheckedChange = { DeskLink.changeMon(it) }, title = tr("耳返"),
+            summary = if (DeskLink.monOn && DeskLink.monClash()) tr("耳返设备和「播放到」是同一台，已暂停：在「高级」里换一个耳返设备") else tr("听负责变声那台的结果，请戴耳机"))
+    }
+}
+
+// ---------------------------------------------------------------- 高级（默认收起）
+
+@Composable
+private fun SubHead(t: String) { Text(t, fontSize = S13, fontWeight = FontWeight.SemiBold, color = sub(), modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp)) }
+
+@Composable
+private fun AdvancedCard() {
+    val key = DeskLink.inputKey
+    val busy = DeskLink.txOn
+    val changed = listOfNotNull(
+        if (key != "phone" && DeskLink.gainDb != 0f) tr("增益 {0} dB", "%+.1f".format(DeskLink.gainDb)) else null,
+        if (key != "phone" && DeskLink.agcOn) tr("自动增益") else null,
+        when (DeskLink.codecMode) { 1 -> tr("发送编码 {0}", "Opus"); 2 -> tr("发送编码 {0}", "PCM"); else -> null },
+        if (DeskLink.opusKbps != 48) tr("Opus {0} kbps", DeskLink.opusKbps) else null,
+        if (DeskLink.stereoTx) tr("立体声发送") else null,
+        if (DeskLink.plainInTunnel) tr("隧道内不加密") else null,
+        if (DeskLink.rxMulti) tr("多台同时接收") else null,
+    )
+    Card(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().clickable { LinkUi.adv = !LinkUi.adv }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(tr("高级"), fontSize = S14)
+                if (changed.isNotEmpty()) Hint(tr("已改：{0}", changed.joinToString(" · ")))
+            }
+            Text(if (LinkUi.adv) tr("收起 ▴") else tr("展开 ▾"), fontSize = S13, color = pri())
+        }
+        if (!LinkUi.adv) return@Card
+        // 「输入」是某个程序时：抓取范围（少改）
+        if (key.startsWith("app:")) WindowDropdownPreference(items = listOf(tr("只抓这个程序（含它启动的子进程）"), tr("抓除这个程序以外的所有声音")), selectedIndex = if (DeskLink.appExclude) 1 else 0,
+            title = tr("抓取范围"), enabled = !busy, onSelectedIndexChange = { DeskLink.changeAppExclude(it == 1) })
+        // ---- 声音
+        SubHead(tr("声音"))
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (key != "phone") GainRow()
+            RxVolumeRow()
+        }
+        LatencyModeRow()
+        StereoTxRows(busy)
+        StereoRxRow()
+        // ---- 编码
+        SubHead(tr("编码"))
+        WindowDropdownPreference(items = listOf(tr("跟随手机（默认，手机选什么就用什么）"), tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
+            selectedIndex = DeskLink.codecMode, title = tr("发送编码（电脑 → 手机）"), onSelectedIndexChange = { DeskLink.setCodec(it) })
+        WindowDropdownPreference(items = listOf(tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
+            selectedIndex = DeskLink.rxCodecPref, title = tr("接收编码（手机 → 电脑）"), summary = DeskLink.rxCodecNote.ifEmpty { null },
+            onSelectedIndexChange = { DeskLink.setRxCodec(it) })
+        WindowDropdownPreference(items = DeskLink.OPUS_KBPS.map { if (it == 48) tr("{0} kbps（默认）", it) else tr("{0} kbps", it) },
+            selectedIndex = DeskLink.OPUS_KBPS.indexOf(DeskLink.opusKbps).coerceAtLeast(0), title = tr("Opus 码率（电脑发出）"), enabled = !busy,
+            summary = tr("下次连接生效"), onSelectedIndexChange = { DeskLink.changeOpusKbps(DeskLink.OPUS_KBPS[it]) })
+        // ---- 耳返
+        SubHead(tr("耳返"))
+        val outs = AudioIO.outList
+        val names = listOf("") + outs.filter { it.mixer != null }.map { it.name }
+        val labels = listOf(tr("系统默认播放设备")) + outs.filter { it.mixer != null }.map { AudioIO.label(it, outs, false) }
+        WindowDropdownPreference(items = labels, selectedIndex = names.indexOf(DeskLink.monOut).coerceAtLeast(0), title = tr("耳返设备"),
+            summary = tr("选耳机，不要选「播放到」那台"), onSelectedIndexChange = { DeskLink.changeMonOut(names[it]) })
+        WindowDropdownPreference(items = listOf(tr("自动"), tr("收到的声音（播放到那路）"), tr("发出的声音（输入通道那路）")), selectedIndex = DeskLink.monSrcMode, title = tr("耳返来源"),
+            summary = tr("选用途时会自动设好"), onSelectedIndexChange = { DeskLink.changeMonSrc(it) })
+        // ---- 连接
+        SubHead(tr("连接"))
+        SwitchPreference(checked = DeskLink.autoConnect, onCheckedChange = { DeskLink.setAuto(it) }, title = tr("自动连接"),
+            summary = tr("已保存的设备在线时自动连，断线自动重连"))
+        var usbRoute by remember { mutableStateOf(UsbFwd.routePref) }
+        WindowDropdownPreference(items = listOf(tr("WLAN 优先，断了走 USB"), tr("USB 优先"), tr("只用 WLAN")), selectedIndex = usbRoute, title = tr("自动连接走 USB"),
+            onSelectedIndexChange = { usbRoute = it; UsbFwd.routePref = it; DeskLink.addLog("自动连接走 USB：${listOf("WLAN 优先，断了走 USB", "USB 优先", "只用 WLAN")[it]}") })
+        SwitchPreference(checked = DeskLink.plainInTunnel, onCheckedChange = { DeskLink.setPlain(it) }, title = tr("隧道内不加密"),
+            summary = tr("只对 Tailscale / ZeroTier 等 VPN 隧道里的连接生效，双方都打开才生效"))
+        MultiRxBlock()
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            CableBlock(onlyMissing = false)
+            Row {
+                Link(tr("检查连接")) { ConnCheck.show(DeskLink.txErrHost); ConnCheck.start() }
+                Link(tr("使用说明")) { Ui.openManual() }
+            }
+        }
+    }
+}
+
+/**
+ * VB-CABLE（虚拟麦克风）：[onlyMissing] = true 时只在没装时出现（② 用途要当电脑麦克风时）；
+ * 高级里没装时给一键安装，装了只显示默认设备提示（C12）与致谢。
+ */
+@Composable
+private fun CableBlock(onlyMissing: Boolean) {
+    // 是否装了 VB-CABLE：看后台刷新的播放设备列表；列表还没出来时先不显示安装按钮
+    val outs = AudioIO.outList
+    var hasOverride by remember { mutableStateOf<Boolean?>(null) }
+    val has = hasOverride ?: (outs.isEmpty() || outs.any { AudioIO.isCableInput(it.name) })
+    if (onlyMissing && has) return
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!has) {
+            Text(tr("要当电脑麦克风，需要先装虚拟声卡 VB-CABLE（只需一次，装完重启电脑）。"), fontSize = S13, color = errC())
+            TextButton(if (busy) tr("正在安装…（请在弹出的 Windows 权限确认里点「是」）") else tr("一键安装 VB-CABLE（需要管理员权限）"), modifier = Modifier.fillMaxWidth(),
+                enabled = !busy, colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
+                    busy = true
+                    scope.launch {
+                        msg = withContext(Dispatchers.IO) { runCatching { VbCable.install(DeskLink::addLog) }.getOrElse { tr("安装出错：{0}", it.message ?: it.javaClass.simpleName) } }
+                        DeskLink.addLog("VB-CABLE：$msg"); hasOverride = withContext(Dispatchers.IO) { VbCable.installed() }; busy = false
+                    }
+                })
+        }
+        if (msg.isNotEmpty()) Text(msg, fontSize = S12, color = pri())
+        // D6（12-09 第二批）：装完设备没出现 → 给「立即重启 / 稍后」（重启前二次确认）
+        if (!has && VbCable.needReboot) Row(verticalAlignment = Alignment.CenterVertically) {
+            Link(tr("立即重启电脑")) { RebootUi.confirm = true }
+            Link(tr("稍后")) { msg = tr("重启电脑后 VB-CABLE 才会出现") }
+        }
+        // C12：CABLE 被设成系统默认设备
+        if (has) CableDefaultWarn()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Hint(tr("VB-CABLE 是 VB-Audio 的捐赠软件，MicMask 原样附带其官方安装包。"))
+            Link(tr("支持作者")) { openUrl(VbCable.SITE) }
+        }
     }
 }
 
@@ -308,25 +802,6 @@ internal object Masonry {
     }
 }
 
-/** 宽屏双栏（瀑布式）：每张卡按栏宽量一次，选栏后两栏各自从上往下排（栏间 16dp、卡间 12dp），总高 = 较高那栏 */
-@Composable
-private fun MasonryCards(cards: List<MasonryCard>) {
-    val prev = remember { arrayOfNulls<List<Int>>(1) }
-    androidx.compose.ui.layout.Layout(content = { cards.forEach { c -> Box { c.content() } } }, modifier = Modifier.fillMaxWidth()) { ms, cons ->
-        val gapX = 16.dp.roundToPx(); val gapY = 12.dp.roundToPx()
-        val colW = ((cons.maxWidth - gapX) / 2).coerceAtLeast(0)
-        val ps = ms.map { it.measure(androidx.compose.ui.unit.Constraints(minWidth = colW, maxWidth = colW)) }
-        // 高度为 0 的卡（不显示）不占间距
-        val hs = ps.map { if (it.height > 0) it.height + gapY else 0 }
-        val col = Masonry.assign(cards.map { it.col }, hs, prev[0], 48.dp.roundToPx()).also { prev[0] = it }
-        var yl = 0; var yr = 0
-        val pos = ps.indices.map { i -> if (col[i] == 0) (0 to yl).also { yl += hs[i] } else (colW + gapX to yr).also { yr += hs[i] } }
-        val h = (maxOf(yl, yr) - gapY).coerceAtLeast(0)
-        Masonry.last = Triple((yl - gapY).coerceAtLeast(0), (yr - gapY).coerceAtLeast(0), col)
-        layout(cons.maxWidth, h) { ps.forEachIndexed { i, p -> p.place(pos[i].first, pos[i].second) } }
-    }
-}
-
 /** C3：状态条点到这一段时把卡片滚进视野 */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -352,140 +827,6 @@ private fun inputChoices(ins: List<AudioIO.Dev>, apps: List<NativeAudio.AppSessi
     if (k.startsWith("dev:") && r.none { it.first == k }) r += k to tr("{0}（已拔出）", k.removePrefix("dev:"))
     if (k.startsWith("app:") && r.none { it.first == k }) r += k to tr("应用：{0}（现在没在出声）", NativeAudio.friendly(k.removePrefix("app:")))
     return r
-}
-
-/** 发送卡折叠状态（只在本次运行里记住，不写设置） */
-private object SendUi {
-    var adv by mutableStateOf(false)
-    var help by mutableStateOf(false)
-}
-
-/**
- * 发送卡（12-09 C1 + C2，回应 11-28「改成更适合电脑的布局」）：常用的在上面（输入通道 → 电平 → 状态 / 停止 → 请手机代为变声），
- * 不常改的收进「高级」（输入增益 / 自动增益、发送编码、隧道内不加密），折叠时标题行写出改过的项；长说明收进「说明」。
- * 「接收编码」移到右边接收卡（它管的是手机 → 电脑）。配置键都不变。
- */
-@Composable
-private fun SendCard() {
-    val ins = AudioIO.inList
-    var apps by remember { mutableStateOf(emptyList<NativeAudio.AppSession>()) }
-    // 正在用声音的程序：3 秒刷新一次（只在页面开着时）
-    LaunchedEffect(Unit) { while (true) { awaitWindowShown(); apps = withContext(Dispatchers.IO) { runCatching { NativeAudio.sessions() }.getOrDefault(emptyList()) }; delay(3000) } }
-    val choices = inputChoices(ins, apps)
-    val key = DeskLink.inputKey
-    val busy = DeskLink.txOn
-    // 没在发送时也开着所选设备看电平（窗口关掉 / 切页时停）
-    DisposableEffect(key, busy) {
-        if (!busy) DeskLink.startPreview(key)
-        onDispose { DeskLink.stopPreview() }
-    }
-    Section(tr("发送：电脑 → 手机")) {
-        WindowDropdownPreference(items = choices.map { it.second }, selectedIndex = choices.indexOfFirst { it.first == key }.coerceAtLeast(0), title = tr("输入通道"),
-            summary = if (busy) tr("发送中不能更换，先停止发送") else tr("决定发给手机的声音和下面的电平表；设备插拔会自动刷新"),
-            enabled = !busy, onSelectedIndexChange = { DeskLink.setInput(choices[it].first) })
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (key == "phone") {
-                if (busy && DeskLink.relaySame) Hint(tr("正在把手机原声回传给同一台手机（手机接收注入时发送用真麦，不会回环）。回传的是原声，没经过电脑上的变声软件。"))
-                if (busy && DeskLink.vcReq && DeskLink.txSelfLoop) Hint(tr("发送目标就是「手机麦克风」的来源手机：这次没请它代为变声（否则它会把自己的原声变声后传回，电脑播放的就成了变声结果）。「请手机代为变声」开关保留，发给另一台手机时照旧生效。"), pri())
-                // 正在出声的其它程序（多半就是变声软件）：一键改成按应用抓它的输出
-                if (!busy && NativeAudio.ready && NativeAudio.processLoopbackSupported) {
-                    val me = ProcessHandle.current().pid()
-                    val act = apps.filter { it.active && it.pid.toLong() != me && !it.exe.equals("MicMask.exe", ignoreCase = true) }.distinctBy { it.exe.lowercase() }.take(3)
-                    for (a in act) TextButton(tr("改为抓「{0}」的输出", a.title), onClick = { DeskLink.setInput("app:" + a.exe) }, modifier = Modifier.fillMaxWidth())
-                }
-                if (!DeskLink.rxOn) TextButton(tr("开启接收（手机 → 电脑）"), onClick = { DeskLink.startReceive() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
-            }
-            DeskLink.cableClash()?.let { cap ->
-                Hint(tr("「输入通道」{0} 正是右边「播放到」那根虚拟线的录音端：收到的手机原声会被直接录回来发出去；若变声软件也输出到这根线，原声和变声会混在一起（变声软件还会录到自己的输出）。只有一根 VB-CABLE 时：变声软件输出改到扬声器 / 耳机，输入通道选「应用：变声软件」。", cap), errC())
-            }
-            if (key.startsWith("app:")) WindowDropdownPreference(items = listOf(tr("只抓这个程序（含它启动的子进程）"), tr("抓除这个程序以外的所有声音")), selectedIndex = if (DeskLink.appExclude) 1 else 0,
-                title = tr("抓取范围"), enabled = !busy, onSelectedIndexChange = { DeskLink.changeAppExclude(it == 1) })
-            if (NativeAudio.ready && !NativeAudio.available) Hint(tr("音频引擎：DirectSound（兼容模式）。{0}", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") }))
-            // 长说明收起来（只在和当前输入通道有关时出现入口）
-            val helpOn = key == "phone" || key.startsWith("app:") || key == "sysmix"
-            if (helpOn) {
-                Link(if (SendUi.help) tr("收起说明 ▴") else if (key == "phone") tr("「手机麦克风」是什么？怎么接变声软件 ▾") else tr("按应用抓声音说明 ▾")) { SendUi.help = !SendUi.help }
-                if (SendUi.help) {
-                    if (key == "phone") {
-                        Hint(tr("「手机麦克风」= 用右边「接收」收到的手机原声（解码后直接转发，不经过电脑上的任何软件）：它同时播放到右边所选输出（默认 CABLE Input，系统里多出麦克风「CABLE Output」），这就是「手机当电脑麦克风」。可以发给另一台手机，也可以回传给同一台手机。"))
-                        Hint(tr("要用电脑上的第三方变声软件处理后再发回手机：变声软件输入选 CABLE Output、输出选扬声器 / 耳机（不要选 CABLE Input），这里的输入通道改选「应用：变声软件」（按进程只抓它的输出，不会混进原声）。"), pri())
-                    } else Hint(tr("按应用抓声音（Windows 10 2004 及以上）：直接把这个程序播放的声音发给手机，不占用 VB-CABLE。RVC / w-okada 里把输出设备选成任意扬声器即可；这个程序要先开始出声才会出现在列表里。"))
-                }
-            }
-            LevelBar({ DeskLink.meter() }, if (key == "phone") tr("没有收到手机的声音：确认手机已连上右边的「接收」并在说话") else tr("所选音源几乎没有信号：可能选到了静音/没在用的设备，或没有程序往这条虚拟线播放。换一个输入通道试试"))
-            DeskLink.previewError()?.let { if (!busy) Hint(tr("打不开这个录音设备：{0}", it), errC()) }
-            if (DeskLink.srcError.isNotEmpty()) Hint(DeskLink.srcError, errC())
-            // 状态 + 停止按钮紧跟电平（窄窗口单栏时不用滚很久才看到）
-            when (DeskLink.txPhase) {
-                DeskLink.TxPhase.CONNECTING -> Text(DeskLink.txStatus, fontSize = S13, color = pri())
-                DeskLink.TxPhase.ON -> {
-                    Text(DeskLink.txStatus, fontSize = S13, fontWeight = FontWeight.SemiBold)
-                    if (DeskLink.txStats.isNotEmpty()) Hint(DeskLink.txStats)
-                }
-                else -> Hint(if (DeskLink.txStatus.isNotEmpty() && DeskLink.txError.isEmpty()) DeskLink.txStatus else tr("在下面「设备」里点一台手机即可连接发送；手机要在「传音」页打开「接收」（需要 Shizuku / ROOT / 系统权限模式才能注入 QQ / 微信 / 游戏）"))
-            }
-            if (DeskLink.duplex) Hint(tr("双向：和这台手机用同一条连接同时收发"), pri())
-            // B5（12-09 第二批）：请手机代为变声时显示手机节点状态（推理耗时 / 温度 / 温控），偏慢偏热黄字、出错红字
-            if (DeskLink.vcLine.isNotEmpty()) Text(DeskLink.vcLine, fontSize = S12, color = when (DeskLink.vcLevel) { 2 -> errC(); 1 -> Color(0xFFE08A00); else -> sub() })
-            // B7：静音 / 按住说话
-            if (busy && DeskLink.txSilent()) Hint(if (DeskLink.txMuted) tr("发送已静音：发的是静音帧，连接不断") else tr("按住说话：按住「{0}」时才发出声音", Hotkeys.get(Hotkeys.Action.PTT)?.let { Hotkeys.format(it) } ?: ""), errC())
-            else if (busy && Hotkeys.pttActive) Hint(tr("按住说话：正在发送"), pri())
-            if (DeskLink.txError.isNotEmpty()) {
-                Text(DeskLink.txError, fontSize = S13, color = errC())
-                // C11：错误带下一步
-                val act = DeskLink.txErrAction
-                if (act == "check") Link(tr("检查连接")) { ConnCheck.show(DeskLink.txErrHost); ConnCheck.start() }
-                else if (act.startsWith("code:")) SavedDevices.byId(act.removePrefix("code:"))?.let { d -> Link(tr("重新输入配对码")) { Dlg.codeSaved = d } }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Link(if (DeskLink.txMuted) tr("取消发送静音") else tr("静音发送")) { DeskLink.toggleTxMute("发送卡") }
-                Hotkeys.get(Hotkeys.Action.TX_MUTE)?.let { Hint(tr("快捷键 {0}", Hotkeys.format(it))) }
-            }
-            if (busy) TextButton(if (DeskLink.txPhase == DeskLink.TxPhase.CONNECTING) tr("取消连接") else tr("停止发送"), onClick = { DeskLink.stopSend() }, modifier = Modifier.fillMaxWidth())
-        }
-        // 协议修订 2（E8）：发送目标是手机时，它的音色（手机允许时可在这里切换）
-        if (busy) DeskLink.txPeerKey?.let { PhoneVoiceBlock(listOf(it)) }
-        // 0.1.0-alpha.6：请手机代为变声（电脑发原声，手机用它的音色变声后传回，播放到右边所选设备）
-        SwitchPreference(checked = DeskLink.vcReq, onCheckedChange = { DeskLink.changeVcReq(it) }, title = tr("请手机代为变声"),
-            summary = tr("电脑把「输入通道」的原声发给手机，手机（要在传音「高级」打开「为对方变声」）用它的音色变声后传回，电脑按右边「接收」播放到所选设备（默认 CABLE Input）。会自动打开接收") +
-                (if (DeskLink.vcReq && !DeskLink.rxOn) "\n" + tr("⚠ 接收已关：传回的变声声音没地方放，请打开右边「接收」") else "") +
-                (if (DeskLink.vcReq && key == "phone") "\n" + tr("输入通道是「手机麦克风」：发给声音来源那台手机时不会请它代为变声（按设备 ID 判断，WLAN / USB 都算），只在发给另一台手机时生效") else ""))
-        // 高级：折叠；标题行列出改过默认值的项，收起时也看得到
-        val changed = listOfNotNull(
-            if (key != "phone" && DeskLink.gainDb != 0f) tr("增益 {0} dB", "%+.1f".format(DeskLink.gainDb)) else null,
-            if (key != "phone" && DeskLink.agcOn) tr("自动增益") else null,
-            when (DeskLink.codecMode) { 1 -> tr("发送编码 {0}", "Opus"); 2 -> tr("发送编码 {0}", "PCM"); else -> null },
-            if (DeskLink.opusKbps != 48) tr("Opus {0} kbps", DeskLink.opusKbps) else null,
-            if (DeskLink.stereoTx) tr("立体声发送") else null,
-            if (DeskLink.plainInTunnel) tr("隧道内不加密") else null,
-        )
-        Row(Modifier.fillMaxWidth().clickable { SendUi.adv = !SendUi.adv }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(tr("高级"), fontSize = S14)
-                Hint(if (changed.isEmpty()) tr("输入增益、自动增益、发送编码、Opus 码率、立体声发送、隧道内不加密") else tr("已改：{0}", changed.joinToString(" · ")))
-            }
-            Text(if (SendUi.adv) tr("收起 ▴") else tr("展开 ▾"), fontSize = S13, color = pri())
-        }
-        if (SendUi.adv) {
-            if (key != "phone") Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)) { GainRow() }
-            WindowDropdownPreference(items = listOf(tr("跟随手机（默认，手机选什么就用什么）"), tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
-                selectedIndex = DeskLink.codecMode, title = tr("发送编码（电脑 → 手机）"),
-                summary = tr("电脑 → 手机用的编码。固定 Opus / PCM 只影响这一方向，手机 → 电脑看右边「接收编码」。发送中改也立即生效"),
-                onSelectedIndexChange = { DeskLink.setCodec(it) })
-            // B3（12-09 第二批）：电脑发出的 Opus 码率（共享配置已有的 opusBitrate，只影响电脑发出的 Opus，下次连接生效）
-            WindowDropdownPreference(items = DeskLink.OPUS_KBPS.map { if (it == 48) tr("{0} kbps（默认）", it) else tr("{0} kbps", it) },
-                selectedIndex = DeskLink.OPUS_KBPS.indexOf(DeskLink.opusKbps).coerceAtLeast(0), title = tr("Opus 码率（电脑发出）"), enabled = !busy,
-                summary = tr("唱歌 / 音乐可选 64–96 kbps；只影响电脑发给手机的 Opus（手机发给电脑的码率由手机决定），PCM 不受影响。下次连接生效"),
-                onSelectedIndexChange = { DeskLink.changeOpusKbps(DeskLink.OPUS_KBPS[it]) })
-            // 协议修订 2（B9b）：立体声发送
-            StereoTxRows(busy)
-            // 第 6 轮：隧道内不加密（与手机同一协议，双方都开才生效；局域网 / 公网直连始终加密）
-            SwitchPreference(checked = DeskLink.plainInTunnel, onCheckedChange = { DeskLink.setPlain(it) }, title = tr("隧道内不加密"),
-                summary = tr("只对经 Tailscale / WireGuard / ZeroTier / EasyTier 等 VPN 隧道的连接生效（隧道本身已加密），省去音频加解密；局域网 / 公网直连始终加密。双方都打开才生效，下次连接起作用") +
-                    if (DeskLink.plainInTunnel) "\n" + tr("⚠ 已打开：隧道里的音频只靠隧道保护（配对码认证与控制消息仍加密）") else "")
-            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("「接收编码（手机 → 电脑）」在右边接收卡里")) }
-        }
-    }
 }
 
 /** 输入增益 −12 ~ +24 dB + 自动增益（AGC）。电平表显示的是增益后的电平 */
@@ -556,127 +897,6 @@ internal fun QrImage(text: String, size: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun TargetsCard() {
-    var host by remember { mutableStateOf(Settings.get("tx_host")) }
-    var code by remember { mutableStateOf("") }
-    val busy = DeskLink.txOn
-    // E1（12-09 第二批）：卡片按「设备」措辞（列表里也会有另一台电脑）
-    Section(tr("设备")) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(tr("局域网里开着「接收」的设备（手机或另一台电脑）"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-            val found = DeskLink.devices
-            // C11：扫描 30 秒还没发现时给下一步和「重新扫描」
-            var scanAt by remember { mutableStateOf(System.currentTimeMillis()) }
-            var tick by remember { mutableStateOf(0) }
-            LaunchedEffect(found.isEmpty()) { while (found.isEmpty()) { delay(5000); tick++ } }
-            val waited = tick >= 0 && System.currentTimeMillis() - scanAt > 30_000
-            if (found.isEmpty() && !waited) Hint(tr("正在扫描…还没发现。请在手机「传音」页打开「接收」并保持在同一 Wi-Fi；异地组网（EasyTier / Tailscale 等）扫不到，请用下面的手动连接。"))
-            if (found.isEmpty() && waited) {
-                Hint(tr("扫了 30 秒还没发现：① 手机「传音」页打开了「接收」吗？② 手机和电脑连的是同一个 Wi-Fi 吗（访客网络 / 路由器「AP 隔离」会挡住发现）？③ 扫不到也能连：手机「接收」页的二维码 / 链接，或下面手动填 IP。"), errC())
-                Row {
-                    Link(tr("重新扫描")) { scanAt = System.currentTimeMillis(); Thread({ Discovery.rescan(DeskLink::addLog) }, "mdns-rescan").apply { isDaemon = true; start() }; DeskLink.probeSaved("重新扫描") }
-                    Link(tr("检查连接")) { ConnCheck.show(); ConnCheck.start() }
-                }
-            }
-            found.forEach { p ->
-                val sv = SavedDevices.match(p)
-                val cur = busy && (DeskLink.txTarget == (sv?.title ?: p.name))
-                DevRow(sv?.title ?: p.name, "${p.host}:${p.port} · " + (if (p.platform == "windows") tr("另一台电脑") else tr("手机")) + (if (p.direct) tr(" · 已保存 · 直连") else if (sv != null) tr(" · 已保存") else ""),
-                    action = if (cur) tr("发送中") else if (sv?.code?.length == 6) tr("连接") else tr("添加"), enabled = !busy,
-                    disabledWhy = tr("正在发送，先停止")) {
-                    if (!DeskLink.connectPeer(p)) Dlg.codePeer = p
-                }
-            }
-            // 12-17 fb405：经 USB 的手机（adb forward 电脑 127.0.0.1:47320… → 手机「接收」47310），WLAN 断了也能从电脑连手机
-            UsbFwd.targets.forEach { t ->
-                val sv = UsbFwd.idOf(t.serial)?.let { SavedDevices.byId(it) } ?: SavedDevices.list.firstOrNull { UsbFwd.targetFor(it) == t }
-                val title = (sv?.title ?: t.model.ifEmpty { t.serial }) + tr("（USB）")
-                val cur = busy && DeskLink.txTarget == title
-                DevRow(title, "127.0.0.1:${t.port} · " + tr("USB（adb forward → 手机「接收」{0}）", MmLink.DEFAULT_PORT) + (if (sv != null) tr(" · 已保存") else ""),
-                    action = if (cur) tr("发送中") else if (sv?.code?.length == 6) tr("连接") else tr("添加"), enabled = !busy, disabledWhy = tr("正在发送，先停止")) {
-                    val pd = PeerDevice(title, "127.0.0.1", t.port, "android", sv?.id?.take(8) ?: "")
-                    if (!DeskLink.connectPeer(pd)) Dlg.codePeer = pd
-                }
-            }
-            if (found.any { it.platform == "windows" }) Hint(tr("电脑 ↔ 电脑（两台都装 MicMask 电脑版）协议上可用，但还没有真机验证过"))
-            TailnetPeers(busy)
-            Spacer(Modifier.height(4.dp))
-            Text(tr("已保存的设备"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-            val saved = SavedDevices.list
-            if (saved.isEmpty()) Hint(tr("还没有。连接成功一次后会按设备 ID 记住，下次点一下或自动连接。"))
-            saved.forEach { d ->
-                val online = DeskLink.devices.any { d.matches(it) }
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MiuixTheme.colorScheme.secondaryContainer).padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(d.title, fontSize = S14)
-                        Hint((if (online) tr("在线") else tr("未发现")) + " · ${d.host}:${d.port}" + (if (d.code.length != 6) tr(" · 需要重新输入配对码") else "") + (if (!d.auto) tr(" · 不自动连接") else "") +
-                            (if (d.id in DeskLink.takenOver) tr(" · 已被其他设备或程序接管，自动连接已暂停（点「连接」接回）") else ""))
-                    }
-                    Link(if (d.code.length == 6) tr("连接") else tr("输入配对码"), enabled = !busy) { if (!DeskLink.connectSaved(d)) Dlg.codeSaved = d }
-                    Link(if (d.auto) tr("自动连接：开") else tr("自动连接：关")) { SavedDevices.update(d.id) { it.copy(auto = !it.auto) } }
-                    Link(tr("重命名")) { Dlg.rename = d }
-                    Link(tr("删除")) { Dlg.delete = d }
-                }
-            }
-        }
-        SwitchPreference(checked = DeskLink.autoConnect, onCheckedChange = { DeskLink.setAuto(it) }, title = tr("自动连接"),
-            summary = tr("已保存的手机被发现或上次地址可达时自动连接发送，断线后自动重连（间隔 2 秒起逐步加长到 1 分钟）；手动点「停止发送」后不再自动连，直到你再手动连一次"))
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(tr("粘贴手机分享的链接"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-            var linkText by remember { mutableStateOf("") }
-            var clipLink by remember { mutableStateOf<LinkUri.Link?>(null) }
-            // C9（12-09 第二批）：只在窗口获得焦点时读一次剪贴板（以前每 1.5 秒轮询）
-            LaunchedEffect(Ui.focusTick) { clipLink = withContext(Dispatchers.IO) { clipboardLink() } }
-            TextField(value = linkText, onValueChange = { linkText = it.take(600) }, label = tr("micmask://link?…（手机「接收」页的链接 / 二维码内容）"), singleLine = true, modifier = Modifier.fillMaxWidth())
-            val parsed = LinkUri.parse(linkText)
-            if (linkText.isNotBlank() && parsed == null) Hint(tr("不是 MicMask 链接：应以 micmask://link? 开头，带 h=地址"), errC())
-            if (parsed != null) Hint(tr("「{0}」· {1} · 端口 {2}{3}", parsed.name.ifEmpty { tr("手机") }, parsed.hosts.joinToString(), parsed.port, if (parsed.code.length == 6) tr(" · 含配对码") else tr(" · 不含配对码，连接时再输入")))
-            TextButton(tr("导入并连接"), enabled = parsed != null && !busy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
-                val l = parsed ?: return@TextButton
-                if (!DeskLink.connectLink(l)) Dlg.linkCode = l
-                linkText = ""
-            })
-            val cl = clipLink
-            if (cl != null && linkText.isBlank() && !busy) Link(tr("剪贴板里有「{0}」的链接，点这里导入", cl.name.ifEmpty { cl.hosts.first() })) { if (!DeskLink.connectLink(cl)) Dlg.linkCode = cl }
-            Spacer(Modifier.height(4.dp))
-            Text(tr("手动连接（IP）"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("对方 IP（可带端口，如 192.168.1.5:47310；USB：插着手机时填 127.0.0.1 会改走 USB，也可在上面列表选「（USB）」）"), singleLine = true, modifier = Modifier.fillMaxWidth())
-            var usb by remember { mutableStateOf(DeskAdb.status) }
-            var usbBusy by remember { mutableStateOf(false) }
-            val usbScope = rememberCoroutineScope()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Link(if (usbBusy) tr("正在映射…") else tr("USB 一键连接（用电脑上已装的 adb）"), enabled = !usbBusy) {
-                    usbBusy = true
-                    usbScope.launch {
-                        usb = withContext(Dispatchers.IO) { DeskAdb.connectAll(startRx = true) }
-                        // 电脑 → 手机：USB 下复用手机连进来的会话（同一条连接），地址填 127.0.0.1 即可认出它
-                        if (DeskAdb.lastOk) host = "127.0.0.1"
-                        usbBusy = false
-                    }
-                }
-            }
-            if (usb.isNotEmpty()) Hint(usb)
-            // 12-17 fb405：USB 两路状态（手机→电脑 reverse；电脑→手机 forward）
-            val usbTs = UsbFwd.targets
-            DeskAdb.lastDevs.filter { d -> d.state == "device" && (usbTs.any { it.serial == d.serial } || DeskAdb.isMapped(d.serial)) }
-                .forEach { d -> Hint("USB " + DeskAdb.label(d) + "：" + UsbFwd.twoWay(d.serial)) }
-            // 12-09：adb 太旧 / 没装时给官方下载页（只开官方页，不随包分发 adb）
-            // 12-17：旁边加「一键下载」（用户点了、在确认框同意后才从 Google 官方地址下载）
-            if (usb.isNotEmpty() && (DeskAdb.tooOld != null || usb == DeskAdb.missingText())) Row { AdbDlLink(); Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) } }
-            CodeField(code) { code = it }
-            val why = when { busy -> tr("正在发送，先停止"); host.isBlank() -> tr("先填手机 IP"); code.length != 6 -> tr("先填 6 位配对码"); else -> null }
-            TextButton(tr("连接并发送"), enabled = why == null, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
-                Settings.set("tx_host", host)
-                val hh = host.substringBefore(':'); val pp = host.substringAfter(':', "").toIntOrNull() ?: MmLink.DEFAULT_PORT
-                DeskLink.startSend(hh, pp, "", code)
-            })
-            if (why != null) Hint(why)
-        }
-    }
-}
-
-@Composable
 private fun DevRow(title: String, summary: String, action: String, enabled: Boolean, disabledWhy: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MiuixTheme.colorScheme.secondaryContainer)
         .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -706,122 +926,6 @@ private fun clipboardLink(): LinkUri.Link? = runCatching {
 }.getOrNull()
 
 fun copyText(s: String) { runCatching { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(s), null) } }
-
-@Composable
-private fun ReceiveCard() {
-    val outs = AudioIO.outList
-    val sel = DeskLink.resolveOutput(outs.ifEmpty { listOf(AudioIO.Dev("", null, isDefault = true)) })
-    val labels = outs.map { AudioIO.label(it, outs, false) }
-    Section(tr("接收：手机 → 电脑（当电脑麦克风）")) {
-        SwitchPreference(checked = DeskLink.rxOn, onCheckedChange = { if (it) DeskLink.startReceive() else DeskLink.stopReceive() }, title = tr("接收手机的声音"),
-            summary = if (DeskLink.rxOn) DeskLink.rxStatus else tr("手机「传音」页 → 发送 → 选这台电脑 → 输入下面的配对码"))
-        WindowDropdownPreference(items = labels.ifEmpty { listOf(tr("系统默认播放设备")) }, selectedIndex = outs.indexOf(sel).coerceAtLeast(0), title = tr("播放到"),
-            summary = if (DeskLink.rxOn) tr("接收中不能更换，先关闭接收") else if (sel?.let { AudioIO.isCableInput(it.name) } == true) tr("VB-CABLE：系统里多出麦克风「CABLE Output」，聊天/游戏里选它") else tr("选「CABLE Input」才能当麦克风用；选扬声器/耳机 = 直接听"),
-            enabled = !DeskLink.rxOn, onSelectedIndexChange = { DeskLink.setOutput(outs[it].name) })
-        // 12-08：接收编码偏好（手机 → 电脑）。协议「接收方偏好优先」，新版手机发给电脑时按这里；接收开着时不能改（会话里的偏好改不了）
-        // 12-09（C1）：从发送卡移到这里（它管的是手机 → 电脑这一路）
-        // 协议修订 2（A11）：接收中也能改，立即通知已连接的手机
-        WindowDropdownPreference(items = listOf(tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
-            selectedIndex = DeskLink.rxCodecPref, title = tr("接收编码（手机 → 电脑）"),
-            summary = tr("手机发给电脑时用的编码，改了立即通知已连接的手机（手机 2.1.1-alpha.13 及以后版本立即生效，更旧的手机按它自己的设置）。与左边「发送编码」互不影响") +
-                (if (DeskLink.rxCodecNote.isNotEmpty()) "\n" + DeskLink.rxCodecNote else ""),
-            onSelectedIndexChange = { DeskLink.setRxCodec(it) })
-        // 协议修订 2（B9b / B9a）：立体声播放、多台手机同时接收
-        StereoRxRow()
-        MultiRxBlock()
-        // 协议修订 2（E8）：连着的手机的音色（多台时每台一行）
-        // 同一台手机正被发送卡显示（发送中，如「请手机代为变声」）时，这里不再重复列出
-        if (DeskLink.rxOn) { val txK = DeskLink.txPeerKey; PhoneVoiceBlock(DeskLink.rxPeerKeys().filter { it != txK }) }
-        // B4（12-09 第二批）：延迟模式（接收缓冲），马上生效
-        LatencyModeRow()
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!DeskLink.rxOn && DeskLink.rxError.isNotEmpty()) {
-                Text(DeskLink.rxError, fontSize = S13, color = errC())
-                Link(tr("检查连接")) { ConnCheck.show(); ConnCheck.start() }
-            }
-            // A6：开着接收 60 秒没人连进来时的防火墙 / 网络类别提示
-            FwNotice()
-            // B2：接收音量 / 静音
-            RxVolumeRow()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(tr("配对码"), fontSize = S13, color = sub())
-                SelectionContainer { Text(DeskLink.code.chunked(3).joinToString(" "), Modifier.padding(horizontal = 12.dp), fontSize = 28.sp, fontWeight = FontWeight.Bold, color = pri(), fontFamily = FontFamily.Monospace) }
-                Spacer(Modifier.weight(1f))
-                var copied by remember { mutableStateOf(false) }
-                LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
-                Link(if (copied) tr("已复制") else tr("复制")) { copyText(DeskLink.code); copied = true }
-                Link(tr("换一个"), enabled = DeskLink.rxPeer == null) { DeskLink.regenCode() }
-            }
-            if (DeskLink.rxPeer != null) Hint(tr("手机连着时不能换配对码"))
-            if (DeskLink.rxOn) {
-                // A4（12-09）：换网后（Discovery.netRev 变化）二维码 / 链接里的地址跟着刷新
-                val net = Discovery.netRev
-                val link = remember(DeskLink.code, DeskLink.deviceName, DeskLink.rxOn, net) { LinkUri.build(LinkUri.forReceiver()) }
-                val qrText = remember(DeskLink.code, DeskLink.rxOn, net) { LinkUri.buildQr(LinkUri.forReceiver()) }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    QrImage(qrText, 164.dp)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(tr("手机扫码连接"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-                        Hint(tr("手机 MicMask「传音 › 发送」点扫码，扫这个二维码即可连上（含本机所有地址和配对码，不用手输）。二维码含配对码，别发给不认识的人。"))
-                        var copiedL by remember { mutableStateOf(false) }
-                        LaunchedEffect(copiedL) { if (copiedL) { delay(1500); copiedL = false } }
-                        Link(if (copiedL) tr("已复制") else tr("复制链接")) { copyText(link); copiedL = true }
-                    }
-                }
-            }
-            Text(tr("本机「{0}」· 监听 0.0.0.0:{1}（所有网卡，TCP/UDP）· 加密传输", DeskLink.deviceName, MmLink.DEFAULT_PORT), fontSize = S12, color = sub())
-            // 网卡枚举在虚拟网卡多的机器上可能慢：后台取
-            val addrs0 by produceState<List<LocalAddr>?>(null, DeskLink.rxOn, Discovery.netRev) { value = withContext(Dispatchers.IO) { Discovery.addrs() } }
-            val addrs = addrs0 ?: emptyList()
-            if (addrs0 != null && addrs.isEmpty()) Hint(tr("没有可用的网络：请连上 Wi-Fi / 网线"), errC())
-            SelectionContainer {
-                Column {
-                    addrs.forEach { a -> Text("${a.ip.hostAddress}  ·  ${a.ifName}" + (if (a.vpn) tr("（虚拟网卡 / 组网）") else ""), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
-                    if (DeskTailscale.phase == DeskTailscale.Phase.RUNNING) DeskTailscale.ips.forEach { Text("$it  ·  " + tr("Tailscale（插件）"), fontSize = S12, color = sub(), fontFamily = FontFamily.Monospace) }
-                }
-            }
-            Row { Link(tr("刷新本机地址")) { Discovery.bump() }; Hint(tr("换了网络后地址和二维码会在 10 秒内自动更新")) }
-            if (DeskLink.rxOn) LevelBar({ if (DeskLink.rxPeer != null) DeskLink.rxLevel else null }, tr("连上了但没有声音：手机那边可能静音或没在说话"), tr("接收电平"))
-            if (DeskLink.rxPeer != null) Hint(tr("来自 {0}", DeskLink.rxPeer ?: "") + (if (DeskLink.duplex) tr("（双向：同一条连接）") else "") + "\n" + DeskLink.rxStats)
-            Hint(tr("首次接收时 Windows 防火墙会询问是否允许 MicMask 访问网络，请勾选「专用网络」并允许。手机扫得到却连不上时点上面的「检查连接」。"))
-        }
-    }
-}
-
-/** 耳返（0.1.0-alpha.6）：放最终送出 / 送进目标应用的那一路 */
-@Composable
-private fun MonitorCard() {
-    val outs = AudioIO.outList
-    val names = listOf("") + outs.filter { it.mixer != null }.map { it.name }
-    val labels = listOf(tr("系统默认播放设备")) + outs.filter { it.mixer != null }.map { AudioIO.label(it, outs, false) }
-    Section(tr("耳返")) {
-        SwitchPreference(checked = DeskLink.monOn, onCheckedChange = { DeskLink.changeMon(it) }, title = tr("耳返"),
-            summary = tr("放最终送出去 / 送进目标应用的那一路：请手机代为变声或只接收时放收到的声音；只发送时放发出去的声音（例如变声软件的输出）。请戴耳机"))
-        if (DeskLink.monOn) {
-            WindowDropdownPreference(items = labels, selectedIndex = names.indexOf(DeskLink.monOut).coerceAtLeast(0), title = tr("耳返设备"),
-                summary = tr("选耳机；不要选「播放到」的那台设备（否则耳返会混进目标应用的麦克风）"), onSelectedIndexChange = { DeskLink.changeMonOut(names[it]) })
-            WindowDropdownPreference(items = listOf(tr("自动"), tr("收到的声音（播放到那路）"), tr("发出的声音（输入通道那路）")), selectedIndex = DeskLink.monSrcMode, title = tr("耳返来源"),
-                summary = tr("自动：收发都开时，输入通道是变声软件的输出（按应用抓、系统混音、虚拟声卡）就放发出的，否则放收到的"), onSelectedIndexChange = { DeskLink.changeMonSrc(it) })
-            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
-                if (DeskLink.monClash()) Hint(tr("耳返设备和「播放到」是同一台，已暂停耳返：请换一个耳返设备"), errC())
-                else Hint(tr("当前：{0}", when (DeskLink.monNow) { "rx" -> tr("收到的声音（播放到那路）"); "tx" -> tr("发出的声音（输入通道那路）"); else -> tr("无（没有在收发）") }))
-            }
-        }
-    }
-}
-
-/** 声音设备参考图（0.1.0-alpha.6）：列出全部设备 + 用户手动添加的中间节点，标出建议的输入 / 输出。只作参考，不改任何设置 */
-@Composable
-private fun DeviceGraphCard() {
-    var open by remember { mutableStateOf(false) }
-    Section(tr("声音设备参考图")) {
-        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("电脑上用 RVC、机架等软件处理声音时，对照这张图接线"), Modifier.weight(1f), fontSize = S13, color = sub())
-            Text(if (open) tr("收起 ▴") else tr("展开 ▾"), fontSize = S13, color = pri())
-        }
-        if (open) DeviceGraph()
-    }
-}
 
 @Composable
 private fun GraphBox(title: String, body: String, accent: Boolean = false) {
@@ -903,40 +1007,6 @@ private fun DeviceGraph() {
     }
 }
 
-@Composable
-private fun CableCard() {
-    // 是否装了 VB-CABLE：看后台刷新的播放设备列表（以前在界面线程里同步枚举声卡）；列表还没出来时先不显示安装按钮
-    val outs = AudioIO.outList
-    var hasOverride by remember { mutableStateOf<Boolean?>(null) }
-    val has = hasOverride ?: (outs.isEmpty() || outs.any { AudioIO.isCableInput(it.name) })
-    var busy by remember { mutableStateOf(false) }
-    var msg by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-    Section(tr("虚拟麦克风（VB-CABLE）")) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(if (has) tr("已安装：接收手机声音时播放到「CABLE Input」，聊天/游戏里把麦克风选成「CABLE Output」。")
-                else tr("未检测到 VB-CABLE。要把手机的声音当成电脑麦克风，需要先装它（只需一次，装完重启电脑）。"), fontSize = S13, color = sub())
-            if (!has) TextButton(if (busy) tr("正在安装…（请在弹出的 Windows 权限确认里点「是」）") else tr("一键安装 VB-CABLE（需要管理员权限）"), modifier = Modifier.fillMaxWidth(),
-                enabled = !busy, colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
-                    busy = true
-                    scope.launch {
-                        msg = withContext(Dispatchers.IO) { runCatching { VbCable.install(DeskLink::addLog) }.getOrElse { tr("安装出错：{0}", it.message ?: it.javaClass.simpleName) } }
-                        DeskLink.addLog("VB-CABLE：$msg"); hasOverride = withContext(Dispatchers.IO) { VbCable.installed() }; busy = false
-                    }
-                })
-            if (msg.isNotEmpty()) Text(msg, fontSize = S12, color = pri())
-            // D6（12-09 第二批）：装完设备没出现 → 给「立即重启 / 稍后」（重启前二次确认）
-            if (!has && VbCable.needReboot) Row(verticalAlignment = Alignment.CenterVertically) {
-                Link(tr("立即重启电脑")) { RebootUi.confirm = true }
-                Link(tr("稍后")) { msg = tr("重启电脑后 VB-CABLE 才会出现") }
-            }
-            // C12：CABLE 被设成系统默认设备
-            if (has) CableDefaultWarn()
-            Hint(tr("VB-CABLE 由 VB-Audio Software 提供，是捐赠软件（donationware），欢迎到 vb-cable.com 支持作者。MicMask 只原样附带其官方安装包，不修改。"))
-            Link(tr("访问 vb-cable.com 支持作者")) { openUrl(VbCable.SITE) }
-        }
-    }
-}
 
 // ================================================================ 弹框
 
@@ -1314,18 +1384,43 @@ private fun UpdateMirrorSettings() {
     }
 }
 
+/** 设置页「高级」折叠（只在本次运行里记住） */
+private object SettingsUi { var adv by mutableStateOf(false) }
+
+/**
+ * 12-19 ui/desktop-simple：可见只留「通用」（语言、关闭行为、开机启动、自动检查更新 / 更新通道）；
+ * 其余（外观、托盘、渲染、更新下载源、USB / adb、设备名、WASAPI、统计、快捷键、Tailscale、数据与日志）收进默认收起的「高级」。设置键与行为都不变。
+ */
 @Composable
 private fun SettingsPage() {
     Page(tr("设置")) {
         Section(tr("通用")) {
             WindowDropdownPreference(items = listOf(tr("跟随系统"), "简体中文", "English"), selectedIndex = I18n.lang, title = tr("语言"), onSelectedIndexChange = { I18n.set(it) })
-            AppearanceRow()
             val ca = Settings.get("close_action")
             var close by remember { mutableStateOf(when (ca) { "exit" -> 1; "tray" -> 0; else -> 2 }) }
             WindowDropdownPreference(items = listOf(tr("最小化到托盘"), tr("直接退出"), tr("每次询问")), selectedIndex = close, title = tr("点关闭按钮时"),
-                summary = if (!Ui.trayOk) tr("这台电脑不支持托盘图标，关闭即退出") else tr("托盘里收发继续工作；托盘菜单可开始/停止接收和发送、退出"),
+                summary = if (!Ui.trayOk) tr("这台电脑不支持托盘图标，关闭即退出") else null,
                 onSelectedIndexChange = { close = it; Settings.set("close_action", when (it) { 0 -> "tray"; 1 -> "exit"; else -> "" }) })
             AutoStartRow()
+            var upd by remember { mutableStateOf(Settings.getBool("upd_auto", true)) }
+            SwitchPreference(checked = upd, onCheckedChange = { upd = it; Settings.setBool("upd_auto", it) }, title = tr("自动检查更新"),
+                summary = tr("发现新版本时提示，不会自动下载"))
+            var chan by remember { mutableStateOf(if (Updater.beta) 1 else 0) }
+            WindowDropdownPreference(items = listOf(tr("正式版"), tr("测试版")), selectedIndex = chan, title = tr("更新通道"),
+                onSelectedIndexChange = { chan = it; Updater.beta = it == 1 })
+        }
+        Card(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().clickable { SettingsUi.adv = !SettingsUi.adv }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(tr("高级"), fontSize = S14)
+                    Hint(tr("外观、托盘、更新下载源、USB / adb、设备名、快捷键、Tailscale、统计、数据与日志"))
+                }
+                Text(if (SettingsUi.adv) tr("收起 ▴") else tr("展开 ▾"), fontSize = S13, color = pri())
+            }
+        }
+        if (!SettingsUi.adv) return@Page
+        Section(tr("界面与托盘")) {
+            AppearanceRow()
             TrayNotifyRow()
             var restore by remember { mutableStateOf(Settings.getBool("rx_restore", true)) }
             SwitchPreference(checked = restore, onCheckedChange = { restore = it; Settings.setBool("rx_restore", it) }, title = tr("启动时恢复接收"),
@@ -1336,14 +1431,9 @@ private fun SettingsPage() {
             WindowDropdownPreference(items = listOf(tr("自动（显卡加速，默认）"), tr("软件渲染（更省内存）")), selectedIndex = render, title = tr("界面渲染"),
                 summary = tr("软件渲染约少占 30 MB 内存，界面动画时 CPU 略高；重启 MicMask 后生效。当前：{0}", Ui.renderApi),
                 onSelectedIndexChange = { render = it; Settings.set("render_api", if (it == 1) "SOFTWARE" else "") })
-            var upd by remember { mutableStateOf(Settings.getBool("upd_auto", true)) }
-            SwitchPreference(checked = upd, onCheckedChange = { upd = it; Settings.setBool("upd_auto", it) }, title = tr("自动检查更新"),
-                summary = tr("启动几秒后在后台检查一次，之后每 12 小时检查一次；发现新版本弹窗提示（正在传音时等空闲再弹），不会自动下载。关掉后只在「关于」页手动检查"))
-            var chan by remember { mutableStateOf(if (Updater.beta) 1 else 0) }
-            WindowDropdownPreference(items = listOf(tr("正式版"), tr("测试版")), selectedIndex = chan, title = tr("更新通道"),
-                summary = if (chan == 1) tr("测试版：提示所有电脑版新版本（含 alpha / beta 测试版）") else tr("正式版：只提示正式发布的版本，不提示测试版"),
-                onSelectedIndexChange = { chan = it; Updater.beta = it == 1 })
-            UpdateMirrorSettings()
+        }
+        Section(tr("更新下载源")) { UpdateMirrorSettings() }
+        Section(tr("USB")) {
             var usbAuto by remember { mutableStateOf(DeskAdb.auto) }
             SwitchPreference(checked = usbAuto, onCheckedChange = { usbAuto = it; DeskAdb.auto = it }, title = tr("USB 自动连接"),
                 summary = tr("电脑上装了 adb 时：电脑「接收」开着，USB 连着并允许调试的手机自动做端口映射（adb reverse {0}），手机发送填 127.0.0.1 即可；关闭接收、关掉这个开关或退出 MicMask 时撤销映射（不再一直占着手机的 {0} 端口）。MicMask 安装包不附带 adb（可在下方一键从 Google 官方下载）", MmLink.DEFAULT_PORT))
@@ -1353,7 +1443,7 @@ private fun SettingsPage() {
                 summary = tr("USB 连着并允许调试的手机，电脑还会做 adb forward（电脑 127.0.0.1:{0} 起 → 手机「接收」{1}），列表里显示「（USB）」，电脑发送 / 请手机代为变声可直接走 USB。自动连接：默认 WLAN 连不上时改走 USB，WLAN 恢复后不打断正在进行的连接", UsbFwd.BASE, MmLink.DEFAULT_PORT),
                 onSelectedIndexChange = { usbRoute = it; UsbFwd.routePref = it; DeskLink.addLog("自动连接走 USB：${listOf("WLAN 优先，断了走 USB", "USB 优先", "只用 WLAN")[it]}") })
             // 12-09：指定 adb 路径（PATH 里只有旧 adb 时用；留空 = 自动找，低于 1.0.32 的跳过）
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 var adbPath by remember { mutableStateOf(Settings.get("adb_path")) }
                 TextField(value = adbPath, onValueChange = { adbPath = it.take(260) }, label = tr("adb 路径（留空 = 自动找：一键下载的 → PATH → SDK；需要 1.0.32 以上）"), singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row {
@@ -1363,10 +1453,6 @@ private fun SettingsPage() {
                 }
                 AdbDlSettingsRow()
                 if (DeskAdb.tooOld != null) Hint(DeskAdb.missingText(), errC())
-            }
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                Link(tr("使用说明")) { Ui.openManual() }
-                Link(tr("重新显示使用引导")) { Guide.reopen(); Ui.page = 0 }
             }
         }
         Section(tr("本机设备名")) {
@@ -1381,7 +1467,7 @@ private fun SettingsPage() {
             }
         }
         Section(tr("传音")) {
-            // C9（12-09）：「自动连接」开关只留传音页「手机」卡里那一个（两处是同一个设置）
+            // C9（12-09）：「自动连接」开关只留传音页「高级 › 连接」里那一个（两处是同一个设置）
             var nat by remember { mutableStateOf(NativeAudio.enabledSetting) }
             SwitchPreference(checked = nat, onCheckedChange = { nat = it; NativeAudio.enabledSetting = it }, title = tr("低延迟音频引擎（WASAPI）"),
                 summary = if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.load() == null) tr("不可用：{0}。正在用 DirectSound（兼容模式）", NativeAudio.loadError)
@@ -1409,6 +1495,7 @@ private fun SettingsPage() {
                 BackupRow()
             }
         }
+        Row(Modifier.padding(horizontal = 10.dp)) { Link(tr("使用说明")) { Ui.openManual() } }
     }
 }
 
@@ -1421,7 +1508,7 @@ private fun AutoStartRow() {
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { on = withContext(Dispatchers.IO) { AutoStart.enabled() } }
     SwitchPreference(checked = on == true, enabled = AutoStart.supported && on != null && !busy, title = tr("开机时在托盘启动"),
-        summary = (if (!AutoStart.supported) tr("只有安装版可用") else tr("登录 Windows 后自动在托盘里启动 MicMask（不弹窗口）；配合「启动时恢复接收」可常驻当电脑麦克风。写在当前用户的启动项里，卸载时清除")) +
+        summary = (if (!AutoStart.supported) tr("只有安装版可用") else tr("登录 Windows 后在托盘里启动（不弹窗口）")) +
             if (err.isNotEmpty()) "\n" + err else "",
         onCheckedChange = { v ->
             busy = true; err = ""

@@ -311,6 +311,49 @@ object SelfTest {
             require(!SelfLoop.autoSkip("phone", null, x)) { "没有来源手机时照常自动连接" }
             "ok"
         }
+        // 12-19 ui/desktop-simple：传音页「② 用途」三问 → 填哪些开关（纯逻辑，不调 tr()）。
+        // 00:17 用户修正：只是填充器，不置灰任何组合（少见组合只给一行提示，照样填）；电脑上的变声软件是合法处理方
+        check("purpose-map") {
+            val all = Purpose.Src.entries.flatMap { s -> Purpose.Vc.entries.flatMap { v -> Purpose.Dst.entries.map { d -> Purpose.Use(s, v, d) } } }
+            val hinted = all.filter { Purpose.reason(it) != null }
+            require(all.size == 18) { "组合数不对" }
+            // 每个组合都有计划（不阻断）；没提示的 10 个是常规路线
+            for (u in all) Purpose.plan(u)
+            require(all.size - hinted.size == 10) { "常规组合应为 10：${all.size - hinted.size}" }
+            // 第一个常用组合 = 手机麦 → 手机变声 → 电脑当麦克风：对方连进来、播放到 VB-CABLE、不请代为变声、耳返听收到的（手机变声结果）
+            val p0 = Purpose.plan(Purpose.PRESETS[0])
+            require(Purpose.PRESETS[0] == Purpose.Use(Purpose.Src.PEER_MIC, Purpose.Vc.PEER, Purpose.Dst.PC) && p0.cable && !p0.tx && !p0.vcReq && p0.mon == 1 && p0.input == null) { "常用组合 1 不对：$p0" }
+            require(Purpose.PRESETS.all { Purpose.reason(it) == null }) { "常用组合都应是常规路线" }
+            // 手机麦 → 电脑 RVC → 回同一台手机：一键配好（接收开、播放到 CABLE、输入 = 应用 / 第二根虚拟线、连回去、耳返听发出的）
+            val rvc = Purpose.plan(Purpose.PRESETS[2])
+            require(Purpose.PRESETS[2] == Purpose.Use(Purpose.Src.PEER_MIC, Purpose.Vc.PC_APP, Purpose.Dst.PEER) && rvc == Purpose.Plan("app", false, true, true, 2)) { "手机麦 → 电脑变声软件 → 回手机不对：$rvc" }
+            // 12-01 最主要场景：电脑选「手机麦克风」+ 同时发送接收（回给对方，可以是同一台：12-18 定案提示不阻断）
+            val relay = Purpose.plan(Purpose.Use(Purpose.Src.PEER_MIC, Purpose.Vc.PEER, Purpose.Dst.PEER))
+            require(relay.input == "phone" && relay.tx && !relay.vcReq && relay.mon == 1) { "手机麦转发不对：$relay" }
+            require(Purpose.plan(Purpose.Use(Purpose.Src.PEER_MIC, Purpose.Vc.NONE, Purpose.Dst.PEER)).input == "phone") { "手机原声回传应允许（提示不阻断）" }
+            // 电脑麦 → 手机代为变声 → 电脑当麦克风：输入电脑麦、请代为变声、意图带 CAP_VC_REQ
+            val vc = Purpose.plan(Purpose.Use(Purpose.Src.PC_MIC, Purpose.Vc.PEER, Purpose.Dst.PC))
+            require(vc.input == "pcmic" && vc.vcReq && vc.cable && vc.tx && vc.mon == 1) { "电脑麦代为变声不对：$vc" }
+            require(SelfLoop.intent(rx = true, vcReq = vc.vcReq, loop = false) and MmLink.CAP_VC_REQ != 0) { "代为变声意图应带 CAP_VC_REQ" }
+            // 电脑 → 对方（手机或另一台电脑）：电脑麦 / 电脑变声软件 / 程序声音
+            require(Purpose.plan(Purpose.Use(Purpose.Src.PC_MIC, Purpose.Vc.NONE, Purpose.Dst.PEER)) == Purpose.Plan("pcmic", false, false, true, 2)) { "电脑麦 → 对方不对" }
+            require(Purpose.plan(Purpose.Use(Purpose.Src.PC_MIC, Purpose.Vc.PC_APP, Purpose.Dst.PEER)).input == "app") { "电脑变声软件应抓程序" }
+            require(Purpose.plan(Purpose.Use(Purpose.Src.APP, Purpose.Vc.NONE, Purpose.Dst.PEER)).input == "app-or-sysmix") { "程序声音 → 对方不对" }
+            // 耳返听负责变声那台：手机变声 → 收到的；电脑变声软件且发出去 → 发出的
+            for (u in all) { val p = Purpose.plan(u); if (u.vc == Purpose.Vc.PEER) require(p.mon == 1) { "手机变声时耳返应听收到的：$u" }; if (u.vc == Purpose.Vc.PC_APP && p.tx) require(p.mon == 2) { "电脑变声发出去时耳返应听发出的：$u" } }
+            // 当电脑麦克风的常规路线都要 VB-CABLE；去对方的都要连过去
+            for (u in all.filter { Purpose.reason(it) == null }) { val p = Purpose.plan(u); if (u.dst == Purpose.Dst.PC) require(p.cable) { "当电脑麦克风应播放到 VB-CABLE：$u" }; if (u.dst == Purpose.Dst.PEER) require(p.tx) { "去对方应连过去：$u" } }
+            // 提示（不阻断）：少见组合照样有计划
+            require(Purpose.reason(Purpose.Use(Purpose.Src.PC_MIC, Purpose.Vc.NONE, Purpose.Dst.PC)) == Purpose.R_LOCAL && Purpose.plan(Purpose.Use(Purpose.Src.PC_MIC, Purpose.Vc.NONE, Purpose.Dst.PC)).input == null) { "本机到本机只提示、不改输入" }
+            require(Purpose.reason(Purpose.Use(Purpose.Src.PC_MIC, Purpose.Vc.PEER, Purpose.Dst.PEER)) == Purpose.R_VC_BACK && Purpose.plan(Purpose.Use(Purpose.Src.PC_MIC, Purpose.Vc.PEER, Purpose.Dst.PEER)).vcReq) { "手机代为变声去对方：提示并按回电脑填" }
+            require(Purpose.reason(Purpose.Use(Purpose.Src.APP, Purpose.Vc.PC_APP, Purpose.Dst.PEER)) == Purpose.R_APP_IS_VC && Purpose.plan(Purpose.Use(Purpose.Src.APP, Purpose.Vc.PC_APP, Purpose.Dst.PEER)).input == "app") { "程序当变声软件" }
+            require(Purpose.reason(Purpose.Use(Purpose.Src.PEER_MIC, Purpose.Vc.PC_APP, Purpose.Dst.PC)) == Purpose.R_TWO_CABLES && Purpose.plan(Purpose.Use(Purpose.Src.PEER_MIC, Purpose.Vc.PC_APP, Purpose.Dst.PC)).cable) { "两根虚拟线：提示并照样接收到 CABLE" }
+            require(Purpose.reason(Purpose.Use(Purpose.Src.PEER_MIC, Purpose.Vc.PEER, Purpose.Dst.PC), peerIsPc = true) == Purpose.R_PC_NO_VC && Purpose.reason(Purpose.Use(Purpose.Src.PEER_MIC, Purpose.Vc.NONE, Purpose.Dst.PC), peerIsPc = true) == null) { "对方是电脑时只提示" }
+            require(Purpose.decode(Purpose.encode(Purpose.PRESETS[2])) == Purpose.PRESETS[2] && Purpose.decode("") == null && Purpose.decode("9,0,0") == null) { "编码 / 解码不对" }
+            require(Purpose.inputOk("pcmic", "dev:Microphone") && Purpose.inputOk("pcmic", "default") && !Purpose.inputOk("pcmic", "phone") && !Purpose.inputOk("pcmic", "sysmix")) { "电脑麦判断不对" }
+            require(Purpose.inputOk("app", "app:rvc.exe") && !Purpose.inputOk("app", "sysmix") && Purpose.inputOk("app-or-sysmix", "sysmix") && Purpose.inputOk(null, "phone")) { "程序判断不对" }
+            "18 组合都有计划（10 常规 + ${hinted.size} 只提示不阻断）；常用组合 ${Purpose.PRESETS.size} 个；手机麦 → 电脑 RVC → 回手机一键；耳返 / VB-CABLE ok"
+        }
         check("self-loop") {
             val x = "0873d604aabbccddeeff001122334455"; val y = "46e15542aabbccddeeff001122334455"
             require(SelfLoop.sameId(x, x.uppercase()) && SelfLoop.sameId(x, x.take(8)) && !SelfLoop.sameId(x, y) && !SelfLoop.sameId(x, null) && !SelfLoop.sameId("", "")) { "设备 ID 比较不对" }
@@ -364,12 +407,13 @@ object SelfTest {
                 if (DeskLink.rxOn) DeskLink.stopReceive(remember = false)
                 Thread.sleep(800)   // 关端口在后台做，等它放开 47310
                 Guide.reopen()
-                Guide.apply(1); Guide.apply(0)
+                // 12-19：引导场景并入「② 用途」常用组合；先点「电脑麦 → 手机变声 → 电脑当麦克风」（代为变声保持开），再点「手机当电脑麦克风」
+                Guide.apply(3); Guide.apply(0)
                 require(!DeskLink.vcReq && (Guide.step.contains("代为变声") || Guide.step.contains("change my voice"))) { "场景 1 应关掉代为变声并说明：vcReq=${DeskLink.vcReq} step=${Guide.step}" }
                 require(DeskLink.rxOn) { "场景 1 应打开接收" }
                 Guide.undoLast()
                 require(DeskLink.vcReq && !DeskLink.rxOn && DeskLink.inputKey == "pcmic") { "撤销应退回点场景之前（连点两个场景也是第一次之前）：vcReq=${DeskLink.vcReq} rx=${DeskLink.rxOn} input=${DeskLink.inputKey}" }
-                "ok；场景 1 关代为变声、撤销恢复（含连点场景 2→1）"
+                "ok；场景 1 关代为变声、撤销恢复（含连点组合 4→1）"
             } finally {
                 if (DeskLink.vcReq != oldVc) DeskLink.changeVcReq(oldVc)
                 if (DeskLink.rxOn && !oldRx) DeskLink.stopReceive(remember = false)
@@ -963,6 +1007,16 @@ object SelfTest {
             val m = Masonry.last
             res += "传音页 ${w}x$h " + (m?.let { (l, r, c) -> "双栏 左 $l / 右 $r px（差 ${kotlin.math.abs(l - r)}），栏号 $c" } ?: "单栏")
         }
+        // 12-19 ui/desktop-simple：传音页「高级」展开、设置页（默认 / 高级展开），供人工核对
+        LinkUi.adv = true
+        shot("linkpage-adv-1280x3600", 1280, 3600) { MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Root() } }
+        LinkUi.adv = false
+        val oldPage = Ui.page
+        try {
+            Ui.page = 1
+            shot("settings-1280x800", 1280, 800) { MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Root() } }
+        } finally { Ui.page = oldPage }
+        res += "传音页高级展开 / 设置页 已出图"
         DeskLink.stopPreview()
         shot("export-dialog", 900, 640) {
             MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) { ExportDialog() } }
