@@ -1682,7 +1682,7 @@ private fun LogPage() {
             Link(if (follow) tr("跟随最新：开") else tr("跟随最新：关")) { follow = !follow }
             var copied by remember { mutableStateOf(false) }
             LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
-            Link(if (copied) tr("已复制") else tr("复制显示的日志")) { copyText(shown.joinToString("\n") { it.line() }); copied = true }
+            Link(if (copied) tr("已复制") else tr("复制")) { copyText(shown.joinToString("\n") { it.line() }); copied = true }
             Link(tr("清空")) { DeskLog.clearView() }
             ExportLink()
         }

@@ -104,7 +104,6 @@
  "在网页上付款、换了手机或重装后，在爱发电「我的订单」里复制订单号填到这里。每位赞助者最多同时关联 3 台设备，新关联的会替换最早那台。": "If you paid on the web, switched phones or reinstalled, copy the order number from \"My orders\" on Afdian and paste it here. Each sponsor can link up to 3 devices; a new one replaces the oldest.",
  "地址无效：{0}": "Invalid address: {0}",
  "复制": "Copy",
- "复制显示的日志": "Copy shown logs",
  "复制链接": "Copy link",
  "始终直连 GitHub": "Always connect to GitHub directly",
  "安装程序已启动，MicMask 将退出": "Installer started, MicMask will exit",
