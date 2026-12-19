@@ -1541,6 +1541,7 @@ private fun AboutPage() {
                     else Link(tr("检查")) { Thread({ AutoUpdate.check(manual = true) }, "mm-upd-check").apply { isDaemon = true; start() } }
                 }
                 Hint(tr("更新通道：{0}（在「设置」里切换）", if (Updater.beta) tr("测试版") else tr("正式版")))
+                Hint(tr("音频引擎：{0}", if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Link(tr("QQ 交流群 {0}", "780988679")) { openUrl("https://qm.qq.com/q/WHDZb3bXws") }
                     Link(tr("腾讯频道 {0}", QqChannel.NO)) { QqChannel.note = if (QqChannel.open()) "" else tr("没能打开浏览器，已复制频道号 {0}，请在 QQ 里搜索加入", QqChannel.NO) }
@@ -1550,7 +1551,6 @@ private fun AboutPage() {
                     Link(tr("使用说明")) { Ui.openManual() }
                     Link(tr("问题反馈（GitHub Issues）")) { openUrl("https://github.com/Taocrypt/MicMask/issues") }
                 }
-                Hint(tr("音频引擎：{0}", if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })))
             }
         }
         SlotCard("about")
