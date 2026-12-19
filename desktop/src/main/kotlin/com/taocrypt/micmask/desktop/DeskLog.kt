@@ -65,6 +65,9 @@ object DeskLog {
         q.offer(e)
     }
 
+    /** 12-19（用户定）：日志页「清空」只清界面上的内存缓冲，日志文件不动（导出日志照样完整） */
+    fun clearView() { synchronized(ring) { ring.clear() }; tail = emptyList() }
+
     /** 脱敏：配对码（当前 + 已保存设备）、Beacon 密钥 */
     fun redact(s: String): String {
         var r = s

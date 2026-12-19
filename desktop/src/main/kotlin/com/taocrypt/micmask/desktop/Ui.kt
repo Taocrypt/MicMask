@@ -1522,38 +1522,31 @@ private fun AboutPage() {
     val rev = DeskBeacon.configRev
     val notices = remember(rev) { DeskBeacon.notices() }
     Page(tr("关于")) {
+        // 12-19（用户定）：「版本」卡重新排版：顶部版本信息三行，检查更新 / 使用说明 / 问题反馈 / 交流群 / 频道改成整行可点的条目（同手机「关于」页）；
+        // SmartScreen 与杀软说明只留在使用说明里（能打开关于页说明已经装好了）
         Section(tr("版本")) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(tr("MicMask 电脑版 {0}", BuildInfo.VERSION), fontWeight = FontWeight.SemiBold)
-                Hint(tr("测试版，未在真机上完整验证。开源（GPL-3.0）：github.com/Taocrypt/MicMask"))
-                // D3（12-09 第二批）：不做代码签名（作者决定），说明 SmartScreen 与杀软拦截
-                Hint(tr("安装包没有代码签名：Windows 弹「Windows 已保护你的电脑」（SmartScreen）时，点「更多信息」→「仍要运行」。杀毒软件拦了 mmaudio.dll 时 MicMask 会自动改用 DirectSound（兼容模式），也可以把安装目录加入杀软白名单。"))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val rel = AutoUpdate.found
-                    Text(AutoUpdate.status.ifEmpty { tr("检查更新（GitHub Release，电脑版标签 win-v…）") }, Modifier.weight(1f), fontSize = S13,
-                        color = if (rel != null && !AutoUpdate.installing) errC() else sub())
-                    if (AutoUpdate.installing || AutoUpdate.checking) Unit
-                    else if (rel != null) {
-                        if (rel.installer() != null) Link(tr("下载并安装")) { AutoUpdate.install(rel) }
-                        Link(tr("查看")) { AutoUpdate.reopen() }
-                        Link(tr("发布页")) { openUrl(rel.page) }
-                        Link(tr("检查")) { Thread({ AutoUpdate.check(manual = true) }, "mm-upd-check").apply { isDaemon = true; start() } }
-                    }
-                    else Link(tr("检查")) { Thread({ AutoUpdate.check(manual = true) }, "mm-upd-check").apply { isDaemon = true; start() } }
-                }
-                Hint(tr("更新通道：{0}（在「设置」里切换）", if (Updater.beta) tr("测试版") else tr("正式版")))
-                Hint(tr("音频引擎：{0}", if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Link(tr("QQ 交流群 {0}", "780988679")) { openUrl("https://qm.qq.com/q/WHDZb3bXws") }
-                    Link(tr("腾讯频道 {0}", QqChannel.NO)) { QqChannel.note = if (QqChannel.open()) "" else tr("没能打开浏览器，已复制频道号 {0}，请在 QQ 里搜索加入", QqChannel.NO) }
-                }
-                // 12-19（用户定）：使用说明、问题反馈单独一行，紧接在交流群那一行下面
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Link(tr("使用说明")) { Ui.openManual() }
-                    Link(tr("问题反馈（GitHub Issues）")) { openUrl("https://github.com/Taocrypt/MicMask/issues") }
-                }
-                if (QqChannel.note.isNotEmpty()) Hint(QqChannel.note)
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(tr("MicMask 电脑版"), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(BuildInfo.VERSION + " · " + (if (Updater.beta) tr("测试版通道") else tr("正式版通道")) + " · GPL-3.0", fontSize = S13, color = sub())
+                Text(tr("音频引擎：{0}", if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })), fontSize = S12, color = sub())
             }
+            val rel = AutoUpdate.found
+            val busy = AutoUpdate.installing || AutoUpdate.checking
+            ArrowPreference(title = if (rel != null && !AutoUpdate.installing) tr("发现新版本") else tr("检查更新"),
+                summary = AutoUpdate.status.ifEmpty { tr("从 GitHub Release 检查电脑版新版本；更新通道在「设置」里切换") },
+                onClick = {
+                    when {
+                        busy -> Unit
+                        rel != null -> AutoUpdate.reopen()
+                        else -> Thread({ AutoUpdate.check(manual = true) }, "mm-upd-check").apply { isDaemon = true; start() }
+                    }
+                })
+            ArrowPreference(title = tr("使用说明"), onClick = { Ui.openManual() })
+            ArrowPreference(title = tr("问题反馈"), summary = "GitHub Issues", onClick = { openUrl("https://github.com/Taocrypt/MicMask/issues") })
+            ArrowPreference(title = tr("QQ 交流群"), summary = "780988679", onClick = { openUrl("https://qm.qq.com/q/WHDZb3bXws") })
+            ArrowPreference(title = tr("腾讯频道"), summary = QqChannel.NO,
+                onClick = { QqChannel.note = if (QqChannel.open()) "" else tr("没能打开浏览器，已复制频道号 {0}，请在 QQ 里搜索加入", QqChannel.NO) })
+            if (QqChannel.note.isNotEmpty()) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(QqChannel.note) }
         }
         SlotCard("about")
         Section(tr("公告")) {
@@ -1690,6 +1683,7 @@ private fun LogPage() {
             var copied by remember { mutableStateOf(false) }
             LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
             Link(if (copied) tr("已复制") else tr("复制显示的日志")) { copyText(shown.joinToString("\n") { it.line() }); copied = true }
+            Link(tr("清空")) { DeskLog.clearView() }
             ExportLink()
         }
         TextField(value = q, onValueChange = { q = it.take(80) }, label = tr("搜索日志（关键字）"), singleLine = true, modifier = Modifier.fillMaxWidth())
