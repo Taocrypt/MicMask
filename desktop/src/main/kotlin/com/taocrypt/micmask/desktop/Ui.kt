@@ -1694,7 +1694,6 @@ private fun LogPage() {
             Link(tr("打开设置文件夹")) { runCatching { java.awt.Desktop.getDesktop().open(Settings.dir) } }
             Link(tr("打开日志文件夹")) { runCatching { java.awt.Desktop.getDesktop().open(DeskLog.dir) } }
         }
-        Hint(tr("导出为 zip：日志 + 系统信息（Windows / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、设置项）。配对码和密钥不会写入。"))
         Card(Modifier.fillMaxWidth().weight(1f)) {
             SelectionContainer {
                 androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(14.dp), state = listState) {
@@ -1732,7 +1731,8 @@ internal fun ExportDialog() {
     // 已经写了问题描述时，点遮罩 / Esc 不关（避免整段描述丢掉），用「取消」关
     Overlay({ if (problem.isBlank()) close() }) {
         Text(tr("导出日志"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        Hint(tr("会打包日志和系统信息（配对码、密钥不会写入），保存到桌面并在资源管理器里选中，方便发给开发者。"))
+        // 12-19（用户定）：日志页那段 zip 内容说明并进这里
+        Hint(tr("打包成 zip：日志 + 系统信息（Windows / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、设置项），配对码和密钥不会写入。保存到桌面并在资源管理器里选中，方便发给开发者。"))
         // E3（12-09 第二批）：问题类型（文件名加【类型】前缀，便于作者分拣）
         Text(tr("问题类型"), fontSize = S13, color = sub())
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

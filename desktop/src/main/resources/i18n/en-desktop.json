@@ -48,7 +48,6 @@
  "不是 MicMask 链接：应以 micmask://link? 开头，带 h=地址": "Not a MicMask link: it should start with micmask://link? and contain h=addresses",
  "两边版本不兼容：把手机和电脑上的 MicMask 都更新到最新版再试": "Versions are incompatible: update MicMask on both the phone and the PC, then try again",
  "从这里付款会自动关联本设备：名字上赞赏墙，赞助期内我所有 App 的推广都会关闭（付款后重启 App 生效）。留言随意写，不用填任何编号。": "Paying from here links this device automatically: your name goes on the sponsor wall, and promotions in all my apps are turned off while your sponsorship lasts (restart the app after paying). Write any message you like; no code needed.",
- "会打包日志和系统信息（配对码、密钥不会写入），保存到桌面并在资源管理器里选中，方便发给开发者。": "Packs logs and system info (pairing codes and keys are never included), saves to the Desktop and selects it in Explorer so you can send it to the developer.",
  "传音": "Link",
  "低延迟音频引擎（WASAPI）": "Low-latency audio engine (WASAPI)",
  "使用说明": "User guide",
@@ -112,7 +111,6 @@
  "对方不是 MicMask 自有协议：手机「传音」页的协议请选「MicMask 自有」": "The other side isn't using MicMask Link: on the phone's Link page choose the \"MicMask Link\" protocol",
  "导入并连接": "Import and connect",
  "导出": "Export",
- "导出为 zip：日志 + 系统信息（Windows / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、设置项）。配对码和密钥不会写入。": "Exports a zip: logs + system info (Windows / Java versions, CPU and memory, audio devices, network addresses, app version, settings). Pairing codes and keys are never included.",
  "导出失败：{0}": "Export failed: {0}",
  "导出日志": "Export logs",
  "导出日志…": "Export logs…",
@@ -941,5 +939,6 @@
  "问题反馈": "Report a problem",
  "QQ 交流群": "QQ group",
  "腾讯频道": "Tencent channel",
- "清空": "Clear"
+ "清空": "Clear",
+ "打包成 zip：日志 + 系统信息（Windows / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、设置项），配对码和密钥不会写入。保存到桌面并在资源管理器里选中，方便发给开发者。": "Packs a zip with logs and system info (Windows / Java version, CPU and memory, audio devices, network addresses, version, settings); pairing codes and keys are never included. It's saved to the desktop and selected in Explorer, ready to send to the developer."
 }
