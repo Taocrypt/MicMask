@@ -745,6 +745,14 @@ object SelfTest {
         // 12-17 第二轮：传音页宽屏瀑布式双栏（纯函数）
         check("masonry") {
             // 左 tx 300 + targets 200 = 500；右 rx 400；耳返 100、VB-CABLE 500 → VB-CABLE 放左（1000 vs 500）还是 右（500 vs 1000）…… 最优：耳返 + CABLE 都放右？500 vs 1000；CABLE 左、耳返右 1000 vs 500；耳返左、CABLE 右 600 vs 900 → 差 300 最小
+            // 12-19：反馈 / 导出日志的填写规则（同手机 LogExportCheck）与截图压缩尺寸
+            require(DeskTextCheck.check("没声音", "电脑接收开着但聊天软件里对方听不到我的声音，换了 CABLE Output 也一样").ok) { "正常描述被拦" }
+            require(DeskTextCheck.check("没声音", "没声音").issue == DeskTextCheck.Issue.REASON_SHORT) { "太短没拦" }
+            require(DeskTextCheck.check("没声音", "没声音没声音没声音没声音没声音没声音没声音没声音").issue == DeskTextCheck.Issue.REASON_REPEAT) { "重复凑字没拦" }
+            require(DeskTextCheck.check("", "电脑接收开着但聊天软件里对方听不到我的声音，换了 CABLE Output 也一样").issue == DeskTextCheck.Issue.TITLE_EMPTY) { "空标题没拦" }
+            require(ShotCompress.target(3840, 2160) == (2560 to 1440)) { "截图缩放尺寸不对：${ShotCompress.target(3840, 2160)}" }
+            require(ShotCompress.target(1920, 1080) == (1920 to 1080)) { "小图不该缩" }
+            require(ShotCompress.target(1080, 2400) == (1080 to 2400)) { "长边 2400 不该缩" }
             require(Masonry.assign(listOf(0, 0, 1, -1, -1), listOf(300, 200, 400, 100, 500)) == listOf(0, 0, 1, 0, 1)) { "选栏不对" }
             // 用户截图的情形：左栏短、右栏长 → VB-CABLE 卡移到左栏
             require(Masonry.assign(listOf(0, 0, 1, -1, -1), listOf(260, 160, 520, 0, 380)) == listOf(0, 0, 1, 1, 0)) { "左栏短时 VB-CABLE 应并入左栏：${Masonry.assign(listOf(0, 0, 1, -1, -1), listOf(260, 160, 520, 0, 380))}" }

@@ -1726,6 +1726,9 @@ internal fun ExportDialog() {
     var dir by remember { mutableStateOf(DeskLog.exportDir()) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
+    // 12-19（用户定）：填写规则同手机导出日志：标题必填，具体问题至少 20 个有效字、不能重复凑字数（DeskTextCheck）
+    val chk = remember(title, problem) { DeskTextCheck.check(title, problem) }
+    var tried by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun close() { if (!busy) ExportUi.open = false }
     // 已经写了问题描述时，点遮罩 / Esc 不关（避免整段描述丢掉），用「取消」关
@@ -1742,7 +1745,7 @@ internal fun ExportDialog() {
                     modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(if (sel) pri() else MiuixTheme.colorScheme.secondaryContainer).clickable { type = if (sel) "" else k }.padding(horizontal = 10.dp, vertical = 5.dp))
             }
         }
-        TextField(value = title, onValueChange = { title = it.replace("\n", " ").take(80) }, label = tr("标题（用作文件名，可留空）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+        TextField(value = title, onValueChange = { title = it.replace("\n", " ").take(80) }, label = tr("标题（必填）"), singleLine = true, modifier = Modifier.fillMaxWidth())
         Hint(tr("文件名：{0}", (DeskLog.exportBase(type, title) ?: DeskLog.defaultExportName().removeSuffix(".zip")) + ".zip"))
         // D4：保存位置（默认真实桌面；可改，记住）
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1752,11 +1755,14 @@ internal fun ExportDialog() {
             }
             if (Settings.get("export_dir").isNotEmpty()) Link(tr("恢复为桌面"), enabled = !busy) { Settings.set("export_dir", ""); dir = DeskLog.exportDir() }
         }
-        TextField(value = problem, onValueChange = { problem = it.take(4000) }, label = tr("遇到的具体问题（什么时候、做了什么、看到什么）"), singleLine = false, minLines = 4, maxLines = 10, modifier = Modifier.fillMaxWidth())
+        TextField(value = problem, onValueChange = { problem = it.take(4000) }, label = tr("遇到的具体问题（必填，至少 20 字）"), singleLine = false, minLines = 4, maxLines = 10, modifier = Modifier.fillMaxWidth())
+        reasonHint(chk)?.let { if (tried || problem.isNotBlank()) Hint(it, errC()) }
         if (err.isNotEmpty()) Hint(err, errC())
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TextButton(tr("取消"), onClick = ::close, enabled = !busy, modifier = Modifier.weight(1f))
             TextButton(if (busy) tr("正在导出…") else tr("导出"), enabled = !busy, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
+                tried = true
+                if (!chk.ok) return@TextButton
                 busy = true; err = ""
                 scope.launch {
                     val r = withContext(Dispatchers.IO) { runCatching { DeskLog.exportWithReport(title, problem, type) } }

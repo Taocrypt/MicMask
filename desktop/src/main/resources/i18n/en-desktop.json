@@ -205,7 +205,6 @@
  "本机「{0}」· 监听 0.0.0.0:{1}（所有网卡，TCP/UDP）· 加密传输": "This PC \"{0}\" · listening on 0.0.0.0:{1} (all adapters, TCP/UDP) · encrypted",
  "本版本未启用（构建时没有配置后台密钥）。": "Not enabled in this build (no backend key configured at build time).",
  "来自 {0}": "From {0}",
- "标题（用作文件名，可留空）": "Title (used as the file name, optional)",
  "检查更新失败：{0}": "Update check failed: {0}",
  "正在下载 {0}：{1} / {2} MB（{3}）": "Downloading {0}: {1} / {2} MB ({3})",
  "正在下载插件（约 {0} MB）…": "Downloading the plugin (about {0} MB)…",
@@ -336,7 +335,6 @@
  "退出 MicMask": "Quit MicMask",
  "选「CABLE Input」才能当麦克风用；选扬声器/耳机 = 直接听": "Pick \"CABLE Input\" to use it as a microphone; speakers/headphones = just listen",
  "通过 Tailscale 远程连接": "Connect remotely via Tailscale",
- "遇到的具体问题（什么时候、做了什么、看到什么）": "What went wrong (when, what you did, what you saw)",
  "配对码": "Pairing code",
  "配对码不对：请核对手机「传音 › 接收」上显示的 6 位数字": "Wrong pairing code: check the 6 digits shown under Link › Receive on the phone",
  "配对码错得太多，手机暂时锁定 1 分钟，请稍后再试": "Too many wrong codes; the phone is locked for 1 minute. Try again later",
@@ -839,7 +837,6 @@
  "反馈问题": "Send feedback",
  "这个版本没有启用反馈后台，暂时不能在软件里提交；请用「导出日志」把 zip 发给作者": "Feedback isn't enabled in this build, so it can't be submitted from the app. Use \"Export logs\" and send the zip to the developer",
  "已提交，感谢反馈": "Submitted. Thanks for the feedback",
- "问题描述（必填，{0}–{1} 字：什么时候、做了什么、看到什么）": "Description (required, {0}–{1} characters: when, what you did, what you saw)",
  "{0} / {1} 字": "{0} / {1} characters",
  "联系方式（选填：QQ / 邮箱，方便回复你）": "Contact (optional: QQ / email, so we can reply)",
  "附带日志（与「导出日志」相同，已脱敏，不含声音和配对码）": "Attach logs (same as \"Export logs\"; redacted, no audio or pairing codes)",
@@ -940,5 +937,10 @@
  "QQ 交流群": "QQ group",
  "腾讯频道": "Tencent channel",
  "清空": "Clear",
- "打包成 zip：日志 + 系统信息（Windows / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、设置项），配对码和密钥不会写入。保存到桌面并在资源管理器里选中，方便发给开发者。": "Packs a zip with logs and system info (Windows / Java version, CPU and memory, audio devices, network addresses, version, settings); pairing codes and keys are never included. It's saved to the desktop and selected in Explorer, ready to send to the developer."
+ "打包成 zip：日志 + 系统信息（Windows / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、设置项），配对码和密钥不会写入。保存到桌面并在资源管理器里选中，方便发给开发者。": "Packs a zip with logs and system info (Windows / Java version, CPU and memory, audio devices, network addresses, version, settings); pairing codes and keys are never included. It's saved to the desktop and selected in Explorer, ready to send to the developer.",
+ "遇到的具体问题（必填，至少 20 字）": "Problem details (required, at least 20 characters)",
+ "请填写标题": "Please enter a title",
+ "遇到的具体问题至少 {0} 字（现在 {1} 字，标点和空格不算）": "Problem details need at least {0} characters (now {1}; spaces and punctuation don't count)",
+ "请不要用重复的字或句子凑字数，具体说说遇到了什么、怎么复现": "Please don't pad the problem details with repeated characters or sentences. Describe what happened and how to reproduce it",
+ "标题（必填）": "Title (required)"
 }

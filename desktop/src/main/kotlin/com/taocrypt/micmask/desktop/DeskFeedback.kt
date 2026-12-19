@@ -132,6 +132,8 @@ internal fun FeedbackDialog() {
     var contact by remember { mutableStateOf("") }
     var withLog by remember { mutableStateOf(true) }
     var shots by remember { mutableStateOf(listOf<File>()) }
+    /** 上传用的文件（压缩后的临时文件或原图）→ 用户选的原图路径（判重用） */
+    val srcOf = remember { HashMap<File, String>() }
     var busy by remember { mutableStateOf(false) }
     var stage by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
@@ -143,6 +145,9 @@ internal fun FeedbackDialog() {
     val scope = rememberCoroutineScope()
     val enabled = DeskBeacon.feedbackEnabled()
     val n = content.trim().length
+    // 12-19（用户定）：问题描述规则同手机导出日志（DeskTextCheck = 手机 LogExportCheck）：至少 20 个有效字，不能用重复的字或句子凑字数
+    val chk = remember(content) { DeskTextCheck.check(tr("反馈"), content) }
+    var tried by remember { mutableStateOf(false) }
     fun close() { if (!busy) FeedbackUi.open = false }
     if (fb405) {
         Overlay({ if (!exporting) fb405 = false }) {
@@ -177,9 +182,10 @@ internal fun FeedbackDialog() {
             TextButton(tr("关闭"), onClick = { FeedbackUi.open = false }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
             return@Overlay
         }
-        TextField(value = content, onValueChange = { content = it.take(DeskBeacon.FB_MAX) }, label = tr("问题描述（必填，{0}–{1} 字：什么时候、做了什么、看到什么）", DeskBeacon.FB_MIN, DeskBeacon.FB_MAX),
+        TextField(value = content, onValueChange = { content = it.take(DeskBeacon.FB_MAX) }, label = tr("遇到的具体问题（必填，至少 20 字）"),
             singleLine = false, minLines = 4, maxLines = 10, modifier = Modifier.fillMaxWidth())
-        Hint(tr("{0} / {1} 字", n, DeskBeacon.FB_MAX), if (n in 1 until DeskBeacon.FB_MIN) errC() else sub())
+        Hint(tr("{0} / {1} 字", n, DeskBeacon.FB_MAX))
+        reasonHint(chk)?.let { if (tried || content.isNotBlank()) Hint(it, errC()) }
         TextField(value = contact, onValueChange = { contact = it.replace("\n", " ").take(100) }, label = tr("联系方式（选填：QQ / 邮箱，方便回复你）"), singleLine = true, modifier = Modifier.fillMaxWidth())
         Row(verticalAlignment = Alignment.CenterVertically) {
             top.yukonga.miuix.kmp.basic.Checkbox(state = androidx.compose.ui.state.ToggleableState(withLog), onClick = { if (!busy) withLog = !withLog })
@@ -188,17 +194,19 @@ internal fun FeedbackDialog() {
         shots.forEach { f ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("· ${f.name}（${f.length() / 1024} KB）", Modifier.weight(1f), fontSize = S12, color = sub())
-                Link(tr("移除"), enabled = !busy) { shots = shots - f }
+                Link(tr("移除"), enabled = !busy) { shots = shots - f; srcOf.remove(f) }
             }
         }
         if (shots.size < FeedbackUi.MAX_SHOTS) Link(tr("添加截图（{0}/{1}）", shots.size, FeedbackUi.MAX_SHOTS), enabled = !busy) {
-            val f = chooseFile(false, "")
+            val f0 = chooseFile(false, "")
+            // 12-19（用户定）：上传前在本地压缩（ShotCompress：长边不超过 2560、JPEG 质量 92，文字保持清晰；压不小就用原图）
+            val f = if (f0 != null && f0.extension.lowercase() in FeedbackUi.SHOT_EXT && srcOf.values.none { it == f0.absolutePath }) ShotCompress.compress(f0) else f0
             when {
-                f == null -> Unit
-                f.extension.lowercase() !in FeedbackUi.SHOT_EXT -> err = tr("只支持 png / jpg / webp / gif 图片")
+                f == null || f0 == null -> Unit
+                f0.extension.lowercase() !in FeedbackUi.SHOT_EXT -> err = tr("只支持 png / jpg / webp / gif 图片")
+                srcOf.values.any { it == f0.absolutePath } -> Unit
                 f.length() > DeskBeacon.FB_MAX_FILE -> err = tr("这张图超过 8 MB")
-                shots.any { it.absolutePath == f.absolutePath } -> Unit
-                else -> { shots = shots + f; err = "" }
+                else -> { shots = shots + f; srcOf[f] = f0.absolutePath; err = "" }
             }
         }
         Hint(tr("单个附件不超过 8 MB，合计不超过 12 MB；日志过大时自动只保留最近的部分。"))
@@ -209,8 +217,10 @@ internal fun FeedbackDialog() {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TextButton(tr("取消"), onClick = ::close, enabled = !busy, modifier = Modifier.weight(1f))
-            TextButton(if (busy) tr("提交中…") else tr("提交反馈"), enabled = enabled && !busy && n in DeskBeacon.FB_MIN..DeskBeacon.FB_MAX, modifier = Modifier.weight(1f),
+            TextButton(if (busy) tr("提交中…") else tr("提交反馈"), enabled = enabled && !busy && n <= DeskBeacon.FB_MAX, modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
+                    tried = true
+                    if (!chk.ok) return@TextButton
                     busy = true; err = ""
                     scope.launch {
                         val files = ArrayList<File>(shots)
@@ -236,5 +246,66 @@ internal fun FeedbackDialog() {
                 })
         }
         Hint(tr("提交即表示同意上传以上内容用于排查问题。"))
+    }
+}
+
+/** 12-19：问题描述不合格时的提示（文案同手机 LogPage 导出对话框）；合格返回 null */
+internal fun reasonHint(c: DeskTextCheck.Result): String? = when (c.issue) {
+    DeskTextCheck.Issue.NONE -> null
+    DeskTextCheck.Issue.TITLE_EMPTY -> tr("请填写标题")
+    DeskTextCheck.Issue.REASON_SHORT -> tr("遇到的具体问题至少 {0} 字（现在 {1} 字，标点和空格不算）", DeskTextCheck.MIN_REASON, c.reasonCount)
+    DeskTextCheck.Issue.REASON_REPEAT -> tr("请不要用重复的字或句子凑字数，具体说说遇到了什么、怎么复现")
+}
+
+/**
+ * 12-19（用户定）：反馈截图上传前本地压缩，画质优先、文字要清楚（手机端同规则，见手机 ShotCompress.kt）：
+ *  - 原图不超过 1 MB 且长边不超过 2560 px：不动；GIF（可能是动图）、webp（Java 自带解码器读不了）不动。
+ *  - 否则长边缩到 2560 px 以内（只缩不放，双三次插值），透明部分铺白底，存 JPEG 质量 92（截图文字仍清楚）。
+ *  - 压出来不比原图小就用原图。压缩失败（读不了 / 写不了）也用原图，只记日志。
+ */
+object ShotCompress {
+    const val MAX_SIDE = 2560
+    const val QUALITY = 0.92f
+    const val SKIP_BYTES = 1L shl 20
+
+    /** 目标尺寸（纯函数，自测覆盖）：长边超过 [MAX_SIDE] 时等比缩到 [MAX_SIDE]，否则原样 */
+    fun target(w: Int, h: Int): Pair<Int, Int> {
+        val m = maxOf(w, h)
+        if (m <= MAX_SIDE || m <= 0) return w to h
+        val k = MAX_SIDE.toDouble() / m
+        return maxOf(1, Math.round(w * k).toInt()) to maxOf(1, Math.round(h * k).toInt())
+    }
+
+    fun compress(src: File): File {
+        val ext = src.extension.lowercase()
+        if (ext == "gif" || ext == "webp") return src
+        return runCatching {
+            val img = javax.imageio.ImageIO.read(src) ?: return src
+            if (src.length() <= SKIP_BYTES && maxOf(img.width, img.height) <= MAX_SIDE) return src
+            val (w, h) = target(img.width, img.height)
+            val out = java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB)
+            val g = out.createGraphics()
+            try {
+                g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+                g.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING, java.awt.RenderingHints.VALUE_RENDER_QUALITY)
+                g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+                g.color = java.awt.Color.WHITE; g.fillRect(0, 0, w, h)
+                g.drawImage(img, 0, 0, w, h, null)
+            } finally { g.dispose() }
+            val dir = java.nio.file.Files.createTempDirectory("micmask-shot-").toFile().apply { deleteOnExit() }
+            val dst = File(dir, src.nameWithoutExtension.take(60) + ".jpg").apply { deleteOnExit() }
+            val wr = javax.imageio.ImageIO.getImageWritersByFormatName("jpeg").next()
+            try {
+                javax.imageio.ImageIO.createImageOutputStream(dst).use { ios ->
+                    wr.output = ios
+                    val p = wr.defaultWriteParam.apply { compressionMode = javax.imageio.ImageWriteParam.MODE_EXPLICIT; compressionQuality = QUALITY }
+                    wr.write(null, javax.imageio.IIOImage(out, null, null), p)
+                }
+            } finally { wr.dispose() }
+            if (dst.length() in 1 until src.length()) {
+                DeskLog.i("反馈", "截图已压缩：${img.width}x${img.height} ${src.length() / 1024} KB → ${w}x$h ${dst.length() / 1024} KB")
+                dst
+            } else { dst.delete(); src }
+        }.getOrElse { DeskLog.w("反馈", "截图压缩失败，用原图：${it.message}"); src }
     }
 }
