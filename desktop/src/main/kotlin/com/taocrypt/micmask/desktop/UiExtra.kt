@@ -201,7 +201,7 @@ fun GuideCard() {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Hint(tr("点一个最接近你用法的场景，MicMask 帮你设好输入通道 / 播放到 / 接收，并告诉你下一步；可以撤销。"))
             val items = listOf(
-                tr("手机当电脑麦克风") to tr("电脑接收手机声音，聊天 / 游戏里麦克风选 CABLE Output"),
+                tr("手机当电脑麦克风") to tr("手机说话 → 电脑「接收」→ CABLE Input → 聊天 / 游戏里选麦克风 CABLE Output"),
                 tr("电脑声音 / 变声软件发到手机") to tr("电脑播放的声音或某个程序的声音 → 「发送」→ 手机注入目标应用"),
                 tr("手机麦 → 电脑变声软件 → 回手机") to tr("手机原声到电脑，经电脑上的 RVC 等处理后再发回同一台手机"),
             )

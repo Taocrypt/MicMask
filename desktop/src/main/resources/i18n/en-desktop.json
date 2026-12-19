@@ -646,7 +646,7 @@
  "开始使用：选一个场景": "Get started: pick a scenario",
  "点一个最接近你用法的场景，MicMask 帮你设好输入通道 / 播放到 / 接收，并告诉你下一步；可以撤销。": "Pick the scenario closest to how you'll use it; MicMask sets up the input channel / play-to device / receive and tells you the next step. You can undo it.",
  "手机当电脑麦克风": "Phone as PC microphone",
- "电脑接收手机声音，聊天 / 游戏里麦克风选 CABLE Output": "PC receives the phone's audio; pick CABLE Output as the mic in chat / games",
+ "手机说话 → 电脑「接收」→ CABLE Input → 聊天 / 游戏里选麦克风 CABLE Output": "Speak into the phone \u2192 PC \"Receive\" \u2192 CABLE Input \u2192 choose CABLE Output as the mic in chat / games",
  "电脑声音 / 变声软件发到手机": "PC audio / voice changer to phone",
  "电脑播放的声音或某个程序的声音 → 「发送」→ 手机注入目标应用": "Audio played by the PC or one app → \"Send\" → phone injects it into the target app",
  "手机麦 → 电脑变声软件 → 回手机": "Phone mic → PC voice changer → back to phone",
