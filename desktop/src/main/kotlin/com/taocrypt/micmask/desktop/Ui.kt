@@ -1572,7 +1572,7 @@ private fun AboutPage() {
                     wallState == 0 -> tr("名单加载中…")
                     else -> tr("名单暂时无法加载，稍后再看")
                 })
-                if (DeskBeacon.enabled) SponsorBox(w?.plans.orEmpty()) else Link(tr("赞赏作者（爱发电）")) { openUrl(DeskBeacon.donateUrl()) }
+                if (DeskBeacon.enabled) SponsorBox(wall?.plans.orEmpty()) else Link(tr("赞赏作者（爱发电）")) { openUrl(DeskBeacon.donateUrl()) }
             }
         }
         Section(tr("第三方组件")) {
