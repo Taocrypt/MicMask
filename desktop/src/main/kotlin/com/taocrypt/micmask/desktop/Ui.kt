@@ -643,7 +643,7 @@ private fun TargetsCard() {
             if (cl != null && linkText.isBlank() && !busy) Link(tr("剪贴板里有「{0}」的链接，点这里导入", cl.name.ifEmpty { cl.hosts.first() })) { if (!DeskLink.connectLink(cl)) Dlg.linkCode = cl }
             Spacer(Modifier.height(4.dp))
             Text(tr("手动连接（IP）"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("对方 IP（可带端口，如 192.168.1.5:47310；USB：插着手机时填 127.0.0.1 会改走 USB，也可在上面列表选「（USB）」）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+            TextField(value = host, onValueChange = { host = it.trim().take(64) }, label = tr("对方 IP（如 192.168.1.5:47310；USB 填 127.0.0.1）"), singleLine = true, modifier = Modifier.fillMaxWidth())
             var usb by remember { mutableStateOf(DeskAdb.status) }
             var usbBusy by remember { mutableStateOf(false) }
             val usbScope = rememberCoroutineScope()

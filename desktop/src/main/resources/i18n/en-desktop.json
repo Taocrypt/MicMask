@@ -881,7 +881,7 @@
  "自动连接走 USB": "Auto-connect over USB",
  "现在有 {0} 台 USB 手机，127.0.0.1 分不出是哪一台：请在设备列表里选要连的那台「（USB）」": "{0} phones are on USB and 127.0.0.1 can't tell them apart. Pick the \"(USB)\" entry for the one you want in the device list",
  "USB（adb forward → 手机「接收」{0}）": "USB (adb forward → phone Receive {0})",
- "对方 IP（可带端口，如 192.168.1.5:47310；USB：插着手机时填 127.0.0.1 会改走 USB，也可在上面列表选「（USB）」）": "Device IP (port optional, e.g. 192.168.1.5:47310; USB: with a phone plugged in, 127.0.0.1 goes over USB, or pick \"(USB)\" in the list above)",
+ "对方 IP（如 192.168.1.5:47310；USB 填 127.0.0.1）": "Device IP (e.g. 192.168.1.5:47310; USB: 127.0.0.1)",
  "USB 优先": "USB first",
  "WLAN 优先，断了走 USB": "Wi-Fi first, USB when Wi-Fi drops",
  "只用 WLAN": "Wi-Fi only",
