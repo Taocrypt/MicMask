@@ -1545,12 +1545,11 @@ private fun AboutPage() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Link(tr("QQ 交流群 {0}", "780988679")) { openUrl("https://qm.qq.com/q/WHDZb3bXws") }
                     Link(tr("腾讯频道 {0}", QqChannel.NO)) { QqChannel.note = if (QqChannel.open()) "" else tr("没能打开浏览器，已复制频道号 {0}，请在 QQ 里搜索加入", QqChannel.NO) }
-                }
-                if (QqChannel.note.isNotEmpty()) Hint(QqChannel.note)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // 12-19（用户定）：使用说明、问题反馈接在腾讯频道右边同一行
                     Link(tr("使用说明")) { Ui.openManual() }
                     Link(tr("问题反馈（GitHub Issues）")) { openUrl("https://github.com/Taocrypt/MicMask/issues") }
                 }
+                if (QqChannel.note.isNotEmpty()) Hint(QqChannel.note)
             }
         }
         SlotCard("about")
