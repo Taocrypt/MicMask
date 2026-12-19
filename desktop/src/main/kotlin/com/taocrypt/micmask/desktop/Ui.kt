@@ -1573,25 +1573,12 @@ private fun AboutPage() {
         }
         Section(tr("赞赏")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(tr("赞赏墙"), fontSize = S14, fontWeight = FontWeight.SemiBold)
-                val w = wall
-                when {
-                    !DeskBeacon.enabled -> Hint(tr("本版本未启用（构建时没有配置后台密钥）。"))
-                    wallState == 0 -> Hint(tr("名单加载中…"))
-                    wallState == 2 || w == null -> Hint(tr("名单暂时无法加载，稍后再看"))
-                    else -> {
-                        val cur = w.sponsors.filter { !it.contributor && it.active }
-                        val past = w.sponsors.filter { !it.contributor && !it.active }
-                        val contrib = w.sponsors.filter { it.contributor } + w.contributors
-                        if (cur.isEmpty() && past.isEmpty()) Hint(tr("还没有赞助者，成为第一位吧"))
-                        else {
-                            Hint(tr("{0} 位赞助者，谢谢你们！", w.count.coerceAtLeast(cur.size + past.size)))
-                            if (cur.isNotEmpty()) Text(tr("当前赞助：") + cur.joinToString("、") { it.name + (it.tier?.let { t -> "（$t）" } ?: "") }, fontSize = S13)
-                            if (past.isNotEmpty()) Hint(tr("历史赞助：") + past.take(60).joinToString("、") { it.name } + (if (past.size > 60) tr(" 等 {0} 位", past.size) else ""))
-                        }
-                        if (contrib.isNotEmpty()) Hint(tr("贡献者：") + contrib.take(60).joinToString("、") { it.name })
-                    }
-                }
+                // 12-19（用户定）：赞赏墙 / 贡献墙改成和手机一样的弹幕样式（DeskSponsorWall.kt）
+                SponsorWallView(if (DeskBeacon.enabled && wallState == 1) wall else null, when {
+                    !DeskBeacon.enabled -> tr("本版本未启用（构建时没有配置后台密钥）。")
+                    wallState == 0 -> tr("名单加载中…")
+                    else -> tr("名单暂时无法加载，稍后再看")
+                })
                 if (DeskBeacon.enabled) SponsorBox(w?.plans.orEmpty()) else Link(tr("赞赏作者（爱发电）")) { openUrl(DeskBeacon.donateUrl()) }
             }
         }

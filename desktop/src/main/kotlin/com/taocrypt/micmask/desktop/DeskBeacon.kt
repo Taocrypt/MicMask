@@ -262,7 +262,9 @@ object DeskBeacon {
 
     // ------------------------------------------------ 赞赏墙
 
-    data class Entry(val name: String, val tier: String?, val active: Boolean, val contributor: Boolean, val remark: String?)
+    /** 12-19：补齐手机弹幕要用的字段（头像、金额、首次 / 最近赞助、到期、提交次数）；旧名单没有这些字段时为 0 / 空 */
+    data class Entry(val name: String, val tier: String?, val active: Boolean, val contributor: Boolean, val remark: String?,
+                     val avatar: String = "", val amount: Double = 0.0, val since: Long = 0, val last: Long = 0, val expire: Long = 0, val commits: Int = 0)
     data class Plan(val id: String, val title: String, val price: String)
     data class Wall(val count: Int, val total: Double, val sponsors: List<Entry>, val contributors: List<Entry>, val plans: List<Plan> = emptyList())
 
@@ -274,6 +276,11 @@ object DeskBeacon {
         return parseWall(JSONObject(r.body))
     }
 
+    /** 头像：avatar 优先；没有时填了 QQ 号就用 QQ 官方头像接口（同手机 SponsorWall.avatarOf） */
+    private fun avatarOf(o: JSONObject): String = o.optString("avatar").ifBlank {
+        o.optString("qq").filter { it.isDigit() }.takeIf { it.length in 5..12 }?.let { "https://q1.qlogo.cn/g?b=qq&nk=$it&s=100" } ?: ""
+    }
+
     fun parseWall(j: JSONObject): Wall {
         val now = System.currentTimeMillis() / 1000
         fun arr(k: String) = j.optJSONArray(k)?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
@@ -281,11 +288,12 @@ object DeskBeacon {
             val name = o.optString("name").trim(); if (name.isEmpty()) return@mapNotNull null
             val c = o.optString("kind", "sponsor") == "contributor"
             val exp = o.optLong("expire", 0)
-            Entry(name, if (c) null else o.optString("tier").ifEmpty { null }, c || exp == 0L || exp > now, c, o.optString("remark").ifEmpty { null })
+            Entry(name, if (c) null else o.optString("tier").ifEmpty { null }, c || exp == 0L || exp > now, c, o.optString("remark").ifEmpty { null },
+                avatar = avatarOf(o), amount = o.optDouble("amount", 0.0), since = o.optLong("since", 0), last = o.optLong("last", 0), expire = exp)
         }
         val gh = arr("contributors").mapNotNull { o ->
             val name = o.optString("name").ifEmpty { o.optString("login") }.trim(); if (name.isEmpty()) return@mapNotNull null
-            Entry(name, null, true, true, o.optString("remark").ifEmpty { null })
+            Entry(name, null, true, true, o.optString("remark").ifEmpty { null }, avatar = avatarOf(o).ifEmpty { o.optString("avatar_url") }, commits = o.optInt("contributions", 0))
         }
         val plans = arr("plans").mapNotNull { o -> Plan(o.optString("id").trim(), o.optString("title").trim(), o.optString("price").trim()).takeIf { it.id.isNotEmpty() && it.title.isNotEmpty() } }
         return Wall(j.optInt("count"), j.optDouble("total", 0.0), sp, gh, plans)

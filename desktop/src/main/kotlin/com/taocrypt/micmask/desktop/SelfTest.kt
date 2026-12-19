@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -964,6 +965,14 @@ object SelfTest {
             res += "传音页 ${w}x$h " + (m?.let { (l, r, c) -> "双栏 左 $l / 右 $r px（差 ${kotlin.math.abs(l - r)}），栏号 $c" } ?: "单栏")
         }
         DeskLink.stopPreview()
+        // 12-19：关于页赞赏墙弹幕（示例名单，浅色 / 深色）
+        for (mode in listOf(ColorSchemeMode.Light, ColorSchemeMode.Dark)) {
+            shot("sponsorwall-${mode.name.lowercase()}", 900, 360, frames = 40) {
+                MiuixTheme(controller = remember { ThemeController(mode) }) {
+                    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface).padding(16.dp)) { SponsorWallView(demoWall(), "") }
+                }
+            }
+        }
         shot("export-dialog", 900, 640) {
             MiuixTheme(controller = remember { ThemeController(ColorSchemeMode.Light) }) { Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) { ExportDialog() } }
         }
