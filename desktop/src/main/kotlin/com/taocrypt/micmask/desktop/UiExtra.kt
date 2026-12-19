@@ -385,16 +385,17 @@ fun BackupRow() {
     var msg by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Link(tr("备份设置…")) {
-                val f = chooseFile(true, "micmask-desktop-settings.properties") ?: return@Link
+        // 12-19（用户定）：备份、恢复做成两个并排按钮（原来是文字链接）
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TextButton(tr("备份设置…"), modifier = Modifier.weight(1f), onClick = backup@{
+                val f = chooseFile(true, "micmask-desktop-settings.properties") ?: return@backup
                 scope.launch {
                     msg = withContext(Dispatchers.IO) { runCatching { SettingsBackup.write(f, Settings.snapshot()); tr("已备份到 {0}", f.absolutePath) }.getOrElse { tr("备份失败：{0}", it.message ?: "") } }
                     DeskLink.addLog("设置备份：$msg")
                 }
-            }
-            Link(tr("从备份恢复…")) {
-                val f = chooseFile(false, "") ?: return@Link
+            })
+            TextButton(tr("从备份恢复…"), modifier = Modifier.weight(1f), onClick = restore@{
+                val f = chooseFile(false, "") ?: return@restore
                 scope.launch {
                     msg = withContext(Dispatchers.IO) {
                         runCatching {
@@ -406,7 +407,7 @@ fun BackupRow() {
                     }
                     DeskLink.addLog("设置恢复：$msg")
                 }
-            }
+            })
         }
         Hint(tr("备份文件不含安装 ID、本机设备 ID 和任何配对码，可以放心存到网盘；换电脑后恢复，再重新输入一次配对码即可。"))
         if (msg.isNotEmpty()) Hint(msg)
