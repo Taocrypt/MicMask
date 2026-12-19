@@ -63,6 +63,7 @@ import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
@@ -71,6 +72,7 @@ import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Link
 import top.yukonga.miuix.kmp.icon.extended.Notes
 import top.yukonga.miuix.kmp.icon.extended.Settings
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -1385,8 +1387,9 @@ private fun SettingsPage() {
                     Link(tr("保存 adb 路径")) { Settings.set("adb_path", adbPath.trim().trim('"')); DeskAdb.pathChanged(); Thread({ DeskAdb.startWatch() }, "mm-adb-start").apply { isDaemon = true; start() } }
                     if (AdbDownload.installedText == null) AdbDlLink()
                     Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
-                    AdbDlActions()
                 }
+                // 12-19（用户定）：已下载时「重新下载 / 删除」单独一行，在上面一行下面
+                if (AdbDownload.installedText != null) Row { AdbDlActions() }
                 AdbDlSettingsRow()
                 if (DeskAdb.tooOld != null) Hint(DeskAdb.missingText(), errC())
             }
@@ -1410,23 +1413,20 @@ private fun SettingsPage() {
                 onSelectedIndexChange = { chan = it; Updater.beta = it == 1 })
             UpdateMirrorSettings()
         }
+        // 12-19（用户定）：隐私与数据、帮助重新设计：说明文字改成带标题的条目，备份 / 恢复、使用说明 / 引导改成整行可点的条目（同手机「关于」页样式）
         Section(tr("隐私与数据")) {
             if (DeskBeacon.enabled) {
                 SwitchPreference(checked = DeskBeacon.analytics, onCheckedChange = { DeskBeacon.enableAnalytics(it) }, title = tr("匿名使用统计"),
                     summary = if (DeskBeacon.analytics) tr("只上报随机安装 ID、版本、Windows 版本、功能使用次数和崩溃类名，不含声音、设备名、IP、配对码和个人信息")
                         else tr("已关：只上报基础统计（启动次数、公告和推荐的曝光点击）"))
-            } else Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。")) }
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Hint(tr("配对码（本机的和已保存设备的）在设置文件里加密保存（Windows DPAPI，只有当前 Windows 用户能解开）。卸载时可以选择同时删除设置和日志（默认保留，升级 / 重装后赞助绑定和已保存设备都还在）。"))
-                // E4（12-09 第二批）：设置备份与恢复
-                BackupRow()
-            }
+            } else BasicComponent(title = tr("匿名使用统计"), summary = tr("统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。"))
+            BasicComponent(title = tr("配对码加密保存"), summary = tr("本机和已保存设备的配对码用 Windows DPAPI 加密，只有当前 Windows 用户能解开"))
+            BackupRow()
+            BasicComponent(title = tr("卸载与重装"), summary = tr("卸载时可以选择同时删除设置和日志；默认保留，重装后赞助绑定和已保存设备都还在"))
         }
         Section(tr("帮助")) {
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                Link(tr("使用说明")) { Ui.openManual() }
-                Link(tr("重新显示使用引导")) { Guide.reopen(); Ui.page = 0 }
-            }
+            ArrowPreference(title = tr("使用说明"), summary = tr("每个功能怎么用、常见问题怎么排查"), onClick = { Ui.openManual() })
+            ArrowPreference(title = tr("重新显示使用引导"), summary = tr("回到传音页，重新显示三个使用场景"), onClick = { Guide.reopen(); Ui.page = 0 })
         }
     }
 }

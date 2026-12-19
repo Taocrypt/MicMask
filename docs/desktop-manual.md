@@ -231,7 +231,7 @@ MicMask 电脑版和手机上的 MicMask 互传声音：
 - 反馈渠道（「关于」页可直接点开）：QQ 交流群 780988679（https://qm.qq.com/q/WHDZb3bXws）；QQ 群满了请加入腾讯频道 MicMask001（https://pd.qq.com/qqweb/qunpro/share?_wv=3&_wwv=128&appChannel=share&attaContentID=52e2f61d5f1b4354a3fc33b79c39a447&biz=ka&businessType=9&from=246610&inviteCode=2ShAXwM1bvp&mainSourceId=share&subSourceId=others ；打不开时在 QQ 里搜频道号）；GitHub Issues（https://github.com/Taocrypt/MicMask/issues）。
 - 反馈时请附上：电脑端导出的 zip、同一时段手机端的日志、所选的输入通道 / 播放设备、网络方式（同一 Wi-Fi / 组网名称）。
 - 日志页可按关键字搜索，「跟随最新」开着时新日志到来自动滚到底。
-- 「设置 › 隐私与数据」：**备份设置… / 从备份恢复…**（备份文件不含安装 ID、本机设备 ID 和任何配对码，可以放心存网盘；恢复后重启 MicMask 全部生效，已保存设备按 ID 合并，配对码沿用本机已有的）。配对码（本机的和已保存设备的）在设置文件里用 Windows DPAPI 加密保存，只有当前 Windows 用户能解开；设置文件拷到别的电脑上解不开时，本机配对码会重新生成、已保存设备要重新输入配对码。
+- 「设置 › 隐私与数据」：**备份设置 / 从备份恢复**（备份文件不含安装 ID、本机设备 ID 和任何配对码，可以放心存网盘；恢复后重启 MicMask 全部生效，已保存设备按 ID 合并，配对码沿用本机已有的）。配对码（本机的和已保存设备的）在设置文件里用 Windows DPAPI 加密保存，只有当前 Windows 用户能解开；设置文件拷到别的电脑上解不开时，本机配对码会重新生成、已保存设备要重新输入配对码。
 - 日志每 10 秒记录：接收（包数、丢包、抖动、缓冲、UDP/TCP、最大到达间隔、心跳超时、断流、漂移裁剪、电平），发送（增益前/后电平、AGC、限幅、音频引擎、手机缓冲、对端延迟）。
 
 ## 9. 远程组网（EasyTier / Tailscale / ZeroTier）

@@ -47,6 +47,7 @@ import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -384,34 +385,29 @@ fun TrayNotifyRow() {
 fun BackupRow() {
     var msg by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        // 12-19（用户定）：备份、恢复做成两个并排按钮（原来是文字链接）
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TextButton(tr("备份设置…"), modifier = Modifier.weight(1f), onClick = backup@{
-                val f = chooseFile(true, "micmask-desktop-settings.properties") ?: return@backup
-                scope.launch {
-                    msg = withContext(Dispatchers.IO) { runCatching { SettingsBackup.write(f, Settings.snapshot()); tr("已备份到 {0}", f.absolutePath) }.getOrElse { tr("备份失败：{0}", it.message ?: "") } }
-                    DeskLink.addLog("设置备份：$msg")
-                }
-            })
-            TextButton(tr("从备份恢复…"), modifier = Modifier.weight(1f), onClick = restore@{
-                val f = chooseFile(false, "") ?: return@restore
-                scope.launch {
-                    msg = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val m = SettingsBackup.read(f)
-                            for ((k, v) in m) if (k == SettingsBackup.SAVED) Settings.set(k, SettingsBackup.mergeSaved(Settings.get(k, "[]"), v)) else Settings.set(k, v)
-                            SavedDevices.reload()
-                            tr("已恢复 {0} 项设置；重启 MicMask 后全部生效（已保存设备的配对码不在备份里，同一台设备沿用本机已有的）", m.size)
-                        }.getOrElse { tr("恢复失败：{0}", it.message ?: "") }
-                    }
-                    DeskLink.addLog("设置恢复：$msg")
-                }
-            })
+    // 12-19（用户定）：备份、恢复改成整行可点的条目（同手机样式）；说明写在各自的副标题里
+    ArrowPreference(title = tr("备份设置"), summary = tr("导出到一个文件，可以存到网盘；不含安装 ID、本机设备 ID 和任何配对码"), onClick = {
+        val f = chooseFile(true, "micmask-desktop-settings.properties")
+        if (f != null) scope.launch {
+            msg = withContext(Dispatchers.IO) { runCatching { SettingsBackup.write(f, Settings.snapshot()); tr("已备份到 {0}", f.absolutePath) }.getOrElse { tr("备份失败：{0}", it.message ?: "") } }
+            DeskLink.addLog("设置备份：$msg")
         }
-        Hint(tr("备份文件不含安装 ID、本机设备 ID 和任何配对码，可以放心存到网盘；换电脑后恢复，再重新输入一次配对码即可。"))
-        if (msg.isNotEmpty()) Hint(msg)
-    }
+    })
+    ArrowPreference(title = tr("从备份恢复"), summary = tr("换电脑后用；恢复后重启 MicMask 生效，配对码再输入一次即可"), onClick = {
+        val f = chooseFile(false, "")
+        if (f != null) scope.launch {
+            msg = withContext(Dispatchers.IO) {
+                runCatching {
+                    val m = SettingsBackup.read(f)
+                    for ((k, v) in m) if (k == SettingsBackup.SAVED) Settings.set(k, SettingsBackup.mergeSaved(Settings.get(k, "[]"), v)) else Settings.set(k, v)
+                    SavedDevices.reload()
+                    tr("已恢复 {0} 项设置；重启 MicMask 后全部生效（已保存设备的配对码不在备份里，同一台设备沿用本机已有的）", m.size)
+                }.getOrElse { tr("恢复失败：{0}", it.message ?: "") }
+            }
+            DeskLink.addLog("设置恢复：$msg")
+        }
+    })
+    if (msg.isNotEmpty()) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(msg) }
 }
 
 /** 文件选择（Swing，在界面线程上模态弹出）：save = 保存对话框；返回 null = 取消 */
