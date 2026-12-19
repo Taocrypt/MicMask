@@ -926,14 +926,10 @@
  "延迟优先": "Low latency",
  "稳定优先": "Stability",
  "接收编码、立体声播放、多台手机同时接收、延迟模式": "Receive codec, stereo playback, multi-phone receive, latency mode",
- "配对码加密保存": "Pairing codes are encrypted",
- "本机和已保存设备的配对码用 Windows DPAPI 加密，只有当前 Windows 用户能解开": "Pairing codes for this PC and saved devices are encrypted with Windows DPAPI; only the current Windows user can decrypt them",
- "卸载与重装": "Uninstall & reinstall",
- "卸载时可以选择同时删除设置和日志；默认保留，重装后赞助绑定和已保存设备都还在": "When uninstalling you can choose to delete settings and logs too; by default they're kept, so sponsor binding and saved devices survive a reinstall",
  "每个功能怎么用、常见问题怎么排查": "How each feature works and how to troubleshoot common problems",
  "回到传音页，重新显示三个使用场景": "Go back to the Link page and show the three scenarios again",
  "备份设置": "Back up settings",
- "导出到一个文件，可以存到网盘；不含安装 ID、本机设备 ID 和任何配对码": "Export to a file you can keep in cloud storage; contains no install ID, device ID or pairing codes",
+ "导出到一个文件，可以存到网盘；不含安装 ID、本机设备 ID 和配对码（配对码用 Windows DPAPI 加密只存在本机）": "Export to a file you can keep in cloud storage; contains no install ID, device ID or pairing codes (pairing codes stay on this PC, encrypted with Windows DPAPI)",
  "从备份恢复": "Restore from backup",
- "换电脑后用；恢复后重启 MicMask 生效，配对码再输入一次即可": "Use it on a new PC; restart MicMask to apply, then enter pairing codes once more"
+ "换电脑或重装后用；恢复后重启 MicMask 生效，配对码再输入一次即可。卸载时默认保留设置，原地重装不用恢复": "Use it on a new PC or after a clean reinstall; restart MicMask to apply, then enter pairing codes once more. Uninstall keeps settings by default, so a reinstall in place needs no restore"
 }

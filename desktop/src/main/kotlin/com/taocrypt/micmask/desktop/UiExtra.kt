@@ -419,14 +419,14 @@ fun BackupRow() {
     var msg by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     // 12-19（用户定）：备份、恢复改成整行可点的条目（同手机样式）；说明写在各自的副标题里
-    ArrowPreference(title = tr("备份设置"), summary = tr("导出到一个文件，可以存到网盘；不含安装 ID、本机设备 ID 和任何配对码"), onClick = {
+    ArrowPreference(title = tr("备份设置"), summary = tr("导出到一个文件，可以存到网盘；不含安装 ID、本机设备 ID 和配对码（配对码用 Windows DPAPI 加密只存在本机）"), onClick = {
         val f = chooseFile(true, "micmask-desktop-settings.properties")
         if (f != null) scope.launch {
             msg = withContext(Dispatchers.IO) { runCatching { SettingsBackup.write(f, Settings.snapshot()); tr("已备份到 {0}", f.absolutePath) }.getOrElse { tr("备份失败：{0}", it.message ?: "") } }
             DeskLink.addLog("设置备份：$msg")
         }
     })
-    ArrowPreference(title = tr("从备份恢复"), summary = tr("换电脑后用；恢复后重启 MicMask 生效，配对码再输入一次即可"), onClick = {
+    ArrowPreference(title = tr("从备份恢复"), summary = tr("换电脑或重装后用；恢复后重启 MicMask 生效，配对码再输入一次即可。卸载时默认保留设置，原地重装不用恢复"), onClick = {
         val f = chooseFile(false, "")
         if (f != null) scope.launch {
             msg = withContext(Dispatchers.IO) {

@@ -1414,16 +1414,14 @@ private fun SettingsPage() {
                 onSelectedIndexChange = { chan = it; Updater.beta = it == 1 })
             UpdateMirrorSettings()
         }
-        // 12-19（用户定）：隐私与数据、帮助重新设计：说明文字改成带标题的条目，备份 / 恢复、使用说明 / 引导改成整行可点的条目（同手机「关于」页样式）
+        // 12-19（用户定）：隐私与数据、帮助重新设计：两条纯说明并进备份 / 恢复的副标题（单独成条和可点条目长得一样，容易混淆），备份 / 恢复、使用说明 / 引导改成整行可点的条目（同手机「关于」页样式）
         Section(tr("隐私与数据")) {
             if (DeskBeacon.enabled) {
                 SwitchPreference(checked = DeskBeacon.analytics, onCheckedChange = { DeskBeacon.enableAnalytics(it) }, title = tr("匿名使用统计"),
                     summary = if (DeskBeacon.analytics) tr("只上报随机安装 ID、版本、Windows 版本、功能使用次数和崩溃类名，不含声音、设备名、IP、配对码和个人信息")
                         else tr("已关：只上报基础统计（启动次数、公告和推荐的曝光点击）"))
             } else BasicComponent(title = tr("匿名使用统计"), summary = tr("统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。"))
-            BasicComponent(title = tr("配对码加密保存"), summary = tr("本机和已保存设备的配对码用 Windows DPAPI 加密，只有当前 Windows 用户能解开"))
             BackupRow()
-            BasicComponent(title = tr("卸载与重装"), summary = tr("卸载时可以选择同时删除设置和日志；默认保留，重装后赞助绑定和已保存设备都还在"))
         }
         Section(tr("帮助")) {
             ArrowPreference(title = tr("使用说明"), summary = tr("每个功能怎么用、常见问题怎么排查"), onClick = { Ui.openManual() })
