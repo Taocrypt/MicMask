@@ -1416,14 +1416,6 @@ private fun SettingsPage() {
                         else tr("已关：只上报基础统计（启动次数、公告和推荐的曝光点击）"))
             } else Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。")) }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Hint(tr("设置与已保存设备存在 {0}", Settings.dir.path))
-                Hint(tr("日志文件：{0}（按天保存，保留最近 7 个文件、最多 20 MB）", DeskLog.dir.path))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Link(tr("打开设置文件夹")) { runCatching { java.awt.Desktop.getDesktop().open(Settings.dir) } }
-                    Link(tr("打开日志文件夹")) { runCatching { java.awt.Desktop.getDesktop().open(DeskLog.dir) } }
-                    ExportLink()
-                }
-                Hint(tr("导出为 zip：日志 + 系统信息（Windows / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、设置项）。配对码和密钥不会写入。"))
                 Hint(tr("配对码（本机的和已保存设备的）在设置文件里加密保存（Windows DPAPI，只有当前 Windows 用户能解开）。卸载时可以选择同时删除设置和日志（默认保留，升级 / 重装后赞助绑定和已保存设备都还在）。"))
                 // E4（12-09 第二批）：设置备份与恢复
                 BackupRow()
@@ -1712,7 +1704,14 @@ private fun LogPage() {
             ExportLink()
         }
         TextField(value = q, onValueChange = { q = it.take(80) }, label = tr("搜索日志（关键字）"), singleLine = true, modifier = Modifier.fillMaxWidth())
+        // 12-19（用户定）：文件位置、打开文件夹从设置页「隐私与数据」挪到这里
+        Hint(tr("设置与已保存设备存在 {0}", Settings.dir.path))
         Hint(tr("日志文件：{0}（按天保存，保留最近 7 个文件、最多 20 MB）", DeskLog.dir.path) + (if (q.isNotBlank()) "  ·  " + tr("匹配 {0} 行", shown.size) else ""))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Link(tr("打开设置文件夹")) { runCatching { java.awt.Desktop.getDesktop().open(Settings.dir) } }
+            Link(tr("打开日志文件夹")) { runCatching { java.awt.Desktop.getDesktop().open(DeskLog.dir) } }
+        }
+        Hint(tr("导出为 zip：日志 + 系统信息（Windows / Java 版本、CPU 与内存、音频设备、网卡地址、版本号、设置项）。配对码和密钥不会写入。"))
         Card(Modifier.fillMaxWidth().weight(1f)) {
             SelectionContainer {
                 androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(14.dp), state = listState) {
