@@ -955,11 +955,7 @@ private fun CableCard() {
             // C12：CABLE 被设成系统默认设备
             if (has) CableDefaultWarn()
             Hint(tr("VB-CABLE 由 VB-Audio Software 提供，是捐赠软件（donationware），欢迎到 vb-cable.com 支持作者。MicMask 只原样附带其官方安装包，不修改。"))
-            // 12-19（用户定）：右边加「打开声音控制面板」（经典 mmsys.cpl：播放 / 录制设备列表）
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Link(tr("访问 vb-cable.com 支持作者")) { openUrl(VbCable.SITE) }
-                Link(tr("打开声音控制面板")) { runCatching { ProcessBuilder("control.exe", "mmsys.cpl").start() }.onFailure { DeskLog.w("系统", "打开声音控制面板失败：${it.message}") } }
-            }
+            Link(tr("访问 vb-cable.com 支持作者")) { openUrl(VbCable.SITE) }
         }
     }
 }
