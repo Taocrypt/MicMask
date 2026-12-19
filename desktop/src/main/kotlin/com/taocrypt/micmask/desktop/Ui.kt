@@ -1543,7 +1543,7 @@ private fun AboutPage() {
                 Hint(tr("更新通道：{0}（在「设置」里切换）", if (Updater.beta) tr("测试版") else tr("正式版")))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Link(tr("QQ 交流群 {0}", "780988679")) { openUrl("https://qm.qq.com/q/WHDZb3bXws") }
-                    Link(tr("腾讯频道 {0}（QQ 群满了请加频道）", QqChannel.NO)) { QqChannel.note = if (QqChannel.open()) "" else tr("没能打开浏览器，已复制频道号 {0}，请在 QQ 里搜索加入", QqChannel.NO) }
+                    Link(tr("腾讯频道 {0}", QqChannel.NO)) { QqChannel.note = if (QqChannel.open()) "" else tr("没能打开浏览器，已复制频道号 {0}，请在 QQ 里搜索加入", QqChannel.NO) }
                 }
                 if (QqChannel.note.isNotEmpty()) Hint(QqChannel.note)
                 Row(verticalAlignment = Alignment.CenterVertically) {

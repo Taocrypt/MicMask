@@ -454,7 +454,7 @@
  "（这个版本没有写更新说明）": "(No release notes for this version)",
  "（内容较长，完整说明见发布页）": "(Truncated — see the release page for the full notes)",
  "QQ 交流群 {0}": "QQ group {0}",
- "腾讯频道 {0}（QQ 群满了请加频道）": "Group full? Join our QQ Channel {0}",
+ "腾讯频道 {0}": "QQ Channel {0}",
  "127.0.0.1:{0} 是电脑自己的接收端口。USB 连接时请先在手机「发送」里连 127.0.0.1（手机「接收」开着），再在这里点发送，会走同一条连接传回手机": "127.0.0.1:{0} is this PC's own receive port. Over USB, first connect to 127.0.0.1 in Send on the phone (with Receive on), then send from here; audio goes back over that same connection",
  "接收编码（手机 → 电脑）": "Receive codec (phone → PC)",
  "MicMask 已经在运行（PID {0}），但没有响应，没能把它的窗口调出来。\n\n可以结束旧的 MicMask 再重新打开（正在进行的收发会中断）。": "MicMask is already running (PID {0}) but is not responding, so its window could not be brought up.\n\nYou can end the old MicMask and open it again (any ongoing send / receive will stop).",
