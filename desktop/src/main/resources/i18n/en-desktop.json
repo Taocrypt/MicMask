@@ -332,7 +332,7 @@
  "这笔赞助已经到期了。": "This sponsorship has expired.",
  "这笔赞助用订单号关联的次数已用完（每 30 天最多 3 次），{0} 后可再试，或在交流群联系作者。": "This sponsorship has used up its order-number links (max 3 per 30 days). Try again after {0}, or contact the author in the group.",
  "这笔赞助用订单号关联的次数已用完（每 30 天最多 3 次），请稍后再试或在交流群联系作者。": "This sponsorship has used up its order-number links (max 3 per 30 days). Please try again later or contact the author in the group.",
- "远程连接（Tailscale，实验）": "Remote connection (Tailscale, experimental)",
+ "远程连接": "Remote connection",
  "连上了但没有声音：手机那边可能静音或没在说话": "Connected but silent: the phone may be muted or nobody is talking",
  "连上了，但对方没有完成握手：手机可能不在「接收」状态，或该端口是别的程序": "Connected, but the handshake didn't finish: the phone may not be in Receive, or another program is on that port",
  "连接": "Connect",

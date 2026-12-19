@@ -1805,7 +1805,7 @@ fun openUrlOk(u: String): Boolean = runCatching {
 private fun TailscaleSection() {
     val ts = DeskTailscale
     var asking by remember { mutableStateOf(false) }
-    Section(tr("远程连接（Tailscale，实验）")) {
+    Section(tr("远程连接")) {
         SwitchPreference(checked = ts.enabled || asking, onCheckedChange = { on ->
             if (on) { if (ts.consented) ts.enable() else asking = true } else { asking = false; ts.disable() }
         }, title = tr("通过 Tailscale 远程连接"),
