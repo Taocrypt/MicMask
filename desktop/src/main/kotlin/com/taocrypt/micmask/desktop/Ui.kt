@@ -265,10 +265,10 @@ fun LinkPage() {
             // 12-17 第二轮（用户截图：全屏时左栏比右栏短，参考图上方左侧空一大块）：宽屏双栏改为瀑布式 —— 两栏各自往下排、不按行对齐，
             // 「耳返」「虚拟麦克风（VB-CABLE）」两张卡放到哪一栏按实测高度选，使两栏高度差最小；参考图仍整宽，放在两栏下面
             if (maxWidth >= 760.dp) MasonryCards(listOf(
-                MasonryCard(0) { Jump("tx") { SendCard() } }, MasonryCard(0) { Jump("targets") { TargetsCard() } },
+                MasonryCard(0) { Jump("targets") { TargetsCard() } }, MasonryCard(0) { Jump("tx") { SendCard() } },
                 MasonryCard(1) { Jump("rx") { ReceiveCard() } }, MasonryCard(-1) { MonitorCard() }, MasonryCard(-1) { Jump("cable") { CableCard() } },
             ))
-            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("tx") { SendCard() }; Jump("targets") { TargetsCard() }; Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
+            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("targets") { TargetsCard() }; Jump("tx") { SendCard() }; Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
         }
         Jump("graph") { DeviceGraphCard() }
         SlotCard("home_bottom")
@@ -357,6 +357,8 @@ private fun inputChoices(ins: List<AudioIO.Dev>, apps: List<NativeAudio.AppSessi
 /** 发送卡折叠状态（只在本次运行里记住，不写设置） */
 private object SendUi {
     var adv by mutableStateOf(false)
+    /** 12-19：接收卡「高级」折叠 */
+    var rxAdv by mutableStateOf(false)
     var help by mutableStateOf(false)
 }
 
@@ -483,7 +485,7 @@ private fun SendCard() {
             SwitchPreference(checked = DeskLink.plainInTunnel, onCheckedChange = { DeskLink.setPlain(it) }, title = tr("隧道内不加密"),
                 summary = tr("只对经 Tailscale / WireGuard / ZeroTier / EasyTier 等 VPN 隧道的连接生效（隧道本身已加密），省去音频加解密；局域网 / 公网直连始终加密。双方都打开才生效，下次连接起作用") +
                     if (DeskLink.plainInTunnel) "\n" + tr("⚠ 已打开：隧道里的音频只靠隧道保护（配对码认证与控制消息仍加密）") else "")
-            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("「接收编码（手机 → 电脑）」在右边接收卡里")) }
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("「接收编码（手机 → 电脑）」在右边接收卡的「高级」里")) }
         }
     }
 }
@@ -718,22 +720,38 @@ private fun ReceiveCard() {
         WindowDropdownPreference(items = labels.ifEmpty { listOf(tr("系统默认播放设备")) }, selectedIndex = outs.indexOf(sel).coerceAtLeast(0), title = tr("播放到"),
             summary = if (DeskLink.rxOn) tr("接收中不能更换，先关闭接收") else if (sel?.let { AudioIO.isCableInput(it.name) } == true) tr("VB-CABLE：系统里多出麦克风「CABLE Output」，聊天/游戏里选它") else tr("选「CABLE Input」才能当麦克风用；选扬声器/耳机 = 直接听"),
             enabled = !DeskLink.rxOn, onSelectedIndexChange = { DeskLink.setOutput(outs[it].name) })
-        // 12-08：接收编码偏好（手机 → 电脑）。协议「接收方偏好优先」，新版手机发给电脑时按这里；接收开着时不能改（会话里的偏好改不了）
-        // 12-09（C1）：从发送卡移到这里（它管的是手机 → 电脑这一路）
-        // 协议修订 2（A11）：接收中也能改，立即通知已连接的手机
-        WindowDropdownPreference(items = listOf(tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
-            selectedIndex = DeskLink.rxCodecPref, title = tr("接收编码（手机 → 电脑）"),
-            summary = tr("手机发给电脑时用的编码，改了立即通知已连接的手机（手机 2.1.1-alpha.13 及以后版本立即生效，更旧的手机按它自己的设置）。与左边「发送编码」互不影响") +
-                (if (DeskLink.rxCodecNote.isNotEmpty()) "\n" + DeskLink.rxCodecNote else ""),
-            onSelectedIndexChange = { DeskLink.setRxCodec(it) })
-        // 协议修订 2（B9b / B9a）：立体声播放、多台手机同时接收
-        StereoRxRow()
-        MultiRxBlock()
         // 协议修订 2（E8）：连着的手机的音色（多台时每台一行）
         // 同一台手机正被发送卡显示（发送中，如「请手机代为变声」）时，这里不再重复列出
         if (DeskLink.rxOn) { val txK = DeskLink.txPeerKey; PhoneVoiceBlock(DeskLink.rxPeerKeys().filter { it != txK }) }
-        // B4（12-09 第二批）：延迟模式（接收缓冲），马上生效
-        LatencyModeRow()
+        // 12-19：接收编码、立体声播放、多台同时接收、延迟模式收进「高级」（同发送卡）；标题行列出改过默认值的项
+        val rxChanged = listOfNotNull(
+            if (DeskLink.rxCodecPref == 1) tr("接收编码 {0}", "PCM") else null,
+            if (!DeskLink.stereoRx) tr("单声道播放") else null,
+            if (DeskLink.rxMulti) tr("多台同时接收（最多 {0} 台）", DeskLink.rxMax) else null,
+            when (DeskLink.latMode) { 0 -> tr("延迟优先"); 2 -> tr("稳定优先"); else -> null },
+        )
+        Row(Modifier.fillMaxWidth().clickable { SendUi.rxAdv = !SendUi.rxAdv }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(tr("高级"), fontSize = S14)
+                Hint(if (rxChanged.isEmpty()) tr("接收编码、立体声播放、多台手机同时接收、延迟模式") else tr("已改：{0}", rxChanged.joinToString(" · ")))
+            }
+            Text(if (SendUi.rxAdv) tr("收起 ▴") else tr("展开 ▾"), fontSize = S13, color = pri())
+        }
+        if (SendUi.rxAdv) {
+            // 12-08：接收编码偏好（手机 → 电脑）。协议「接收方偏好优先」，新版手机发给电脑时按这里；接收开着时不能改（会话里的偏好改不了）
+            // 12-09（C1）：从发送卡移到这里（它管的是手机 → 电脑这一路）
+            // 协议修订 2（A11）：接收中也能改，立即通知已连接的手机
+            WindowDropdownPreference(items = listOf(tr("Opus（省流量、抗丢包）"), tr("PCM（无压缩，USB / 热点直连）")),
+                selectedIndex = DeskLink.rxCodecPref, title = tr("接收编码（手机 → 电脑）"),
+                summary = tr("手机发给电脑时用的编码，改了立即通知已连接的手机（手机 2.1.1-alpha.13 及以后版本立即生效，更旧的手机按它自己的设置）。与左边「发送编码」互不影响") +
+                    (if (DeskLink.rxCodecNote.isNotEmpty()) "\n" + DeskLink.rxCodecNote else ""),
+                onSelectedIndexChange = { DeskLink.setRxCodec(it) })
+            // 协议修订 2（B9b / B9a）：立体声播放、多台手机同时接收
+            StereoRxRow()
+            MultiRxBlock()
+            // B4（12-09 第二批）：延迟模式（接收缓冲），马上生效
+            LatencyModeRow()
+        }
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (!DeskLink.rxOn && DeskLink.rxError.isNotEmpty()) {
                 Text(DeskLink.rxError, fontSize = S13, color = errC())

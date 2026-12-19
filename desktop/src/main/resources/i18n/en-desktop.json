@@ -496,7 +496,7 @@
  "发送编码 {0}": "send codec {0}",
  "高级": "Advanced",
  "已改：{0}": "Changed: {0}",
- "「接收编码（手机 → 电脑）」在右边接收卡里": "\"Receive codec (phone → PC)\" is in the Receive card on the right",
+ "「接收编码（手机 → 电脑）」在右边接收卡的「高级」里": "\"Receive codec (phone → PC)\" is under \"Advanced\" in the Receive card on the right",
  "Tailscale（插件）": "Tailscale (plugin)",
  "刷新本机地址": "Refresh addresses",
  "换了网络后地址和二维码会在 10 秒内自动更新": "After a network change, the addresses and QR code update automatically within 10 seconds",
@@ -923,5 +923,11 @@
  "音频": "Audio",
  "更新": "Updates",
  "隐私与数据": "Privacy & data",
- "帮助": "Help"
+ "帮助": "Help",
+ "接收编码 {0}": "Receive codec {0}",
+ "单声道播放": "Mono playback",
+ "多台同时接收（最多 {0} 台）": "Multi-phone receive (up to {0})",
+ "延迟优先": "Low latency",
+ "稳定优先": "Stability",
+ "接收编码、立体声播放、多台手机同时接收、延迟模式": "Receive codec, stereo playback, multi-phone receive, latency mode"
 }
