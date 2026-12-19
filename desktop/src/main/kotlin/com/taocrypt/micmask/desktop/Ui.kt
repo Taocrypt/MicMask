@@ -267,10 +267,11 @@ fun LinkPage() {
             if (maxWidth >= 760.dp) MasonryCards(listOf(
                 MasonryCard(0) { Jump("tx") { SendCard() } }, MasonryCard(0) { Jump("targets") { TargetsCard() } },
                 MasonryCard(1) { Jump("rx") { ReceiveCard() } }, MasonryCard(-1) { MonitorCard() }, MasonryCard(-1) { Jump("cable") { CableCard() } },
+                // 12-19（用户定）：参考图也进瀑布式，按高度补到短的那栏（原来整宽放在两栏下面，短栏下方留空）
+                MasonryCard(-1) { Jump("graph") { DeviceGraphCard() } },
             ))
-            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("tx") { SendCard() }; Jump("targets") { TargetsCard() }; Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
+            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("tx") { SendCard() }; Jump("targets") { TargetsCard() }; Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() }; Jump("graph") { DeviceGraphCard() } }
         }
-        Jump("graph") { DeviceGraphCard() }
         SlotCard("home_bottom")
     }
 }
