@@ -1228,7 +1228,7 @@ private fun NoticeDialog(n: DeskBeacon.Notice, blocking: Boolean) {
     fun done() { Dlg.noticeQueue = Dlg.noticeQueue.filter { it.id != n.id } }
     Overlay({ if (!blocking && n.force != "ack") done() }) {
         Text(n.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = if (n.kind == "risk" || blocking) errC() else MiuixTheme.colorScheme.onSurface)
-        SelectionContainer { Text(n.body, fontSize = S13, color = sub()) }
+        SelectionContainer { Text(noticeMd(n.body), fontSize = S13, color = sub()) }
         n.buttons.filter { it.url != null }.forEach { b -> Link(b.text.ifEmpty { tr("打开") }) { DeskBeacon.clicked(n, b.text); openUrl(b.url!!) } }
         if (blocking) Hint(tr("维护期间暂停使用，结束后会自动恢复。"), errC())
         else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1249,7 +1249,7 @@ private fun NoticeBanners() {
     list.filter { it.id !in closed }.take(2).forEach { n ->
         LaunchedEffect(n.id) { DeskBeacon.markShown(n) }
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(pri().copy(alpha = 0.10f)).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text(n.title, fontSize = S13, fontWeight = FontWeight.SemiBold); if (n.body.isNotBlank()) Hint(n.body) }
+            Column(Modifier.weight(1f)) { Text(n.title, fontSize = S13, fontWeight = FontWeight.SemiBold); if (n.body.isNotBlank()) Text(noticeMd(n.body), fontSize = S12, color = sub()) }
             n.buttons.firstOrNull { it.url != null }?.let { b -> Link(b.text.ifEmpty { tr("打开") }) { DeskBeacon.clicked(n, b.text); openUrl(b.url!!) } }
             Link(tr("关闭")) { closed = closed + n.id }
         }
@@ -1562,7 +1562,7 @@ private fun AboutPage() {
                     notices.isEmpty() -> Hint(tr("暂无公告"))
                     else -> notices.forEach { n ->
                         Text(n.title, fontSize = S14, fontWeight = FontWeight.SemiBold, color = if (n.kind == "risk") errC() else MiuixTheme.colorScheme.onSurface)
-                        SelectionContainer { Hint(n.body) }
+                        SelectionContainer { Text(noticeMd(n.body), fontSize = S12, color = sub()) }
                         n.buttons.filter { it.url != null }.forEach { b -> Link(b.text.ifEmpty { tr("打开") }) { DeskBeacon.clicked(n, b.text); openUrl(b.url!!) } }
                     }
                 }
