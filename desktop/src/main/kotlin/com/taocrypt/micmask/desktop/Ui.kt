@@ -1525,28 +1525,48 @@ private fun AboutPage() {
         // 12-19（用户定）：「版本」卡重新排版：顶部版本信息三行，检查更新 / 使用说明 / 问题反馈 / 交流群 / 频道改成整行可点的条目（同手机「关于」页）；
         // SmartScreen 与杀软说明只留在使用说明里（能打开关于页说明已经装好了）
         Section(tr("版本")) {
-            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(tr("MicMask 电脑版"), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text(BuildInfo.VERSION + " · " + (if (Updater.beta) tr("测试版通道") else tr("正式版通道")) + " · GPL-3.0", fontSize = S13, color = sub())
-                Text(tr("音频引擎：{0}", if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })), fontSize = S12, color = sub())
-            }
-            val rel = AutoUpdate.found
-            val busy = AutoUpdate.installing || AutoUpdate.checking
-            ArrowPreference(title = if (rel != null && !AutoUpdate.installing) tr("发现新版本") else tr("检查更新"),
-                summary = AutoUpdate.status.ifEmpty { tr("从 GitHub Release 检查电脑版新版本；更新通道在「设置」里切换") },
-                onClick = {
-                    when {
-                        busy -> Unit
-                        rel != null -> AutoUpdate.reopen()
-                        else -> Thread({ AutoUpdate.check(manual = true) }, "mm-upd-check").apply { isDaemon = true; start() }
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                // 12-19（用户定，第二版）：整行条目在宽窗口右边太空 → 左边版本信息、右边「检查更新」按钮；下面四个入口做成等宽方块，宽窗口一行四个，窄窗口两行两个
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(tr("MicMask 电脑版"), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        Text(BuildInfo.VERSION + " · " + (if (Updater.beta) tr("测试版通道") else tr("正式版通道")) + " · GPL-3.0", fontSize = S13, color = sub())
+                        Text(tr("音频引擎：{0}", if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.available) tr("WASAPI（mmaudio v{0}，Windows build {1}）", NativeAudio.version, NativeAudio.winBuild) else tr("DirectSound（{0}）", NativeAudio.loadError.ifEmpty { tr("设置里关掉了 WASAPI") })), fontSize = S12, color = sub())
                     }
-                })
-            ArrowPreference(title = tr("使用说明"), onClick = { Ui.openManual() })
-            ArrowPreference(title = tr("问题反馈"), summary = "GitHub Issues", onClick = { openUrl("https://github.com/Taocrypt/MicMask/issues") })
-            ArrowPreference(title = tr("QQ 交流群"), summary = "780988679", onClick = { openUrl("https://qm.qq.com/q/WHDZb3bXws") })
-            ArrowPreference(title = tr("腾讯频道"), summary = QqChannel.NO,
-                onClick = { QqChannel.note = if (QqChannel.open()) "" else tr("没能打开浏览器，已复制频道号 {0}，请在 QQ 里搜索加入", QqChannel.NO) })
-            if (QqChannel.note.isNotEmpty()) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(QqChannel.note) }
+                    Spacer(Modifier.width(16.dp))
+                    val rel = AutoUpdate.found
+                    val busy = AutoUpdate.installing || AutoUpdate.checking
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(if (rel != null && !AutoUpdate.installing) tr("发现新版本") else tr("检查更新"), enabled = !busy,
+                            colors = if (rel != null) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
+                            onClick = { if (rel != null) AutoUpdate.reopen() else Thread({ AutoUpdate.check(manual = true) }, "mm-upd-check").apply { isDaemon = true; start() } })
+                        if (AutoUpdate.status.isNotEmpty()) Text(AutoUpdate.status, fontSize = S12, color = sub(), maxLines = 2, modifier = Modifier.widthIn(max = 320.dp))
+                    }
+                }
+                val tiles = listOf<Triple<String, String, () -> Unit>>(
+                    Triple(tr("使用说明"), tr("每个功能怎么用"), { Ui.openManual() }),
+                    Triple(tr("问题反馈"), "GitHub Issues", { openUrl("https://github.com/Taocrypt/MicMask/issues") }),
+                    Triple(tr("QQ 交流群"), "780988679", { openUrl("https://qm.qq.com/q/WHDZb3bXws") }),
+                    Triple(tr("腾讯频道"), QqChannel.NO, { QqChannel.note = if (QqChannel.open()) "" else tr("没能打开浏览器，已复制频道号 {0}，请在 QQ 里搜索加入", QqChannel.NO) }),
+                )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val perRow = if (maxWidth >= 640.dp) 4 else 2
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        tiles.chunked(perRow).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                row.forEach { (t, sub0, go) ->
+                                    Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer)
+                                        .clickable(onClick = go).padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(t, fontSize = S14, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        Text(sub0, fontSize = S12, color = sub(), maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (QqChannel.note.isNotEmpty()) Hint(QqChannel.note)
+            }
         }
         SlotCard("about")
         Section(tr("公告")) {

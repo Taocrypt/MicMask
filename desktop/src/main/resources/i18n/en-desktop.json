@@ -931,7 +931,6 @@
  "测试版通道": "Beta channel",
  "正式版通道": "Stable channel",
  "检查更新": "Check for updates",
- "从 GitHub Release 检查电脑版新版本；更新通道在「设置」里切换": "Checks GitHub Releases for a new PC version; switch the update channel in Settings",
  "问题反馈": "Report a problem",
  "QQ 交流群": "QQ group",
  "腾讯频道": "Tencent channel",
@@ -941,5 +940,6 @@
  "请填写标题": "Please enter a title",
  "遇到的具体问题至少 {0} 字（现在 {1} 字，标点和空格不算）": "Problem details need at least {0} characters (now {1}; spaces and punctuation don't count)",
  "请不要用重复的字或句子凑字数，具体说说遇到了什么、怎么复现": "Please don't pad the problem details with repeated characters or sentences. Describe what happened and how to reproduce it",
- "标题（必填）": "Title (required)"
+ "标题（必填）": "Title (required)",
+ "每个功能怎么用": "How each feature works"
 }
