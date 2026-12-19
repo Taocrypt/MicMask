@@ -27,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -67,6 +69,37 @@ object CardJump {
     var target by mutableStateOf("")
 }
 
+/**
+ * 12-19（用户定）：状态条跳转目标。[CardJump.target] == [id] 时滚进视野，并在这一项上闪烁高亮 3 次（约 1.2 秒）。
+ * 可以包整张卡（tx / rx / targets / graph / cable），也可以只包卡里的一项（tx.input / rx.switch / rx.out）。
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun JumpTarget(id: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val req = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    val flash = remember { androidx.compose.animation.core.Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val c = pri()
+    androidx.compose.runtime.LaunchedEffect(CardJump.target) {
+        if (CardJump.target == id) {
+            kotlinx.coroutines.delay(50); req.bringIntoView()
+            // 闪烁放到独立协程：下面清空 target 会让这个 LaunchedEffect 重启，不能把动画打断
+            scope.launch {
+                repeat(3) {
+                    flash.animateTo(0.28f, androidx.compose.animation.core.tween(160))
+                    flash.animateTo(0f, androidx.compose.animation.core.tween(240))
+                }
+            }
+            CardJump.target = ""
+        }
+    }
+    Box(modifier.fillMaxWidth().bringIntoViewRequester(req).drawWithContent {
+        drawContent()
+        val a = flash.value
+        if (a > 0f) drawRoundRect(c.copy(alpha = a), cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
+    }) { content() }
+}
+
 @Composable
 private fun Seg(text: String, color: Color, onClick: () -> Unit) {
     Row(Modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.12f)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 5.dp),
@@ -80,7 +113,7 @@ private fun Seg(text: String, color: Color, onClick: () -> Unit) {
 private fun Arrow(text: String) { Text(" ─$text▶ ", fontSize = S12, color = sub(), maxLines = 1) }
 
 /**
- * 只读的整条链路：对方 ─接收▶ 播放到 ─(变声软件)▶ 输入通道 ─发送▶ 对方。每段绿 / 黄 / 灰 / 红，点一段滚到对应卡片。
+ * 只读的整条链路：对方 ─接收▶ 播放到 ─(变声软件)▶ 输入通道 ─发送▶ 对方。每段绿 / 黄 / 灰 / 红，点一段滚到对应项并闪烁高亮（12-19）。
  * 不是可编辑的拓扑图（用户否掉过）；详细接线看「声音设备参考图」。
  */
 @Composable
@@ -94,14 +127,14 @@ fun LinkStrip() {
     val peerTx = when (DeskLink.txPhase) { DeskLink.TxPhase.IDLE -> tr("发送关"); else -> DeskLink.txTarget }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).clip(RoundedCornerShape(10.dp)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f))
         .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Seg(peerRx, rxC) { CardJump.target = "rx" }
+        Seg(peerRx, rxC) { CardJump.target = "rx.switch" }
         Arrow(if (DeskLink.rxMuted) tr("接收（静音）") else tr("接收"))
-        Seg(tr("播放到 {0}", play.take(28)), rxC) { CardJump.target = "rx" }
+        Seg(tr("播放到 {0}", play.take(28)), rxC) { CardJump.target = "rx.out" }
         if (DeskLink.inputIsProcessed()) { Arrow(""); Seg(tr("变声软件"), if (DeskLink.txOn) txC else grey) { CardJump.target = "graph" } }
         Arrow("")
-        Seg(tr("输入 {0}", DeskLink.inputLabel(DeskLink.inputKey).take(28)), if (DeskLink.txOn) txC else grey) { CardJump.target = "tx" }
+        Seg(tr("输入 {0}", DeskLink.inputLabel(DeskLink.inputKey).take(28)), if (DeskLink.txOn) txC else grey) { CardJump.target = "tx.input" }
         Arrow(if (DeskLink.txSilent() && DeskLink.txOn) (if (Hotkeys.pttActive) tr("发送（按住说话）") else tr("发送（静音）")) else tr("发送"))
-        Seg(peerTx, txC) { CardJump.target = "targets" }
+        Seg(peerTx, txC) { CardJump.target = if (DeskLink.txPhase == DeskLink.TxPhase.IDLE) "targets" else "tx" }
     }
 }
 

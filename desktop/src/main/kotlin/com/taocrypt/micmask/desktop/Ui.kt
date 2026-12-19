@@ -330,14 +330,9 @@ private fun MasonryCards(cards: List<MasonryCard>) {
     }
 }
 
-/** C3：状态条点到这一段时把卡片滚进视野 */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+/** C3：状态条点到这一段时把卡片滚进视野（12-19 起同时闪烁高亮，见 [JumpTarget]） */
 @Composable
-private fun Jump(id: String, content: @Composable () -> Unit) {
-    val req = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
-    LaunchedEffect(CardJump.target) { if (CardJump.target == id) { delay(50); req.bringIntoView(); CardJump.target = "" } }
-    Box(Modifier.fillMaxWidth().bringIntoViewRequester(req)) { content() }
-}
+private fun Jump(id: String, content: @Composable () -> Unit) = JumpTarget(id, content = content)
 
 /** 输入通道列表：手机麦克风、系统默认、电脑麦克风、耳机麦克风 + 所有录音设备（全名 + 类型 + 默认标记） */
 private fun inputChoices(ins: List<AudioIO.Dev>, apps: List<NativeAudio.AppSession>): List<Pair<String, String>> {
@@ -385,9 +380,11 @@ private fun SendCard() {
         onDispose { DeskLink.stopPreview() }
     }
     Section(tr("发送：电脑 → 手机")) {
-        WindowDropdownPreference(items = choices.map { it.second }, selectedIndex = choices.indexOfFirst { it.first == key }.coerceAtLeast(0), title = tr("输入通道"),
-            summary = if (busy) tr("发送中不能更换，先停止发送") else tr("决定发给手机的声音和下面的电平表；设备插拔会自动刷新"),
-            enabled = !busy, onSelectedIndexChange = { DeskLink.setInput(choices[it].first) })
+        JumpTarget("tx.input") {  // 12-19：状态条点这一项 → 滚到这里并闪烁高亮
+            WindowDropdownPreference(items = choices.map { it.second }, selectedIndex = choices.indexOfFirst { it.first == key }.coerceAtLeast(0), title = tr("输入通道"),
+                summary = if (busy) tr("发送中不能更换，先停止发送") else tr("决定发给手机的声音和下面的电平表；设备插拔会自动刷新"),
+                enabled = !busy, onSelectedIndexChange = { DeskLink.setInput(choices[it].first) })
+        }
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (key == "phone") {
                 if (busy && DeskLink.relaySame) Hint(tr("正在把手机原声回传给同一台手机（手机接收注入时发送用真麦，不会回环）。回传的是原声，没经过电脑上的变声软件。"))
@@ -718,11 +715,15 @@ private fun ReceiveCard() {
     val sel = DeskLink.resolveOutput(outs.ifEmpty { listOf(AudioIO.Dev("", null, isDefault = true)) })
     val labels = outs.map { AudioIO.label(it, outs, false) }
     Section(tr("接收：手机 → 电脑（当电脑麦克风）")) {
-        SwitchPreference(checked = DeskLink.rxOn, onCheckedChange = { if (it) DeskLink.startReceive() else DeskLink.stopReceive() }, title = tr("接收手机的声音"),
-            summary = if (DeskLink.rxOn) DeskLink.rxStatus else tr("手机「传音」页 → 发送 → 选这台电脑 → 输入下面的配对码"))
-        WindowDropdownPreference(items = labels.ifEmpty { listOf(tr("系统默认播放设备")) }, selectedIndex = outs.indexOf(sel).coerceAtLeast(0), title = tr("播放到"),
-            summary = if (DeskLink.rxOn) tr("接收中不能更换，先关闭接收") else if (sel?.let { AudioIO.isCableInput(it.name) } == true) tr("VB-CABLE：系统里多出麦克风「CABLE Output」，聊天/游戏里选它") else tr("选「CABLE Input」才能当麦克风用；选扬声器/耳机 = 直接听"),
-            enabled = !DeskLink.rxOn, onSelectedIndexChange = { DeskLink.setOutput(outs[it].name) })
+        JumpTarget("rx.switch") {  // 12-19：状态条点这一项 → 滚到这里并闪烁高亮
+            SwitchPreference(checked = DeskLink.rxOn, onCheckedChange = { if (it) DeskLink.startReceive() else DeskLink.stopReceive() }, title = tr("接收手机的声音"),
+                summary = if (DeskLink.rxOn) DeskLink.rxStatus else tr("手机「传音」页 → 发送 → 选这台电脑 → 输入下面的配对码"))
+        }
+        JumpTarget("rx.out") {  // 12-19：状态条点这一项 → 滚到这里并闪烁高亮
+            WindowDropdownPreference(items = labels.ifEmpty { listOf(tr("系统默认播放设备")) }, selectedIndex = outs.indexOf(sel).coerceAtLeast(0), title = tr("播放到"),
+                summary = if (DeskLink.rxOn) tr("接收中不能更换，先关闭接收") else if (sel?.let { AudioIO.isCableInput(it.name) } == true) tr("VB-CABLE：系统里多出麦克风「CABLE Output」，聊天/游戏里选它") else tr("选「CABLE Input」才能当麦克风用；选扬声器/耳机 = 直接听"),
+                enabled = !DeskLink.rxOn, onSelectedIndexChange = { DeskLink.setOutput(outs[it].name) })
+        }
         // 协议修订 2（E8）：连着的手机的音色（多台时每台一行）
         // 同一台手机正被发送卡显示（发送中，如「请手机代为变声」）时，这里不再重复列出
         if (DeskLink.rxOn) { val txK = DeskLink.txPeerKey; PhoneVoiceBlock(DeskLink.rxPeerKeys().filter { it != txK }) }
