@@ -265,10 +265,10 @@ fun LinkPage() {
             // 12-17 第二轮（用户截图：全屏时左栏比右栏短，参考图上方左侧空一大块）：宽屏双栏改为瀑布式 —— 两栏各自往下排、不按行对齐，
             // 「耳返」「虚拟麦克风（VB-CABLE）」两张卡放到哪一栏按实测高度选，使两栏高度差最小；参考图仍整宽，放在两栏下面
             if (maxWidth >= 760.dp) MasonryCards(listOf(
-                MasonryCard(0) { Jump("targets") { TargetsCard() } }, MasonryCard(0) { Jump("tx") { SendCard() } },
+                MasonryCard(0) { Jump("tx") { SendCard() } }, MasonryCard(0) { Jump("targets") { TargetsCard() } },
                 MasonryCard(1) { Jump("rx") { ReceiveCard() } }, MasonryCard(-1) { MonitorCard() }, MasonryCard(-1) { Jump("cable") { CableCard() } },
             ))
-            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("targets") { TargetsCard() }; Jump("tx") { SendCard() }; Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
+            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Jump("tx") { SendCard() }; Jump("targets") { TargetsCard() }; Jump("rx") { ReceiveCard() }; MonitorCard(); Jump("cable") { CableCard() } }
         }
         Jump("graph") { DeviceGraphCard() }
         SlotCard("home_bottom")
