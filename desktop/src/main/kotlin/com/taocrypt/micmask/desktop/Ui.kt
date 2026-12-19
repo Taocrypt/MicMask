@@ -1384,6 +1384,7 @@ private fun SettingsPage() {
                     Link(tr("保存 adb 路径")) { Settings.set("adb_path", adbPath.trim().trim('"')); DeskAdb.pathChanged(); Thread({ DeskAdb.startWatch() }, "mm-adb-start").apply { isDaemon = true; start() } }
                     if (AdbDownload.installedText == null) AdbDlLink()
                     Link(tr("打开 Platform-Tools 官方下载页")) { openUrl(DeskAdb.PLATFORM_TOOLS_URL) }
+                    AdbDlActions()
                 }
                 AdbDlSettingsRow()
                 if (DeskAdb.tooOld != null) Hint(DeskAdb.missingText(), errC())

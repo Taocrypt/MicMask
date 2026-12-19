@@ -596,21 +596,23 @@ fun AdbDlDialog() {
     }
 }
 
-/** 设置页「adb 路径」下：已下载时显示版本与「重新下载 / 删除」 */
+/** 设置页「adb 路径」下：已下载时显示版本（「重新下载 / 删除」在上面一行，见 [AdbDlActions]） */
 @Composable
 fun AdbDlSettingsRow() {
     androidx.compose.runtime.LaunchedEffect(Unit) { withContext(Dispatchers.IO) { AdbDownload.refreshInstalled() } }
+    val txt = AdbDownload.installedText
+    if (txt != null) Hint(tr("已下载：{0}（{1}）", txt, AdbDownload.dir.path))
+}
+
+/** 12-19（用户定）：已下载时「重新下载 adb」「删除已下载的 adb」接在「保存 adb 路径」「打开 Platform-Tools 官方下载页」右边，同一行 */
+@Composable
+fun AdbDlActions() {
+    if (AdbDownload.installedText == null) return
     val scope = rememberCoroutineScope()
     var deleting by remember { mutableStateOf(false) }
-    val txt = AdbDownload.installedText
-    if (txt != null) {
-        Hint(tr("已下载：{0}（{1}）", txt, AdbDownload.dir.path))
-        Row {
-            AdbDlLink()
-            Link(if (deleting) tr("正在删除…") else tr("删除已下载的 adb"), enabled = !deleting && AdbDownload.phase != AdbDownload.Phase.RUNNING) {
-                deleting = true
-                scope.launch { withContext(Dispatchers.IO) { AdbDownload.delete() }; deleting = false }
-            }
-        }
+    AdbDlLink()
+    Link(if (deleting) tr("正在删除…") else tr("删除已下载的 adb"), enabled = !deleting && AdbDownload.phase != AdbDownload.Phase.RUNNING) {
+        deleting = true
+        scope.launch { withContext(Dispatchers.IO) { AdbDownload.delete() }; deleting = false }
     }
 }
