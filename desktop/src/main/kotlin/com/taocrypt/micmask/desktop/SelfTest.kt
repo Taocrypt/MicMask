@@ -1176,7 +1176,8 @@ object SelfTest {
         val builtIn = DeskBeacon.enabled
         if (!builtIn) {
             DeskBeacon.fetchConfig(); DeskBeacon.track("x"); DeskBeacon.flush()
-            require(DeskBeacon.sponsors() == null && DeskBeacon.requests == r0) { "未启用时发了请求" }
+            // 12-19：赞赏墙改为后台→GitHub 名单→本地缓存，不经后台密钥，这里只查后台请求数
+            require(DeskBeacon.requests == r0) { "未启用时发了请求" }
         }
         val ss = java.net.ServerSocket(0, 10, java.net.InetAddress.getLoopbackAddress())
         val got = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -1205,7 +1206,8 @@ object SelfTest {
             DeskBeacon.fetchConfig()
             val ids = DeskBeacon.notices().map { it.id }
             require(ids.sorted() == listOf(1L, 3L)) { "平台过滤 / 过期过滤不对：$ids" }
-            val w = DeskBeacon.sponsors() ?: error("赞赏墙 null")
+            val w = DeskBeacon.sponsors()
+            require(!DeskBeacon.wallFromCache && File(Settings.dir, "sponsors_cache.json").isFile) { "赞赏墙没写本地缓存" }
             require(w.sponsors.isEmpty() && w.contributors.isEmpty()) { "空赞赏墙解析出了名字" }
             DeskBeacon.enableAnalytics(true); DeskBeacon.track("selftest_event", mapOf("k" to 1)); DeskBeacon.flush()
             val ev = got.firstOrNull { it.startsWith("POST") } ?: error("没有上报：$got")
@@ -1215,7 +1217,7 @@ object SelfTest {
             return (if (builtIn) "本构建已启用后台（跳过 0 请求检查）" else "未启用时 0 请求") + "；模拟后台：公告 4→${ids.size} 条（平台/过期过滤）、空赞赏墙 0 个名字、统计 ch=windows plat=windows"
         } finally {
             DeskBeacon.enableAnalytics(oldA); DeskBeacon.testOverride = null; runCatching { ss.close() }
-            runCatching { File(Settings.dir, "beacon_config.json").delete(); File(Settings.dir, "beacon_queue.json").delete() }
+            runCatching { File(Settings.dir, "beacon_config.json").delete(); File(Settings.dir, "beacon_queue.json").delete(); File(Settings.dir, "sponsors_cache.json").delete() }
         }
     }
 
@@ -1373,7 +1375,7 @@ object SelfTest {
         return ss.localPort to { try { ss.close() } catch (_: Exception) {} }
     }
 
-    private fun cleanBeaconFiles() { runCatching { File(Settings.dir, "beacon_config.json").delete(); File(Settings.dir, "beacon_queue.json").delete() } }
+    private fun cleanBeaconFiles() { runCatching { File(Settings.dir, "beacon_config.json").delete(); File(Settings.dir, "beacon_queue.json").delete(); File(Settings.dir, "sponsors_cache.json").delete() } }
 
     /**
      * 赞助身份（照手机 BeaconHub）：模拟后台 config 带签名的 sponsor（自测密钥签，内容含 appId + 本机 installId）→ isSponsor、推荐位隐藏；

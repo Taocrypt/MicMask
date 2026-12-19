@@ -1515,9 +1515,10 @@ private fun AboutPage() {
         if (DeskBeacon.enabled) {
             // 打开关于页时配置超过 10 分钟就重拉：网页付款后不用重启就能看到赞助生效、推广隐藏
             launch(Dispatchers.IO) { DeskBeacon.refreshIfStale(10 * 60_000L) }
-            val r = withContext(Dispatchers.IO) { runCatching { DeskBeacon.sponsors() } }
-            wall = r.getOrNull(); wallState = if (r.isSuccess && wall != null) 1 else 2
         }
+        // 12-19：名单不依赖后台密钥（GitHub 名单 / 本地缓存兜底，同手机）
+        val r = withContext(Dispatchers.IO) { runCatching { DeskBeacon.sponsors() } }
+        wall = r.getOrNull(); wallState = if (r.isSuccess && wall != null) 1 else 2
     }
     val rev = DeskBeacon.configRev
     val notices = remember(rev) { DeskBeacon.notices() }
@@ -1587,8 +1588,7 @@ private fun AboutPage() {
         Section(tr("赞赏")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 // 12-19（用户定）：赞赏墙 / 贡献墙改成和手机一样的弹幕样式（DeskSponsorWall.kt）
-                SponsorWallView(if (DeskBeacon.enabled && wallState == 1) wall else null, when {
-                    !DeskBeacon.enabled -> tr("本版本未启用（构建时没有配置后台密钥）。")
+                SponsorWallView(if (wallState == 1) wall else null, when {
                     wallState == 0 -> tr("名单加载中…")
                     else -> tr("名单暂时无法加载，稍后再看")
                 })

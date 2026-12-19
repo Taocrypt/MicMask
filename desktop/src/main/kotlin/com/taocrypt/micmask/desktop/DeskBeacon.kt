@@ -268,12 +268,51 @@ object DeskBeacon {
     data class Plan(val id: String, val title: String, val price: String)
     data class Wall(val count: Int, val total: Double, val sponsors: List<Entry>, val contributors: List<Entry>, val plans: List<Plan> = emptyList())
 
-    /** 拉赞赏墙；未启用返回 null，失败抛异常（界面显示「暂时无法加载」），后台返回空表就是空表 —— 不编造任何名字 */
-    fun sponsors(): Wall? {
-        if (!enabled) return null
-        val r = req("$base/sponsors")
-        if (r.code != 200) throw IllegalStateException("HTTP ${r.code}")
-        return parseWall(JSONObject(r.body))
+    /** 12-19（同手机 SponsorWall.loadSponsors）：GitHub Action 定时生成的名单，后台拉不到时按顺序试 */
+    private val GITHUB_SPONSORS = listOf(
+        "https://raw.githubusercontent.com/Taocrypt/MicMask/main/sponsors/sponsors.json",
+        "https://cdn.jsdelivr.net/gh/Taocrypt/MicMask@main/sponsors/sponsors.json",
+    )
+    private val wallCacheFile get() = File(Settings.dir, "sponsors_cache.json")
+    /** 最近一次 [sponsors] 用的是本地缓存（联网都失败了） */
+    @Volatile var wallFromCache = false
+
+    /**
+     * 拉赞赏墙（12-19 起同手机）：后台接口优先（需构建时配了密钥）→ GitHub 上的 sponsors.json → 本地缓存；
+     * 联网拿到的都写缓存（GitHub 名单没有档位时沿用缓存里的档位）。全都没有才抛异常（界面显示「暂时无法加载」）。
+     * 后台返回空表就是空表 —— 不编造任何名字。
+     */
+    fun sponsors(): Wall {
+        val cached = runCatching { JSONObject(wallCacheFile.readText()) }.getOrNull()
+        fun keep(j: JSONObject): Wall {
+            if ((j.optJSONArray("plans")?.length() ?: 0) == 0) cached?.optJSONArray("plans")?.let { j.put("plans", it) }
+            val w = parseWall(j)
+            runCatching { wallCacheFile.writeText(j.toString()) }
+            wallFromCache = false
+            return w
+        }
+        if (enabled) runCatching {
+            val r = req("$base/sponsors")
+            if (r.code == 200) return keep(JSONObject(r.body))
+            DeskLog.w("赞赏", "名单接口 HTTP ${r.code}，改用 GitHub 名单")
+        }.onFailure { DeskLog.w("赞赏", "名单接口失败：${it.message}，改用 GitHub 名单") }
+        for (u in GITHUB_SPONSORS) runCatching {
+            val c = URL(u).openConnection() as HttpURLConnection
+            try {
+                c.connectTimeout = 8000; c.readTimeout = 8000; c.useCaches = false
+                c.setRequestProperty("User-Agent", "MicMask-Desktop/${BuildInfo.VERSION}")
+                if (c.responseCode == 200) {
+                    val b = c.inputStream.use { it.readBytes() }
+                    if (b.size <= (2 shl 20)) return keep(JSONObject(String(b, Charsets.UTF_8)))
+                }
+            } finally { c.disconnect() }
+        }
+        if (cached != null) {
+            DeskLog.w("赞赏", "名单联网都失败，用本地缓存")
+            wallFromCache = true
+            return parseWall(cached)
+        }
+        throw IllegalStateException("名单联网失败且没有本地缓存")
     }
 
     /** 头像：avatar 优先；没有时填了 QQ 号就用 QQ 官方头像接口（同手机 SponsorWall.avatarOf） */
