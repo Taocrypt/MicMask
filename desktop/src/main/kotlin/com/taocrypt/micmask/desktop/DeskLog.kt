@@ -243,13 +243,15 @@ object DeskLog {
      * 带问题描述的导出（导出对话框用，后台线程调用）：在日志里追加一行标记 → 打包（含 report.txt）到桌面 → 在资源管理器里选中该 zip。
      * 返回导出的文件；失败抛异常。
      */
-    fun exportWithReport(title: String, problem: String, type: String = ""): File {
+    fun exportWithReport(title: String, problem: String, type: String = "", contact: String = ""): File {
         val t = title.trim(); val pr = problem.trim()
         val dst = exportTarget(t, type = type)
         i("反馈", "==== 用户导出日志：${if (type.isNotEmpty()) "【$type】" else ""}「${t.ifEmpty { "（无标题）" }}」 问题描述 ${pr.length} 字 ====")
         val report = buildString {
             appendLine("问题类型：${type.ifEmpty { "（未选）" }}")
             appendLine("标题：${t.ifEmpty { "（未填）" }}")
+            // 12-19（用户定）：导出日志也可留联系方式（选填，只写进 report.txt，不写日志）
+            appendLine("联系方式：${contact.trim().ifEmpty { "（未填）" }}")
             appendLine("MicMask 电脑版 ${BuildInfo.VERSION}，导出时间 ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date())}")
             appendLine("系统 ${System.getProperty("os.name")} ${System.getProperty("os.version")}")
             appendLine()

@@ -163,7 +163,7 @@ internal fun FeedbackDialog() {
                 exporting = true
                 scope.launch {
                     // 直接导出到「导出日志」的保存位置（默认桌面）并在资源管理器里选中；问题描述用已填的反馈内容，表单不动
-                    val r = withContext(Dispatchers.IO) { runCatching { DeskLog.exportWithReport(tr("反馈"), content + (if (contact.isNotBlank()) "\n\n联系方式：" + contact else ""), "") } }
+                    val r = withContext(Dispatchers.IO) { runCatching { DeskLog.exportWithReport(tr("反馈"), content, "", contact) } }
                     exporting = false
                     r.onSuccess { fbNote = tr("已导出：{0}", it.absolutePath); DeskLog.i("反馈", "405 弹窗里导出日志：${it.name}") }
                         .onFailure { fbNote = tr("导出失败：{0}", it.message ?: it.javaClass.simpleName); DeskLog.e("反馈", "405 弹窗里导出日志失败：${it.message}") }

@@ -1722,6 +1722,7 @@ private fun ExportLink() {
 internal fun ExportDialog() {
     var title by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf("") }
+    var contact by remember { mutableStateOf("") }
     var type by remember { mutableStateOf("") }
     var dir by remember { mutableStateOf(DeskLog.exportDir()) }
     var busy by remember { mutableStateOf(false) }
@@ -1756,6 +1757,8 @@ internal fun ExportDialog() {
             if (Settings.get("export_dir").isNotEmpty()) Link(tr("恢复为桌面"), enabled = !busy) { Settings.set("export_dir", ""); dir = DeskLog.exportDir() }
         }
         TextField(value = problem, onValueChange = { problem = it.take(4000) }, label = tr("遇到的具体问题（必填，至少 20 字）"), singleLine = false, minLines = 4, maxLines = 10, modifier = Modifier.fillMaxWidth())
+        // 12-19（用户定）：同「反馈问题」，选填联系方式
+        TextField(value = contact, onValueChange = { contact = it.replace("\n", " ").take(100) }, label = tr("联系方式（选填：QQ / 邮箱，方便回复你）"), singleLine = true, modifier = Modifier.fillMaxWidth())
         reasonHint(chk)?.let { if (tried || problem.isNotBlank()) Hint(it, errC()) }
         if (err.isNotEmpty()) Hint(err, errC())
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1765,7 +1768,7 @@ internal fun ExportDialog() {
                 if (!chk.ok) return@TextButton
                 busy = true; err = ""
                 scope.launch {
-                    val r = withContext(Dispatchers.IO) { runCatching { DeskLog.exportWithReport(title, problem, type) } }
+                    val r = withContext(Dispatchers.IO) { runCatching { DeskLog.exportWithReport(title, problem, type, contact) } }
                     busy = false
                     r.onSuccess { ExportUi.lastMsg = tr("已导出：{0}", it.absolutePath); DeskLog.i("系统", ExportUi.lastMsg); ExportUi.open = false }
                         .onFailure { err = tr("导出失败：{0}", it.message ?: it.javaClass.simpleName); DeskLog.e("系统", err) }
