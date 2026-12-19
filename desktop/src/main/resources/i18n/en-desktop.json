@@ -195,7 +195,6 @@
  "插件没有这台电脑的版本（{0}）": "The plugin has no build for this computer ({0})",
  "播放到": "Play to",
  "播放设备已断开": "Playback device disconnected",
- "数据与日志": "Data & logs",
  "文件名：{0}": "File name: {0}",
  "日志": "Logs",
  "日志文件：{0}（按天保存，保留最近 7 个文件、最多 20 MB）": "Log files: {0} (one per day, keeps the latest 7 files, up to 20 MB)",
@@ -211,7 +210,6 @@
  "未发现": "Not seen",
  "未检测到 VB-CABLE。要把手机的声音当成电脑麦克风，需要先装它（只需一次，装完重启电脑）。": "VB-CABLE not found. To use the phone as a PC microphone, install it first (once; restart the PC afterwards).",
  "本机「{0}」· 监听 0.0.0.0:{1}（所有网卡，TCP/UDP）· 加密传输": "This PC \"{0}\" · listening on 0.0.0.0:{1} (all adapters, TCP/UDP) · encrypted",
- "本机设备名": "Device name",
  "本版本未启用（构建时没有配置后台密钥）。": "Not enabled in this build (no backend key configured at build time).",
  "来自 {0}": "From {0}",
  "标题（用作文件名，可留空）": "Title (used as the file name, optional)",
@@ -348,7 +346,6 @@
  "连接超时：{0}:{1} 没有回应。请确认手机开着「接收」、和电脑在同一网络（或同一个组网），IP 没填错": "Timed out: {0}:{1} didn't answer. Make sure Receive is on, the phone is on the same network (or virtual LAN) as the PC, and the IP is right",
  "退出 MicMask": "Quit MicMask",
  "选「CABLE Input」才能当麦克风用；选扬声器/耳机 = 直接听": "Pick \"CABLE Input\" to use it as a microphone; speakers/headphones = just listen",
- "通用": "General",
  "通过 Tailscale 远程连接": "Connect remotely via Tailscale",
  "遇到的具体问题（什么时候、做了什么、看到什么）": "What went wrong (when, what you did, what you saw)",
  "配对码": "Pairing code",
@@ -919,5 +916,12 @@
  " · 目标就是声音来源：没请它代为变声": " · Target is the audio source: not asking it to change the voice",
  "发送目标就是「手机麦克风」的来源手机：这次没请它代为变声（否则它会把自己的原声变声后传回，电脑播放的就成了变声结果）。「请手机代为变声」开关保留，发给另一台手机时照旧生效。": "The send target is the same phone that \"Phone mic\" comes from: it is not asked to change the voice this time (otherwise it would change its own raw voice and send it back, and the PC would play the changed voice). \"Ask the phone to change my voice\" stays on and still applies when sending to another phone.",
  "输入通道是「手机麦克风」：发给声音来源那台手机时不会请它代为变声（按设备 ID 判断，WLAN / USB 都算），只在发给另一台手机时生效": "Input is \"Phone mic\": the phone the audio comes from is never asked to change the voice (matched by device ID, over WLAN or USB); this only applies when sending to another phone",
- "已关闭「请手机代为变声」：这个场景用不到它；开着时手机会把电脑发回去的声音变声后再传回，电脑播放的就成了变声结果。需要时可在左边「发送」里重新打开，或点「撤销」。": "Turned off \"Ask the phone to change my voice\": this scenario doesn't need it; when on, the phone changes the audio the PC sends back and returns it, so the PC would play the changed voice. Turn it back on under \"Send\" on the left if needed, or click \"Undo\"."
+ "已关闭「请手机代为变声」：这个场景用不到它；开着时手机会把电脑发回去的声音变声后再传回，电脑播放的就成了变声结果。需要时可在左边「发送」里重新打开，或点「撤销」。": "Turned off \"Ask the phone to change my voice\": this scenario doesn't need it; when on, the phone changes the audio the PC sends back and returns it, so the PC would play the changed voice. Turn it back on under \"Send\" on the left if needed, or click \"Undo\".",
+ "外观与语言": "Appearance & language",
+ "启动与托盘": "Startup & tray",
+ "网络与连接": "Network & connection",
+ "音频": "Audio",
+ "更新": "Updates",
+ "隐私与数据": "Privacy & data",
+ "帮助": "Help"
 }

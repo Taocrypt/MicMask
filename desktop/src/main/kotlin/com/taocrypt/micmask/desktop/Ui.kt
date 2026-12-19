@@ -1317,33 +1317,39 @@ private fun UpdateMirrorSettings() {
 @Composable
 private fun SettingsPage() {
     Page(tr("设置")) {
-        Section(tr("通用")) {
+        // 12-19：设置按用途分组（只挪位置，开关、文案、字号不变）
+        Section(tr("外观与语言")) {
             WindowDropdownPreference(items = listOf(tr("跟随系统"), "简体中文", "English"), selectedIndex = I18n.lang, title = tr("语言"), onSelectedIndexChange = { I18n.set(it) })
             AppearanceRow()
+            var render by remember { mutableStateOf(if (Settings.get("render_api") == "SOFTWARE") 1 else 0) }
+            WindowDropdownPreference(items = listOf(tr("自动（显卡加速，默认）"), tr("软件渲染（更省内存）")), selectedIndex = render, title = tr("界面渲染"),
+                summary = tr("软件渲染约少占 30 MB 内存，界面动画时 CPU 略高；重启 MicMask 后生效。当前：{0}", Ui.renderApi),
+                onSelectedIndexChange = { render = it; Settings.set("render_api", if (it == 1) "SOFTWARE" else "") })
+        }
+        Section(tr("启动与托盘")) {
+            AutoStartRow()
             val ca = Settings.get("close_action")
             var close by remember { mutableStateOf(when (ca) { "exit" -> 1; "tray" -> 0; else -> 2 }) }
             WindowDropdownPreference(items = listOf(tr("最小化到托盘"), tr("直接退出"), tr("每次询问")), selectedIndex = close, title = tr("点关闭按钮时"),
                 summary = if (!Ui.trayOk) tr("这台电脑不支持托盘图标，关闭即退出") else tr("托盘里收发继续工作；托盘菜单可开始/停止接收和发送、退出"),
                 onSelectedIndexChange = { close = it; Settings.set("close_action", when (it) { 0 -> "tray"; 1 -> "exit"; else -> "" }) })
-            AutoStartRow()
+            SwitchPreference(checked = Ui.releaseOnTray, onCheckedChange = { Ui.releaseOnTray = it; Settings.setBool("tray_release", it) }, title = tr("缩到托盘时释放窗口"),
+                summary = tr("开：关到托盘时销毁窗口，更省内存，从托盘恢复稍慢；关（默认）：只隐藏窗口，恢复即时，隐藏期间暂停界面刷新"))
             TrayNotifyRow()
             var restore by remember { mutableStateOf(Settings.getBool("rx_restore", true)) }
             SwitchPreference(checked = restore, onCheckedChange = { restore = it; Settings.setBool("rx_restore", it) }, title = tr("启动时恢复接收"),
                 summary = tr("上次退出时开着「接收」，下次启动自动打开"))
-            SwitchPreference(checked = Ui.releaseOnTray, onCheckedChange = { Ui.releaseOnTray = it; Settings.setBool("tray_release", it) }, title = tr("缩到托盘时释放窗口"),
-                summary = tr("开：关到托盘时销毁窗口，更省内存，从托盘恢复稍慢；关（默认）：只隐藏窗口，恢复即时，隐藏期间暂停界面刷新"))
-            var render by remember { mutableStateOf(if (Settings.get("render_api") == "SOFTWARE") 1 else 0) }
-            WindowDropdownPreference(items = listOf(tr("自动（显卡加速，默认）"), tr("软件渲染（更省内存）")), selectedIndex = render, title = tr("界面渲染"),
-                summary = tr("软件渲染约少占 30 MB 内存，界面动画时 CPU 略高；重启 MicMask 后生效。当前：{0}", Ui.renderApi),
-                onSelectedIndexChange = { render = it; Settings.set("render_api", if (it == 1) "SOFTWARE" else "") })
-            var upd by remember { mutableStateOf(Settings.getBool("upd_auto", true)) }
-            SwitchPreference(checked = upd, onCheckedChange = { upd = it; Settings.setBool("upd_auto", it) }, title = tr("自动检查更新"),
-                summary = tr("启动几秒后在后台检查一次，之后每 12 小时检查一次；发现新版本弹窗提示（正在传音时等空闲再弹），不会自动下载。关掉后只在「关于」页手动检查"))
-            var chan by remember { mutableStateOf(if (Updater.beta) 1 else 0) }
-            WindowDropdownPreference(items = listOf(tr("正式版"), tr("测试版")), selectedIndex = chan, title = tr("更新通道"),
-                summary = if (chan == 1) tr("测试版：提示所有电脑版新版本（含 alpha / beta 测试版）") else tr("正式版：只提示正式发布的版本，不提示测试版"),
-                onSelectedIndexChange = { chan = it; Updater.beta = it == 1 })
-            UpdateMirrorSettings()
+        }
+        Section(tr("网络与连接")) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                var name by remember { mutableStateOf(DeskLink.deviceName) }
+                Hint(tr("手机扫描列表和握手里显示的名字（mDNS 广播用它）。默认「{0}」。", DeskLink.defaultName()))
+                TextField(value = name, onValueChange = { name = it.take(40) }, label = tr("设备名"), singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(tr("恢复默认"), onClick = { name = DeskLink.defaultName(); DeskLink.setName(name) }, modifier = Modifier.weight(1f))
+                    TextButton(tr("保存"), enabled = name.trim() != DeskLink.deviceName, onClick = { DeskLink.setName(name) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+                }
+            }
             var usbAuto by remember { mutableStateOf(DeskAdb.auto) }
             SwitchPreference(checked = usbAuto, onCheckedChange = { usbAuto = it; DeskAdb.auto = it }, title = tr("USB 自动连接"),
                 summary = tr("电脑上装了 adb 时：电脑「接收」开着，USB 连着并允许调试的手机自动做端口映射（adb reverse {0}），手机发送填 127.0.0.1 即可；关闭接收、关掉这个开关或退出 MicMask 时撤销映射（不再一直占着手机的 {0} 端口）。MicMask 安装包不附带 adb（可在下方一键从 Google 官方下载）", MmLink.DEFAULT_PORT))
@@ -1364,37 +1370,32 @@ private fun SettingsPage() {
                 AdbDlSettingsRow()
                 if (DeskAdb.tooOld != null) Hint(DeskAdb.missingText(), errC())
             }
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                Link(tr("使用说明")) { Ui.openManual() }
-                Link(tr("重新显示使用引导")) { Guide.reopen(); Ui.page = 0 }
-            }
         }
-        Section(tr("本机设备名")) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                var name by remember { mutableStateOf(DeskLink.deviceName) }
-                Hint(tr("手机扫描列表和握手里显示的名字（mDNS 广播用它）。默认「{0}」。", DeskLink.defaultName()))
-                TextField(value = name, onValueChange = { name = it.take(40) }, label = tr("设备名"), singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextButton(tr("恢复默认"), onClick = { name = DeskLink.defaultName(); DeskLink.setName(name) }, modifier = Modifier.weight(1f))
-                    TextButton(tr("保存"), enabled = name.trim() != DeskLink.deviceName, onClick = { DeskLink.setName(name) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
-                }
-            }
-        }
-        Section(tr("传音")) {
+        TailscaleSection()
+        Section(tr("音频")) {
             // C9（12-09）：「自动连接」开关只留传音页「手机」卡里那一个（两处是同一个设置）
             var nat by remember { mutableStateOf(NativeAudio.enabledSetting) }
             SwitchPreference(checked = nat, onCheckedChange = { nat = it; NativeAudio.enabledSetting = it }, title = tr("低延迟音频引擎（WASAPI）"),
                 summary = if (!NativeAudio.ready) tr("正在检测…") else if (NativeAudio.load() == null) tr("不可用：{0}。正在用 DirectSound（兼容模式）", NativeAudio.loadError)
                     else tr("开：WASAPI 共享模式，延迟更低，并支持按应用抓声音；关：DirectSound（兼容模式）。打不开的设备会自动回退。下次开始收发时生效"))
+        }
+        HotkeySection()
+        Section(tr("更新")) {
+            var upd by remember { mutableStateOf(Settings.getBool("upd_auto", true)) }
+            SwitchPreference(checked = upd, onCheckedChange = { upd = it; Settings.setBool("upd_auto", it) }, title = tr("自动检查更新"),
+                summary = tr("启动几秒后在后台检查一次，之后每 12 小时检查一次；发现新版本弹窗提示（正在传音时等空闲再弹），不会自动下载。关掉后只在「关于」页手动检查"))
+            var chan by remember { mutableStateOf(if (Updater.beta) 1 else 0) }
+            WindowDropdownPreference(items = listOf(tr("正式版"), tr("测试版")), selectedIndex = chan, title = tr("更新通道"),
+                summary = if (chan == 1) tr("测试版：提示所有电脑版新版本（含 alpha / beta 测试版）") else tr("正式版：只提示正式发布的版本，不提示测试版"),
+                onSelectedIndexChange = { chan = it; Updater.beta = it == 1 })
+            UpdateMirrorSettings()
+        }
+        Section(tr("隐私与数据")) {
             if (DeskBeacon.enabled) {
                 SwitchPreference(checked = DeskBeacon.analytics, onCheckedChange = { DeskBeacon.enableAnalytics(it) }, title = tr("匿名使用统计"),
                     summary = if (DeskBeacon.analytics) tr("只上报随机安装 ID、版本、Windows 版本、功能使用次数和崩溃类名，不含声音、设备名、IP、配对码和个人信息")
                         else tr("已关：只上报基础统计（启动次数、公告和推荐的曝光点击）"))
             } else Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Hint(tr("统计 / 公告 / 赞赏墙：本版本未启用（构建时没有配置后台密钥），不会发出任何统计请求。")) }
-        }
-        HotkeySection()
-        TailscaleSection()
-        Section(tr("数据与日志")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Hint(tr("设置与已保存设备存在 {0}", Settings.dir.path))
                 Hint(tr("日志文件：{0}（按天保存，保留最近 7 个文件、最多 20 MB）", DeskLog.dir.path))
@@ -1407,6 +1408,12 @@ private fun SettingsPage() {
                 Hint(tr("配对码（本机的和已保存设备的）在设置文件里加密保存（Windows DPAPI，只有当前 Windows 用户能解开）。卸载时可以选择同时删除设置和日志（默认保留，升级 / 重装后赞助绑定和已保存设备都还在）。"))
                 // E4（12-09 第二批）：设置备份与恢复
                 BackupRow()
+            }
+        }
+        Section(tr("帮助")) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                Link(tr("使用说明")) { Ui.openManual() }
+                Link(tr("重新显示使用引导")) { Guide.reopen(); Ui.page = 0 }
             }
         }
     }
