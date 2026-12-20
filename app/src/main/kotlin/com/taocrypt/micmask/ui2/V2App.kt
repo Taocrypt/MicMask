@@ -2052,6 +2052,8 @@ private class FxCtl(val label: String, val idx: Int, val min: Float, val max: Fl
         "Hz" -> if (v <= 25f) tr("关") else "${v.roundToInt()}Hz"
         "ms" -> "${v.roundToInt()}ms"
         "gate" -> if (v <= -79f) tr("关") else "${v.roundToInt()}dB"
+        "hum" -> when (v.roundToInt()) { 1 -> "50Hz"; 2 -> "60Hz"; else -> tr("关") }
+        "off0" -> if (v <= 0.005f) tr("关") else "${(norm(v) * 100).roundToInt()}"
         else -> "${(norm(v) * 100).roundToInt()}"
     }
 }
@@ -2073,6 +2075,12 @@ private val ctlHigh = FxCtl("高", FxChain.P_HIGH, -12f, 12f, "dB")
 private val ctlOut = FxCtl("总输出", FxChain.P_OUT, -12f, 12f, "dB")
 private val ctlPre = FxCtl("爆音", FxChain.P_PREAMP, 0f, 36f, "dB")
 private val ctlCrush = FxCtl("全损", FxChain.P_CRUSH, 0f, 1f)
+private val ctlDenoise = FxCtl("降噪", FxChain.P_DENOISE, 0f, 1f, "off0")
+private val ctlHum = FxCtl("去嗡", FxChain.P_HUM, 0f, 2f, "hum")
+private val ctlTube = FxCtl("电子管", FxChain.P_TUBE, 0f, 1f)
+private val ctlBass = FxCtl("动态低音", FxChain.P_BASS, 0f, 1f)
+private val ctlLimTh = FxCtl("限幅", FxChain.P_LIM_TH, -24f, -0.5f, "dB")
+private val ctlLimRel = FxCtl("释放", FxChain.P_LIM_REL, 10f, 500f, "ms")
 
 internal fun fx(vararg kv: Pair<Int, Float>): FloatArray = FxChain.neutral().also { a -> kv.forEach { (k, v) -> a[k] = v } }
 
@@ -2204,6 +2212,13 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
     Column {
         SectionHead(tr("场景预设"), vm, st)
         PresetBar(vm, st, 2, cardPresets.map { it.first }) { i -> vm.applyFxPreset(2, cardPresets[i].first, cardPresets[i].second) }
+        SmallTitle(tr("清理"))
+        Card(Modifier.fillMaxWidth().padding(PagePad)) {
+            Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                KnobRow(vm, st, listOf(ctlDenoise, ctlHum, ctlGate))
+                Text(tr("降噪去掉电流声、风扇声等底噪（约多 10 ms 延迟）；去嗡专消 50/60 Hz 交流嗡声。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+            }
+        }
         SmallTitle(tr("空间"))
         Card(Modifier.fillMaxWidth().padding(PagePad)) {
             Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2215,7 +2230,7 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
         Card(Modifier.fillMaxWidth().padding(PagePad)) {
             Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 KnobRow(vm, st, listOf(ctlComp, ctlDrive, ctlSub, ctlPre))
-                KnobRow(vm, st, listOf(ctlGate, ctlLowCut, ctlCrush))
+                KnobRow(vm, st, listOf(ctlTube, ctlBass, ctlLowCut, ctlCrush))
             }
         }
         SmallTitle(tr("均衡 / 总线"))
@@ -2225,6 +2240,10 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
                     Fader(tr(c.label), c.norm(st.fxCard[c.idx]), text = c.show(st.fxCard[c.idx]), reset = c.norm(FxChain.neutral()[c.idx])) { vm.setFx(2, c.idx, c.denorm(it)) }
                 }
             }
+        }
+        SmallTitle(tr("限幅"))
+        Card(Modifier.fillMaxWidth().padding(PagePad)) {
+            Column(Modifier.padding(vertical = 16.dp)) { KnobRow(vm, st, listOf(ctlLimTh, ctlLimRel)) }
         }
         Text(tr("双击旋钮或推子复位。耳返开关在设置里，外放会啸叫，请戴耳机。"), Modifier.padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 12.sp, color = Summary)
     }

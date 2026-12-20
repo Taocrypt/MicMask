@@ -2333,5 +2333,12 @@
   "{0} 大小不对（{1} 字节，应为 {2} 字节），不是官方文件或已损坏": "{0} has the wrong size ({1} bytes, expected {2} bytes); it isn't the official file or is corrupted",
   "{0}：高频补全模型正在下载，下完或取消后再导入": "{0}: high-frequency restoration models are downloading; import again after the download finishes or is cancelled",
   "已导入高频补全模型 {0}": "High-frequency restoration model imported: {0}",
-  "在声纹音色（MeanVC2）的实验功能里打开高频补全": "turn on High-frequency restoration under Experimental for a voiceprint voice (MeanVC2)"
+  "在声纹音色（MeanVC2）的实验功能里打开高频补全": "turn on High-frequency restoration under Experimental for a voiceprint voice (MeanVC2)",
+  "清理": "Cleanup",
+  "降噪去掉电流声、风扇声等底噪（约多 10 ms 延迟）；去嗡专消 50/60 Hz 交流嗡声。": "Denoise removes hiss, fan noise and other background noise (adds about 10 ms latency); De-hum removes 50/60 Hz mains hum.",
+  "限幅": "Limiter",
+  "去嗡": "De-hum",
+  "电子管": "Tube",
+  "动态低音": "Dyn bass",
+  "释放": "Release"
 }

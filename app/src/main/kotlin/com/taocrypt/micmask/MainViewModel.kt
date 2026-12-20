@@ -1203,6 +1203,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             for (k in 0 until n) out[i + k] = (buf[k].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
                             i += n; if (i % (hop * 50) == 0) _state.value = _state.value.copy(clipProgress = i.toFloat() / x.size)
                         }
+                        fx.release()
                         out
                     }
                     val dir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "clips").also { it.mkdirs() }
@@ -1482,7 +1483,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadFx(key: String): List<Float> {
         val raw = prefs.getString(key, null) ?: return com.taocrypt.micmask.inject.FxChain.neutral().toList()
         val a = raw.split(',').mapNotNull { it.toFloatOrNull() }
-        return if (a.size == com.taocrypt.micmask.inject.FxChain.N) a else com.taocrypt.micmask.inject.FxChain.neutral().toList()
+        // feat/soundcard-dsp：参数从 17 项扩到 FxChain.N 项，旧设置补齐新项的默认值（不再整个丢掉）
+        return if (a.size >= 17) com.taocrypt.micmask.inject.FxChain.pad(a.toFloatArray()).toList() else com.taocrypt.micmask.inject.FxChain.neutral().toList()
     }
     /** 当前模式该用的效果参数：AI 按「后期效果」（默认无 = 中性），音调用音色参数，声卡用机架参数 */
     fun activeFx(st: UiState = _state.value): FloatArray = when (st.liveMode) {

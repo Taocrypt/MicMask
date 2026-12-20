@@ -4,7 +4,10 @@ import kotlin.math.*
 
 /**
  * 轻量效果链（48k 单声道，逐样本，手机上每 10 ms 一块约 0.1 ms 级）。
- * 顺序：噪声门 → 低切 → 三段 EQ → 激励/失真 → 压限 → 合唱/叠声 → 回声 → 混响 → 输出增益/限幅。
+ * 顺序：降噪(RNNoise) → 去嗡 → 噪声门(扩展器) → 低切 → 三段 EQ → 动态低音 → 爆音 → 全损 → 激励 → 电子管 → 压限 → 合唱/叠声 → 回声 → 混响 → 输出增益/限幅。
+ * feat/soundcard-dsp：针对「电流底噪」——加降噪 / 去嗡；噪声门改为带迟滞与保持的扩展器；压缩补偿与激励不再把底噪一起抬高；
+ * 参数改动按控制速率平滑（拖旋钮不再咔哒）；激励 / 电子管用一阶 ADAA 抗混叠。电子管、动态低音、限幅阈值 / 释放思路参考
+ * JamesDSP（RootlessJamesDSP，GPL-3.0），代码为自写。
  * 参数用一个 FloatArray 传（Binder 简单），索引见 P_*。所有值都是「界面值」，这里换算。
  */
 class FxChain(private val sr: Int = 48000) {
@@ -26,25 +29,38 @@ class FxChain(private val sr: Int = 48000) {
         const val P_DUCK = 14     // 低音炮/低频增强 0..1（club）
         const val P_CRUSH = 15    // 全损：降采样+降位深 0..1
         const val P_PREAMP = 16   // 爆音：前级增益 dB 0..36，之后硬削波
-        const val N = 17
+        const val P_DENOISE = 17  // 降噪（RNNoise）强度 0(关)..1
+        const val P_HUM = 18      // 去嗡：0 关 / 1 = 50 Hz / 2 = 60 Hz（基频 + 3 个谐波陷波）
+        const val P_TUBE = 19     // 电子管 0..1（偶次谐波温暖感）
+        const val P_BASS = 20     // 动态低音 0..1（低频不足时补，够了就收，不抬底噪）
+        const val P_LIM_TH = 21   // 限幅阈值 dBFS -24..-0.5
+        const val P_LIM_REL = 22  // 限幅释放 ms 10..500
+        const val N = 23
+        /** 17 项的旧参数（旧预设 / 旧设置）补齐到 [N] 项 */
+        fun pad(a: FloatArray): FloatArray = if (a.size >= N) a.copyOf(N) else neutral().also { System.arraycopy(a, 0, it, 0, a.size) }
         fun neutral() = FloatArray(N).also {
             it[P_GATE] = -80f; it[P_LOWCUT] = 20f; it[P_ECHO_MS] = 250f; it[P_ECHO_FB] = 0.35f; it[P_ROOM] = 0.5f
+            it[P_LIM_TH] = -1f; it[P_LIM_REL] = 80f
         }
         fun isNeutral(p: FloatArray): Boolean {
-            val n = neutral()
-            for (i in 0 until N) if (abs(p[i] - n[i]) > 1e-3f && i != P_ECHO_MS && i != P_ECHO_FB && i != P_ROOM) return false
+            val n = neutral(); val q = pad(p)
+            for (i in 0 until N) if (abs(q[i] - n[i]) > 1e-3f && i != P_ECHO_MS && i != P_ECHO_FB && i != P_ROOM && i != P_LIM_TH && i != P_LIM_REL) return false
             return true
         }
     }
 
     @Volatile private var pending: FloatArray? = null
     private var p = neutral()
-    fun set(params: FloatArray) { if (params.size >= N) pending = params.copyOf(N) }
+    fun set(params: FloatArray) { if (params.size >= 17) pending = pad(params) }
 
     // ---- biquad ----
     private class Bq { var b0 = 1f; var b1 = 0f; var b2 = 0f; var a1 = 0f; var a2 = 0f; var z1 = 0f; var z2 = 0f
         fun run(x: Float): Float { val y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y } }
     private val hpf = Bq(); private val lo = Bq(); private val mid = Bq(); private val hi = Bq(); private val sub = Bq()
+    private val hum = Array(4) { Bq() }; private var humN = 0
+    private val bassLp = Bq(); private val bassLp2 = Bq()
+    private fun setNotch(q: Bq, f: Float, Q: Double) { val w = 2 * PI * f / sr; val a = sin(w) / (2 * Q); val c = cos(w)
+        norm(q, 1.0, -2 * c, 1.0, 1 + a, -2 * c, 1 - a) }
 
     private fun setHp(q: Bq, f: Float) { val w = 2 * PI * f / sr; val c = cos(w); val a = sin(w) / (2 * 0.707)
         norm(q, (1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + a, -2 * c, 1 - a) }
@@ -65,6 +81,11 @@ class FxChain(private val sr: Int = 48000) {
 
     // ---- 动态 ----
     private var gateEnv = 0f; private var gateG = 1f; private var compEnv = 0f
+    // 扩展器：开门阈值 / 关门阈值（低 6 dB 迟滞）、保持 80 ms、关门后衰减到 -40 dB（不是硬静音，避免一开一关的咔哒和「呼吸」）
+    private var gateOpen = false; private var gateHold = 0; private val gateHoldN = (0.08f * sr).toInt()
+    private val gateAtk = 1f - exp(-1f / (0.001f * sr)); private val gateRelC = 1f - exp(-1f / (0.12f * sr))
+    private val GATE_FLOOR = 0.01f
+    private var gateThClose = 0f
     private val atk = exp(-1f / (0.003f * sr)); private val rel = exp(-1f / (0.12f * sr))
 
     // ---- 合唱 ----
@@ -84,16 +105,41 @@ class FxChain(private val sr: Int = 48000) {
     private var outG = 1f; private var subAmt = 0f; private var active = false
     private var preG = 1f; private var crush = 0f; private var crHold = 0f; private var crCnt = 0f; private var crStep = 1f; private var crQ = 0f
     private val bandLp = Bq()
+    // ---- 平滑（控制速率 32 样本）：EQ / 低切 / 增益类参数朝目标走，系数随之重算 ----
+    private val CTRL = 32; private var ctrlCnt = 0
+    private var curLow = 0f; private var curMid = 0f; private var curHigh = 0f; private var curLc = 20f
+    private var curOut = 1f; private var curPre = 1f
+    private var tube = 0f; private var tubeA = 1f; private var tubeB = 0f; private var tubeX1 = 0f; private var tubeF1 = 0f
+    private var drvX1 = 0f; private var drvF1 = 0f; private var drvK = 1f; private var drvEnv = 0f
+    private var bass = 0f; private var bassEnv = 0f; private var fullEnv = 0f; private var bassG = 0f
+    private var limCeil = 0.9f; private var limRel = 0f
+    // ---- 降噪 ----
+    private var dn = 0f; private var rn: RnNoise? = null
+    private val dnIn = FloatArray(RnNoise.FRAME * 2); private var dnInN = 0
+    private val dnOut = FloatArray(RnNoise.FRAME * 3); private var dnOutN = 0
+    private val dnFrame = FloatArray(RnNoise.FRAME); private val dnDry = FloatArray(RnNoise.FRAME); private val dnDryPrev = FloatArray(RnNoise.FRAME)
+    private var dnPrimed = false
+    @Volatile var lastVad = -1f; private set
+    /** 释放原生降噪状态（FxChain 用完时调；不调也只是进程内一份小内存） */
+    fun release() { rn?.release(); rn = null }
 
     private fun apply(n: FloatArray) {
         p = n
         gateOn = n[P_GATE] > -79f; gateTh = 10f.pow(n[P_GATE] / 20f)
-        lcOn = n[P_LOWCUT] > 25f; if (lcOn) setHp(hpf, n[P_LOWCUT])
-        setShelf(lo, 120f, n[P_LOW], false); setPeak(mid, 1500f, n[P_MID], 0.9); setShelf(hi, 6000f, n[P_HIGH], true)
+        gateThClose = gateTh * 0.5f
+        lcOn = n[P_LOWCUT] > 25f || curLc > 25f
+        humN = when (n[P_HUM].roundToInt()) { 1 -> 4; 2 -> 4; else -> 0 }
+        if (humN > 0) { val f0 = if (n[P_HUM].roundToInt() == 2) 60f else 50f; for (k in 0 until 4) setNotch(hum[k], f0 * (k + 1), 25.0 + 5.0 * k) }
+        tube = n[P_TUBE].coerceIn(0f, 1f); tubeA = 1f + tube * 6f; tubeB = 0.15f + 0.2f * tube
+        bass = n[P_BASS].coerceIn(0f, 1f); setLp(bassLp, 100f); setLp(bassLp2, 100f)
+        limCeil = 10f.pow(n[P_LIM_TH].coerceIn(-24f, -0.5f) / 20f)
+        limRel = exp(-1f / (n[P_LIM_REL].coerceIn(10f, 500f) / 1000f * sr))
+        dn = if (sr == 48000) n[P_DENOISE].coerceIn(0f, 1f) else 0f   // RNNoise 只支持 48 kHz
+        if (dn > 0f && rn == null && RnNoise.available) rn = RnNoise().takeIf { it.ok }
         drive = n[P_DRIVE].coerceIn(0f, 1f); comp = n[P_COMP].coerceIn(0f, 1f); chorus = n[P_CHORUS].coerceIn(0f, 1f)
         echo = n[P_ECHO].coerceIn(0f, 1f); ecLen = (n[P_ECHO_MS].coerceIn(60f, 600f) * sr / 1000).toInt().coerceAtMost(ecBuf.size - 1); ecFb = n[P_ECHO_FB].coerceIn(0f, 0.85f)
         rev = n[P_REVERB].coerceIn(0f, 1f); val room = n[P_ROOM].coerceIn(0f, 1f); fb = 0.70f + 0.28f * room; damp = 0.4f - 0.3f * room
-        outG = 10f.pow(n[P_OUT].coerceIn(-24f, 24f) / 20f); subAmt = n[P_DUCK].coerceIn(0f, 1f); setLp(sub, 110f)
+        outG = 10f.pow(n[P_OUT].coerceIn(-24f, 24f) / 20f); drvK = 1f + drive * 20f; subAmt = n[P_DUCK].coerceIn(0f, 1f); setLp(sub, 110f)
         preG = 10f.pow(n[P_PREAMP].coerceIn(0f, 36f) / 20f)
         crush = n[P_CRUSH].coerceIn(0f, 1f)
         crStep = 1f + crush * 7f                       // 48k → 最低约 6k
@@ -102,37 +148,119 @@ class FxChain(private val sr: Int = 48000) {
         active = !isNeutral(n)
     }
 
-    init { apply(p) }
+    init { apply(p); curOut = outG; curPre = preG; curLow = p[P_LOW]; curMid = p[P_MID]; curHigh = p[P_HIGH]; curLc = p[P_LOWCUT]; ctrl(true) }
+
+    /** 控制速率：EQ / 低切 / 增益朝目标平滑（约 20 ms 走完 63%），系数随之重算 */
+    private fun ctrl(force: Boolean) {
+        val k = 0.08f
+        fun ap(c: Float, t: Float, eps: Float) = if (abs(t - c) < eps) t else c + (t - c) * k
+        val nl = ap(curLow, p[P_LOW], 0.01f); val nm = ap(curMid, p[P_MID], 0.01f); val nh = ap(curHigh, p[P_HIGH], 0.01f); val nc = ap(curLc, p[P_LOWCUT], 0.2f)
+        if (force || nl != curLow) { curLow = nl; setShelf(lo, 120f, curLow, false) }
+        if (force || nm != curMid) { curMid = nm; setPeak(mid, 1500f, curMid, 0.9) }
+        if (force || nh != curHigh) { curHigh = nh; setShelf(hi, 6000f, curHigh, true) }
+        if (force || nc != curLc) { curLc = nc; if (curLc > 25f) setHp(hpf, curLc) }
+        lcOn = curLc > 25f
+        curOut = ap(curOut, outG, 1e-4f); curPre = ap(curPre, preG, 1e-4f)
+    }
+
+    /** 降噪：每 480 样本一帧（10 ms）；调用块正好 480 时不额外缓冲，否则走 FIFO（首帧补 480 个 0） */
+    private fun denoise(x: FloatArray, n: Int) {
+        val r = rn ?: return
+        if (n == RnNoise.FRAME && dnInN == 0 && dnOutN == 0) {
+            System.arraycopy(x, 0, dnFrame, 0, n); System.arraycopy(x, 0, dnDry, 0, n)
+            lastVad = r.process(dnFrame)
+            // RNNoise 输出比输入晚一帧：干声也晚一帧再混，强度 < 1 时不梳状
+            for (i in 0 until n) x[i] = dnFrame[i] * dn + dnDryPrev[i] * (1f - dn)
+            System.arraycopy(dnDry, 0, dnDryPrev, 0, n)
+            return
+        }
+        if (!dnPrimed) { dnPrimed = true; dnOutN = RnNoise.FRAME }   // 补一帧 0
+        var i = 0
+        while (i < n) {
+            val m = minOf(n - i, RnNoise.FRAME - dnInN)
+            System.arraycopy(x, i, dnIn, dnInN, m); dnInN += m; i += m
+            if (dnInN == RnNoise.FRAME) {
+                System.arraycopy(dnIn, 0, dnFrame, 0, RnNoise.FRAME); System.arraycopy(dnIn, 0, dnDry, 0, RnNoise.FRAME)
+                lastVad = r.process(dnFrame)
+                if (dnOutN + RnNoise.FRAME <= dnOut.size) {
+                    for (j in 0 until RnNoise.FRAME) dnOut[dnOutN + j] = dnFrame[j] * dn + dnDryPrev[j] * (1f - dn)
+                    dnOutN += RnNoise.FRAME
+                }
+                System.arraycopy(dnDry, 0, dnDryPrev, 0, RnNoise.FRAME)
+                dnInN = 0
+            }
+        }
+        val take = minOf(n, dnOutN)
+        System.arraycopy(dnOut, 0, x, 0, take); for (j in take until n) x[j] = 0f
+        System.arraycopy(dnOut, take, dnOut, 0, dnOutN - take); dnOutN -= take
+    }
+
+    /** 一阶 ADAA：y = (F(x) - F(x1)) / (x - x1)，接近时退回 f((x + x1) / 2)。用于激励 tanh(kx)/k */
+    private fun lcosh(v: Float): Float { val a = abs(v); return a + ln1p(exp(-2f * a)) - 0.6931472f }
 
     /** 原地处理一块 float（-1..1） */
     fun process(x: FloatArray, n: Int) {
         pending?.let { pending = null; apply(it) }
-        if (!active) return
+        if (!active && curOut == outG) return
+        if (dn > 0f) denoise(x, n) else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; java.util.Arrays.fill(dnDryPrev, 0f) }
         for (i in 0 until n) {
+            if (++ctrlCnt >= CTRL) { ctrlCnt = 0; ctrl(false) }
             var s = x[i]
+            for (k in 0 until humN) s = hum[k].run(s)
             if (gateOn) {
                 val a = abs(s); gateEnv = if (a > gateEnv) a else gateEnv * 0.9995f
-                val tgt = if (gateEnv > gateTh) 1f else 0f
-                gateG += (tgt - gateG) * (if (tgt > gateG) 0.02f else 0.0008f); s *= gateG
+                if (gateEnv > gateTh) { gateOpen = true; gateHold = gateHoldN }
+                else if (gateEnv < gateThClose) { if (gateHold > 0) gateHold-- else gateOpen = false }
+                val tgt = if (gateOpen) 1f else GATE_FLOOR
+                gateG += (tgt - gateG) * (if (tgt > gateG) gateAtk else gateRelC); s *= gateG
             }
             if (lcOn) s = hpf.run(s)
-            if (p[P_LOW] != 0f) s = lo.run(s)
-            if (p[P_MID] != 0f) s = mid.run(s)
-            if (p[P_HIGH] != 0f) s = hi.run(s)
+            if (curLow != 0f) s = lo.run(s)
+            if (curMid != 0f) s = mid.run(s)
+            if (curHigh != 0f) s = hi.run(s)
             if (subAmt > 0f) s += sub.run(s) * subAmt * 2.5f
-            if (preG > 1.01f) {                       // 爆音：硬削波
-                s *= preG; s = if (s > 0.9f) 0.9f else if (s < -0.9f) -0.9f else s
+            if (bass > 0f) {
+                // 动态低音：低频包络不足时最多补 +12 dB，低频已经够 / 整体太小（底噪）时不补
+                val b = bassLp2.run(bassLp.run(s))
+                val ab = abs(b); bassEnv += (ab - bassEnv) * (if (ab > bassEnv) 0.01f else 0.0005f)
+                val af = abs(s); fullEnv += (af - fullEnv) * (if (af > fullEnv) 0.01f else 0.0005f)
+                val want = if (fullEnv < 0.003f) 0f else (bass * 3f * (1f - (bassEnv / 0.25f).coerceIn(0f, 1f)))
+                bassG += (want - bassG) * 0.0005f
+                s += b * bassG
+            }
+            if (curPre > 1.01f) {                       // 爆音：硬削波
+                s *= curPre; s = if (s > 0.9f) 0.9f else if (s < -0.9f) -0.9f else s
             }
             if (crush > 0f) {
                 crCnt += 1f; if (crCnt >= crStep) { crCnt -= crStep; crHold = Math.round(s * crQ) / crQ }
                 s = bandLp.run(crHold)
             }
-            if (drive > 0f) { val k = 1f + drive * 20f; s = (tanh(s * k) / tanh(k).coerceAtLeast(0.3f)) * (1f - drive * 0.3f) }
+            if (drive > 0f) {
+                // 激励：tanh(kx)/tanh(k)（原曲线），一阶 ADAA 抗混叠。小信号（包络 < -50 dBFS，多为底噪）时改为温和的线性增益
+                // 1 + 2·drive，按包络在两者间过渡——原来底噪也被放大约 k（最高 21）倍，是「电流声」的主要来源之一
+                val k = drvK; val nk = 1f / tanh(k).coerceAtLeast(0.3f)
+                val f = lcosh(k * s) / k * nk
+                val sat = if (abs(s - drvX1) > 1e-5f) (f - drvF1) / (s - drvX1) else tanh(k * 0.5f * (s + drvX1)) * nk
+                drvX1 = s; drvF1 = f
+                val ae = abs(s); drvEnv += (ae - drvEnv) * (if (ae > drvEnv) 0.02f else 0.0004f)
+                val w = ((drvEnv - 0.0032f) / 0.0068f).coerceIn(0f, 1f)
+                s = (s * (1f + 2f * drive) * (1f - w) + sat * w) * (1f - drive * 0.3f)
+            }
+            if (tube > 0f) {
+                // 电子管：偏置的 tanh，产生偶次谐波；减去直流偏移；ADAA
+                val a = tubeA; val b = tubeB; val u = s
+                val F = lcosh(a * (u + b)) / (a * a) - tanh(a * b) / a * u
+                val y = if (abs(u - tubeX1) > 1e-5f) (F - tubeF1) / (u - tubeX1) else (tanh(a * (0.5f * (u + tubeX1) + b)) - tanh(a * b)) / a
+                tubeX1 = u; tubeF1 = F
+                s = u * (1f - tube) + y * tube * (1f + 0.6f * tube)
+            }
             if (comp > 0f) {
                 val a = abs(s); compEnv = if (a > compEnv) atk * compEnv + (1 - atk) * a else rel * compEnv + (1 - rel) * a
                 val th = 10f.pow((-6f - 24f * comp) / 20f); val ratio = 1f + 7f * comp
                 if (compEnv > th) s *= (th * (compEnv / th).pow(1f / ratio)) / compEnv
-                s *= 1f + comp * 1.5f // 补偿
+                // 补偿：包络低于 -50 dBFS（底噪）时逐渐不补，不再把底噪一起抬 +8 dB
+                val mk = 1f + comp * 1.5f; val w = ((compEnv - 0.0032f) / 0.0068f).coerceIn(0f, 1f)
+                s *= 1f + (mk - 1f) * w
             }
             if (chorus > 0f) {
                 chBuf[chW] = s
@@ -157,12 +285,12 @@ class FxChain(private val sr: Int = 48000) {
                 for (a in 0 until 2) { val b = aps[a]; val bo = b[apI[a]]; val y = -acc + bo; b[apI[a]] = acc + bo * 0.5f; apI[a] = (apI[a] + 1) % b.size; acc = y }
                 s = s * (1f - rev * 0.35f) + acc * rev * 0.9f
             }
-            s *= outG
+            s *= curOut
             // 快速起音峰值限幅（约 0.5 ms 起音 / 80 ms 释放，天花板 0.9）：大增益时先把包络压住，
             // 再过平滑软限幅；不再在 0.98 处从线性跳到 tanh（原写法 0.98→0.75 的跳变会出咔嗒）
             val a = abs(s)
             limEnv = if (a > limEnv) a + (limEnv - a) * limAtk else a + (limEnv - a) * limRel
-            val tg = if (limEnv > LIM_CEIL) LIM_CEIL / limEnv else 1f
+            val tg = if (limEnv > limCeil) limCeil / limEnv else 1f
             limG = if (tg < limG) tg + (limG - tg) * limAtk else tg + (limG - tg) * limRel
             x[i] = softClip(s * limG)
         }
@@ -170,8 +298,7 @@ class FxChain(private val sr: Int = 48000) {
 
     // ---- 输出限幅 ----
     private var limEnv = 0f; private var limG = 1f
-    private val limAtk = exp(-1f / (0.0005f * sr)); private val limRel = exp(-1f / (0.08f * sr))
-    private val LIM_CEIL = 0.9f
+    private val limAtk = exp(-1f / (0.0005f * sr))
     /** 平滑软限幅：|s|≤0.8 线性；以上用 tanh 连续过渡（拐点处值与斜率都连续），渐近 1.0 */
     private fun softClip(s: Float): Float {
         val a = abs(s); if (a <= 0.8f) return s
