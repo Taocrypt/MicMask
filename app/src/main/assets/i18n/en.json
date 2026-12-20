@@ -2328,5 +2328,9 @@
   "已自定义：{0}": "Customized: {0}",
   "删除已下载的 FCPE 音高模型，音高算法改回 RMVPE，之后再选 FCPE 需要重新下载。确定删除？": "Delete the downloaded FCPE pitch model? Pitch detection switches back to RMVPE, and you'll need to download it again to use FCPE.",
   "删除已下载的 NPU 组件（高通 QNN 运行库），NPU 加速随之停用，之后再用需要重新下载。确定删除？": "Delete the downloaded NPU components (Qualcomm QNN runtime)? NPU acceleration will stop, and you'll need to download them again to use it.",
-  "删除 NPU 组件": "Delete NPU components"
+  "删除 NPU 组件": "Delete NPU components",
+  "{0} 大小不对（{1} 字节，应为 {2} 字节），不是官方文件或已损坏": "{0} has the wrong size ({1} bytes, expected {2} bytes); it isn't the official file or is corrupted",
+  "{0}：高频补全模型正在下载，下完或取消后再导入": "{0}: high-frequency restoration models are downloading; import again after the download finishes or is cancelled",
+  "已导入高频补全模型 {0}": "High-frequency restoration model imported: {0}",
+  "在声纹音色（MeanVC2）的实验功能里打开高频补全": "turn on High-frequency restoration under Experimental for a voiceprint voice (MeanVC2)"
 }
