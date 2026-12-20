@@ -32,3 +32,13 @@ set_source_files_properties(rnnoise/denoise.c rnnoise/rnn.c rnnoise/rnn_data.c r
 set_source_files_properties(live_decimator.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_link_libraries(micmask_vocoder PRIVATE log)
 target_link_options(micmask_vocoder PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
+
+# 虚拟声卡可选 JamesDSP 引擎：libjamesdsp（James Fung，GPL-2.0，按「任一版本」条款以 GPL-3.0 随本项目发布；
+# 个别文件另有 MIT / BSD 等许可，见各文件头与 jamesdsp/README.micmask）。单独一个 .so，加载失败时声卡照常工作。
+file(GLOB_RECURSE MM_JDSP_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/jamesdsp/jdsp/*.c)
+add_library(micmask_jdsp SHARED ${MM_JDSP_SRC} jamesdsp/EELStdOutExtension.c jamesdsp/jni_jamesdsp.c)
+target_include_directories(micmask_jdsp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/jamesdsp/jdsp ${CMAKE_CURRENT_SOURCE_DIR}/jamesdsp)
+target_compile_options(micmask_jdsp PRIVATE -std=gnu11 -O2 -ffunction-sections -fdata-sections -w
+  -Wno-error=incompatible-pointer-types -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=int-conversion)
+target_link_libraries(micmask_jdsp PRIVATE log m)
+target_link_options(micmask_jdsp PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)

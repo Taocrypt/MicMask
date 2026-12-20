@@ -56,6 +56,9 @@ class InjectorService : Binder {
     @Volatile private var inApp = false
 
     private val fx = FxChain(SR)
+    /** 声卡末端可选 JamesDSP（关着时不加载原生库） */
+    private val jds = JdspStage(SR)
+    private var jdsLast: JdspCfg? = null
     @Volatile private var fxLast: FloatArray? = null
     /** after-211：App 最近一次 TX_LIVE_FX 带来的 AI 后期来源（-1 非 AI 模式，-2 未收到 / 旧 App） */
     @Volatile private var fxPostSrc = -2
@@ -659,6 +662,8 @@ class InjectorService : Binder {
                     fx.set(a); fxLast = a
                     // after-211：App 追加的 AI 后期来源（旧 App 不传 → -2）；变化时记一行
                     val pf = if (data.dataAvail() >= 4) data.readInt() else -2
+                    // feat/soundcard-dsp test2：其后可带 JamesDSP 设置（魔数开头；旧 App 不带 → 不变）
+                    readJdspCfg(data)?.let { c -> jds.set(c); if (c.on && c != jdsLast) slog('I', "声卡 JamesDSP：混响=${if (c.reverbOn) c.reverbPreset else "关"} 低音=${if (c.bassOn) c.bassGain else "关"} 电子管=${if (c.tubeOn) c.tubeDb else "关"} liveprog=${if (c.liveOn) "开" else "关"}"); jdsLast = c }
                     if (pf != fxPostSrc) {
                         fxPostSrc = pf
                         if (pf in 0..2) slog('I', "后期效果（AI）→ ${postFxLabel(pf)}" + if (pf != 0 && a.size > FxChain.P_GATE) {
@@ -4648,7 +4653,7 @@ class InjectorService : Binder {
                     lastExt = fxBuf[hop - 1]
                     if (pk > VOICED_PEAK) lastVoicedNs = System.nanoTime()
                     applyMicMute(fxBuf, hop)
-                    fx.process(fxBuf, hop); voiceTap(fxBuf, hop); mixSfx(fxBuf, hop)
+                    fx.process(fxBuf, hop); jds.process(fxBuf, hop); voiceTap(fxBuf, hop); mixSfx(fxBuf, hop)
                     for (i in 0 until hop) {
                         var v = (fxBuf[i] * 32767f).toInt().coerceIn(-32768, 32767)
                         if (v == 0) v = rnd.nextInt(5) - 2
@@ -4686,7 +4691,7 @@ class InjectorService : Binder {
                     fxBuf[i] = if (ratio == 1f) x else shifter.process(x, ratio)
                 }
                 applyMicMute(fxBuf, hop)
-                fx.process(fxBuf, hop); voiceTap(fxBuf, hop); mixSfx(fxBuf, hop)
+                fx.process(fxBuf, hop); jds.process(fxBuf, hop); voiceTap(fxBuf, hop); mixSfx(fxBuf, hop)
                 for (i in 0 until hop) {
                     val y = fxBuf[i]
                     // 微弱抖动，避免出现整段纯 0（微信会判定录音异常）
