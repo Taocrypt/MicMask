@@ -55,7 +55,8 @@ class FxChain(private val sr: Int = 48000) {
 
     // ---- biquad ----
     private class Bq { var b0 = 1f; var b1 = 0f; var b2 = 0f; var a1 = 0f; var a2 = 0f; var z1 = 0f; var z2 = 0f
-        fun run(x: Float): Float { val y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y } }
+        fun run(x: Float): Float { val y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y }
+        fun reset() { z1 = 0f; z2 = 0f } }
     private val hpf = Bq(); private val lo = Bq(); private val mid = Bq(); private val hi = Bq(); private val sub = Bq()
     private val hum = Array(4) { Bq() }; private var humN = 0
     private val bassLp = Bq(); private val bassLp2 = Bq()
@@ -127,7 +128,6 @@ class FxChain(private val sr: Int = 48000) {
         p = n
         gateOn = n[P_GATE] > -79f; gateTh = 10f.pow(n[P_GATE] / 20f)
         gateThClose = gateTh * 0.5f
-        lcOn = n[P_LOWCUT] > 25f || curLc > 25f
         humN = when (n[P_HUM].roundToInt()) { 1 -> 4; 2 -> 4; else -> 0 }
         if (humN > 0) { val f0 = if (n[P_HUM].roundToInt() == 2) 60f else 50f; for (k in 0 until 4) setNotch(hum[k], f0 * (k + 1), 25.0 + 5.0 * k) }
         tube = n[P_TUBE].coerceIn(0f, 1f); tubeA = 1f + tube * 6f; tubeB = 0.15f + 0.2f * tube
@@ -148,20 +148,21 @@ class FxChain(private val sr: Int = 48000) {
         active = !isNeutral(n)
     }
 
-    init { apply(p); curOut = outG; curPre = preG; curLow = p[P_LOW]; curMid = p[P_MID]; curHigh = p[P_HIGH]; curLc = p[P_LOWCUT]; ctrl(true) }
-
     /** 控制速率：EQ / 低切 / 增益朝目标平滑（约 20 ms 走完 63%），系数随之重算 */
     private fun ctrl(force: Boolean) {
         val k = 0.08f
         fun ap(c: Float, t: Float, eps: Float) = if (abs(t - c) < eps) t else c + (t - c) * k
         val nl = ap(curLow, p[P_LOW], 0.01f); val nm = ap(curMid, p[P_MID], 0.01f); val nh = ap(curHigh, p[P_HIGH], 0.01f); val nc = ap(curLc, p[P_LOWCUT], 0.2f)
-        if (force || nl != curLow) { curLow = nl; setShelf(lo, 120f, curLow, false) }
-        if (force || nm != curMid) { curMid = nm; setPeak(mid, 1500f, curMid, 0.9) }
-        if (force || nh != curHigh) { curHigh = nh; setShelf(hi, 6000f, curHigh, true) }
+        // 增益走回 0 时不再过滤波器（省算力），同时清掉 z1/z2：否则下次再开时会带着旧状态出一个咔哒
+        if (force || nl != curLow) { curLow = nl; setShelf(lo, 120f, curLow, false); if (curLow == 0f) lo.reset() }
+        if (force || nm != curMid) { curMid = nm; setPeak(mid, 1500f, curMid, 0.9); if (curMid == 0f) mid.reset() }
+        if (force || nh != curHigh) { curHigh = nh; setShelf(hi, 6000f, curHigh, true); if (curHigh == 0f) hi.reset() }
         if (force || nc != curLc) { curLc = nc; if (curLc > 25f) setHp(hpf, curLc) }
-        lcOn = curLc > 25f
+        val lc = curLc > 25f; if (!lc && lcOn) hpf.reset(); lcOn = lc   // lcOn 只在这里算（apply 里算会在平滑途中误开 / 误关）
         curOut = ap(curOut, outG, 1e-4f); curPre = ap(curPre, preG, 1e-4f)
     }
+
+    private fun settled() = curOut == outG && curPre == preG && curLow == p[P_LOW] && curMid == p[P_MID] && curHigh == p[P_HIGH] && curLc == p[P_LOWCUT]
 
     /** 降噪：每 480 样本一帧（10 ms）；调用块正好 480 时不额外缓冲，否则走 FIFO（首帧补 480 个 0） */
     private fun denoise(x: FloatArray, n: Int) {
@@ -201,7 +202,8 @@ class FxChain(private val sr: Int = 48000) {
     /** 原地处理一块 float（-1..1） */
     fun process(x: FloatArray, n: Int) {
         pending?.let { pending = null; apply(it) }
-        if (!active && curOut == outG) return
+        // 全部中性时直接返回——但要等平滑都走完（否则从「有效果」切回「原声」时会卡在半路的系数上）
+        if (!active && settled()) return
         if (dn > 0f) denoise(x, n) else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; java.util.Arrays.fill(dnDryPrev, 0f) }
         for (i in 0 until n) {
             if (++ctrlCnt >= CTRL) { ctrlCnt = 0; ctrl(false) }
@@ -310,4 +312,7 @@ class FxChain(private val sr: Int = 48000) {
         var pp = w - d; while (pp < 0) pp += b.size
         val i = pp.toInt(); val f = pp - i; return b[i % b.size] * (1 - f) + b[(i + 1) % b.size] * f
     }
+
+    // 放在类末尾：所有字段（含上面的限幅状态）都已初始化后再算一次系数
+    init { apply(p); curOut = outG; curPre = preG; curLow = p[P_LOW]; curMid = p[P_MID]; curHigh = p[P_HIGH]; curLc = p[P_LOWCUT]; ctrl(true) }
 }
