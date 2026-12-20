@@ -28,6 +28,10 @@ class FxChainTest {
 
     /** 第二步新增参数 */
     private fun extra(a: FloatArray) {
+        a[FxChain.P_DES_AMT] = 1f; a[FxChain.P_DES_TH] = -50f; a[FxChain.P_DES_F] = 3000f
+        a[FxChain.P_AGC] = 1f; a[FxChain.P_AGC_TGT] = -6f; a[FxChain.P_AGC_MAX] = 30f; a[FxChain.P_AGC_SPD] = 1f
+        a[FxChain.P_GATE_HP] = 500f; a[FxChain.P_GATE_VAD] = 0.9f; a[FxChain.P_SOFTCLIP] = 1f
+        for (k in 0 until FxChain.EQ_N) a[FxChain.P_EQ0 + k] = if (k % 2 == 0) 12f else -12f
     }
 
     private fun run(params: FloatArray, blocks: IntArray) {
@@ -55,5 +59,10 @@ class FxChainTest {
         for (v in y) assertFalse(v.isNaN() || abs(v) > 1f)
     }
     @Test fun padOld17() { val a = FxChain.pad(FloatArray(17) { 0f }.also { it[0] = -80f; it[1] = 20f }); assertTrue(a.size == FxChain.N) }
+    @Test fun pad23KeepsOldAndNeutralNew() {
+        val old = FxChain.neutral().copyOf(23).also { it[FxChain.P_TUBE] = 0.5f }
+        val a = FxChain.pad(old); assertTrue(a.size == 48 && a[FxChain.P_TUBE] == 0.5f && a[FxChain.P_AGC_TGT] == -18f && a[FxChain.P_SOFTCLIP] == 0f)
+    }
+    @Test fun eqOnlyRuns() = run(FxChain.neutral().also { for (k in 0 until FxChain.EQ_N) it[FxChain.P_EQ0 + k] = 12f; it[FxChain.P_OUT] = -12f }, intArrayOf(480))
     @Test fun rnNoiseUnavailableOnJvm() { assertFalse(RnNoise.available) }
 }

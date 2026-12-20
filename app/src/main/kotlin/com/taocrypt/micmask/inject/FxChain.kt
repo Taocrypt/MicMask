@@ -35,16 +35,33 @@ class FxChain(private val sr: Int = 48000) {
         const val P_BASS = 20     // 动态低音 0..1（低频不足时补，够了就收，不抬底噪）
         const val P_LIM_TH = 21   // 限幅阈值 dBFS -24..-0.5
         const val P_LIM_REL = 22  // 限幅释放 ms 10..500
-        const val N = 23
-        /** 17 项的旧参数（旧预设 / 旧设置）补齐到 [N] 项 */
+        // ---- 第二步（feat/soundcard-dsp test2）----
+        const val P_DES_AMT = 23  // 去齿音量 0(关)..1
+        const val P_DES_TH = 24   // 去齿音阈值 dBFS -50..0（高频段包络超过才压）
+        const val P_DES_F = 25    // 去齿音频率 Hz 3000..10000（侧链高通 / 被压的高频段下沿）
+        const val P_AGC = 26      // AGC 开关 0 / 1
+        const val P_AGC_TGT = 27  // AGC 目标电平 dBFS(RMS) -30..-6
+        const val P_AGC_MAX = 28  // AGC 最大增益 dB 0..30
+        const val P_AGC_SPD = 29  // AGC 速度 0..1
+        const val P_GATE_HP = 30  // 噪声门侧链高通 Hz 20(关)..500（检测时不看低频嗡声 / 风噪）
+        const val P_GATE_VAD = 31 // 噪声门 VAD 阈值 0(关)..1（语音概率不到就不开门）
+        const val P_EQ0 = 32      // 15 段 EQ 起始索引，32..46，每段 dB ±12
+        const val P_SOFTCLIP = 47 // 软削波 0(关)..1（限幅前，柔和地把峰值压向限幅阈值）
+        val EQ_F = floatArrayOf(25f, 40f, 63f, 100f, 160f, 250f, 400f, 630f, 1000f, 1600f, 2500f, 4000f, 6300f, 10000f, 16000f)
+        const val EQ_N = 15
+        const val N = 48
+        /** 只决定参数含义、本身不会让声音变化的项（判断「原声」时忽略） */
+        private val PARAM_ONLY = intArrayOf(P_ECHO_MS, P_ECHO_FB, P_ROOM, P_LIM_TH, P_LIM_REL, P_DES_TH, P_DES_F, P_AGC_TGT, P_AGC_MAX, P_AGC_SPD, P_GATE_HP, P_GATE_VAD)
+        /** 17 / 23 项的旧参数（旧预设 / 旧设置）补齐到 [N] 项 */
         fun pad(a: FloatArray): FloatArray = if (a.size >= N) a.copyOf(N) else neutral().also { System.arraycopy(a, 0, it, 0, a.size) }
         fun neutral() = FloatArray(N).also {
             it[P_GATE] = -80f; it[P_LOWCUT] = 20f; it[P_ECHO_MS] = 250f; it[P_ECHO_FB] = 0.35f; it[P_ROOM] = 0.5f
             it[P_LIM_TH] = -1f; it[P_LIM_REL] = 80f
+            it[P_DES_TH] = -30f; it[P_DES_F] = 6000f; it[P_AGC_TGT] = -18f; it[P_AGC_MAX] = 12f; it[P_AGC_SPD] = 0.5f; it[P_GATE_HP] = 20f
         }
         fun isNeutral(p: FloatArray): Boolean {
             val n = neutral(); val q = pad(p)
-            for (i in 0 until N) if (abs(q[i] - n[i]) > 1e-3f && i != P_ECHO_MS && i != P_ECHO_FB && i != P_ROOM && i != P_LIM_TH && i != P_LIM_REL) return false
+            for (i in 0 until N) if (abs(q[i] - n[i]) > 1e-3f && i !in PARAM_ONLY) return false
             return true
         }
     }
@@ -121,8 +138,28 @@ class FxChain(private val sr: Int = 48000) {
     private val dnFrame = FloatArray(RnNoise.FRAME); private val dnDry = FloatArray(RnNoise.FRAME); private val dnDryPrev = FloatArray(RnNoise.FRAME)
     private var dnPrimed = false
     @Volatile var lastVad = -1f; private set
+
+    // ---- 去齿音（分频式）：高通取出高频段，只看高频段包络、只压高频段；s - hi·(1-g)，g=1 时与原信号逐样本相同。
+    // 思路参考 LSP / Calf 的 split-band de-esser，代码自写。延迟 0。
+    private val desHp = Bq(); private var desAmt = 0f; private var desTh = 0.03f; private var desEnv = 0f; private var desG = 1f
+    private val desAtk = 1f - exp(-1f / (0.0005f * sr)); private val desRel = 1f - exp(-1f / (0.06f * sr)); private val desGs = 1f - exp(-1f / (0.002f * sr))
+    // ---- AGC：只在说话时调整增益（不说话时保持，不会把底噪慢慢拉上来）；增益有上限、按 dB/s 限速。
+    // 思路参考 WebRTC AGC2 adaptive digital（语音电平估计 + 最大增益 + 限速），代码自写。延迟 0。
+    private var agcOn = false; private var agcTgt = -18f; private var agcMax = 12f; private var agcUp = 6f; private var agcDown = 12f
+    private var agcPow = 0f; private var agcNf = 1e-4f; private var agcDb = 0f; private var agcG = 1f
+    private val agcPc = 1f - exp(-1f / (0.05f * sr))
+    // ---- 噪声门侧链高通 / VAD ----
+    private val gateHp = Bq(); private var gateHpOn = false; private var gateVadTh = 0f
+    // ---- 15 段 EQ（峰值滤波，Q≈1.8 约 2/3 倍频程；频点与 JamesDSP 的 15 段图示 EQ 相同，便于导入其预设）----
+    private val eq = Array(EQ_N) { Bq() }; private val curEq = FloatArray(EQ_N)
+    // ---- 软削波 ----
+    private var sclip = 0f
+    // ---- 只做 VAD（降噪关着但 AGC / 门 VAD 需要语音概率时）：攒满 480 样本分析一帧，不改信号、不加延迟 ----
+    private var rnVad: RnNoise? = null; private val vaBuf = FloatArray(RnNoise.FRAME); private val vaTmp = FloatArray(RnNoise.FRAME); private var vaN = 0
+    /** 当前语音概率 0..1；拿不到（RNNoise 不可用 / 没在跑）时 -1，调用方退回能量判断 */
+    private var vad = -1f
     /** 释放原生降噪状态（FxChain 用完时调；不调也只是进程内一份小内存） */
-    fun release() { rn?.release(); rn = null }
+    fun release() { rn?.release(); rn = null; rnVad?.release(); rnVad = null }
 
     private fun apply(n: FloatArray) {
         p = n
@@ -145,6 +182,18 @@ class FxChain(private val sr: Int = 48000) {
         crStep = 1f + crush * 7f                       // 48k → 最低约 6k
         crQ = 2f.pow(16f - crush * 12f)                // 16bit → 4bit
         setLp(bandLp, 7000f - 4000f * crush)           // 全损时顺带收窄频带（廉价麦/手机外放感）
+        desAmt = n[P_DES_AMT].coerceIn(0f, 1f); desTh = 10f.pow(n[P_DES_TH].coerceIn(-50f, 0f) / 20f); setHp(desHp, n[P_DES_F].coerceIn(3000f, 10000f))
+        if (desAmt == 0f) { desHp.reset(); desEnv = 0f; desG = 1f }
+        val ao = n[P_AGC] > 0.5f; if (ao && !agcOn) { agcDb = 0f; agcG = 1f }; agcOn = ao
+        agcTgt = n[P_AGC_TGT].coerceIn(-30f, -6f); agcMax = n[P_AGC_MAX].coerceIn(0f, 30f)
+        val sp = n[P_AGC_SPD].coerceIn(0f, 1f); agcUp = 2f + 18f * sp; agcDown = 2f * agcUp
+        val gh = n[P_GATE_HP] > 25f; if (gh) setHp(gateHp, n[P_GATE_HP].coerceIn(25f, 500f)) else gateHp.reset(); gateHpOn = gh
+        gateVadTh = n[P_GATE_VAD].coerceIn(0f, 1f)
+        sclip = n[P_SOFTCLIP].coerceIn(0f, 1f)
+        val needVad = sr == 48000 && dn == 0f && (agcOn || (gateOn && gateVadTh > 0f))
+        if (needVad && rnVad == null && RnNoise.available) rnVad = RnNoise().takeIf { it.ok }
+        if (!needVad) vaN = 0
+        if (dn == 0f && !needVad) vad = -1f
         active = !isNeutral(n)
     }
 
@@ -158,11 +207,39 @@ class FxChain(private val sr: Int = 48000) {
         if (force || nm != curMid) { curMid = nm; setPeak(mid, 1500f, curMid, 0.9); if (curMid == 0f) mid.reset() }
         if (force || nh != curHigh) { curHigh = nh; setShelf(hi, 6000f, curHigh, true); if (curHigh == 0f) hi.reset() }
         if (force || nc != curLc) { curLc = nc; if (curLc > 25f) setHp(hpf, curLc) }
+        for (k in 0 until EQ_N) { val t = p[P_EQ0 + k]; val c = ap(curEq[k], t, 0.01f)
+            if (force || c != curEq[k]) { curEq[k] = c; setPeak(eq[k], EQ_F[k], c, 1.8); if (c == 0f) eq[k].reset() } }
         val lc = curLc > 25f; if (!lc && lcOn) hpf.reset(); lcOn = lc   // lcOn 只在这里算（apply 里算会在平滑途中误开 / 误关）
         curOut = ap(curOut, outG, 1e-4f); curPre = ap(curPre, preG, 1e-4f)
     }
 
-    private fun settled() = curOut == outG && curPre == preG && curLow == p[P_LOW] && curMid == p[P_MID] && curHigh == p[P_HIGH] && curLc == p[P_LOWCUT]
+    private fun settled(): Boolean {
+        if (!(curOut == outG && curPre == preG && curLow == p[P_LOW] && curMid == p[P_MID] && curHigh == p[P_HIGH] && curLc == p[P_LOWCUT])) return false
+        for (k in 0 until EQ_N) if (curEq[k] != p[P_EQ0 + k]) return false
+        return true
+    }
+
+    /** 只分析不改信号：攒 480 样本给 RNNoise 算一次语音概率 */
+    private fun vadAnalyze(x: FloatArray, n: Int) {
+        val r = rnVad ?: return
+        var i = 0
+        while (i < n) {
+            val m = minOf(n - i, RnNoise.FRAME - vaN); System.arraycopy(x, i, vaBuf, vaN, m); vaN += m; i += m
+            if (vaN == RnNoise.FRAME) { System.arraycopy(vaBuf, 0, vaTmp, 0, vaN); vad = r.process(vaTmp); vaN = 0 }
+        }
+    }
+
+    /** AGC 控制速率更新（每 CTRL 样本）：说话时朝「目标 - 当前语音电平」走，限速；不说话保持 */
+    private fun agcCtrl() {
+        val rms = sqrt(agcPow) + 1e-9f
+        agcNf = if (rms < agcNf) rms else agcNf * 1.0004f              // 底噪估计：快降慢升（约 0.4 dB/s）
+        val speech = if (vad >= 0f) vad > 0.6f else (rms > agcNf * 3.2f && rms > 0.001f)
+        if (speech) {
+            val want = (agcTgt - 20f * log10(rms)).coerceIn(-12f, agcMax)
+            val st = CTRL.toFloat() / sr
+            agcDb = if (want > agcDb) minOf(want, agcDb + agcUp * st) else maxOf(want, agcDb - agcDown * st)
+        }
+    }
 
     /** 降噪：每 480 样本一帧（10 ms）；调用块正好 480 时不额外缓冲，否则走 FIFO（首帧补 480 个 0） */
     private fun denoise(x: FloatArray, n: Int) {
@@ -204,15 +281,18 @@ class FxChain(private val sr: Int = 48000) {
         pending?.let { pending = null; apply(it) }
         // 全部中性时直接返回——但要等平滑都走完（否则从「有效果」切回「原声」时会卡在半路的系数上）
         if (!active && settled()) return
-        if (dn > 0f) denoise(x, n) else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; java.util.Arrays.fill(dnDryPrev, 0f) }
+        if (dn > 0f) { denoise(x, n); vad = lastVad } else if (rnVad != null) vadAnalyze(x, n)
+        if (dn > 0f) Unit else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; java.util.Arrays.fill(dnDryPrev, 0f) }
         for (i in 0 until n) {
-            if (++ctrlCnt >= CTRL) { ctrlCnt = 0; ctrl(false) }
+            if (++ctrlCnt >= CTRL) { ctrlCnt = 0; ctrl(false); if (agcOn) agcCtrl() }
             var s = x[i]
             for (k in 0 until humN) s = hum[k].run(s)
             if (gateOn) {
-                val a = abs(s); gateEnv = if (a > gateEnv) a else gateEnv * 0.9995f
-                if (gateEnv > gateTh) { gateOpen = true; gateHold = gateHoldN }
-                else if (gateEnv < gateThClose) { if (gateHold > 0) gateHold-- else gateOpen = false }
+                val a = abs(if (gateHpOn) gateHp.run(s) else s); gateEnv = if (a > gateEnv) a else gateEnv * 0.9995f
+                val vOn = gateVadTh <= 0f || vad < 0f || vad >= gateVadTh
+                val vOff = gateVadTh > 0f && vad >= 0f && vad < gateVadTh * 0.5f
+                if (gateEnv > gateTh && vOn) { gateOpen = true; gateHold = gateHoldN }
+                else if (gateEnv < gateThClose || vOff) { if (gateHold > 0) gateHold-- else gateOpen = false }
                 val tgt = if (gateOpen) 1f else GATE_FLOOR
                 gateG += (tgt - gateG) * (if (tgt > gateG) gateAtk else gateRelC); s *= gateG
             }
@@ -220,6 +300,20 @@ class FxChain(private val sr: Int = 48000) {
             if (curLow != 0f) s = lo.run(s)
             if (curMid != 0f) s = mid.run(s)
             if (curHigh != 0f) s = hi.run(s)
+            for (k in 0 until EQ_N) if (curEq[k] != 0f) s = eq[k].run(s)
+            if (desAmt > 0f) {
+                val h = desHp.run(s); val ah = abs(h)
+                desEnv += (ah - desEnv) * (if (ah > desEnv) desAtk else desRel)
+                var tg = 1f
+                if (desEnv > desTh) { val over = 20f * log10(desEnv / desTh); tg = 10f.pow(-minOf(over * (0.5f + 0.4f * desAmt), 24f * desAmt) / 20f) }
+                desG += (tg - desG) * desGs
+                s -= h * (1f - desG)
+            }
+            if (agcOn) {
+                agcPow += (s * s - agcPow) * agcPc
+                agcG += (10f.pow(agcDb / 20f) - agcG) * 0.002f
+                s *= agcG
+            }
             if (subAmt > 0f) s += sub.run(s) * subAmt * 2.5f
             if (bass > 0f) {
                 // 动态低音：低频包络不足时最多补 +12 dB，低频已经够 / 整体太小（底噪）时不补
@@ -288,6 +382,11 @@ class FxChain(private val sr: Int = 48000) {
                 s = s * (1f - rev * 0.35f) + acc * rev * 0.9f
             }
             s *= curOut
+            if (sclip > 0f) {
+                // 软削波：t 以下线性，t..限幅阈值之间 tanh 过渡（值与斜率连续），渐近限幅阈值——后面的限幅器就很少需要动作
+                val c = limCeil; val t = c * (1f - 0.6f * sclip); val w = c - t; val a0 = abs(s)
+                if (a0 > t) { val y = t + w * tanh((a0 - t) / w); s = if (s < 0f) -y else y }
+            }
             // 快速起音峰值限幅（约 0.5 ms 起音 / 80 ms 释放，天花板 0.9）：大增益时先把包络压住，
             // 再过平滑软限幅；不再在 0.98 处从线性跳到 tanh（原写法 0.98→0.75 的跳变会出咔嗒）
             val a = abs(s)
@@ -314,5 +413,5 @@ class FxChain(private val sr: Int = 48000) {
     }
 
     // 放在类末尾：所有字段（含上面的限幅状态）都已初始化后再算一次系数
-    init { apply(p); curOut = outG; curPre = preG; curLow = p[P_LOW]; curMid = p[P_MID]; curHigh = p[P_HIGH]; curLc = p[P_LOWCUT]; ctrl(true) }
+    init { apply(p); for (k in 0 until EQ_N) curEq[k] = p[P_EQ0 + k]; curOut = outG; curPre = preG; curLow = p[P_LOW]; curMid = p[P_MID]; curHigh = p[P_HIGH]; curLc = p[P_LOWCUT]; ctrl(true) }
 }
