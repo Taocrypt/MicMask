@@ -2105,6 +2105,11 @@ internal val cardPresets = listOf(
     "炸房" to fx(FxChain.P_GATE to -80f, FxChain.P_LOWCUT to 260f, FxChain.P_LOW to 12f, FxChain.P_MID to 12f, FxChain.P_HIGH to 12f, FxChain.P_DRIVE to 0.603f, FxChain.P_COMP to 0.401f, FxChain.P_CHORUS to 0f, FxChain.P_ECHO to 0f, FxChain.P_ECHO_MS to 250f, FxChain.P_ECHO_FB to 0.85f, FxChain.P_REVERB to 0f, FxChain.P_ROOM to 0.5f, FxChain.P_OUT to 12f, FxChain.P_DUCK to 0.798f, FxChain.P_CRUSH to 1f, FxChain.P_PREAMP to 36f),
     "主播" to fx(FxChain.P_GATE to -50f, FxChain.P_LOWCUT to 80f, FxChain.P_COMP to 0.5f, FxChain.P_LOW to 2f, FxChain.P_HIGH to 2f, FxChain.P_REVERB to 0.08f),
     "大厅" to fx(FxChain.P_REVERB to 0.6f, FxChain.P_ROOM to 1f),
+    // 一键好声音：降噪 + 低切 + 轻压缩 + 去齿音 + AGC + 软削波，再按口味微调 15 段 EQ
+    "好声音·默认" to fx(FxChain.P_DENOISE to 0.6f, FxChain.P_LOWCUT to 80f, FxChain.P_COMP to 0.35f, FxChain.P_DES_AMT to 0.35f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f, FxChain.P_EQ0 + 5 to -1.5f, FxChain.P_EQ0 + 11 to 2f, FxChain.P_EQ0 + 13 to 1.5f),
+    "好声音·明亮" to fx(FxChain.P_DENOISE to 0.6f, FxChain.P_LOWCUT to 100f, FxChain.P_COMP to 0.35f, FxChain.P_DES_AMT to 0.5f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f, FxChain.P_EQ0 + 5 to -2f, FxChain.P_EQ0 + 10 to 2f, FxChain.P_EQ0 + 12 to 3f, FxChain.P_EQ0 + 13 to 3f, FxChain.P_EQ0 + 14 to 2f),
+    "好声音·饱满" to fx(FxChain.P_DENOISE to 0.6f, FxChain.P_LOWCUT to 60f, FxChain.P_COMP to 0.45f, FxChain.P_DES_AMT to 0.35f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f, FxChain.P_BASS to 0.3f, FxChain.P_EQ0 + 3 to 3f, FxChain.P_EQ0 + 4 to 2f, FxChain.P_EQ0 + 5 to 1f, FxChain.P_EQ0 + 11 to 1f),
+    "好声音·温暖" to fx(FxChain.P_DENOISE to 0.6f, FxChain.P_LOWCUT to 70f, FxChain.P_COMP to 0.4f, FxChain.P_DES_AMT to 0.45f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f, FxChain.P_TUBE to 0.35f, FxChain.P_EQ0 + 4 to 2f, FxChain.P_EQ0 + 6 to 1f, FxChain.P_EQ0 + 12 to -1f, FxChain.P_EQ0 + 13 to -2f),
 )
 
 @Composable
@@ -2207,45 +2212,156 @@ private fun KnobRow(vm: MainViewModel, st: UiState, ctls: List<FxCtl>) {
     }
 }
 
+private val ctlDesAmt = FxCtl("去齿音", FxChain.P_DES_AMT, 0f, 1f, "off0")
+private val ctlDesTh = FxCtl("齿音阈值", FxChain.P_DES_TH, -50f, 0f, "dB")
+private val ctlDesF = FxCtl("齿音频率", FxChain.P_DES_F, 3000f, 10000f, "Hz")
+private val ctlAgcTgt = FxCtl("目标电平", FxChain.P_AGC_TGT, -30f, -6f, "dB")
+private val ctlAgcMax = FxCtl("最大增益", FxChain.P_AGC_MAX, 0f, 30f, "dB")
+private val ctlAgcSpd = FxCtl("调整速度", FxChain.P_AGC_SPD, 0f, 1f)
+private val ctlGateHp = FxCtl("门侧链高通", FxChain.P_GATE_HP, 20f, 500f, "Hz")
+private val ctlGateVad = FxCtl("门语音阈值", FxChain.P_GATE_VAD, 0f, 1f, "off0")
+private val ctlSoftClip = FxCtl("软削波", FxChain.P_SOFTCLIP, 0f, 1f, "off0")
+private val ctlOutWide = FxCtl("输出增益", FxChain.P_OUT, -24f, 24f, "dB")
+
+/** 一张模块卡：哪些参数算「在用」、关掉时回中性、再打开时恢复上次的值（没有就用默认） */
+private class FxModule(val title: String, val idxs: IntArray, val defaults: Map<Int, Float>)
+private val modClean = FxModule("清理", intArrayOf(FxChain.P_DENOISE, FxChain.P_HUM, FxChain.P_GATE, FxChain.P_GATE_HP, FxChain.P_GATE_VAD), mapOf(FxChain.P_DENOISE to 0.7f))
+private val modEq = FxModule("均衡", intArrayOf(FxChain.P_LOWCUT, FxChain.P_LOW, FxChain.P_MID, FxChain.P_HIGH) + IntArray(FxChain.EQ_N) { FxChain.P_EQ0 + it }, mapOf(FxChain.P_LOWCUT to 80f))
+private val modDyn = FxModule("动态", intArrayOf(FxChain.P_COMP, FxChain.P_AGC, FxChain.P_AGC_TGT, FxChain.P_AGC_MAX, FxChain.P_AGC_SPD, FxChain.P_DES_AMT, FxChain.P_DES_TH, FxChain.P_DES_F), mapOf(FxChain.P_COMP to 0.35f))
+private val modTone = FxModule("音色", intArrayOf(FxChain.P_DRIVE, FxChain.P_TUBE, FxChain.P_BASS, FxChain.P_DUCK, FxChain.P_PREAMP, FxChain.P_CRUSH), mapOf(FxChain.P_TUBE to 0.3f))
+private val modSpace = FxModule("空间", intArrayOf(FxChain.P_CHORUS, FxChain.P_ECHO, FxChain.P_ECHO_MS, FxChain.P_ECHO_FB, FxChain.P_REVERB, FxChain.P_ROOM), mapOf(FxChain.P_REVERB to 0.25f))
+private val modOut = FxModule("输出", intArrayOf(FxChain.P_OUT, FxChain.P_SOFTCLIP, FxChain.P_LIM_TH, FxChain.P_LIM_REL), mapOf(FxChain.P_SOFTCLIP to 0.3f))
+/** 只决定参数、本身不出声的项不算「在用」 */
+private val PARAM_ONLY = setOf(FxChain.P_ECHO_MS, FxChain.P_ECHO_FB, FxChain.P_ROOM, FxChain.P_LIM_TH, FxChain.P_LIM_REL, FxChain.P_DES_TH, FxChain.P_DES_F,
+    FxChain.P_AGC_TGT, FxChain.P_AGC_MAX, FxChain.P_AGC_SPD, FxChain.P_GATE_HP, FxChain.P_GATE_VAD)
+private fun FxModule.isOn(p: List<Float>): Boolean { val n = FxChain.neutral(); return idxs.any { it !in PARAM_ONLY && kotlin.math.abs(p[it] - n[it]) > 1e-3f } }
+
+@Composable
+private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Boolean) -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    var open by rememberSaveable(title) { mutableStateOf(on) }
+    Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
+        Column(Modifier.padding(vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text((if (open) "▾ " else "▸ ") + tr(title), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Text(latency, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(end = 10.dp))
+                top.yukonga.miuix.kmp.basic.Switch(checked = on, onCheckedChange = { onToggle(it); if (it) open = true })
+            }
+            if (open) Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
+        }
+    }
+}
+
+@Composable
+private fun ValKnob(label: String, v: Float, min: Float, max: Float, text: String, reset: Float, onChange: (Float) -> Unit) {
+    Knob(label, ((v - min) / (max - min)).coerceIn(0f, 1f), size = 56.dp, text = text, reset = ((reset - min) / (max - min)).coerceIn(0f, 1f)) { onChange(min + (max - min) * it) }
+}
+
+private fun fmtDb(v: Float) = "${if (v > 0) "+" else ""}${"%.1f".format(v)}dB"
+
+/** 附加延迟（毫秒）：降噪 RNNoise 一帧 10 ms（确定，注入块正好 480 样本时）；其余模块 IIR / 逐样本处理为 0 */
+private fun cardLatencyMs(p: List<Float>): Int = if (p[FxChain.P_DENOISE] > 0f) 10 else 0
+
 @Composable
 private fun SoundCardRack(vm: MainViewModel, st: UiState) {
+    val p = st.fxCard; val j = st.jdsp
+    val presetPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importJdspPreset(u) }
+    val eelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.loadLiveprog(u) }
     Column {
         SectionHead(tr("场景预设"), vm, st)
         PresetBar(vm, st, 2, cardPresets.map { it.first }) { i -> vm.applyFxPreset(2, cardPresets[i].first, cardPresets[i].second) }
-        SmallTitle(tr("清理"))
-        Card(Modifier.fillMaxWidth().padding(PagePad)) {
-            Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                KnobRow(vm, st, listOf(ctlDenoise, ctlHum, ctlGate))
-                Text(tr("降噪去掉电流声、风扇声等底噪（约多 10 ms 延迟）；去嗡专消 50/60 Hz 交流嗡声。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
-            }
+        Row(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val lat = cardLatencyMs(p)
+            Text(if (lat == 0) tr("附加延迟：0 ms") else tr("附加延迟：{0} ms", lat), Modifier.weight(1f), fontSize = 13.sp, color = Summary)
+            TextButton(tr("导入 JamesDSP 预设"), onClick = { presetPicker.launch(arrayOf("application/x-tar", "application/octet-stream", "*/*")) })
         }
-        SmallTitle(tr("空间"))
-        Card(Modifier.fillMaxWidth().padding(PagePad)) {
-            Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                KnobRow(vm, st, listOf(ctlReverb, ctlRoom, ctlChorus))
-                KnobRow(vm, st, listOf(ctlEcho, ctlEchoMs, ctlEchoFb))
-            }
-        }
-        SmallTitle(tr("动态"))
-        Card(Modifier.fillMaxWidth().padding(PagePad)) {
-            Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                KnobRow(vm, st, listOf(ctlComp, ctlDrive, ctlSub, ctlPre))
-                KnobRow(vm, st, listOf(ctlTube, ctlBass, ctlLowCut, ctlCrush))
-            }
-        }
-        SmallTitle(tr("均衡 / 总线"))
-        Card(Modifier.fillMaxWidth().padding(PagePad)) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                listOf(ctlLow, ctlMid, ctlHigh, ctlOut).forEach { c ->
-                    Fader(tr(c.label), c.norm(st.fxCard[c.idx]), text = c.show(st.fxCard[c.idx]), reset = c.norm(FxChain.neutral()[c.idx])) { vm.setFx(2, c.idx, c.denorm(it)) }
+        st.jdspImport?.let { items ->
+            Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(tr("预设导入结果"), fontWeight = FontWeight.SemiBold)
+                    if (items.isEmpty()) Text(tr("预设里没有已启用、可导入的项"), fontSize = 13.sp, color = Summary)
+                    items.forEach { it2 ->
+                        val s = when (it2.status) { com.taocrypt.micmask.JdspPresetImport.OK -> tr("已导入"); com.taocrypt.micmask.JdspPresetImport.APPROX -> tr("近似"); else -> tr("跳过") }
+                        Text("$s · ${tr(it2.label)}" + if (it2.note.isNotEmpty()) "（${tr(it2.note)}）" else "", fontSize = 13.sp)
+                    }
+                    TextButton(tr("知道了"), onClick = { vm.clearJdspImport() })
                 }
             }
         }
-        SmallTitle(tr("限幅"))
-        Card(Modifier.fillMaxWidth().padding(PagePad)) {
-            Column(Modifier.padding(vertical = 16.dp)) { KnobRow(vm, st, listOf(ctlLimTh, ctlLimRel)) }
+        ModCard(modClean.title, if (p[FxChain.P_DENOISE] > 0f) tr("+10 ms") else tr("0 ms"), modClean.isOn(p), { vm.setFxModule(modClean.idxs, it, modClean.defaults) }) {
+            KnobRow(vm, st, listOf(ctlDenoise, ctlHum, ctlGate))
+            KnobRow(vm, st, listOf(ctlGateHp, ctlGateVad))
+            Text(tr("降噪去掉电流声、风扇声等底噪（多 10 ms 延迟）；去嗡专消 50/60 Hz 交流嗡声；噪声门侧链高通让嗡声 / 风噪不再误开门，语音阈值要求 RNNoise 判定为人声才开门。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
         }
-        Text(tr("双击旋钮或推子复位。耳返开关在设置里，外放会啸叫，请戴耳机。"), Modifier.padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 12.sp, color = Summary)
+        ModCard(modEq.title, tr("0 ms"), modEq.isOn(p), { vm.setFxModule(modEq.idxs, it, modEq.defaults) }) {
+            KnobRow(vm, st, listOf(ctlLowCut, ctlLow, ctlMid, ctlHigh))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (k in 0 until FxChain.EQ_N) {
+                    val f = FxChain.EQ_F[k]; val idx = FxChain.P_EQ0 + k; val v = p[idx]
+                    val lb = if (f >= 1000f) "${if (f % 1000f == 0f) (f / 1000f).roundToInt().toString() else "%.1f".format(f / 1000f)}k" else f.roundToInt().toString()
+                    Fader(lb, ((v + 12f) / 24f).coerceIn(0f, 1f), text = "${if (v > 0) "+" else ""}${v.roundToInt()}", reset = 0.5f) { vm.setFx(2, idx, -12f + 24f * it) }
+                }
+            }
+            Text(tr("15 段均衡：25 Hz – 16 kHz，每段 ±12 dB（与 JamesDSP 的 15 段频点相同）。左右滑动查看全部频段。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+        }
+        ModCard(modDyn.title, tr("0 ms"), modDyn.isOn(p), { vm.setFxModule(modDyn.idxs, it, modDyn.defaults) }) {
+            KnobRow(vm, st, listOf(ctlComp, ctlDesAmt, ctlDesTh, ctlDesF))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("自动增益（AGC）"), Modifier.weight(1f), fontSize = 14.sp)
+                top.yukonga.miuix.kmp.basic.Switch(checked = p[FxChain.P_AGC] > 0.5f, onCheckedChange = { vm.setFx(2, FxChain.P_AGC, if (it) 1f else 0f) })
+            }
+            if (p[FxChain.P_AGC] > 0.5f) KnobRow(vm, st, listOf(ctlAgcTgt, ctlAgcMax, ctlAgcSpd))
+            Text(tr("AGC 只在你说话时调整音量，不说话时保持不动，不会把底噪慢慢拉上来；去齿音只压高频段的「嘶」声。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+        }
+        ModCard(modTone.title, tr("0 ms"), modTone.isOn(p), { vm.setFxModule(modTone.idxs, it, modTone.defaults) }) {
+            KnobRow(vm, st, listOf(ctlDrive, ctlTube, ctlBass))
+            KnobRow(vm, st, listOf(ctlPre, ctlCrush, ctlSub))
+        }
+        ModCard(modSpace.title, tr("0 ms"), modSpace.isOn(p), { vm.setFxModule(modSpace.idxs, it, modSpace.defaults) }) {
+            KnobRow(vm, st, listOf(ctlReverb, ctlRoom, ctlChorus))
+            KnobRow(vm, st, listOf(ctlEcho, ctlEchoMs, ctlEchoFb))
+            Text(tr("合唱 / 回声 / 混响为单声道，对方能听到；立体声类效果（声场展宽、交叉馈送）仅耳返，麦克风是单声道，这里不提供。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+        }
+        ModCard("高级（JamesDSP）", if (j.on) tr("约 0 ms（推算）") else tr("0 ms"), j.on, { vm.setJdsp(j.copy(on = it)) }) {
+            if (!com.taocrypt.micmask.inject.JamesDsp.available) Text(tr("本机加载 JamesDSP 引擎失败，此卡不生效。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("混响（progenitor）"), Modifier.weight(1f), fontSize = 14.sp)
+                top.yukonga.miuix.kmp.basic.Switch(checked = j.reverbOn, onCheckedChange = { vm.setJdsp(j.copy(reverbOn = it)) })
+            }
+            if (j.reverbOn) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.taocrypt.micmask.inject.JdspCfg.REVERB_PRESETS.forEachIndexed { i, n ->
+                    TextButton(tr(n), onClick = { vm.setJdsp(j.copy(reverbPreset = i)) }, colors = if (j.reverbPreset == i) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors())
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("动态低音"), Modifier.weight(1f), fontSize = 14.sp)
+                top.yukonga.miuix.kmp.basic.Switch(checked = j.bassOn, onCheckedChange = { vm.setJdsp(j.copy(bassOn = it)) })
+                Spacer(Modifier.width(16.dp))
+                Text(tr("电子管"), fontSize = 14.sp, modifier = Modifier.padding(end = 8.dp))
+                top.yukonga.miuix.kmp.basic.Switch(checked = j.tubeOn, onCheckedChange = { vm.setJdsp(j.copy(tubeOn = it)) })
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                ValKnob(tr("低音增益"), j.bassGain, 0f, 15f, fmtDb(j.bassGain), 6f) { vm.setJdsp(j.copy(bassGain = it)) }
+                ValKnob(tr("电子管驱动"), j.tubeDb, -3f, 12f, fmtDb(j.tubeDb), 2f) { vm.setJdsp(j.copy(tubeDb = it)) }
+                ValKnob(tr("限幅"), j.limTh, -12f, 0f, fmtDb(j.limTh), -0.1f) { vm.setJdsp(j.copy(limTh = it)) }
+                ValKnob(tr("释放"), j.limRel, 1f, 300f, "${j.limRel.roundToInt()}ms", 60f) { vm.setJdsp(j.copy(limRel = it)) }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("liveprog 脚本（EEL2）"), Modifier.weight(1f), fontSize = 14.sp)
+                top.yukonga.miuix.kmp.basic.Switch(checked = j.liveOn, enabled = j.live.isNotBlank(), onCheckedChange = { vm.setJdsp(j.copy(liveOn = it)) })
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (j.live.isBlank()) tr("未载入脚本") else tr("已载入：{0}", j.liveName.ifEmpty { tr("脚本") }), Modifier.weight(1f), fontSize = 12.sp, color = Summary)
+                TextButton(tr("选择 .eel 脚本"), onClick = { eelPicker.launch(arrayOf("*/*")) })
+            }
+            Text(tr("JamesDSP 引擎接在声卡链末端：单声道复制成立体声处理后取左声道。liveprog 是 EEL2 脚本（@init / @sample），部分立体声脚本在单声道下效果会不同。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+        }
+        ModCard(modOut.title, tr("0 ms"), modOut.isOn(p), { vm.setFxModule(modOut.idxs, it, modOut.defaults) }) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                ValKnob(tr(ctlOutWide.label), p[FxChain.P_OUT], -24f, 24f, ctlOutWide.show(p[FxChain.P_OUT]), 0f) { vm.setFx(2, FxChain.P_OUT, it) }
+            }
+            KnobRow(vm, st, listOf(ctlSoftClip, ctlLimTh, ctlLimRel))
+        }
+        Text(tr("未启用的模块默认收起，点标题展开。双击旋钮或推子复位。耳返开关在设置里，外放会啸叫，请戴耳机。"), Modifier.padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 12.sp, color = Summary)
     }
 }
 

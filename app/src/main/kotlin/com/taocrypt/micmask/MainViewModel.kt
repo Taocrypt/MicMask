@@ -272,6 +272,10 @@ data class UiState(
     val liveFloat: Boolean = false,
     val fxCard: List<Float> = com.taocrypt.micmask.inject.FxChain.neutral().toList(),
     val fxCardPreset: String = "原声",
+    /** 声卡末端可选 JamesDSP 引擎设置 */
+    val jdsp: com.taocrypt.micmask.inject.JdspCfg = com.taocrypt.micmask.inject.JdspCfg(),
+    /** 最近一次 JamesDSP 预设导入的逐项结果（声卡页显示，点「知道了」清掉） */
+    val jdspImport: List<JdspPresetImport.Item>? = null,
     /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
     val aiPostFx: Int = 0,
     val aiPostFxLast: Int = 1,
@@ -1494,7 +1498,58 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     /** 送效果参数给注入进程；AI 模式顺带带上后期来源（注入进程据此写日志） */
     private fun sendFx(st: UiState = _state.value) =
-        com.taocrypt.micmask.inject.MicInjector.setFx(activeFx(st), if (st.liveMode == 0) st.aiPostFx else -1)
+        com.taocrypt.micmask.inject.MicInjector.setFx(activeFx(st), if (st.liveMode == 0) st.aiPostFx else -1,
+            if (st.liveMode == 2 || (st.liveMode == 0 && st.aiPostFx == AiPostFx.CARD)) st.jdsp else null)
+    /** 声卡 JamesDSP 设置（保存并即时下发） */
+    fun setJdsp(c: com.taocrypt.micmask.inject.JdspCfg) {
+        _state.value = _state.value.copy(jdsp = c); prefs.edit().putString("jdsp_card", c.toJson()).apply()
+        pushIfActive(2)
+    }
+    /** 声卡模块卡总开关：关 = 这些参数回中性（先记下当前值）；开 = 恢复上次记下的值，没有就用默认值 */
+    fun setFxModule(idxs: IntArray, on: Boolean, defaults: Map<Int, Float>) {
+        val n = FxChain.neutral(); val l = _state.value.fxCard.toMutableList(); val key = "fxmod_" + idxs.first()
+        if (!on) {
+            prefs.edit().putString(key, idxs.joinToString(",") { l[it].toString() }).apply()
+            idxs.forEach { l[it] = n[it] }
+        } else {
+            val bak = prefs.getString(key, null)?.split(',')?.mapNotNull { it.toFloatOrNull() }
+            if (bak != null && bak.size == idxs.size && idxs.indices.any { kotlin.math.abs(bak[it] - n[idxs[it]]) > 1e-3f }) idxs.forEachIndexed { k, i -> l[i] = bak[k] }
+            else defaults.forEach { (i, v) -> l[i] = v }
+        }
+        _state.value = _state.value.copy(fxCard = l, fxCardPreset = "自定义"); prefs.edit().putString("fx_card", l.joinToString(",")).putString("fx_card_preset", "自定义").apply()
+        pushIfActive(2)
+    }
+    /** 导入 RootlessJamesDSP 预设 tar：映射到声卡参数与 JamesDSP 引擎，结果清单显示在声卡页 */
+    fun importJdspPreset(u: android.net.Uri) {
+        Thread {
+            val r = runCatching {
+                val bytes = ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() }
+                require(bytes.size < 32 shl 20) { "too large" }
+                JdspPresetImport.parse(bytes, _state.value.fxCard.toFloatArray(), _state.value.jdsp)
+            }
+            r.onSuccess { res ->
+                val l = res.fx.toList()
+                _state.value = _state.value.copy(fxCard = l, fxCardPreset = "自定义", jdsp = res.jdsp, jdspImport = res.items)
+                prefs.edit().putString("fx_card", l.joinToString(",")).putString("fx_card_preset", "自定义").putString("jdsp_card", res.jdsp.toJson()).apply()
+                L.i("UI 导入 JamesDSP 预设：" + res.items.joinToString("；") { "${it.label}=${it.status}" })
+                runCatching { pushIfActive(2) }
+            }.onFailure { e ->
+                L.e("导入 JamesDSP 预设失败", e)
+                _state.value = _state.value.copy(toast = tr("不是可识别的 JamesDSP 预设（需要 RootlessJamesDSP 导出的 .tar）"))
+            }
+        }.start()
+    }
+    fun clearJdspImport() { _state.value = _state.value.copy(jdspImport = null) }
+    /** 载入 liveprog（EEL2）脚本文本 */
+    fun loadLiveprog(u: android.net.Uri) {
+        Thread {
+            runCatching {
+                val txt = ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() }.also { require(it.size < 1 shl 20) }.toString(Charsets.UTF_8)
+                val name = u.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
+                setJdsp(_state.value.jdsp.copy(on = true, liveOn = true, live = txt, liveName = name))
+            }.onFailure { _state.value = _state.value.copy(toast = tr("读取脚本失败")) }
+        }.start()
+    }
     /** after-211：AI 后期效果。src 见 AiPostFx；变声中即时生效（只 setFx，不重载模型） */
     fun setAiPostFx(src: Int) {
         val v = AiPostFx.sanitize(src)
@@ -1556,6 +1611,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             sfxGain = prefs.getFloat("sfx_gain", 0.8f), sfxLoop = prefs.getBoolean("sfx_loop", false),
             sfxMonFx = prefs.getBoolean("sfx_mon_fx", false), sfxMonLocal = prefs.getBoolean("sfx_mon_local", false), fx = loadFx("fx"), fxPreset = prefs.getString("fx_preset", "原声") ?: "原声",
             fxCard = loadFx("fx_card"), fxCardPreset = prefs.getString("fx_card_preset", "原声") ?: "原声",
+            jdsp = com.taocrypt.micmask.inject.JdspCfg.fromJson(prefs.getString("jdsp_card", null)),
             aiPostFx = AiPostFx.sanitize(prefs.getInt(AiPostFx.KEY, AiPostFx.NONE)), aiPostFxLast = AiPostFx.sanitizeLast(prefs.getInt(AiPostFx.KEY_LAST, AiPostFx.NORMAL)),
             userPresets = mapOf(1 to loadUserPresets(1), 2 to loadUserPresets(2)),
             pitchSemis = prefs.getFloat("pitch_semis", 0f), aiSemis = prefs.getFloat("ai_semis", 0f),
