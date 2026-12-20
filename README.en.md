@@ -138,6 +138,8 @@ Grouped by function, most important first within each group (same as "About → 
 
 **Pitch extraction and voice processing**
 - [FCPE](https://github.com/CNChTu/FCPE): optional fast pitch extraction model (MIT), converted to ONNX and quantized by MicMask, downloaded on demand
+- [GTCRN](https://github.com/Xiaobin-Rong/gtcrn): ultra-light streaming denoise model used by default for AI voice input noise reduction (MIT), bundled with the APK
+- [android-realtime-voice-isolation](https://github.com/sk2andy/android-realtime-voice-isolation): reference for running GTCRN frame by frame on Android (MIT); code written independently
 - [Alkove](https://github.com/alkove-ai/alkove): optional voice focus (on-device target speaker extraction, Apache-2.0); native library ships in the APK, models downloaded on demand
 
 **Inference runtime**

@@ -1102,7 +1102,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             override fun feed(pcm: ShortArray, endPos: Int) { if (!started) return; synchronized(inq) { inq.addLast(pcm.copyOf()); inqPos.addLast(endPos); inN += pcm.size; while (inN > LiveRvc.SR) { inN -= inq.removeFirst().size; inqPos.removeFirst() } } }
             override fun stop() { started = false; e.blockTrace = null; runCatching { e.stop() }; runCatching { e.release() } }
             override fun configure(denoise: Boolean, gateOn: Boolean, vp: com.taocrypt.micmask.link.MmVcVp?): String {
-                e.denoiseIn = denoise
+                e.denoiseIn = denoise; e.denoiseAlgo = aiDnAlgo(); e.denoiseDry = aiDnDry() / 100f
                 e.gateDb = if (gateOn) tu.aiGate.coerceIn(-80f, LiveRvc.GATE_MAX) else -80f
                 val vpOk = vp != null && vp.emb.size == SpeakerEmbedder.DIM && Voiceprint.modelReady(ctx)
                 e.voiceprint(vpOk, vp?.thr ?: SpeakerGate.DEFAULT_THR, if (vpOk) vp!!.emb else null)
@@ -1642,7 +1642,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneAdpf = aiAdpfTight()
         inj.tuneSched = com.taocrypt.micmask.RvcSched.pack(aiSchedMode(), aiBacklog(), aiNpuGrey())
         inj.tuneVoc = aiTuneVoc()
-        inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnOut = aiDnOut()
+        inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnAlgo = aiDnAlgo(); inj.tuneDnDry = aiDnDry(); inj.tuneDnOut = aiDnOut()
         inj.tuneMic = aiMic()
         inj.tuneBtLazy = btLazy()
         inj.tuneFirstSpeechGuard = aiFirstSpeechGuard()
@@ -1909,6 +1909,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun aiDnIn(): Boolean = prefs.getBoolean("ai_dn_in", false)
     fun aiDnOut(): Boolean = prefs.getBoolean("ai_dn_out", false)
     fun setAiDnIn(v: Boolean) { prefs.edit().putBoolean("ai_dn_in", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnIn = v; commitAiTune() }
+    /** 输入降噪算法：0 = AI 降噪（GTCRN，默认）1 = 轻量（谱门限）；保留原声 %（GTCRN，默认 25）。即时生效 */
+    fun aiDnAlgo(): Int = prefs.getInt("ai_dn_algo", 0).coerceIn(0, 1)
+    fun aiDnDry(): Int = prefs.getInt("ai_dn_dry", 25).coerceIn(0, 100)
+    fun setAiDnAlgo(v: Int) { prefs.edit().putInt("ai_dn_algo", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnAlgo = v; commitAiTune() }
+    fun setAiDnDry(v: Int) { prefs.edit().putInt("ai_dn_dry", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnDry = v }
     fun setAiDnOut(v: Boolean) { prefs.edit().putBoolean("ai_dn_out", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnOut = v; commitAiTune() }
     /** 响度跟随 / 共振峰：不重载，松手后 commitAiTune 推给运行中的引擎；相位锁定会重载合成器 */
     fun setAiRms(v: Float) { prefs.edit().putFloat("ai_rms", v).apply(); vcfgTouch(); com.taocrypt.micmask.inject.MicInjector.tuneRms = v; clipEngine?.rmsFollow = v }
@@ -2764,8 +2769,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 首句缓冲保护（PR #9，实验）：清掉键 = 关
         prefs.edit().remove("ai_first_speech_guard").apply(); com.taocrypt.micmask.inject.MicInjector.tuneFirstSpeechGuard = false
         setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
-        prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).apply()
+        prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).remove("ai_dn_algo").remove("ai_dn_dry").apply()
         com.taocrypt.micmask.inject.MicInjector.tuneDnIn = false; com.taocrypt.micmask.inject.MicInjector.tuneDnOut = false
+        com.taocrypt.micmask.inject.MicInjector.tuneDnAlgo = 0; com.taocrypt.micmask.inject.MicInjector.tuneDnDry = 25
         // 高频补全（实验功能里，MeanVC2）：关、引擎与精度回到「自动」；已下载的模型保留。开关 / 引擎经 bwePush 即时下发，精度下次开始变声生效
         BweSr.setOn(ctx, false); BweSr.setEngine(ctx, BweSr.Engine.AUTO); BweSr.setPrec(ctx, BweSr.Prec.AUTO); bweGen.intValue++; bwePush()
         // 当前音色的音色参数（纯逻辑见 VoiceCfg.resetStore）

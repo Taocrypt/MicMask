@@ -136,6 +136,8 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 
 **音高提取与人声处理**
 - [FCPE](https://github.com/CNChTu/FCPE)：可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载
+- [GTCRN](https://github.com/Xiaobin-Rong/gtcrn)：AI 变声「输入降噪」默认用的超轻量流式降噪模型（MIT），随 APK 附带
+- [android-realtime-voice-isolation](https://github.com/sk2andy/android-realtime-voice-isolation)：GTCRN 在安卓上逐帧流式调用的做法参考（MIT），代码自写
 - [Alkove](https://github.com/alkove-ai/alkove)：可选的声纹聚焦（端侧目标人声提取，Apache-2.0），原生库随 APK，模型按需下载
 
 **推理运行时**

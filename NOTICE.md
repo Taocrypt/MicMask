@@ -136,6 +136,27 @@ Alkove 的代码与模型权重均以 Apache License 2.0 发布（全文见 `not
 >
 > （许可条款与上文 MIT 相同）
 
+### GTCRN（MIT）与 android-realtime-voice-isolation（MIT）
+
+AI 变声「输入降噪」的默认算法（`core/src/main/kotlin/micmask/core/GtcrnStream.kt`）使用 GTCRN 流式模型
+`core/src/main/resources/micmask/gtcrn.onnx`（352 KB），取自 [Xiaobin-Rong/gtcrn](https://github.com/Xiaobin-Rong/gtcrn) 的
+`stream/onnx_models/gtcrn.onnx`，sha256 `f648b02f2d7ff96ebcb0eec2219688a08ed12fe7e3d50f248605a90eba8cad17`，未改动；
+权重的许可按该仓库整体的 MIT 许可理解。全文见 `notices/GTCRN-MIT.txt`：
+
+> gtcrn — https://github.com/Xiaobin-Rong/gtcrn
+> MIT License, Copyright (c) 2024 Rong Xiaobin
+>
+> （许可条款与上文 MIT 相同）
+
+在 Android 上逐 hop 流式调用这个模型（512 点 sqrt-Hann STFT、hop 256、三个缓存张量跨帧传递、混回原声）的做法参考了
+[sk2andy/android-realtime-voice-isolation](https://github.com/sk2andy/android-realtime-voice-isolation)（MIT），代码为 Kotlin 自写。全文见
+`notices/android-realtime-voice-isolation-MIT.txt`：
+
+> android-realtime-voice-isolation — https://github.com/sk2andy/android-realtime-voice-isolation
+> MIT License, Copyright (c) 2026 André Naumann
+>
+> （许可条款与上文 MIT 相同）
+
 ### 3D-Speaker CAM++ 说话人嵌入模型（Apache-2.0，按需下载，不随 APK 分发）
 
 可选功能「声纹门限」使用 3D-Speaker 的 CAM++ 中文通用说话人确认模型（`speech_campplus_sv_zh-cn_16k-common`，约 20 万说话人训练，输出 192 维嵌入），
@@ -300,6 +321,7 @@ VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件
 | mobile-rvc：AI 实时「响度跟随」「共振峰」「相位锁定」的思路与默认值（LiveRvc.kt、PhaseLock.kt，Kotlin 重写，共振峰改为 PSOLA） | MIT（见上文） |
 | RVC WebUI：合成器 / 声码器结构（经 mobile-rvc） | MIT（见 notices/RVC-MIT.txt） |
 | TorchGate（RVC WebUI，Asaf Zorea）/ noisereduce：输入/输出谱门限降噪思路（TorchGate.kt，Kotlin 重写） | MIT（见上文） |
+| GTCRN 流式模型 gtcrn.onnx（Xiaobin-Rong/gtcrn，AI 输入降噪默认算法）/ android-realtime-voice-isolation：流式接法思路（GtcrnStream.kt，Kotlin 自写） | MIT（见上文） |
 | 3D-Speaker CAM++ 说话人嵌入模型（sherpa-onnx 导出的 ONNX，声纹门限按需下载，不随 APK 分发） | Apache-2.0（见上文） |
 | webrtc-aec3-kmp：软件回声消除的 Kotlin/JNI 绑定（Maven 依赖，含 libwebrtc_aec3_jni.so） | MIT（POM 写 BSD-3-Clause，见上文） |
 | WebRTC AEC3（经 webrtc-aec3-kmp）及其包含的 Abseil / JsonCpp / Ooura FFT | BSD-3-Clause + 专利授权 / Apache-2.0 / MIT 或公有领域 / Ooura 许可（见上文） |

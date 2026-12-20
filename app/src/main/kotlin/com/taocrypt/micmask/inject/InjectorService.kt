@@ -2013,6 +2013,9 @@ class InjectorService : Binder {
     private val firstSpeechGuardOn get() = CpuPin.qualcomm && tuneFirstSpeechGuard
     @Volatile private var tunePl = false
     @Volatile private var tuneDnIn = false
+    /** 输入降噪算法（LiveRvc.DN_GTCRN / DN_LIGHT）与 GTCRN 保留原声比例，由 tune 包里的同一个 int 解出（MicInjector.dnInCode） */
+    @Volatile private var tuneDnAlgo = com.taocrypt.micmask.LiveRvc.DN_GTCRN
+    @Volatile private var tuneDnDry = com.taocrypt.micmask.LiveRvc.DN_DRY_DEFAULT
     @Volatile private var tuneDnOut = false
     /** 输入麦克风 0=自动 1=机身麦 2=耳机麦 3=蓝牙耳机（phone15；旧版 App 不传 → 自动）；开始变声时生效，变声中每 1 s 重选 */
     @Volatile private var tuneMic = 0
@@ -2104,7 +2107,9 @@ class InjectorService : Binder {
         if (d.dataAvail() >= 4) tuneRms = d.readFloat()
         if (d.dataAvail() >= 4) tuneFormant = d.readFloat()
         if (d.dataAvail() >= 4) tunePl = d.readInt() != 0
-        if (d.dataAvail() >= 4) tuneDnIn = d.readInt() != 0
+        if (d.dataAvail() >= 4) { val c = d.readInt(); tuneDnIn = c != 0
+            tuneDnAlgo = if (c >= 2) com.taocrypt.micmask.LiveRvc.DN_GTCRN else com.taocrypt.micmask.LiveRvc.DN_LIGHT
+            tuneDnDry = if (c >= 2) (c - 2).coerceIn(0, 100) / 100f else com.taocrypt.micmask.LiveRvc.DN_DRY_DEFAULT }
         if (d.dataAvail() >= 4) tuneDnOut = d.readInt() != 0
         if (d.dataAvail() >= 4) { val m = d.readInt().coerceIn(0, 3); if (m != tuneMic) btFellBack = false; tuneMic = m }
         if (d.dataAvail() >= 12) {
@@ -2166,8 +2171,8 @@ class InjectorService : Binder {
         }
         engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false
-        engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut; it.protectFirstSpeech = firstSpeechGuardOn; it.bweMode = tuneBwe }
-        slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 共振峰算法=${com.taocrypt.micmask.LiveRvc.formantAlgoLabel(tuneFormantAlgo)} 相位锁定=$tunePl 输入降噪=$tuneDnIn 输出降噪=$tuneDnOut 后期=${postFxLabel(fxPostSrc)}" +
+        engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut; it.protectFirstSpeech = firstSpeechGuardOn; it.bweMode = tuneBwe }
+        slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 共振峰算法=${com.taocrypt.micmask.LiveRvc.formantAlgoLabel(tuneFormantAlgo)} 相位锁定=$tunePl 输入降噪=${if (!tuneDnIn) "关" else com.taocrypt.micmask.LiveRvc.denoiseLabel(tuneDnAlgo, tuneDnDry)} 输出降噪=$tuneDnOut 后期=${postFxLabel(fxPostSrc)}" +
             if (CpuPin.qualcomm) " 首句缓冲保护=${if (tuneFirstSpeechGuard) "开" else "关"}" else "")
         engine?.indexRate = tuneIdx; engine?.protect = tuneProtect; engine?.adpfTight = tuneAdpf
         engine?.backlogMode = tuneBacklog; engine?.npuGreyNeon = tuneNpuGrey
@@ -2269,7 +2274,7 @@ class InjectorService : Binder {
             it.tune(tuneTier, tuneGate, tuneFeat, tuneSyn)
             it.pinBig = tunePin; it.indexRate = tuneIdx; it.protect = tuneProtect; it.adpfTight = tuneAdpf; it.setVocoder(tuneVoc)
             it.schedPr3 = schedPr3; it.backlogMode = tuneBacklog; it.npuGreyNeon = tuneNpuGrey
-            it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseOut = tuneDnOut
+            it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut
             it.bweMode = tuneBwe
             it.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
             it.focus = focus

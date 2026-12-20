@@ -1225,7 +1225,34 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     }
     var dnIn by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiDnIn()) }
     SwitchPreference(checked = dnIn, onCheckedChange = { dnIn = it; vm.setAiDnIn(it) }, title = tr("输入降噪"),
-        summary = tr("送进模型前先压掉持续的底噪（风扇、电流声），免得被模型「唱」出来。改用无障碍录音后系统降噪不生效时尤其有用。实验功能，默认关"))
+        summary = tr("送进模型前先降噪，免得把风扇、电流声、键盘声也「唱」出来。改用无障碍录音后系统降噪不生效时尤其有用。默认关"))
+    if (dnIn) {
+        var dnAlgo by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiDnAlgo()) }
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to tr("AI 降噪"), 1 to tr("轻量")).forEach { (v, t) ->
+                val on = dnAlgo == v
+                Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
+                    .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
+                    .clickable { dnAlgo = v; vm.setAiDnAlgo(v) }, contentAlignment = Alignment.Center) {
+                    Text(t, fontSize = 13.sp, maxLines = 1,
+                        color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+                }
+            }
+        }
+        if (dnAlgo == 0) {
+            var dry by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiDnDry()) }
+            Row(Modifier.padding(top = 10.dp)) { Text(tr("保留原声"), Modifier.weight(1f), fontSize = 14.sp); Text("$dry%", color = Summary) }
+            Slider(value = dry.toFloat(), onValueChange = { dry = (it / 5).roundToInt() * 5; vm.setAiDnDry(dry) }, valueRange = 0f..60f, steps = 11,
+                onValueChangeFinished = { vm.commitAiTune() })
+            Text(tr("AI 降噪（GTCRN 模型）对风扇、电流嗡、键盘声都有效，在录音线程上算，不占变声的算力。保留原声越多，s / sh 等擦音和气声保得越完整，底噪也留得越多；多人说话的背景里建议不低于 20%。默认 25%"),
+                fontSize = 12.sp, color = Summary)
+            Text(tr("额外延迟 0 ms：每块末尾约 {0}–{1} ms 还没降噪完的部分直接用原声补上并淡入衔接，不等它", com.taocrypt.micmask.LiveInputDenoise.RAW_TAIL_MIN_MS, com.taocrypt.micmask.LiveInputDenoise.RAW_TAIL_MIN_MS + 16),
+                fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 4.dp))
+        } else {
+            Text(tr("轻量：原来的谱门限降噪，只对持续的底噪（风扇、电流声）有效，不加延迟，在变声的特征线程上算"),
+                fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+        }
+    }
     var dnOut by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiDnOut()) }
     SwitchPreference(checked = dnOut, onCheckedChange = { dnOut = it; vm.setAiDnOut(it) }, title = tr("输出降噪"),
         summary = tr("对变声后的声音再降一次噪，去掉合成出来的嘶声。可能让声音略发闷。实验功能，默认关"))
@@ -2099,17 +2126,24 @@ internal val pitchPresets = listOf(
 
 internal val cardPresets = listOf(
     "原声" to fx(),
-    "KTV" to fx(FxChain.P_REVERB to 0.45f, FxChain.P_ROOM to 0.65f, FxChain.P_ECHO to 0.18f, FxChain.P_ECHO_MS to 180f, FxChain.P_COMP to 0.35f, FxChain.P_HIGH to 2f),
-    "唱歌" to fx(FxChain.P_REVERB to 0.35f, FxChain.P_ROOM to 0.55f, FxChain.P_CHORUS to 0.25f, FxChain.P_COMP to 0.45f, FxChain.P_HIGH to 3f, FxChain.P_LOWCUT to 90f),
-    "喊麦" to fx(FxChain.P_ECHO to 0.45f, FxChain.P_ECHO_MS to 320f, FxChain.P_ECHO_FB to 0.45f, FxChain.P_DRIVE to 0.3f, FxChain.P_COMP to 0.7f, FxChain.P_MID to 4f, FxChain.P_REVERB to 0.2f),
+    // KTV（空间类）：混响 + 回声为主不变，只加轻降噪；原「高 +2」改到 15 段 6.3k/10k/16k，旧三段归 0
+    "KTV" to fx(FxChain.P_REVERB to 0.45f, FxChain.P_ROOM to 0.65f, FxChain.P_ECHO to 0.18f, FxChain.P_ECHO_MS to 180f, FxChain.P_COMP to 0.35f,
+        FxChain.P_DENOISE to 0.3f, FxChain.P_EQ0 + 12 to 2f, FxChain.P_EQ0 + 13 to 2f, FxChain.P_EQ0 + 14 to 1.5f),
+    // 唱歌（人声 + 空间）：混响 / 合唱 / 压缩不变，加轻降噪与轻去齿音（高频提升易齿音），不加 AGC（保留演唱强弱）；「高 +3」改 15 段
+    "唱歌" to fx(FxChain.P_REVERB to 0.35f, FxChain.P_ROOM to 0.55f, FxChain.P_CHORUS to 0.25f, FxChain.P_COMP to 0.45f, FxChain.P_LOWCUT to 90f,
+        FxChain.P_DENOISE to 0.3f, FxChain.P_DES_AMT to 0.3f, FxChain.P_EQ0 + 12 to 3f, FxChain.P_EQ0 + 13 to 3f, FxChain.P_EQ0 + 14 to 2f),
+    // 喊麦（说话类）：长回声 + 激励 + 重压缩不变；加降噪与低切（大声喊时底噪跟着被压缩抬起）、去齿音、AGC、软削波；「中 +4」改 1–2.5 kHz 三段
+    "喊麦" to fx(FxChain.P_ECHO to 0.45f, FxChain.P_ECHO_MS to 320f, FxChain.P_ECHO_FB to 0.45f, FxChain.P_DRIVE to 0.3f, FxChain.P_COMP to 0.7f, FxChain.P_REVERB to 0.2f,
+        FxChain.P_DENOISE to 0.4f, FxChain.P_LOWCUT to 100f, FxChain.P_DES_AMT to 0.4f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.4f,
+        FxChain.P_EQ0 + 8 to 2f, FxChain.P_EQ0 + 9 to 4f, FxChain.P_EQ0 + 10 to 2f),
+    // 炸房（特效类）：刻意的爆音 + 全损 + 三段拉满就是它的风格，原样保留；不加降噪 / AGC（会把失真压回正常）
     "炸房" to fx(FxChain.P_GATE to -80f, FxChain.P_LOWCUT to 260f, FxChain.P_LOW to 12f, FxChain.P_MID to 12f, FxChain.P_HIGH to 12f, FxChain.P_DRIVE to 0.603f, FxChain.P_COMP to 0.401f, FxChain.P_CHORUS to 0f, FxChain.P_ECHO to 0f, FxChain.P_ECHO_MS to 250f, FxChain.P_ECHO_FB to 0.85f, FxChain.P_REVERB to 0f, FxChain.P_ROOM to 0.5f, FxChain.P_OUT to 12f, FxChain.P_DUCK to 0.798f, FxChain.P_CRUSH to 1f, FxChain.P_PREAMP to 36f),
-    "主播" to fx(FxChain.P_GATE to -50f, FxChain.P_LOWCUT to 80f, FxChain.P_COMP to 0.5f, FxChain.P_LOW to 2f, FxChain.P_HIGH to 2f, FxChain.P_REVERB to 0.08f),
-    "大厅" to fx(FxChain.P_REVERB to 0.6f, FxChain.P_ROOM to 1f),
-    // 一键好声音：降噪 + 低切 + 轻压缩 + 去齿音 + AGC + 软削波，再按口味微调 15 段 EQ
-    "好声音·默认" to fx(FxChain.P_DENOISE to 0.6f, FxChain.P_LOWCUT to 80f, FxChain.P_COMP to 0.35f, FxChain.P_DES_AMT to 0.35f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f, FxChain.P_EQ0 + 5 to -1.5f, FxChain.P_EQ0 + 11 to 2f, FxChain.P_EQ0 + 13 to 1.5f),
-    "好声音·明亮" to fx(FxChain.P_DENOISE to 0.6f, FxChain.P_LOWCUT to 100f, FxChain.P_COMP to 0.35f, FxChain.P_DES_AMT to 0.5f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f, FxChain.P_EQ0 + 5 to -2f, FxChain.P_EQ0 + 10 to 2f, FxChain.P_EQ0 + 12 to 3f, FxChain.P_EQ0 + 13 to 3f, FxChain.P_EQ0 + 14 to 2f),
-    "好声音·饱满" to fx(FxChain.P_DENOISE to 0.6f, FxChain.P_LOWCUT to 60f, FxChain.P_COMP to 0.45f, FxChain.P_DES_AMT to 0.35f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f, FxChain.P_BASS to 0.3f, FxChain.P_EQ0 + 3 to 3f, FxChain.P_EQ0 + 4 to 2f, FxChain.P_EQ0 + 5 to 1f, FxChain.P_EQ0 + 11 to 1f),
-    "好声音·温暖" to fx(FxChain.P_DENOISE to 0.6f, FxChain.P_LOWCUT to 70f, FxChain.P_COMP to 0.4f, FxChain.P_DES_AMT to 0.45f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f, FxChain.P_TUBE to 0.35f, FxChain.P_EQ0 + 4 to 2f, FxChain.P_EQ0 + 6 to 1f, FxChain.P_EQ0 + 12 to -1f, FxChain.P_EQ0 + 13 to -2f),
+    // 主播（说话 + 底噪类）：门 / 低切 / 少量混响不变；加降噪、门 VAD 与侧链高通、去齿音、AGC、软削波（压缩 0.5→0.4）；「低/高 +2」改 15 段：100/160 Hz 厚、250 Hz 去浑、4k 清晰、6.3k/10k 空气
+    "主播" to fx(FxChain.P_GATE to -50f, FxChain.P_LOWCUT to 80f, FxChain.P_COMP to 0.4f, FxChain.P_REVERB to 0.08f,
+        FxChain.P_DENOISE to 0.5f, FxChain.P_GATE_VAD to 0.5f, FxChain.P_GATE_HP to 100f, FxChain.P_DES_AMT to 0.4f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f,
+        FxChain.P_EQ0 + 3 to 2f, FxChain.P_EQ0 + 4 to 1f, FxChain.P_EQ0 + 5 to -1f, FxChain.P_EQ0 + 11 to 1f, FxChain.P_EQ0 + 12 to 2f, FxChain.P_EQ0 + 13 to 2f),
+    // 大厅（空间类）：大混响不变，只加轻降噪（混响会把底噪一起拉长）
+    "大厅" to fx(FxChain.P_REVERB to 0.6f, FxChain.P_ROOM to 1f, FxChain.P_DENOISE to 0.3f),
 )
 
 @Composable
