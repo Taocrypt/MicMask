@@ -677,6 +677,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 本次导入每个 .index 实际保留的条数，拼进导入完成提示 */
     private val idxNotes = mutableListOf<String>()
     private var mv2b = Mv2Batch()
+    private var srb = SrBatch()
     fun importModelFiles(uris: List<Uri>) {
         if (uris.isEmpty() || _state.value.importing) return
         val known0 = (ModelStore.required + ModelStore.optional + ModelStore.FCPE).toSet()
@@ -702,6 +703,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     compat = 0; compatErr = null; pthOk = 0; idxOk = 0; idxNotes.clear(); importAliases.clear(); importCfgs.clear()
                     val pthVids = ArrayList<String>(); val indexUris = ArrayList<Pair<Uri, String>>(); var pthTried = 0
                     mv2b = Mv2Batch()   // round5：MeanVC2 文件（实时套装 / 说话人编码器）也认
+                    srb = SrBatch()     // 高频补全模型（lavasr_v2.fp16/int8.onnx、novasr.onnx）也认，按内置表校验 size + sha256
                     val mv2Tick = { nm: String, nb: Long -> _state.value = _state.value.copy(importName = "$nm · ${nb shr 20} MB") }
                     fun save(name: String, input: java.io.InputStream) {
                         _state.value = _state.value.copy(importName = name)
@@ -742,6 +744,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                             }
                                         } else if (!e.isDirectory && en in known) save(en, z)
                                         else if (!e.isDirectory && mv2ImportEntry(e.name, z, mv2b, mv2Tick)) { n++; _state.value = _state.value.copy(importDone = n) }
+                                        else if (!e.isDirectory && srImportEntry(e.name, z, srb, mv2Tick)) { n++; _state.value = _state.value.copy(importDone = n) }
                                     }
                                 }
                             }
@@ -749,6 +752,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             ctx.contentResolver.openInputStream(u)!!.use { save(base, it) }
                         } else if (Mv2Import.identify(disp) != null) {
                             ctx.contentResolver.openInputStream(u)!!.use { mv2ImportEntry(disp, it, mv2b, mv2Tick) }
+                            n++; _state.value = _state.value.copy(importDone = n)
+                        } else if (Mv2Import.identifySr(disp) != null) {
+                            // 高频补全模型：要在兼容模式（任意 .onnx）之前认出来
+                            ctx.contentResolver.openInputStream(u)!!.use { srImportEntry(disp, it, srb, mv2Tick) }
                             n++; _state.value = _state.value.copy(importDone = n)
                         } else if (base.lowercase().endsWith(".onnx")) {
                             // 兼容模式：w-okada voice-changer 导出的 RVC ONNX，先落盘检查再改名成 <音色>_stream_compat.onnx
@@ -792,6 +799,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             _state.value = _state.value.copy(importing = false, importName = "")
             val mv2Note = kotlinx.coroutines.withContext(Dispatchers.IO) { mv2BatchMsg(mv2b) }
+            val srNote = srBatchMsg(srb)
             for ((vid, nm) in importAliases) if (vid in ModelStore.voices(ctx) && ctx.getSharedPreferences("live", 0).getString("alias_$vid", null).isNullOrBlank()) {
                 ModelStore.setVoiceAlias(ctx, vid, nm); L.i("导入：音色 $vid 显示名 → $nm（来自导出包）")
             }
@@ -810,7 +818,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         else -> tr("没找到模型文件（要选模型 zip 或那几个 .onnx/.bin）")
                     } },
                     { L.e("模型导入失败", it); tr("模型导入失败：{0}", it.message) },
-                ).let { t -> if (mv2Note == null) t else if (result.getOrNull() == mv2b.ok.size + mv2b.errs.size + (if (mv2b.spkNoConsent) 1 else 0)) mv2Note else "$t；$mv2Note" }
+                ).let { t ->
+                    // MeanVC2 / 高频补全文件有自己的提示；本次只导入了这两类时只显示它们的提示
+                    val notes = listOfNotNull(mv2Note, srNote)
+                    val own = mv2b.ok.size + mv2b.errs.size + (if (mv2b.spkNoConsent) 1 else 0) + srb.ok.size + srb.errs.size
+                    if (notes.isEmpty()) t else if (result.getOrNull() == own) notes.joinToString("；") else "$t；${notes.joinToString("；")}"
+                }
             )
         }
     }
@@ -2086,6 +2099,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    /** 高频补全模型导入的累计：校验通过的、出错说明 */
+    private class SrBatch { val ok = LinkedHashSet<Mv2Import.Spec>(); val errs = ArrayList<String>() }
+
+    /**
+     * 是高频补全模型（lavasr_v2.fp16.onnx / lavasr_v2.int8.onnx / novasr.onnx）就导入并返回 true，不是返回 false。
+     * 和 MeanVC2 文件一样经 MeanVc2Store.importOne 流式写 .part、算 sha256、按 Mv2Import.SR 校验，通过后写 .ok_<集合>.json（同下载完成）。
+     */
+    private fun srImportEntry(name: String, input: java.io.InputStream, b: SrBatch, tick: (String, Long) -> Unit = { _, _ -> }): Boolean {
+        val spec = Mv2Import.identifySr(name) ?: return false
+        if (spec.name != name.substringAfterLast('/')) L.i("高频补全手动导入：$name 按 ${spec.name} 识别")
+        if (bweStage.value != null) { b.errs += tr("{0}：高频补全模型正在下载，下完或取消后再导入", spec.name); L.w("高频补全手动导入：正在下载，跳过 $name"); return true }
+        val r = runCatching { MeanVc2Store.importOne(ctx, spec, input) { n -> tick(spec.name, n) } }
+            .getOrElse { MeanVc2Store.Imported(spec, tr("{0} 导入失败：{1}", spec.name, it.message ?: it.javaClass.simpleName)) }
+        if (r.err == null) b.ok += spec else b.errs += r.err
+        return true
+    }
+
+    /** 高频补全导入结束的提示（没有高频补全文件返回 null）；当前不是声纹音色时说明去哪里打开 */
+    private fun srBatchMsg(b: SrBatch): String? {
+        if (b.ok.isEmpty() && b.errs.isEmpty()) return null
+        val parts = ArrayList<String>()
+        if (b.ok.isNotEmpty()) {
+            val mv2 = runCatching { liveVoiceMv2() }.getOrDefault(false)
+            parts += tr("已导入高频补全模型 {0}", b.ok.joinToString("、") { it.label }) +
+                (if (mv2) "" else "；" + tr("在声纹音色（MeanVC2）的实验功能里打开高频补全"))
+            bweGen.intValue++   // 实验功能里的高频补全条目（模型占用、删除按钮）重算
+        }
+        if (b.errs.isNotEmpty()) parts += tr("未导入：{0}", b.errs.joinToString("；"))
+        L.i("高频补全手动导入：通过 ${b.ok.joinToString { it.name }.ifEmpty { "无" }}；失败 ${b.errs.size} 个")
+        return parts.joinToString("；")
+    }
+
     /** 导入结束的提示：通过几个、实时套装还缺哪些、哪个不对 */
     private fun mv2BatchMsg(b: Mv2Batch): String? {
         if (b.ok.isEmpty() && b.errs.isEmpty() && !b.spkNoConsent) return null
@@ -2107,7 +2152,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (mvxBusy() || mvxPreview.value == 1) { toast(tr("正在处理，请稍候")); return }
         mvxMsg.value = null
         mvxJob = viewModelScope.launch(Dispatchers.IO) {
-            val b = Mv2Batch(); var other = 0
+            val b = Mv2Batch(); val sb = SrBatch(); var other = 0
             try {
                 for (u in uris) {
                     val disp = queryName(u) ?: u.lastPathSegment.orEmpty()
@@ -2116,13 +2161,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (disp.lowercase().endsWith(".zip")) {
                         ctx.contentResolver.openInputStream(u)!!.use { raw ->
                             java.util.zip.ZipInputStream(raw.buffered(1 shl 20)).use { z ->
-                                while (true) { val e = z.nextEntry ?: break; if (!e.isDirectory && !mv2ImportEntry(e.name, z, b, tick)) other++ }
+                                while (true) { val e = z.nextEntry ?: break; if (!e.isDirectory && !mv2ImportEntry(e.name, z, b, tick) && !srImportEntry(e.name, z, sb, tick)) other++ }
                             }
                         }
                     } else if (Mv2Import.identify(disp) != null) ctx.contentResolver.openInputStream(u)!!.use { mv2ImportEntry(disp, it, b, tick) }
+                    else if (Mv2Import.identifySr(disp) != null) ctx.contentResolver.openInputStream(u)!!.use { srImportEntry(disp, it, sb, tick) }
                     else other++
                 }
-                mvxMsg.value = mv2BatchMsg(b) ?: tr("没找到 MeanVC2 模型文件（fbank.onnx、asr.int8.onnx、dit.int8.onnx、vocos.int8.onnx、gtm.onnx、speaker.int8.onnx，或装着它们的 zip）")
+                val srMsg = withContext(Dispatchers.Main) { srBatchMsg(sb) }
+                mvxMsg.value = listOfNotNull(mv2BatchMsg(b), srMsg).joinToString("；").ifEmpty { null } ?: tr("没找到 MeanVC2 模型文件（fbank.onnx、asr.int8.onnx、dit.int8.onnx、vocos.int8.onnx、gtm.onnx、speaker.int8.onnx，或装着它们的 zip）")
             } catch (t: Throwable) {
                 L.e("MeanVC2 手动导入失败", t); mvxMsg.value = tr("导入失败：{0}", t.message ?: t.javaClass.simpleName)
             } finally { mvxStage.value = null }
