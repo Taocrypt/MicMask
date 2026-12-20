@@ -2737,6 +2737,13 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
             var aecOn by remember { mutableStateOf(vm.aecMode() != 0) }
             SwitchPreference(checked = aecOn, onCheckedChange = { aecOn = it; vm.setAecMode(if (it) 1 else 0) }, title = tr("回声消除"),
                 summary = if (aecOn) tr("实验功能，已开：消除耳返/录制预览外放进麦克风的回声；通话录音源的系统回声消除确实生效时、或耳返关闭时自动旁路。消不掉 QQ 等应用外放出来的对方声音，外放请戴耳机") else tr("实验功能，默认关闭。外放耳返时可打开试试"))
+            var cr by remember { mutableStateOf(vm.callRecycle()) }
+            SwitchPreference(checked = cr, onCheckedChange = { cr = it; vm.setCallRecycle(it) }, title = tr("通话接管"),
+                summary = tr("通话开始后对方无声时，自动重新接管"))
+            var rc by remember { mutableStateOf(vm.recCompat()) }
+            SwitchPreference(checked = rc, onCheckedChange = { rc = it; vm.setRecCompat(it) }, title = tr("兼容录音"),
+                summary = tr("录音失败时自动启用，打开则始终使用"))
+            // 12-20 用户要求：「实时耳返」连同「耳返音量」挪到「兼容录音」正下方（只改位置）
             SwitchPreference(checked = st.liveMonitor, onCheckedChange = { vm.requestLiveMonitor(it) }, title = tr("实时耳返"),
                 summary = tr("变声后的声音送到耳机"))
             // 耳返音量（0–100%，1% 一档，默认 100%）：只在耳返开着时显示；不在「恢复默认」范围里。拖动时约 100 ms 下发一次，松手补发
@@ -2748,12 +2755,6 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
                         onValueChangeFinished = { vm.commitMonVolume() })
                 }
             }
-            var cr by remember { mutableStateOf(vm.callRecycle()) }
-            SwitchPreference(checked = cr, onCheckedChange = { cr = it; vm.setCallRecycle(it) }, title = tr("通话接管"),
-                summary = tr("通话开始后对方无声时，自动重新接管"))
-            var rc by remember { mutableStateOf(vm.recCompat()) }
-            SwitchPreference(checked = rc, onCheckedChange = { rc = it; vm.setRecCompat(it) }, title = tr("兼容录音"),
-                summary = tr("录音失败时自动启用，打开则始终使用"))
             SwitchPreference(checked = st.liveFloat, onCheckedChange = { vm.setLiveFloat(it) }, title = tr("悬浮窗开关"),
                 summary = tr("单击展开 · 双击打开 App · 长按关闭"))
             if (st.liveFloat) FloatLookSettings()
