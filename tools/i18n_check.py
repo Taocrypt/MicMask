@@ -24,7 +24,7 @@ DATA = [
     re.compile(r'\bCH_NAME\s*=\s*' + LIT),
     re.compile(r'\bModCard\(\s*' + LIT),                             # 模块卡标题（ModCard 内部 tr）
     re.compile(r'\boverride val note\s*=\s*' + LIT),                 # kX 插件移植说明（kx/KxPlugins.kt，界面 tr(note)）
-    re.compile(r'\b(?:SKIP_NOTE|DEFAULTS_NOTE)\s*=\s*' + LIT),
+    re.compile(r'\b(?:SKIP_NOTE|DEFAULTS_NOTE|VARIANT_NOTE)\s*=\s*' + LIT),
     re.compile(r'\bSkinError\(\s*' + LIT),                           # 皮肤导入失败原因（界面 tr(key, *args)）
 ]
 KX_PLUGINS = os.path.join(SRC, 'com/taocrypt/micmask/kx/KxPlugins.kt')

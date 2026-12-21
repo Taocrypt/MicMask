@@ -664,7 +664,7 @@ class InjectorService : Binder {
                 TX_KX -> {
                     when (data.readInt()) {
                         1 -> { val n = data.readInt().coerceIn(0, 1 shl 20); val img = IntArray(n) { data.readInt() }
-                            val ok = kxs.load(if (n == 0) null else img); slog('I', if (n == 0) "kX 机架：卸载" else if (ok) "kX 机架：载入 ${n} 字" else "kX 机架：载入失败（原生库或 Image 无效）")
+                            val ok = kxs.load(if (n == 0) null else img); slog('I', if (n == 0) "kX 机架：卸载" else if (ok) "kX 机架：载入 ${n} 字（句柄 0x${java.lang.Long.toHexString(kxs.latestHandle())}）" else "kX 机架：载入失败（原生库或 Image 无效）")
                             reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0); return true }
                         2 -> { val n = data.readInt().coerceIn(0, 1 shl 16); val c = IntArray(n) { data.readInt() }; val put = kxs.push(c); reply?.writeNoException(); reply?.writeInt(put); return true }
                         3 -> { kxs.setOn(data.readInt() != 0); reply?.writeNoException(); reply?.writeInt(if (kxs.on) 1 else 0); return true }
@@ -3799,8 +3799,11 @@ class InjectorService : Binder {
             var rxMinResync = 0; var rxMinSkipNs = 0L; var rxMinTrimS = 0L; var rxTrimS = 0L
             var cnFloorDb = -60f; var cnLp = 0f; var cnSamples = 0L; var cnRun = 0
             val cnRnd = java.util.Random(11)
+            var kxDiagT = System.nanoTime()
             /** round7 N13：每秒统计（AI / 普通 / 传音共用）：live/s、目标录音数变化、供音状态 */
             fun secStat(now: Long) {
+                // test6：kX 机架每 5 s 一行（on / 运行块数 / 句柄 / 指令数 / 单块耗时 / 峰值 in→out / NaN 拦截），真机据此确认是否生效
+                if (now - kxDiagT >= 5_000_000_000L) { kxDiagT = now; kxs.diag()?.let { slog('I', it) } }
                 val rc = recCount()
                 val rs = if (liveExternal && linkRx) rxRate.takeStats() else null
                 slog('M', (if (liveExternal) "live/s" else "live/s(普通)") + " mic=${"%.0f".format(liveLevelDb)}dB readMax=${rdMax / 1_000_000}ms writeMax=${wrMax / 1_000_000}ms " +

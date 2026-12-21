@@ -1,13 +1,42 @@
 package com.taocrypt.micmask.kx
 
 import kotlin.math.abs
+import kotlin.math.log10
+
+/** 原生机架的调用面（便于 JVM 单测换成假实现 / 主机编出的 JNI 库） */
+interface KxBackend {
+    val available: Boolean
+    fun create(img: IntArray): Long
+    fun free(h: Long)
+    fun process(h: Long, buf: FloatArray, n: Int)
+    fun push(h: Long, cmds: IntArray): Int
+    fun instr(h: Long): Long
+}
+
+object KxNativeBackend : KxBackend {
+    override val available get() = KxNative.available
+    override fun create(img: IntArray) = KxNative.nCreate(img)
+    override fun free(h: Long) = KxNative.nFree(h)
+    override fun process(h: Long, buf: FloatArray, n: Int) = KxNative.nProcess(h, buf, n)
+    override fun push(h: Long, cmds: IntArray) = KxNative.nPush(h, cmds)
+    override fun instr(h: Long) = KxNative.nInstr(h)
+}
 
 /**
  * 注入线程上的「kX 机架」一级（声卡链里 FxChain 之后、JamesDSP 之前；逐样本处理，不增加延迟）。
  * Binder 线程：[load] 在自己线程上建好原生对象放进 pending，[push] 把参数命令放进原生无锁队列；
  * 音频线程：[process] 开头换上 pending，旧对象交回 Binder 线程释放 —— 音频线程不分配、不加锁、不释放。
+ *
+ * 原生句柄是指针，**不能按正负判断**：arm64 Android 11+ 的堆指针带 TBI 标签（高字节 0xB4），转成 jlong 是负数。
+ * test5 及以前用「p > 0 才是句柄、-1 表示卸载」，真机上每个句柄都被当成卸载 → 机架从不运行（听不出区别）。
+ * 现在 pending 用专门的哨兵 [UNLOAD] 表示卸载，其余非 0 值一律是句柄。
  */
-class KxStage {
+class KxStage(private val be: KxBackend = KxNativeBackend) {
+    companion object {
+        /** pending 里的「卸载」哨兵：地址 0 带标签位，不可能是真实句柄 */
+        const val UNLOAD = Long.MIN_VALUE
+        private fun db(v: Float) = if (v <= 0f) "-inf" else "%.1f".format(20 * log10(v.toDouble()))
+    }
     @Volatile private var pending: Long = 0L
     @Volatile private var retired: Long = 0L
     @Volatile private var cur: Long = 0L
@@ -20,43 +49,83 @@ class KxStage {
     /** 悬浮调音台电平表：本级最近一块的输入 / 输出峰值（绝对值） */
     @Volatile var peakIn = 0f; private set
     @Volatile var peakOut = 0f; private set
+    /** 正在跑的句柄（诊断用；0 = 没有） */
+    val current: Long get() = cur
     private val lock = Any()
+
+    // —— 诊断窗口（音频线程累加，[diag] 也在音频线程调用后清零）——
+    private var wBlocks = 0; private var wIdle = 0; private var wSamples = 0L; private var wNs = 0L; private var wMaxNs = 0L
+    private var wPkIn = 0f; private var wPkOut = 0f; private var wNan = 0; private var wInstr = 0L; private var wDiffBlocks = 0
+    private var everLoaded = false
 
     fun load(img: IntArray?): Boolean = synchronized(lock) {
         freeRetired()
-        if (img == null || img.isEmpty()) { on = false; pending = -1L; latest = 0L; return true }
-        if (!KxNative.available) return false
-        val h = runCatching { KxNative.nCreate(img) }.getOrDefault(0L)
-        if (h == 0L) return false
+        if (img == null || img.isEmpty()) {
+            val old = pending
+            if (old != 0L && old != UNLOAD) be.free(old)
+            on = false; pending = UNLOAD; latest = 0L; return true
+        }
+        if (!be.available) return false
+        val h = runCatching { be.create(img) }.getOrDefault(0L)
+        if (h == 0L || h == UNLOAD) return false
         val old = pending
-        if (old > 0L) KxNative.nFree(old)   // 还没被音频线程取走的旧 pending
-        pending = h; latest = h; on = true
+        if (old != 0L && old != UNLOAD) be.free(old)   // 还没被音频线程取走的旧 pending
+        pending = h; latest = h; on = true; everLoaded = true
         true
     }
-    fun push(cmds: IntArray): Int = synchronized(lock) { if (latest != 0L && cmds.isNotEmpty()) KxNative.nPush(latest, cmds) else 0 }
-    fun setOn(v: Boolean) { on = v && (latest != 0L) }
-    private fun freeRetired() { val r = retired; if (r != 0L) { retired = 0L; KxNative.nFree(r) } }
+    /** 最近载入的句柄（诊断：高字节非 0 即带标签的指针） */
+    fun latestHandle(): Long = synchronized(lock) { latest }
+    fun push(cmds: IntArray): Int = synchronized(lock) { if (latest != 0L && cmds.isNotEmpty()) be.push(latest, cmds) else 0 }
+    fun setOn(v: Boolean) { on = v && synchronized(lock) { latest != 0L } }
+    private fun freeRetired() { val r = retired; if (r != 0L) { retired = 0L; be.free(r) } }
 
     fun process(x: FloatArray, n: Int) {
         val p = pending
         if (p != 0L) {
             pending = 0L
             val old = cur
-            cur = if (p > 0L) p else 0L
-            if (old != 0L) { if (retired == 0L) retired = old }   // 极少见：上一个还没回收 → 泄漏一个也比在音频线程 free 好
+            cur = if (p == UNLOAD) 0L else p
+            if (old != 0L && old != cur) { if (retired == 0L) retired = old }   // 极少见：上一个还没回收 → 泄漏一个也比在音频线程 free 好
         }
         val h = cur
-        if (h == 0L || !on) return
+        if (h == 0L || !on) { if (everLoaded) wIdle++; return }
         val t0 = System.nanoTime()
         var pi = 0f; for (i in 0 until n) { val a = abs(x[i]); if (a > pi) pi = a }
-        KxNative.nProcess(h, x, n)
+        val first = x[0]; val mid = x[n / 2]
+        be.process(h, x, n)
         var bad = false
         for (i in 0 until n) { val v = x[i]; if (v.isNaN() || v.isInfinite()) { x[i] = 0f; bad = true } else if (v > 1f) x[i] = 1f else if (v < -1f) x[i] = -1f }
-        if (bad) nanGuard++
+        if (bad) { nanGuard++; wNan++ }
         var po = 0f; for (i in 0 until n) { val a = abs(x[i]); if (a > po) po = a }
         peakIn = pi; peakOut = po
-        lastNs = System.nanoTime() - t0
-        lastInstr = KxNative.nInstr(h)
+        val dt = System.nanoTime() - t0
+        lastNs = dt
+        lastInstr = be.instr(h)
+        wBlocks++; wSamples += n; wNs += dt; if (dt > wMaxNs) wMaxNs = dt
+        if (pi > wPkIn) wPkIn = pi; if (po > wPkOut) wPkOut = po
+        wInstr += lastInstr
+        if (x[0] != first || x[n / 2] != mid) wDiffBlocks++
     }
-    fun release() = synchronized(lock) { freeRetired(); val c = cur; cur = 0L; if (c != 0L) KxNative.nFree(c); val p = pending; pending = 0L; if (p > 0L && p != c) KxNative.nFree(p); latest = 0L; on = false }
+
+    /**
+     * 诊断一行（音频线程每 5 s 调一次，读完清零）；从没载入过返回 null。
+     * 例：kX 机架 5s：on=1 运行=500 块 空转=0 块 句柄=0xb400…  指令 412/样本 单块 均 0.08ms 最大 0.21ms 峰值 in -28.0dB → out -9.6dB 改动块 500/500 NaN 拦截 0
+     */
+    fun diag(): String? {
+        if (!everLoaded && wBlocks == 0) return null
+        val h = cur
+        val s = "kX 机架 5s：on=${if (on) 1 else 0} 运行=${wBlocks} 块 空转=${wIdle} 块 句柄=${if (h == 0L) "无" else "0x" + java.lang.Long.toHexString(h)}" +
+            (if (wBlocks > 0) " 指令 ${wInstr / maxOf(1L, wSamples)}/样本 单块 均 ${"%.3f".format(wNs / wBlocks / 1e6)}ms 最大 ${"%.3f".format(wMaxNs / 1e6)}ms" +
+                " 峰值 in ${db(wPkIn)}dB → out ${db(wPkOut)}dB 改动块 $wDiffBlocks/$wBlocks" else "") +
+            " NaN 拦截 $wNan"
+        wBlocks = 0; wIdle = 0; wSamples = 0; wNs = 0; wMaxNs = 0; wPkIn = 0f; wPkOut = 0f; wNan = 0; wInstr = 0; wDiffBlocks = 0
+        if (h == 0L && !on) everLoaded = latestHandleUnsafe() != 0L   // 卸载后只再报这一行
+        return s
+    }
+    private fun latestHandleUnsafe() = latest
+
+    fun release() = synchronized(lock) {
+        freeRetired(); val c = cur; cur = 0L; if (c != 0L) be.free(c)
+        val p = pending; pending = 0L; if (p != 0L && p != UNLOAD && p != c) be.free(p); latest = 0L; on = false
+    }
 }

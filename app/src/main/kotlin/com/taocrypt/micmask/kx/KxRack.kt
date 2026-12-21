@@ -28,6 +28,7 @@ class KxRack(val name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
     companion object {
         const val OK = 0; const val APPROX = 1; const val SKIP = 2
         const val SKIP_NOTE = "未找到该插件的源码，已按直通旁路"
+        const val VARIANT_NOTE = "该插件与已知版本的输入不符（连了微码里没有的输入），参数布局无法确认，已按直通旁路"
 
         /** 从 .kx 文档建机架（lib = 微码表） */
         fun fromDoc(name: String, doc: KxDoc, lib: Map<String, KxMicrocode>): KxRack {
@@ -45,6 +46,11 @@ class KxRack(val name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
                     val regs = ins.map { KxReg("in", it, KxConst.GPR_INPUT, 0) } + outs.map { KxReg("out", it, KxConst.GPR_OUTPUT, 0) }
                     val m = KxMicrocode(p.guid, "", 0, 0, "", "", regs, emptyList())
                     KxSlot(p.id, p.guid, p.name, null, m, p.params, 1, SKIP, SKIP_NOTE, p.conns)
+                } else if (p.conns.keys.any { it in 0x4000..0x7fff } && p.conns.keys.filter { it in 0x4000..0x7fff }.any { k -> mc.inputs.none { it.num == k } }) {
+                    // 同 GUID 的另一个版本（例：用户包里 16 输入、84 参数的 MX6，库里是 12 输入、38 参数）：按库里的参数布局换算会把推子全读成 0 → 整条链静音。
+                    // 参数含义无法确认，按直通旁路（输入 j → 输出 j），状态记为近似。
+                    val pv = IntArray(maxOf(p.params.size, def.params.size)) { k -> if (k < p.params.size) p.params[k] else def.params[k].def }
+                    KxSlot(p.id, p.guid, p.name, def, mc, pv, if (mode0 == 2) 2 else 1, APPROX, VARIANT_NOTE, p.conns)
                 } else {
                     val approx = def.approx || (def is KxGeneric && false)
                     val pv = IntArray(maxOf(p.params.size, def.params.size)) { k -> if (k < p.params.size) p.params[k] else def.params[k].def }

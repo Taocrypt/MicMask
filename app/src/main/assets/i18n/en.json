@@ -2439,6 +2439,7 @@
   "第三方调音台（无源码），按参数结构推断为 6 路调音台，用 MX6 微码实现": "Third-party mixer (no source); inferred from its parameters as a 6-channel mixer and run on MX6 microcode",
   "参数换算未移植，按插件默认值运行": "Parameter mapping not ported yet; runs with the plugin's defaults",
   "未找到该插件的源码，已按直通旁路": "Plugin source not found; bypassed as pass-through",
+  "该插件与已知版本的输入不符（连了微码里没有的输入），参数布局无法确认，已按直通旁路": "This plugin doesn't match the known version (it uses inputs the microcode doesn't have) and its parameter layout can't be confirmed; bypassed as pass-through",
   "本机加载 kX 解释器失败，此卡不生效。": "Failed to load the kX interpreter on this device; this card has no effect.",
   "已支持 {0} · 近似 {1} · 跳过 {2}": "Supported {0} · Approximate {1} · Skipped {2}",
   "还没有导入机架": "No rack imported yet",
