@@ -841,6 +841,7 @@ object MicInjector {
 
     /** 设置「停止注入」：当前的先让它自清理退出，再清掉所有注入进程（含卡死的） */
     fun forceKillAll(app: Context): String {
+        livePollOwner.set(null)
         liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""
         val b = binder
         if (b != null && b !is InjectorService) exitInjector(b, "用户强制停止")
@@ -1026,6 +1027,9 @@ object MicInjector {
     @Volatile var liveOn = false
         private set
 
+    // Each poll owns its lifetime even when a new session sets liveOn again.
+    private val livePollOwner = java.util.concurrent.atomic.AtomicReference<Any?>()
+
     /** 开始实时变声：真麦 → 变调 → 持续注入 [targetPkg]（逗号分隔多个）。[status] 回调运行状态文字。 */
     fun startLive(ctx: Context, targetPkg: String, semis: Float, source: Int, external: Boolean = false, primeMs: Int = 100, rvcInShell: Boolean = false, linkRx: Boolean = false, status: (String) -> Unit) {
         val app = ctx.applicationContext
@@ -1077,19 +1081,22 @@ object MicInjector {
                 }
                 recPathNow = ""; underNow = -1L; stuckFired = false; echoFired = false
                 latReset()
+                val poll = Any()
+                livePollOwner.set(poll)
                 liveOn = true
                 if (muteCarry && android.os.SystemClock.elapsedRealtime() - muteCarryAt > 5000) muteCarry = false
                 if (muteCarry) { muteCarry = false; setMicMute(true)?.let { L.w("麦克风临时静音：重启变声后沿用失败（$it）") } ?: L.i("麦克风临时静音：内部重启变声，沿用静音") }
                 var lastBench = ""
                 setPhase(Phase.LIVE, tr("实时变声中"))
-                while (liveOn) {
+                while (liveOn && livePollOwner.get() === poll) {
                     val s = status()
+                    if (livePollOwner.get() !== poll) break
                     val kv = s.split("|").mapNotNull { p -> p.split("=", limit = 2).takeIf { it.size == 2 } }
                         .associate { it[0] to it[1] }
                     if (kv["phase"] != "LIVE") {
                         liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""
                         val e = kv["err"].orEmpty()
-                        main.post { status(if (e.isNotEmpty()) tr("已停止：{0}", e) else tr("已停止")) }
+                        main.post { if (livePollOwner.get() === poll) status(if (e.isNotEmpty()) tr("已停止：{0}", e) else tr("已停止")) }
                         setPhase(if (e.isNotEmpty()) Phase.ERROR else Phase.IDLE, if (e.isNotEmpty()) e else tr("实时变声已停止"))
                         break
                     }
@@ -1099,14 +1106,14 @@ object MicInjector {
                     noteCorrupt(engState)
                     // round7 R1：注入进程报推理加载卡住（engineLock 30 s 无进展）→ 交给界面自动重启注入进程（每次变声只触发一次）
                     // 外放回音风险（shell 判定，每次变声最多一次）→ 界面弹窗 / Toast（「不再提示」由界面管）
-                    if (kv["echo"] == "1" && !echoFired) { echoFired = true; L.i("MicInjector 注入进程报外放回音风险"); main.post { onEchoRisk?.invoke() } }
-                    if (kv["stuck"] == "1" && !stuckFired) { stuckFired = true; L.w("MicInjector 注入进程报推理加载卡住，自动重启注入进程"); main.post { onEngineStuck?.invoke() } }
+                    if (kv["echo"] == "1" && !echoFired) { echoFired = true; L.i("MicInjector 注入进程报外放回音风险"); main.post { if (livePollOwner.get() === poll) onEchoRisk?.invoke() } }
+                    if (kv["stuck"] == "1" && !stuckFired) { stuckFired = true; L.w("MicInjector 注入进程报推理加载卡住，自动重启注入进程"); main.post { if (livePollOwner.get() === poll) onEngineStuck?.invoke() } }
                     benchNow = kv["bench"].orEmpty()
                     kv["recPath"]?.takeIf { it.isNotEmpty() }?.let { recPathNow = it }
                     kv["under"]?.toLongOrNull()?.let { underNow = it }
                     kv["bench"]?.takeIf { it.isNotEmpty() && it != lastBench }?.let { b -> lastBench = b; onBench?.invoke(b) }
                     perfOf(kv)
-                    main.post { status((modeLabel ?: if (external) tr("AI 变声") else tr("普通变声")) + (if (kv["sink"] == "shm") tr(" · 进程内供音") else "") + tr(" · 麦电平 {0} · 目标在录={1} · 缓冲 {2} ms · 断流 {3}", kv["live"], kv["recs"], (kv["outBuf"]?.toIntOrNull() ?: 0) / 48, kv["under"]) + (kv["eng"]?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: statusExtra?.invoke()?.let { " · $it" } ?: "") +
+                    main.post { if (livePollOwner.get() === poll) status((modeLabel ?: if (external) tr("AI 变声") else tr("普通变声")) + (if (kv["sink"] == "shm") tr(" · 进程内供音") else "") + tr(" · 麦电平 {0} · 目标在录={1} · 缓冲 {2} ms · 断流 {3}", kv["live"], kv["recs"], (kv["outBuf"]?.toIntOrNull() ?: 0) / 48, kv["under"]) + (kv["eng"]?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: statusExtra?.invoke()?.let { " · $it" } ?: "") +
                         // shell 侧 micHint 原文（供 i18n_check）：tr("没有收到麦克风数据，正在重建录音") tr("麦克风被系统静音，采集到的是纯静音") tr("目标应用在录音，但采集到的一直是纯静音") tr("麦克风被系统静音") tr("通话占用了降噪录音，已自动改用原始麦克风") tr("麦克风只录到静音，正在换录音方式") tr("麦克风只录到静音：请检查系统的麦克风权限/隐私开关，或在设置里换录音方式")
                         // alpha.18 换源提示：tr("目标被系统静音，已切换方案：原始麦克风 + 无障碍登记") tr("目标被系统静音，已切换方案：无障碍录音") tr("目标被系统静音，已切换方案：未处理录音 + 无障碍登记") tr("目标被系统静音，已切换方案：原始麦克风") tr("目标仍被系统静音：已试过的录音方式都无法解除") tr("本机录音被路由进注入通道，已改用原始麦克风")
                         // round11（alpha.23）：tr("蓝牙耳机麦没有声音，正在重建") tr("蓝牙耳机麦没有声音（系统没建立通话链路），已改用手机麦")
@@ -1239,6 +1246,7 @@ object MicInjector {
      * 阻塞调用，别在主线程。
      */
     fun recycleStuck(app: Context, why: String) {
+        livePollOwner.set(null)
         liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""
         val b = binder
         binder = null
@@ -1653,6 +1661,7 @@ object MicInjector {
         // round5：内部重启（改设置后重启变声等，app == null）沿用静音，免得改个降噪就突然开麦；用户停止则复位
         muteCarry = app == null && liveOn && micMuted
         muteCarryAt = android.os.SystemClock.elapsedRealtime()
+        livePollOwner.set(null)
         liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""
         val b = binder
         val ok = b != null && runCatching { call(InjectorService.TX_DISARM) { }; true }.getOrDefault(false)
