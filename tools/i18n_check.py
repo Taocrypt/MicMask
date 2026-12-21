@@ -6,7 +6,7 @@
 
 除 tr("…") 字面量外，还收集运行时才传给 tr() 的「数据型」中文键：
 声线/场景预设名（VoicePreset / cardPresets）、效果旋钮名（FxCtl）、TTS 语气名（RefFeatureStore.LABELS）、
-通知渠道名（CH_NAME）以及 DYNAMIC 里手工列出的键。
+通知渠道名（CH_NAME）、模块卡标题（ModCard）、kX 插件说明（note / SKIP_NOTE / DEFAULTS_NOTE）以及 DYNAMIC 里手工列出的键。
 """
 import json, os, re, sys
 
@@ -21,6 +21,9 @@ DATA = [
     re.compile(r'\bFxCtl\(\s*' + LIT),
     re.compile(r'^\s*' + LIT + r'\s+to\s+fx\(', re.M),               # cardPresets
     re.compile(r'\bCH_NAME\s*=\s*' + LIT),
+    re.compile(r'\bModCard\(\s*' + LIT),                             # 模块卡标题（ModCard 内部 tr）
+    re.compile(r'\boverride val note\s*=\s*' + LIT),                 # kX 插件移植说明（kx/KxPlugins.kt，界面 tr(note)）
+    re.compile(r'\b(?:SKIP_NOTE|DEFAULTS_NOTE)\s*=\s*' + LIT),
 ]
 LABELS = re.compile(r'val LABELS\s*=\s*mapOf\((.*?)\n\s*\)', re.S)
 DYNAMIC = ['自定义']  # fxPreset 的特殊值，显示时 tr(st.fxPreset)

@@ -2288,6 +2288,41 @@ private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Bool
     }
 }
 
+/** feat/kx-rack：声卡「kX 机架」模块卡 —— 开关、导入 .kx、多套保存切换、逐插件 已支持 / 近似 / 跳过 清单 */
+@Composable
+private fun KxRackCard(vm: MainViewModel, st: UiState) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importKx(u) }
+    val has = st.kxCur.isNotEmpty()
+    ModCard("kX 机架", tr("0 ms"), st.kxOn && has, { if (it && !has) picker.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) else vm.setKxOn(it) }) {
+        if (!com.taocrypt.micmask.kx.KxNative.available) Text(tr("本机加载 kX 解释器失败，此卡不生效。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+        if (st.kxRacks.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            st.kxRacks.forEach { e ->
+                TextButton(e.name, onClick = { vm.selectKx(e.id) }, colors = if (e.id == st.kxCur) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors())
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            val c = IntArray(3); st.kxItems.forEach { if (it.status in 0..2) c[it.status]++ }
+            Text(if (has) tr("已支持 {0} · 近似 {1} · 跳过 {2}", c[0], c[1], c[2]) else tr("还没有导入机架"), Modifier.weight(1f), fontSize = 13.sp, color = Summary)
+            if (has) TextButton(tr("删除这套"), onClick = { vm.deleteKx(st.kxCur) })
+            TextButton(tr("导入 .kx"), onClick = { picker.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) })
+        }
+        if (st.kxJustImported) Text(tr("已导入并设为当前机架。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+        if (has) {
+            var showAll by rememberSaveable(st.kxCur) { mutableStateOf(st.kxJustImported) }
+            val list = if (showAll) st.kxItems else st.kxItems.filter { it.status != com.taocrypt.micmask.kx.KxRack.OK }
+            Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                list.forEach { it2 ->
+                    val s = when (it2.status) { com.taocrypt.micmask.kx.KxRack.OK -> tr("已支持"); com.taocrypt.micmask.kx.KxRack.APPROX -> tr("近似"); else -> tr("跳过") }
+                    Text("$s · ${it2.name}" + if (it2.note.isNotEmpty() && it2.status != com.taocrypt.micmask.kx.KxRack.OK) "（${tr(it2.note)}）" else "", fontSize = 13.sp)
+                }
+                TextButton(if (showAll) tr("只看近似 / 跳过") else tr("显示全部插件"), onClick = { showAll = !showAll; vm.clearKxImport() })
+            }
+        }
+        Text(tr("运行 kX 驱动的 FX8010 插件微码（逐样本处理，0 延迟），接在上面的声卡效果之后、JamesDSP 之前。导入 kX 调音台「保存设置」导出的 .kx；近似 = 能运行但部分参数按推断换算或硬件相关项不适用；跳过 = 找不到该插件的微码，按直通旁路。"),
+            Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+    }
+}
+
 /** 超时自动旁路提示（注入进程报某模块处理太慢、已自动跳过） */
 @Composable
 private fun AutoOffHint(text: String) {
@@ -2366,6 +2401,7 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
             KnobRow(vm, st, listOf(ctlEcho, ctlEchoMs, ctlEchoFb))
             Text(tr("合唱 / 回声 / 混响为单声道，对方能听到；立体声类效果（声场展宽、交叉馈送）仅耳返，麦克风是单声道，这里不提供。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
         }
+        KxRackCard(vm, st)
         ModCard("高级（JamesDSP）", if (j.on) tr("约 0 ms（推算）") else tr("0 ms"), j.on, { vm.setJdsp(j.copy(on = it)) },
             autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_JDSP != 0) {
             if (!com.taocrypt.micmask.inject.JamesDsp.available) Text(tr("本机加载 JamesDSP 引擎失败，此卡不生效。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)

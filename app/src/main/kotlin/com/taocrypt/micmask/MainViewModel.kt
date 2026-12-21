@@ -278,6 +278,12 @@ data class UiState(
     val fxAutoOff: Int = 0,
     /** 最近一次 JamesDSP 预设导入的逐项结果（声卡页显示，点「知道了」清掉） */
     val jdspImport: List<JdspPresetImport.Item>? = null,
+    /** feat/kx-rack：声卡「kX 机架」总开关、已保存的几套、当前那套 id 与它的逐插件结果、导入后的一次性结果清单 */
+    val kxOn: Boolean = false,
+    val kxRacks: List<com.taocrypt.micmask.kx.KxStore.Entry> = emptyList(),
+    val kxCur: String = "",
+    val kxItems: List<com.taocrypt.micmask.kx.KxStore.Item> = emptyList(),
+    val kxJustImported: Boolean = false,
     /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
     val aiPostFx: Int = 0,
     val aiPostFxLast: Int = 1,
@@ -1501,9 +1507,72 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         else -> AiPostFx.compose(st.aiPostFx, st.aiGain, st.fx.toFloatArray(), st.fxCard.toFloatArray())
     }
     /** 送效果参数给注入进程；AI 模式顺带带上后期来源（注入进程据此写日志） */
-    private fun sendFx(st: UiState = _state.value) =
+    private fun sendFx(st: UiState = _state.value) {
         com.taocrypt.micmask.inject.MicInjector.setFx(activeFx(st), if (st.liveMode == 0) st.aiPostFx else -1,
             if (st.liveMode == 2 || (st.liveMode == 0 && st.aiPostFx == AiPostFx.CARD)) st.jdsp else null)
+        syncKx(st)
+    }
+
+    // ------------------------------------------------------------------ kX 机架（feat/kx-rack）
+    private val kxStore by lazy { com.taocrypt.micmask.kx.KxStore(ctx) }
+    private val kxLock = Any()
+    /** 注入进程里正在跑的那套：0 = 没有 */
+    private fun kxWanted(st: UiState) = st.kxOn && st.kxCur.isNotEmpty() && (st.liveMode == 2 || (st.liveMode == 0 && st.aiPostFx == AiPostFx.CARD))
+    /** 把当前机架同步到注入进程（只在声卡模式或 AI 后期套声卡时生效；内容没变不重发）。可在任意非主线程调用 */
+    private fun syncKx(st: UiState = _state.value) { synchronized(kxLock) {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        if (!inj.liveOn) return
+        if (!kxWanted(st)) { if (inj.kxSig != 0) { inj.kx(1, null); inj.kxSig = 0 }; return }
+        val rack = kxStore.load(st.kxCur) ?: return
+        val img = runCatching { rack.compile().image }.getOrNull() ?: return
+        val sig = com.taocrypt.micmask.kx.KxStore.sig(img)
+        if (sig == inj.kxSig) return
+        val ok = inj.kx(1, img) == 1
+        if (ok) { inj.kx(3, intArrayOf(1)); inj.kxSig = sig; L.i("UI kX 机架：已载入（${img.size} 字，${rack.slots.size} 个插件）") }
+        else L.w("UI kX 机架：注入进程载入失败")
+    } }
+    private fun kxRefresh(justImported: Boolean = false) {
+        val list = kxStore.list()
+        var cur = kxStore.current
+        if (list.none { it.id == cur }) { cur = list.firstOrNull()?.id.orEmpty(); kxStore.current = cur }
+        val items = kxStore.load(cur)?.let { kxStore.items(it) } ?: emptyList()
+        _state.value = _state.value.copy(kxOn = kxStore.on, kxRacks = list, kxCur = cur, kxItems = items, kxJustImported = justImported)
+    }
+    fun initKx() { Thread { runCatching { kxRefresh() }.onFailure { L.e("kX 机架：读取保存的机架失败", it) } }.start() }
+    fun setKxOn(on: Boolean) {
+        kxStore.on = on; _state.value = _state.value.copy(kxOn = on)
+        Thread { runCatching { syncKx() } }.start()
+    }
+    fun selectKx(id: String) {
+        Thread { kxStore.current = id; kxRefresh(); runCatching { syncKx() } }.start()
+    }
+    fun deleteKx(id: String) {
+        Thread { kxStore.delete(id); kxRefresh(); runCatching { syncKx() } }.start()
+    }
+    fun clearKxImport() { _state.value = _state.value.copy(kxJustImported = false) }
+    /** 导入 kX「保存设置」文件（.kx）：存成新的一套并设为当前，结果清单显示在 kX 机架卡里 */
+    fun importKx(u: android.net.Uri) {
+        Thread {
+            runCatching {
+                val name = runCatching { ctx.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } }.getOrNull()
+                    ?: u.lastPathSegment.orEmpty()
+                val bytes = ctx.contentResolver.openInputStream(u)!!.use { s ->
+                    val b = java.io.ByteArrayOutputStream(); val buf = ByteArray(16384); var t = 0
+                    while (true) { val n = s.read(buf); if (n < 0) break; t += n; require(t <= com.taocrypt.micmask.kx.KxFile.MAX_BYTES) { "too large" }; b.write(buf, 0, n) }
+                    b.toByteArray()
+                }
+                kxStore.import(bytes, name)
+            }.onSuccess {
+                kxRefresh(justImported = true)
+                val c = _state.value.kxItems.groupingBy { it.status }.eachCount()
+                L.i("UI 导入 kX 机架：已支持 ${c[0] ?: 0}、近似 ${c[1] ?: 0}、跳过 ${c[2] ?: 0}")
+                runCatching { syncKx() }
+            }.onFailure { e ->
+                L.e("导入 kX 机架失败", e)
+                _state.value = _state.value.copy(toast = tr("不是可识别的 kX 设置文件（需要 kX 调音台「保存设置」导出的 .kx）"))
+            }
+        }.start()
+    }
     /** 声卡 JamesDSP 设置（保存并即时下发） */
     fun setJdsp(c: com.taocrypt.micmask.inject.JdspCfg) {
         _state.value = _state.value.copy(jdsp = c); prefs.edit().putString("jdsp_card", c.toJson()).apply()
@@ -1622,6 +1691,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             aiGain = prefs.getFloat("ai_gain", 0f), pitchGain = prefs.getFloat("pitch_gain", 0f), liveMonitor = prefs.getBoolean("monitor", false), liveMode = prefs.getInt("live_mode", 0),
             aiTier = prefs.getInt("ai_tier", 0), aiGate = migrateGate(),
             aiFeatTh = prefs.getInt("ai_feat_th", 3), aiSynTh = prefs.getInt("ai_syn_th", 4), showLatNum = prefs.getBoolean(KEY_SHOW_LAT_NUM, true))
+        initKx()
         syncTune()
         com.taocrypt.micmask.inject.MicInjector.monVol = monVolume()
     }

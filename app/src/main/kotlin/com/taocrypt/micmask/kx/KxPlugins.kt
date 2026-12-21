@@ -571,12 +571,13 @@ object KxPlugins {
         "5cc0af29-f438-47da-86d5-ac0cdf427b72" to "EFX TubeDrive", "0fc51a60-4cdc-11d6-a4c7-bc36166a1e45" to "APS Fuzz")
 
     /** 特殊：FXBus 的输出就是物理 FX 总线；Info 只有显示没有指令 */
+    const val DEFAULTS_NOTE = "参数换算未移植，按插件默认值运行"
     const val FXBUS = "2b8b7fa8-98b9-4f6e-81a0-400d3ba39c6f"
 
     fun def(guid: String, lib: Map<String, KxMicrocode>): KxPluginDef? {
         val g = guid.lowercase()
         byGuid[g]?.let { return it }
-        defaultsOnly[g]?.let { return KxDefaultsOnly(g, it, "参数换算未移植，按插件默认值运行") }
+        defaultsOnly[g]?.let { return KxDefaultsOnly(g, it, DEFAULTS_NOTE) }
         val mc = lib[g] ?: return null
         return KxGeneric(g, mc)
     }

@@ -2433,5 +2433,22 @@
   "声卡「清理」卡的降噪与语音判定（Xiph.Org，BSD-3-Clause），随 APK 附带": "Noise reduction and speech detection for the sound card's Cleanup card (Xiph.Org, BSD-3-Clause), bundled with the APK",
   "重模块超时自动旁路等思路参考（papergray，MIT），代码自写": "Reference for ideas such as automatically bypassing heavy modules that time out (papergray, MIT); code written independently",
   "AI 变声「输入降噪」默认用的超轻量流式降噪模型（Rong Xiaobin，MIT），随 APK 附带": "Ultra-light streaming denoise model used by default for AI voice \"Input noise reduction\" (Rong Xiaobin, MIT), bundled with the APK",
-  "GTCRN 在安卓上逐帧流式调用的做法参考（André Naumann，MIT），代码自写": "Reference for running GTCRN frame by frame on Android (André Naumann, MIT); code written independently"
+  "GTCRN 在安卓上逐帧流式调用的做法参考（André Naumann，MIT），代码自写": "Reference for running GTCRN frame by frame on Android (André Naumann, MIT); code written independently",
+  "不是可识别的 kX 设置文件（需要 kX 调音台「保存设置」导出的 .kx）": "Not a recognizable kX settings file (needs a .kx exported with \"Save Settings\" in the kX mixer)",
+  "声卡硬件增益与录音源选择不适用，话筒电平以本页话筒推子为准": "Sound card hardware gain and recording source don't apply; mic level follows this page's mic fader",
+  "第三方调音台（无源码），按参数结构推断为 6 路调音台，用 MX6 微码实现": "Third-party mixer (no source); inferred from its parameters as a 6-channel mixer and run on MX6 microcode",
+  "参数换算未移植，按插件默认值运行": "Parameter mapping not ported yet; runs with the plugin's defaults",
+  "未找到该插件的源码，已按直通旁路": "Plugin source not found; bypassed as pass-through",
+  "本机加载 kX 解释器失败，此卡不生效。": "Failed to load the kX interpreter on this device; this card has no effect.",
+  "已支持 {0} · 近似 {1} · 跳过 {2}": "Supported {0} · Approximate {1} · Skipped {2}",
+  "还没有导入机架": "No rack imported yet",
+  "删除这套": "Delete this rack",
+  "导入 .kx": "Import .kx",
+  "已导入并设为当前机架。": "Imported and set as the current rack.",
+  "已支持": "Supported",
+  "只看近似 / 跳过": "Show approximate / skipped only",
+  "显示全部插件": "Show all plugins",
+  "运行 kX 驱动的 FX8010 插件微码（逐样本处理，0 延迟），接在上面的声卡效果之后、JamesDSP 之前。导入 kX 调音台「保存设置」导出的 .kx；近似 = 能运行但部分参数按推断换算或硬件相关项不适用；跳过 = 找不到该插件的微码，按直通旁路。": "Runs kX driver FX8010 plugin microcode (per-sample, 0 latency), after the sound card effects above and before JamesDSP. Import a .kx exported with \"Save Settings\" in the kX mixer. Approximate = runs, but some parameters are mapped by inference or hardware-specific items don't apply; Skipped = no microcode found for the plugin, bypassed as pass-through.",
+  "kX 机架": "kX Rack",
+  "声卡「kX 机架」：FX8010 指令语义与 LOG/EXP 算法依据其头文件与文档，插件微码表抽取自其插件源码并保留各插件版权行（Eugene Gavrilov 等，GPL-2.0 或更高，以 GPL-3.0 随附）；解释器代码自写": "The sound card's kX Rack: FX8010 instruction semantics and the LOG/EXP algorithm follow its headers and docs; the plugin microcode table is extracted from its plugin sources with each plugin's copyright line kept (Eugene Gavrilov and others, GPL-2.0-or-later, shipped under GPL-3.0); interpreter code written independently"
 }

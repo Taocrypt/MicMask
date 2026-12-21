@@ -27,6 +27,7 @@ class KxSlot(
 class KxRack(val name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
     companion object {
         const val OK = 0; const val APPROX = 1; const val SKIP = 2
+        const val SKIP_NOTE = "未找到该插件的源码，已按直通旁路"
 
         /** 从 .kx 文档建机架（lib = 微码表） */
         fun fromDoc(name: String, doc: KxDoc, lib: Map<String, KxMicrocode>): KxRack {
@@ -43,7 +44,7 @@ class KxRack(val name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
                     val outs = (usedOut[p.id] ?: emptySet<Int>()).filter { it >= 0x8000 }.sorted()
                     val regs = ins.map { KxReg("in", it, KxConst.GPR_INPUT, 0) } + outs.map { KxReg("out", it, KxConst.GPR_OUTPUT, 0) }
                     val m = KxMicrocode(p.guid, "", 0, 0, "", "", regs, emptyList())
-                    KxSlot(p.id, p.guid, p.name, null, m, p.params, 1, SKIP, "未找到该插件的源码，已按直通旁路", p.conns)
+                    KxSlot(p.id, p.guid, p.name, null, m, p.params, 1, SKIP, SKIP_NOTE, p.conns)
                 } else {
                     val approx = def.approx || (def is KxGeneric && false)
                     val pv = IntArray(maxOf(p.params.size, def.params.size)) { k -> if (k < p.params.size) p.params[k] else def.params[k].def }
