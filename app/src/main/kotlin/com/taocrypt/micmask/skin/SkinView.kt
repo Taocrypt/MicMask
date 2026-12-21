@@ -327,7 +327,7 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
     }
 
     // ———— 触摸 ————
-    private class Touch(val ctl: SkinCtl?, val row: Int, val x0: Float, val y0: Float, var inside: Boolean = true, var mode: Int = 0, var pos0: Float = 0f)
+    private class Touch(val ctl: SkinCtl?, val row: Int, val x0: Float, val y0: Float, var inside: Boolean = true, var mode: Int = 0, var pos0: Float = 0f, var cx: Float = 0f, var cy: Float = 0f, var aPrev: Float = Float.NaN, var lx: Float = 0f, var ly: Float = 0f)
     private var touch: Touch? = null
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
 
@@ -339,6 +339,28 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
         if (r.width() < minPx) { val cx = r.centerX(); r.left = cx - minPx / 2; r.right = cx + minPx / 2 }
         if (r.height() < minPx) { val cy = r.centerY(); r.top = cy - minPx / 2; r.bottom = cy + minPx / 2 }
         return r.contains(x, y)
+    }
+    /**
+     * 旋钮拖动跟手：手指离圆心足够远时按绕圆心转过的角度走（顺时针 = 增大，与画出来的指针同向）；
+     * 贴近圆心时按主方向直线拖（右 / 上 = 增大）。每步增量累加，不再用「竖向 2 倍 + 横向 1 倍」的混合公式（往右滑带一点下坠会反着转）。
+     */
+    private fun knobDrag(ctl: SkinCtl, t: Touch, x: Float, y: Float): Float {
+        val ang = st(ctl.style, ctl.type).knobAngle ?: floatArrayOf(-135f, 135f)
+        val span = abs(ang[1] - ang[0]).coerceAtLeast(30f)
+        val dx = x - t.cx; val dy = y - t.cy
+        var p = t.pos0
+        if (dx * dx + dy * dy >= (14 * dens) * (14 * dens)) {
+            val a = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()   // 屏幕坐标：顺时针为正
+            if (!t.aPrev.isNaN()) { var d = a - t.aPrev; if (d > 180f) d -= 360f; if (d < -180f) d += 360f; p += d / span }
+            t.aPrev = a
+        } else {
+            val mx = x - t.lx; val my = t.ly - y
+            p += (if (abs(mx) >= abs(my)) mx else my) / (200 * dens)
+            t.aPrev = Float.NaN
+        }
+        t.lx = x; t.ly = y
+        p = p.coerceIn(0f, 1f); t.pos0 = p
+        return p
     }
     private fun interactive(c: SkinCtl) = c.type in setOf("knob", "slider", "button", "toggle", "xy")
 
@@ -352,7 +374,7 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
                 val exact = layout.controls.lastOrNull { interactive(it) && run { rectOf(it.rect, r); r.contains(e.x, e.y) } }
                 val ctl = exact ?: if (inList) null else layout.controls.lastOrNull { interactive(it) && hit(it, e.x, e.y) }
                 touch = when {
-                    ctl != null -> Touch(ctl, -1, e.x, e.y).also { t -> if (ctl.type == "knob") t.pos0 = ctl.bind.param?.let { host.param(it)?.pos } ?: 0f; if (ctl.type == "slider" || ctl.type == "xy") setByPos(ctl, e.x, e.y) }
+                    ctl != null -> Touch(ctl, -1, e.x, e.y).also { t -> if (ctl.type == "knob") { t.pos0 = ctl.bind.param?.let { host.param(it)?.pos } ?: 0f; rectOf(ctl.rect, r); t.cx = r.centerX(); t.cy = r.centerY(); t.lx = e.x; t.ly = e.y }; if (ctl.type == "slider" || ctl.type == "xy") setByPos(ctl, e.x, e.y) }
                     inList -> Touch(null, ((e.y - listRect.top + scrollY) / (l!!.rowHeight * s)).toInt(), e.x, e.y, mode = 0, pos0 = scrollY)
                     else -> { host.drag(0, e.rawX, e.rawY); Touch(null, -2, e.x, e.y) }
                 }
@@ -364,7 +386,7 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
                 val ctl = t.ctl
                 when {
                     ctl != null -> when (ctl.type) {
-                        "knob" -> ctl.bind.param?.let { host.param(it) }?.let { pv -> pv.setPos((t.pos0 + (t.y0 - e.y) / (160 * dens) + (e.x - t.x0) / (320 * dens)).coerceIn(0f, 1f)) }
+                        "knob" -> ctl.bind.param?.let { host.param(it) }?.let { pv -> pv.setPos(knobDrag(ctl, t, e.x, e.y)) }
                         "slider", "xy" -> setByPos(ctl, e.x, e.y)
                         else -> { t.inside = hit(ctl, e.x, e.y) }
                     }

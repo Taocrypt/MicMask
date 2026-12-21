@@ -1424,7 +1424,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             repeat(60) { if (inj.liveOn) { kotlinx.coroutines.delay(600); sendFx(); return@launch }; kotlinx.coroutines.delay(250) }
         }
         if (_state.value.liveMonitor) viewModelScope.launch {
-            repeat(60) { if (inj.liveOn) { kotlinx.coroutines.delay(800); inj.setMonitor(true); return@launch }; kotlinx.coroutines.delay(250) }
+            repeat(60) { if (inj.liveOn) { kotlinx.coroutines.delay(800); if (_state.value.liveMonitor) inj.setMonitor(true) else L.i("UI 耳返：开播后已被关掉，不再补开"); return@launch }; kotlinx.coroutines.delay(250) }
         }
     }
 
