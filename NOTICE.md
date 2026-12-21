@@ -63,6 +63,17 @@ JNI 封装（`jni_jamesdsp.c`）与 JamesDSP 预设导入（`JdspPresetImport.kt
 > rnnoise — https://github.com/xiph/rnnoise
 > BSD-3-Clause, Copyright (c) 2017, Mozilla; Copyright (c) 2007-2017, Jean-Marc Valin; Copyright (c) 2005-2017, Xiph.Org Foundation; Copyright (c) 2003-2004, Mark Borgerding
 
+### kX Project（GPL-2.0 或更高，以 GPL-3.0 随附）
+
+声卡「kX 机架」（`app/src/main/cpp/kx/`、`app/src/main/kotlin/com/taocrypt/micmask/kx/`）：FX8010 指令语义、LOG/EXP 算法与 SKIP/CCR 用法
+依据 [kxproject/kx-audio-driver](https://github.com/kxproject/kx-audio-driver) 的 `h/interface/dsp.h`、`dspnames.h`、`plgmath.h` 与 `www/help/dane.htm`，
+解释器为自写代码。插件微码表 `app/src/main/assets/kxfx/microcode.txt` 由 `tools/kx/gen_microcode.py` 从 kX 插件源码（`da_*.cpp`）抽取，
+每个插件的原版权行（含部分 APS 插件的 “E-mu Systems/Creative Technology, Ltd.” 行）原样保留在该文件的 `P` 行；
+`kx/KxPlugins.kt` 的参数换算按 kX 插件 C++ 源码逻辑移植。kX 许可证全文见 `notices/kX-Project-GPL-2.txt`：
+
+> kX Project Audio Driver, DSP Effects and utilities, kX SDK
+> Copyright (c) 2001-2014 Eugene Gavrilov and others. GNU GPL v2 or (at your option) any later version.
+
 ### MicUp（MIT）
 
 声卡重模块（RNNoise、15 段 EQ、JamesDSP）与 AI 输入降噪 GTCRN 的「预热后连续超预算自动旁路、用户重新打开时清零恢复」

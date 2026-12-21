@@ -121,6 +121,7 @@ object AboutLinks {
             Triple("RootlessJamesDSP", tr("JamesDSP 原生封装接口与预设导入格式参考（ThePBone，GPL-3.0），代码自写"), "https://github.com/ThePBone/RootlessJamesDSP"),
             Triple("RNNoise", tr("声卡「清理」卡的降噪与语音判定（Xiph.Org，BSD-3-Clause），随 APK 附带"), "https://github.com/xiph/rnnoise"),
             Triple("MicUp", tr("重模块超时自动旁路等思路参考（papergray，MIT），代码自写"), "https://github.com/papergray/MicUp"),
+            Triple("kX Project", tr("声卡「kX 机架」：FX8010 指令语义与 LOG/EXP 算法依据其头文件与文档，插件微码表抽取自其插件源码并保留各插件版权行（Eugene Gavrilov 等，GPL-2.0 或更高，以 GPL-3.0 随附）；解释器代码自写"), "https://github.com/kxproject/kx-audio-driver"),
         ),
         tr("声纹变声") to listOf(
             Triple("MeanVC2", tr("实验性的声纹变声引擎：零样本流式音色转换（ASLP-lab，代码与权重 Apache-2.0），模型按需下载"), "https://github.com/ASLP-lab/MeanVC2"),

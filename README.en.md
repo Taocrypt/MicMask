@@ -131,6 +131,7 @@ Grouped by function, most important first within each group (same as "About → 
 - [RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP): reference for the JamesDSP native wrapper interface and preset import format (ThePBone, GPL-3.0); code written independently
 - [RNNoise](https://github.com/xiph/rnnoise): noise reduction and speech detection for the sound card's Cleanup card (Xiph.Org, BSD-3-Clause), bundled with the APK
 - [MicUp](https://github.com/papergray/MicUp): reference for ideas such as automatically bypassing heavy modules that time out (papergray, MIT); code written independently
+- [kX Project](https://github.com/kxproject/kx-audio-driver): the sound card's kX Rack — FX8010 instruction semantics and the LOG/EXP algorithm follow its headers and docs; the plugin microcode table is extracted from its plugin sources with each plugin's copyright line kept (Eugene Gavrilov and others, GPL-2.0-or-later, shipped under GPL-3.0); interpreter code written independently
 
 **Voiceprint voice changing**
 - [MeanVC2](https://github.com/ASLP-lab/MeanVC2): experimental voiceprint engine, zero-shot streaming voice conversion (ASLP-lab, code and weights Apache-2.0), models downloaded on demand
