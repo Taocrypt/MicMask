@@ -47,7 +47,8 @@ public:
     // 参数下发（任意非音频线程；多写者需在外部串行）。队列满返回 false。
     bool push(const Cmd& c);
     int32_t nreg() const { return nreg_; }
-    int32_t reg(int i) const { return (i >= 0 && i < nreg_) ? r_[i] : 0; }
+    // S_ACCUM 槽在热循环里镜像累加器的饱和值（加速用），对外仍报 Image 里的初值，与参考引擎一致
+    int32_t reg(int i) const { return (i >= 0 && i < nreg_) ? (i == S_ACCUM ? init_[i] : r_[i]) : 0; }
     // 统计：执行的指令数（最近一次 process）
     int64_t lastInstr() const { return lastInstr_; }
 private:

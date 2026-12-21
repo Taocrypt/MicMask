@@ -100,5 +100,6 @@ class OverrunGuard(
         const val BIT_EQ15 = 2
         const val BIT_JDSP = 4
         const val BIT_GTCRN = 8
+        const val BIT_KX = 16
     }
 }

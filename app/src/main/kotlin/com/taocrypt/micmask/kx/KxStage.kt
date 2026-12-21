@@ -52,6 +52,16 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
     /** 正在跑的句柄（诊断用；0 = 没有） */
     val current: Long get() = cur
     private val lock = Any()
+    /** 超时自动旁路（与声卡链其余重模块同一套看门狗：块时长 35% 预算、预热 1 s、连续 20 块超时 → 旁路，音频不断）。
+     *  音频线程 feed；总开关从关到开 / 重新载入机架时 rearm。被旁路时本级按直通（不改样本） */
+    val guard = com.taocrypt.micmask.inject.OverrunGuard.card("kX")
+    /** 采样率（块时长换算用；声卡链 48 kHz） */
+    var sampleRate = 48000
+    /** 负载窗口（约 1 s，音频线程累加，[takeLoad] 读走清零）：块耗时 / 块时长 的平均与峰值（%） */
+    private var lSum = 0.0; private var lN = 0; private var lPeak = 0.0
+    @Volatile var loadAvg = 0f; private set
+    @Volatile var loadPeak = 0f; private set
+    private var lStartNs = 0L
 
     // —— 诊断窗口（音频线程累加，[diag] 也在音频线程调用后清零）——
     private var wBlocks = 0; private var wIdle = 0; private var wSamples = 0L; private var wNs = 0L; private var wMaxNs = 0L
@@ -71,12 +81,13 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
         val old = pending
         if (old != 0L && old != UNLOAD) be.free(old)   // 还没被音频线程取走的旧 pending
         pending = h; latest = h; on = true; everLoaded = true
+        guard.rearm()
         true
     }
     /** 最近载入的句柄（诊断：高字节非 0 即带标签的指针） */
     fun latestHandle(): Long = synchronized(lock) { latest }
     fun push(cmds: IntArray): Int = synchronized(lock) { if (latest != 0L && cmds.isNotEmpty()) be.push(latest, cmds) else 0 }
-    fun setOn(v: Boolean) { on = v && synchronized(lock) { latest != 0L } }
+    fun setOn(v: Boolean) { val was = on; on = v && synchronized(lock) { latest != 0L }; if (on && !was) guard.rearm() }
     private fun freeRetired() { val r = retired; if (r != 0L) { retired = 0L; be.free(r) } }
 
     fun process(x: FloatArray, n: Int) {
@@ -88,7 +99,8 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
             if (old != 0L && old != cur) { if (retired == 0L) retired = old }   // 极少见：上一个还没回收 → 泄漏一个也比在音频线程 free 好
         }
         val h = cur
-        if (h == 0L || !on) { if (everLoaded) wIdle++; return }
+        guard.rearmIfAsked()
+        if (h == 0L || !on || guard.bypassed) { if (everLoaded) wIdle++; return }
         val t0 = System.nanoTime()
         var pi = 0f; for (i in 0 until n) { val a = abs(x[i]); if (a > pi) pi = a }
         val first = x[0]; val mid = x[n / 2]
@@ -100,6 +112,11 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
         peakIn = pi; peakOut = po
         val dt = System.nanoTime() - t0
         lastNs = dt
+        val audioNs = n * 1_000_000_000L / sampleRate
+        guard.feed(dt, audioNs)
+        val pct = dt * 100.0 / audioNs
+        lSum += pct; lN++; if (pct > lPeak) lPeak = pct
+        if (t0 - lStartNs >= 1_000_000_000L) { loadAvg = if (lN > 0) (lSum / lN).toFloat() else 0f; loadPeak = lPeak.toFloat(); lSum = 0.0; lN = 0; lPeak = 0.0; lStartNs = t0 }
         lastInstr = be.instr(h)
         wBlocks++; wSamples += n; wNs += dt; if (dt > wMaxNs) wMaxNs = dt
         if (pi > wPkIn) wPkIn = pi; if (po > wPkOut) wPkOut = po

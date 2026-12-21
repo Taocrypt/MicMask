@@ -1627,7 +1627,12 @@ object MicInjector {
     /** 悬浮调音台电平：kX 级输入峰值、输出峰值、负载 %（上一块耗时 / 块长 10 ms）；没在跑或旧注入进程时 null */
     fun kxMeter(): FloatArray? = if (!liveOn || kxSig == 0) null else runCatching { call(InjectorService.TX_KX, { d -> d.writeInt(4) }) { r ->
         val on = r.readInt(); val ns = r.readLong(); r.readLong(); r.readInt(); val a = r.readFloat(); val b = r.readFloat()
-        if (on == 0) floatArrayOf(0f, 0f, 0f) else floatArrayOf(a, b, ns / 100_000f) } }.getOrNull()
+        // test9 起追加：[3] 1 s 平均负载 %、[4] 峰值 %、[5] 被超时旁路(1/0)、[6..10] 延迟各项 ms（采集块、麦克风积压、AI 块（约，-1 无）、输出缓冲、采集硬件（约））；旧注入进程没有 → -1
+        val ext = FloatArray(8) { -1f }
+        if (r.dataAvail() >= 12) { ext[0] = r.readFloat(); ext[1] = r.readFloat(); ext[2] = r.readInt().toFloat() }
+        val lat = FloatArray(5) { -1f }
+        for (i in 0 until 5) if (r.dataAvail() >= 4) lat[i] = r.readInt().toFloat()
+        if (on == 0) floatArrayOf(0f, 0f, 0f, 0f, 0f, ext[2]) + lat else floatArrayOf(a, b, ns / 100_000f, ext[0], ext[1], ext[2]) + lat } }.getOrNull()
     fun kxStat(): LongArray? = if (!liveOn) null else runCatching { call(InjectorService.TX_KX, { d -> d.writeInt(4) }) { r -> longArrayOf(r.readInt().toLong(), r.readLong(), r.readLong(), r.readInt().toLong()) } }.getOrNull()
 
     /** 语音包：把 48k mono s16le 文件交给注入进程混进麦克风通道。返回采样数，失败 -1 */

@@ -32,6 +32,10 @@ endif()
 set_source_files_properties(rnnoise/denoise.c rnnoise/rnn.c rnnoise/rnn_data.c rnnoise/pitch.c rnnoise/kiss_fft.c rnnoise/celt_lpc.c rnnoise/jni_rnnoise.c
   PROPERTIES COMPILE_OPTIONS "-w")
 set_source_files_properties(live_decimator.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+# kX 解释器热循环：无论 CMAKE_BUILD_TYPE（debug 包为 Debug）都按 Release 级优化编译。
+# test9 核对过 debug 包的 compile_commands.json：kx_engine.cpp 实际是 "-g … -O3"（目标级 -O3 排在构建类型标志之后生效），
+# 这里再按源文件钉一次 -O3 并关掉 assert，防止以后改构建类型 / 工具链默认标志把它降回 -O0。
+set_source_files_properties(kx/kx_engine.cpp PROPERTIES COMPILE_OPTIONS "-O3;-DNDEBUG")
 target_link_libraries(micmask_vocoder PRIVATE log)
 target_link_options(micmask_vocoder PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
 

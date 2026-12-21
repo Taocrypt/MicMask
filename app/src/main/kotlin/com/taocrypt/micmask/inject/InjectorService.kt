@@ -668,7 +668,11 @@ class InjectorService : Binder {
                             reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0); return true }
                         2 -> { val n = data.readInt().coerceIn(0, 1 shl 16); val c = IntArray(n) { data.readInt() }; val put = kxs.push(c); reply?.writeNoException(); reply?.writeInt(put); return true }
                         3 -> { kxs.setOn(data.readInt() != 0); reply?.writeNoException(); reply?.writeInt(if (kxs.on) 1 else 0); return true }
-                        else -> { reply?.writeNoException(); reply?.writeInt(if (kxs.on) 1 else 0); reply?.writeLong(kxs.lastNs); reply?.writeLong(kxs.lastInstr); reply?.writeInt(kxs.nanGuard); reply?.writeFloat(kxs.peakIn); reply?.writeFloat(kxs.peakOut); return true }
+                        else -> { reply?.writeNoException(); reply?.writeInt(if (kxs.on) 1 else 0); reply?.writeLong(kxs.lastNs); reply?.writeLong(kxs.lastInstr); reply?.writeInt(kxs.nanGuard); reply?.writeFloat(kxs.peakIn); reply?.writeFloat(kxs.peakOut)
+                            // test9：约 1 s 窗口的负载平均 / 峰值（%）、是否被超时自动旁路、端到端延迟各项（ms；-1 = 不适用）
+                            reply?.writeFloat(kxs.loadAvg); reply?.writeFloat(kxs.loadPeak); reply?.writeInt(if (kxs.guard.bypassed) 1 else 0)
+                            latencyParts().forEach { reply?.writeInt(it) }
+                            return true }
                     }
                 }
                 TX_LIVE_FX -> {
@@ -5495,14 +5499,27 @@ class InjectorService : Binder {
         java.io.File("/proc/self/status").readLines().first { it.startsWith("VmRSS") }.filter { it.isDigit() }.toInt() / 1024
     }.getOrDefault(-1)
 
+    /**
+     * 悬浮调音台的端到端处理延迟（ms）：[采集块（实测配置 10 ms）, 麦克风积压（实测）, AI 块（约：块长 + 交叉淡化；非 AI 为 -1）,
+     * 输出缓冲（实测，注入环形缓冲当前深度）, 采集硬件（约，固定估 10 ms）]。kX 级逐样本处理不增加延迟（0 ms）。
+     */
+    private fun latencyParts(): IntArray {
+        val blk = 10
+        val micMs = runCatching { micRing.size() * 1000 / SR }.getOrDefault(0)
+        val outMs = runCatching { outRing.size() * 1000 / SR }.getOrDefault(0)
+        val e = engine
+        val ai = if (e != null && liveRvcHere && engineState == "运行") runCatching { e.BLOCK * 10 + com.taocrypt.micmask.LiveRvc.XF_FR * 10 }.getOrDefault(-1) else -1
+        return intArrayOf(blk, micMs, ai, outMs, 10)
+    }
+
     /** 超时自动旁路：上次报给 App 的位；触发 / 恢复的日志在这里写（Binder 线程，不在音频线程拼字符串） */
     @Volatile private var fxOffLast = 0
     private fun fxAutoOffPoll(): Int {
         val e = engine
         // GTCRN 的触发日志由 LiveRvc 采集线程自己写
-        for (g in arrayOf(fx.guardRn, fx.guardEq, jds.guard)) if (g.takeReport())
+        for (g in arrayOf(fx.guardRn, fx.guardEq, jds.guard, kxs.guard)) if (g.takeReport())
             slog('W', "超时自动旁路：${g.describeTrip()}；音频流不中断，界面重新打开该模块可恢复")
-        val bits = fx.autoOffBits() or jds.autoOffBits() or (if (e?.gtGuard?.bypassed == true) OverrunGuard.BIT_GTCRN else 0)
+        val bits = fx.autoOffBits() or jds.autoOffBits() or (if (e?.gtGuard?.bypassed == true) OverrunGuard.BIT_GTCRN else 0) or (if (kxs.guard.bypassed) OverrunGuard.BIT_KX else 0)
         val cleared = fxOffLast and bits.inv()
         if (cleared != 0) slog('I', "超时自动旁路已清零恢复：位=$cleared（用户重新打开了模块）")
         fxOffLast = bits

@@ -163,19 +163,54 @@ void Rack::drain() {
     qr_.store(rd, std::memory_order_release);
 }
 
+// 热循环（真机 test8：A55 级小核上 350 条/样本约 4–5 ms/10 ms 块，主要花在 switch 的同一处间接跳转反复猜错）：
+// 1) 累加器的饱和值镜像在 R[S_ACCUM]（每条指令后更新），读操作数不再逐个判断「是不是 ACCUM」；
+// 2) 用标签地址做「每条指令末尾各自跳转」（direct threading 的轻量形式），分支预测按指令种类分开记。
+// 语义与 switch 版逐位一致（主机单测 KxRackNativeTest / KxEngineTest 对照 Kotlin 参考引擎）。
 inline void Rack::run(const Prog& g) {
     int32_t* R = r_;
     const Ins* c = code_ + g.start;
     const int len = g.len;
     int64_t acc = accum_;
-    for (int pc = 0; pc < len; pc++) {
-        const Ins& in = c[pc];
-        const int32_t av32 = in.a == S_ACCUM ? sat32(acc) : R[in.a];
-        const int64_t av = in.a == S_ACCUM ? acc : (int64_t)R[in.a];
-        const int32_t xv = in.x == S_ACCUM ? sat32(acc) : R[in.x];
-        const int32_t yv = in.y == S_ACCUM ? sat32(acc) : R[in.y];
-        int32_t res; bool s = false;
-        switch (in.op) {
+    R[S_ACCUM] = sat32(acc);
+    int pc = 0;
+    const Ins* in;
+    int32_t res; bool s;
+    int64_t av; int32_t av32, xv, yv;
+#if defined(__GNUC__) || defined(__clang__)
+    static const void* const T[16] = { &&L_MACS, &&L_MACS1, &&L_MACW, &&L_MACW1, &&L_MACINTS, &&L_MACINTW, &&L_ACC3, &&L_MACMV,
+                                       &&L_ANDXOR, &&L_TSTNEG, &&L_LIMIT, &&L_LIMIT1, &&L_LOG, &&L_EXP, &&L_INTERP, &&L_SKIP };
+#define KX_NEXT() do { if (++pc >= len) goto L_END; in = c + pc; av32 = R[in->a]; xv = R[in->x]; yv = R[in->y]; \
+        av = in->a == S_ACCUM ? acc : (int64_t)av32; s = false; goto *T[in->op & 0xf]; } while (0)
+#define KX_W() do { R[S_CCR] = (int32_t)flags(res, s); if (in->r >= S_FIRST) R[in->r] = res; else if (in->r == S_CCR) R[S_CCR] = res; R[S_ACCUM] = sat32(acc); KX_NEXT(); } while (0)
+    if (len <= 0) goto L_END;
+    pc = -1; KX_NEXT();
+L_MACS: acc = av + (((int64_t)xv * yv) >> 31); res = sat32(acc); s = res != acc; KX_W();
+L_MACS1: acc = av + ((-((int64_t)xv * yv)) >> 31); res = sat32(acc); s = res != acc; KX_W();
+L_MACW: acc = av + (((int64_t)xv * yv) >> 31); res = (int32_t)(uint32_t)acc; KX_W();
+L_MACW1: acc = av + ((-((int64_t)xv * yv)) >> 31); res = (int32_t)(uint32_t)acc; KX_W();
+L_MACINTS: acc = av + (int64_t)xv * yv; res = sat32(acc); s = res != acc; KX_W();
+L_MACINTW: acc = av + (int64_t)xv * yv; res = (int32_t)(uint32_t)acc; KX_W();
+L_ACC3: acc = av + (int64_t)xv + yv; res = sat32(acc); s = res != acc; KX_W();
+L_MACMV: acc = acc + (((int64_t)xv * yv) >> 31); res = av32; KX_W();
+L_ANDXOR: res = (av32 & xv) ^ yv; acc = res; KX_W();
+L_TSTNEG: res = av32 >= yv ? xv : ~xv; acc = res; KX_W();
+L_LIMIT: res = av32 >= yv ? xv : yv; acc = res; KX_W();
+L_LIMIT1: res = av32 < yv ? xv : yv; acc = res; KX_W();
+L_LOG: res = dsp_log(av32, xv, yv); acc = res; KX_W();
+L_EXP: res = dsp_exp(av32, xv, yv); acc = res; KX_W();
+L_INTERP: acc = av + (((int64_t)xv * ((int64_t)yv - av)) >> 31); res = sat32(acc); s = res != acc; KX_W();
+L_SKIP:
+    if (in->r >= S_FIRST) R[in->r] = av32;
+    if (ccTest((uint32_t)av32, (uint32_t)xv)) { const uint32_t n = (uint32_t)yv; pc = n >= (uint32_t)(len - pc) ? len : pc + (int)n; }
+    KX_NEXT();
+#undef KX_NEXT
+#undef KX_W
+#else
+    for (pc = 0; pc < len; pc++) {
+        in = c + pc;
+        av32 = R[in->a]; av = in->a == S_ACCUM ? acc : (int64_t)av32; xv = R[in->x]; yv = R[in->y]; s = false;
+        switch (in->op & 0xf) {
             case MACS: acc = av + (((int64_t)xv * yv) >> 31); res = sat32(acc); s = res != acc; break;
             case MACS1: acc = av + ((-((int64_t)xv * yv)) >> 31); res = sat32(acc); s = res != acc; break;
             case MACW: acc = av + (((int64_t)xv * yv) >> 31); res = (int32_t)(uint32_t)acc; break;
@@ -191,16 +226,18 @@ inline void Rack::run(const Prog& g) {
             case LOG: res = dsp_log(av32, xv, yv); acc = res; break;
             case EXP: res = dsp_exp(av32, xv, yv); acc = res; break;
             case INTERP: acc = av + (((int64_t)xv * ((int64_t)yv - av)) >> 31); res = sat32(acc); s = res != acc; break;
-            default: { // SKIP
-                if (in.r >= S_FIRST) R[in.r] = av32;
+            default:
+                if (in->r >= S_FIRST) R[in->r] = av32;
                 if (ccTest((uint32_t)av32, (uint32_t)xv)) { const uint32_t n = (uint32_t)yv; pc = n >= (uint32_t)(len - pc) ? len : pc + (int)n; }
                 continue;
-            }
         }
         R[S_CCR] = (int32_t)flags(res, s);
-        if (in.r >= S_FIRST) R[in.r] = res;
-        else if (in.r == S_CCR) R[S_CCR] = res;
+        if (in->r >= S_FIRST) R[in->r] = res;
+        else if (in->r == S_CCR) R[S_CCR] = res;
+        R[S_ACCUM] = sat32(acc);
     }
+#endif
+L_END:
     accum_ = acc;
 }
 
