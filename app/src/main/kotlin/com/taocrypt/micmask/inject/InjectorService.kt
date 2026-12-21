@@ -668,7 +668,7 @@ class InjectorService : Binder {
                             reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0); return true }
                         2 -> { val n = data.readInt().coerceIn(0, 1 shl 16); val c = IntArray(n) { data.readInt() }; val put = kxs.push(c); reply?.writeNoException(); reply?.writeInt(put); return true }
                         3 -> { kxs.setOn(data.readInt() != 0); reply?.writeNoException(); reply?.writeInt(if (kxs.on) 1 else 0); return true }
-                        else -> { reply?.writeNoException(); reply?.writeInt(if (kxs.on) 1 else 0); reply?.writeLong(kxs.lastNs); reply?.writeLong(kxs.lastInstr); reply?.writeInt(kxs.nanGuard); return true }
+                        else -> { reply?.writeNoException(); reply?.writeInt(if (kxs.on) 1 else 0); reply?.writeLong(kxs.lastNs); reply?.writeLong(kxs.lastInstr); reply?.writeInt(kxs.nanGuard); reply?.writeFloat(kxs.peakIn); reply?.writeFloat(kxs.peakOut); return true }
                     }
                 }
                 TX_LIVE_FX -> {

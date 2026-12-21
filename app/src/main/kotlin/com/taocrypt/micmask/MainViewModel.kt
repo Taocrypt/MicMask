@@ -284,6 +284,10 @@ data class UiState(
     val kxCur: String = "",
     val kxItems: List<com.taocrypt.micmask.kx.KxStore.Item> = emptyList(),
     val kxJustImported: Boolean = false,
+    /** kX 机架总增益估计（dB，NaN = 未算）与「增益过高」；kxRev 每次参数变化 +1（悬浮调音台据此重画） */
+    val kxGainDb: Float = Float.NaN,
+    val kxGainHigh: Boolean = false,
+    val kxRev: Int = 0,
     /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
     val aiPostFx: Int = 0,
     val aiPostFxLast: Int = 1,
@@ -1518,25 +1522,90 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val kxLock = Any()
     /** 注入进程里正在跑的那套：0 = 没有 */
     private fun kxWanted(st: UiState) = st.kxOn && st.kxCur.isNotEmpty() && (st.liveMode == 2 || (st.liveMode == 0 && st.aiPostFx == AiPostFx.CARD))
-    /** 把当前机架同步到注入进程（只在声卡模式或 AI 后期套声卡时生效；内容没变不重发）。可在任意非主线程调用 */
+    /** 当前那套的可编辑副本（悬浮调音台改参数改的就是它）与对应的运行时差分器；都只在 kxLock 内访问 */
+    private var kxEdit: com.taocrypt.micmask.kx.KxRack? = null
+    private var kxEditId = ""
+    private var kxLive: com.taocrypt.micmask.kx.KxLive? = null
+    /** 注入进程里正在跑的是哪一套（与 kxLive 同源）；注入重启时 MicInjector.kxSig 清零即视为没有 */
+    private var kxLoadedId = ""
+    private val kxExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "kx-ui").apply { isDaemon = true } }
+    private var kxSaveF: java.util.concurrent.ScheduledFuture<*>? = null
+
+    private fun kxEditRack(id: String): com.taocrypt.micmask.kx.KxRack? {
+        if (id.isEmpty()) return null
+        if (kxEditId != id || kxEdit == null) { kxEdit = kxStore.load(id); kxEditId = id; kxLive = null; kxLoadedId = "" }
+        return kxEdit
+    }
+    /** 把当前机架同步到注入进程（只在声卡模式或 AI 后期套声卡时生效；同一套已载入时只改开关，参数走差分命令）。可在任意非主线程调用 */
     private fun syncKx(st: UiState = _state.value) { synchronized(kxLock) {
         val inj = com.taocrypt.micmask.inject.MicInjector
         if (!inj.liveOn) return
-        if (!kxWanted(st)) { if (inj.kxSig != 0) { inj.kx(1, null); inj.kxSig = 0 }; return }
-        val rack = kxStore.load(st.kxCur) ?: return
-        val img = runCatching { rack.compile().image }.getOrNull() ?: return
-        val sig = com.taocrypt.micmask.kx.KxStore.sig(img)
-        if (sig == inj.kxSig) return
+        if (!kxWanted(st)) { if (inj.kxSig != 0) { inj.kx(1, null); inj.kxSig = 0; kxLoadedId = "" }; return }
+        val rack = kxEditRack(st.kxCur) ?: return
+        if (inj.kxSig != 0 && kxLoadedId == st.kxCur && kxLive != null) return
+        val live = runCatching { com.taocrypt.micmask.kx.KxLive(rack) }.getOrNull() ?: return
+        val img = live.compiled.image
         val ok = inj.kx(1, img) == 1
-        if (ok) { inj.kx(3, intArrayOf(1)); inj.kxSig = sig; L.i("UI kX 机架：已载入（${img.size} 字，${rack.slots.size} 个插件）") }
-        else L.w("UI kX 机架：注入进程载入失败")
+        if (ok) {
+            inj.kx(3, intArrayOf(1)); inj.kxSig = com.taocrypt.micmask.kx.KxStore.sig(img); kxLive = live; kxLoadedId = st.kxCur
+            L.i("UI kX 机架：已载入（${img.size} 字，${rack.slots.size} 个插件）")
+        } else L.w("UI kX 机架：注入进程载入失败")
     } }
+
+    /** 悬浮调音台读当前那套（同一对象，改参数请走 [setKxParam] / [setKxMode]） */
+    fun kxRack(): com.taocrypt.micmask.kx.KxRack? = synchronized(kxLock) { kxEditRack(_state.value.kxCur) }
+
+    /** 改一个插件参数：差分命令即时下发注入进程，存盘与增益估计防抖 */
+    fun setKxParam(pgm: Int, idx: Int, v: Int) = kxEdit { live, rack -> if (live != null) live.setParam(pgm, idx, v) else { rack.slot(pgm)?.params?.let { if (idx in it.indices) it[idx] = v }; IntArray(0) } }
+    /** 插件运行方式：0 运行 / 1 旁路 / 2 静音 */
+    fun setKxMode(pgm: Int, mode: Int) = kxEdit { live, rack -> if (live != null) live.setMode(pgm, mode) else { rack.slot(pgm)?.takeIf { it.status != com.taocrypt.micmask.kx.KxRack.SKIP }?.mode = mode; IntArray(0) } }
+    private fun kxEdit(f: (com.taocrypt.micmask.kx.KxLive?, com.taocrypt.micmask.kx.KxRack) -> IntArray) {
+        kxExec.execute {
+            runCatching {
+                val inj = com.taocrypt.micmask.inject.MicInjector
+                synchronized(kxLock) {
+                    val id = _state.value.kxCur
+                    val rack = kxEditRack(id) ?: return@execute
+                    val live = if (inj.liveOn && inj.kxSig != 0 && kxLoadedId == id) kxLive else null
+                    val cmds = f(live, rack)
+                    if (live == null) kxLive = null   // 没在跑：下次 syncKx 按新参数整套载入
+                    if (cmds.isNotEmpty()) inj.kx(2, cmds)
+                }
+                _state.value = _state.value.copy(kxRev = _state.value.kxRev + 1)
+                kxSaveF?.cancel(false)
+                kxSaveF = kxExec.schedule({ runCatching { kxSaveAndGain() }.onFailure { L.e("kX 机架：保存参数失败", it) } }, 500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }.onFailure { L.e("kX 机架：改参数失败", it) }
+        }
+    }
+    private fun kxSaveAndGain() {
+        val (id, img) = synchronized(kxLock) {
+            val r = kxEdit ?: return
+            kxStore.save(kxEditId, r)
+            kxEditId to runCatching { r.compile().image }.getOrNull()
+        }
+        kxGain(id, img)
+    }
+    /** 机架总增益估计（参考引擎离线跑测试信号），结果写进状态给 kX 卡 / 悬浮调音台提示 */
+    private fun kxGain(id: String, img: IntArray?) {
+        val g = img?.let { runCatching { com.taocrypt.micmask.kx.KxUi.estimateGain(it) }.getOrNull() }
+        if (_state.value.kxCur != id) return
+        _state.value = _state.value.copy(kxGainDb = g?.db?.toFloat() ?: Float.NaN, kxGainHigh = g?.high == true)
+        if (g?.high == true) L.i("UI kX 机架：估计总增益 ${"%.1f".format(g.db)} dB、削波 ${"%.1f".format(g.clip * 100)}%，已在 kX 卡提示")
+    }
+    /** 切到上一套 / 下一套（悬浮调音台） */
+    fun stepKx(d: Int) {
+        val l = _state.value.kxRacks; if (l.isEmpty()) return
+        val i = l.indexOfFirst { it.id == _state.value.kxCur }
+        selectKx(l[((if (i < 0) 0 else i) + d).mod(l.size)].id)
+    }
+
     private fun kxRefresh(justImported: Boolean = false) {
         val list = kxStore.list()
         var cur = kxStore.current
         if (list.none { it.id == cur }) { cur = list.firstOrNull()?.id.orEmpty(); kxStore.current = cur }
         val items = kxStore.load(cur)?.let { kxStore.items(it) } ?: emptyList()
-        _state.value = _state.value.copy(kxOn = kxStore.on, kxRacks = list, kxCur = cur, kxItems = items, kxJustImported = justImported)
+        _state.value = _state.value.copy(kxOn = kxStore.on, kxRacks = list, kxCur = cur, kxItems = items, kxJustImported = justImported, kxGainDb = Float.NaN, kxGainHigh = false)
+        if (cur.isNotEmpty()) kxExec.execute { runCatching { kxGain(cur, synchronized(kxLock) { kxEditRack(cur)?.let { r -> runCatching { r.compile().image }.getOrNull() } }) } }
     }
     fun initKx() { Thread { runCatching { kxRefresh() }.onFailure { L.e("kX 机架：读取保存的机架失败", it) } }.start() }
     fun setKxOn(on: Boolean) {
@@ -1547,7 +1616,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Thread { kxStore.current = id; kxRefresh(); runCatching { syncKx() } }.start()
     }
     fun deleteKx(id: String) {
-        Thread { kxStore.delete(id); kxRefresh(); runCatching { syncKx() } }.start()
+        Thread { synchronized(kxLock) { if (kxEditId == id) { kxEdit = null; kxEditId = ""; kxLive = null; kxLoadedId = "" } }; kxStore.delete(id); kxRefresh(); runCatching { syncKx() } }.start()
     }
     fun clearKxImport() { _state.value = _state.value.copy(kxJustImported = false) }
     /** 导入 kX「保存设置」文件（.kx）：存成新的一套并设为当前，结果清单显示在 kX 机架卡里 */

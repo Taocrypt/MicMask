@@ -1,5 +1,7 @@
 package com.taocrypt.micmask.kx
 
+import kotlin.math.abs
+
 /**
  * 注入线程上的「kX 机架」一级（声卡链里 FxChain 之后、JamesDSP 之前；逐样本处理，不增加延迟）。
  * Binder 线程：[load] 在自己线程上建好原生对象放进 pending，[push] 把参数命令放进原生无锁队列；
@@ -15,6 +17,9 @@ class KxStage {
     @Volatile var lastNs = 0L; private set
     @Volatile var lastInstr = 0L; private set
     @Volatile var nanGuard = 0; private set
+    /** 悬浮调音台电平表：本级最近一块的输入 / 输出峰值（绝对值） */
+    @Volatile var peakIn = 0f; private set
+    @Volatile var peakOut = 0f; private set
     private val lock = Any()
 
     fun load(img: IntArray?): Boolean = synchronized(lock) {
@@ -43,10 +48,13 @@ class KxStage {
         val h = cur
         if (h == 0L || !on) return
         val t0 = System.nanoTime()
+        var pi = 0f; for (i in 0 until n) { val a = abs(x[i]); if (a > pi) pi = a }
         KxNative.nProcess(h, x, n)
         var bad = false
         for (i in 0 until n) { val v = x[i]; if (v.isNaN() || v.isInfinite()) { x[i] = 0f; bad = true } else if (v > 1f) x[i] = 1f else if (v < -1f) x[i] = -1f }
         if (bad) nanGuard++
+        var po = 0f; for (i in 0 until n) { val a = abs(x[i]); if (a > po) po = a }
+        peakIn = pi; peakOut = po
         lastNs = System.nanoTime() - t0
         lastInstr = KxNative.nInstr(h)
     }

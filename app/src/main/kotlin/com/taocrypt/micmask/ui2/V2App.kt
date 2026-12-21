@@ -2307,6 +2307,9 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
             TextButton(tr("导入 .kx"), onClick = { picker.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) })
         }
         if (st.kxJustImported) Text(tr("已导入并设为当前机架。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+        // 「增益过高」：参考引擎离线跑测试信号估计的机架总增益 ≥ +12 dB 或明显削波
+        if (has && st.kxGainHigh) Text("⚠ " + tr("这套机架总增益估计偏高（约 {0} dB），可能爆音；可在悬浮调音台里调低输出 / 增益类参数。", (if (st.kxGainDb >= 0) "+" else "") + "%.1f".format(st.kxGainDb)),
+            Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
         if (has) {
             var showAll by rememberSaveable(st.kxCur) { mutableStateOf(st.kxJustImported) }
             val list = if (showAll) st.kxItems else st.kxItems.filter { it.status != com.taocrypt.micmask.kx.KxRack.OK }

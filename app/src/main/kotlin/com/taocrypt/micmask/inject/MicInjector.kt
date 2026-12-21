@@ -1624,6 +1624,10 @@ object MicInjector {
         return runCatching { call(InjectorService.TX_KX, { d -> d.writeInt(op); if (op == 3) d.writeInt(data?.getOrNull(0) ?: 0) else { val a = data ?: IntArray(0); d.writeInt(a.size); a.forEach { d.writeInt(it) } } }) { r -> r.readInt() } }.getOrDefault(-1)
     }
     /** kX 机架状态：on、上一块耗时 ns、指令数、NaN 拦截；不支持时 null */
+    /** 悬浮调音台电平：kX 级输入峰值、输出峰值、负载 %（上一块耗时 / 块长 10 ms）；没在跑或旧注入进程时 null */
+    fun kxMeter(): FloatArray? = if (!liveOn || kxSig == 0) null else runCatching { call(InjectorService.TX_KX, { d -> d.writeInt(4) }) { r ->
+        val on = r.readInt(); val ns = r.readLong(); r.readLong(); r.readInt(); val a = r.readFloat(); val b = r.readFloat()
+        if (on == 0) floatArrayOf(0f, 0f, 0f) else floatArrayOf(a, b, ns / 100_000f) } }.getOrNull()
     fun kxStat(): LongArray? = if (!liveOn) null else runCatching { call(InjectorService.TX_KX, { d -> d.writeInt(4) }) { r -> longArrayOf(r.readInt().toLong(), r.readLong(), r.readLong(), r.readInt().toLong()) } }.getOrNull()
 
     /** 语音包：把 48k mono s16le 文件交给注入进程混进麦克风通道。返回采样数，失败 -1 */
