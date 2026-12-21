@@ -54,6 +54,10 @@ class SkinStyle(
     val trackWidth: Float? = null, val thumbSize: Float? = null, val tickCount: Int? = null,
     val font: String? = null, val fontSize: Float? = null, val fontWeight: Int? = null, val align: String? = null,
     val size: FloatArray? = null, val hitbox: FloatArray? = null, val anim: Int? = null, val knobAngle: FloatArray? = null, val opacity: Float? = null,
+    /** 文字放不下时跑马灯循环滚动（label、展开页插件标题行）；速度 dp/s */
+    val marquee: Boolean? = null, val marqueeSpeed: Float? = null,
+    /** 内置矢量图标颜色（@lock / @menu / @collapse / @power …；有 image / states 换图时不画图标） */
+    val iconColor: Int? = null,
 ) {
     fun over(b: SkinStyle?): SkinStyle = if (b == null) this else SkinStyle(
         color ?: b.color, gradient ?: b.gradient, radius ?: b.radius, stroke ?: b.stroke, shadow ?: b.shadow,
@@ -63,6 +67,7 @@ class SkinStyle(
         trackWidth ?: b.trackWidth, thumbSize ?: b.thumbSize, tickCount ?: b.tickCount,
         font ?: b.font, fontSize ?: b.fontSize, fontWeight ?: b.fontWeight, align ?: b.align,
         size ?: b.size, hitbox ?: b.hitbox, anim ?: b.anim, knobAngle ?: b.knobAngle, opacity ?: b.opacity,
+        marquee ?: b.marquee, marqueeSpeed ?: b.marqueeSpeed, iconColor ?: b.iconColor,
     )
     /** 用到的图片（预加载 / 校验用） */
     fun images(): List<SkinImg> = listOfNotNull(image, track, thumb, fill, ticks) + (states?.values ?: emptyList())
@@ -130,6 +135,9 @@ class SkinStyle(
                 font, num(o["fontSize"], 4.0, 96.0, "$what.fontSize")?.toFloat(), fw, align,
                 arr("size", 2, 0.0, 2048.0), arr("hitbox", 4, 0.0, 64.0), num(o["anim"], 0.0, 1000.0, "$what.anim")?.toInt(),
                 arr("knobAngle", 2, -360.0, 360.0), num(o["opacity"], 0.0, 1.0, "$what.opacity")?.toFloat(),
+                o["marquee"]?.let { J.bool(it) ?: throw SkinError("样式属性不合法：{0}", "$what.marquee") },
+                num(o["marqueeSpeed"], 5.0, 200.0, "$what.marqueeSpeed")?.toFloat(),
+                color(o["iconColor"], "$what.iconColor"),
             )
         }
     }
@@ -172,7 +180,7 @@ class SkinBind(val param: SkinParam? = null, val paramY: SkinParam? = null, val 
     companion object {
         val ACTIONS = setOf("kx.on", "kx.next", "kx.prev", "mixer.collapse", "mixer.expand", "mixer.rack", "mixer.lock", "mixer.app")
         val METERS = setOf("in", "out", "kx.load", "kx.gain")
-        val VALUES = setOf("rack.name", "param.name", "param.value", "kx.gain", "kx.state")
+        val VALUES = setOf("rack.name", "param.name", "param.value", "kx.gain", "kx.state", "kx.latency", "kx.load")
     }
 }
 

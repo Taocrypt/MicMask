@@ -11,7 +11,7 @@ OUT = os.path.join(ROOT, 'app/src/main/assets/skins/default.mkxs')
 
 ACCENT = '#3482FF'
 manifest = {
-    "format": 1, "id": "micmask.default", "name": "MicMask", "version": "1.0.0", "author": "MicMask",
+    "format": 1, "id": "micmask.default", "name": "MicMask", "version": "1.1.0", "author": "MicMask",
     "layouts": {"compact": "layout/compact.json", "rack": "layout/rack.json"},
     "maxFps": 30, "styles": "layout/styles.json",
 }
@@ -34,45 +34,49 @@ styles = {
     "classes": {
         "title": {"textColor": "#FFFFFF", "fontSize": 14, "fontWeight": 700},
         "dim": {"textColor": "#FFFFFF80", "fontSize": 10, "align": "center"},
-        "icon": {"color": "#FFFFFF14", "fontSize": 15, "radius": 13},
-        "rowTitle": {"textColor": "#FFFFFF", "fontSize": 13, "fontWeight": 700, "color": "#FFFFFF0F", "radius": 6},
+        "icon": {"color": "#FFFFFF14", "fontSize": 15, "radius": 13, "iconColor": "#FFFFFFE6"},
+        "power": {"radius": 17, "trackColor": "#FFFFFF26", "fillColor": ACCENT, "iconColor": "#FFFFFF", "anim": 160},
+        "rowTitle": {"textColor": "#FFFFFF", "fontSize": 13, "fontWeight": 700, "color": "#FFFFFF0F", "radius": 6, "marquee": True, "marqueeSpeed": 30},
         "rowLabel": {"textColor": "#FFFFFFB3", "fontSize": 12},
         "rowSlider": {"trackColor": "#FFFFFF26", "fillColor": ACCENT, "thumbColor": "#FFFFFF", "trackWidth": 3, "thumbSize": 12, "textColor": "#FFFFFFCC", "fontSize": 11},
         "rowToggle": {"trackColor": "#FFFFFF33", "fillColor": ACCENT, "thumbColor": "#FFFFFF", "radius": 10},
     },
 }
 W = 300
+# 图标全部是 SkinView 内置矢量（text 写图标名，见 skin-spec「内置图标」）：左上角锁头（锁定 / 解锁两态），右上角菜单 + 最小化，右下角电源键（总开关）
 compact = {
     "size": [W, 168],
     "background": {},
     "controls": [
-        {"id": "master", "type": "toggle", "rect": [12, 12, 44, 26], "bind": {"action": "kx.on"}},
-        {"id": "prev", "type": "button", "rect": [62, 12, 26, 26], "text": "‹", "class": "icon", "bind": {"action": "kx.prev"}},
-        {"id": "name", "type": "label", "rect": [92, 12, 112, 26], "class": "title", "bind": {"value": "rack.name"}, "style": {"align": "center"}},
-        {"id": "next", "type": "button", "rect": [208, 12, 26, 26], "text": "›", "class": "icon", "bind": {"action": "kx.next"}},
-        {"id": "rack", "type": "button", "rect": [240, 12, 26, 26], "text": "@rack", "class": "icon", "bind": {"action": "mixer.rack"}},
-        {"id": "hide", "type": "button", "rect": [270, 12, 22, 26], "text": "@collapse", "class": "icon", "bind": {"action": "mixer.collapse"}},
+        {"id": "lock", "type": "button", "rect": [8, 8, 26, 26], "text": "@lock", "class": "icon", "bind": {"action": "mixer.lock"}},
+        {"id": "prev", "type": "button", "rect": [40, 8, 26, 26], "text": "@prev", "class": "icon", "bind": {"action": "kx.prev"}},
+        {"id": "name", "type": "label", "rect": [70, 8, 140, 26], "class": "title", "bind": {"value": "rack.name"}, "style": {"align": "center", "marquee": True}},
+        {"id": "next", "type": "button", "rect": [214, 8, 26, 26], "text": "@next", "class": "icon", "bind": {"action": "kx.next"}},
+        {"id": "rack", "type": "button", "rect": [244, 8, 22, 26], "text": "@menu", "class": "icon", "bind": {"action": "mixer.rack"}},
+        {"id": "hide", "type": "button", "rect": [270, 8, 22, 26], "text": "@collapse", "class": "icon", "bind": {"action": "mixer.collapse"}},
     ] + [
         c for i in range(4) for c in (
-            {"id": f"k{i}", "type": "knob", "rect": [12 + i * 66, 48, 56, 56], "bind": {"param": f"kx:main={i}"}},
-            {"id": f"n{i}", "type": "label", "rect": [6 + i * 66, 106, 68, 16], "class": "dim", "bind": {"param": f"kx:main={i}", "value": "param.name"}},
+            {"id": f"k{i}", "type": "knob", "rect": [12 + i * 66, 46, 56, 56], "bind": {"param": f"kx:main={i}"}},
+            {"id": f"n{i}", "type": "label", "rect": [6 + i * 66, 104, 68, 16], "class": "dim", "bind": {"param": f"kx:main={i}", "value": "param.name"}},
         )
     ] + [
-        {"id": "vu", "type": "meter", "rect": [282, 48, 8, 72], "bind": {"meter": "out"}},
-        {"id": "state", "type": "label", "rect": [12, 132, 200, 22], "class": "dim", "bind": {"value": "kx.state"}, "style": {"align": "left"}},
-        {"id": "lock", "type": "button", "rect": [222, 132, 66, 24], "text": "@lock", "bind": {"action": "mixer.lock"}, "style": {"fontSize": 11}},
+        {"id": "vu", "type": "meter", "rect": [282, 46, 8, 70], "bind": {"meter": "out"}},
+        {"id": "state", "type": "label", "rect": [12, 130, 236, 26], "class": "dim", "bind": {"value": "kx.state"}, "style": {"align": "left", "marquee": True}},
+        {"id": "master", "type": "toggle", "rect": [256, 124, 36, 36], "text": "@power", "class": "power", "bind": {"action": "kx.on"}},
     ],
 }
 rack = {
     "size": [320, 440],
     "background": {},
     "controls": [
-        {"id": "master", "type": "toggle", "rect": [12, 10, 44, 26], "bind": {"action": "kx.on"}},
-        {"id": "name", "type": "label", "rect": [62, 10, 132, 26], "class": "title", "bind": {"value": "rack.name"}},
-        {"id": "back", "type": "button", "rect": [198, 10, 52, 26], "text": "@compact", "bind": {"action": "mixer.rack"}, "style": {"fontSize": 11}},
-        {"id": "lock", "type": "button", "rect": [254, 10, 54, 26], "text": "@lock", "bind": {"action": "mixer.lock"}, "style": {"fontSize": 11}},
+        {"id": "lock", "type": "button", "rect": [8, 8, 26, 26], "text": "@lock", "class": "icon", "bind": {"action": "mixer.lock"}},
+        {"id": "name", "type": "label", "rect": [40, 8, 206, 26], "class": "title", "bind": {"value": "rack.name"}, "style": {"marquee": True}},
+        {"id": "back", "type": "button", "rect": [254, 8, 26, 26], "text": "@back", "class": "icon", "bind": {"action": "mixer.rack"}},
+        {"id": "hide", "type": "button", "rect": [286, 8, 26, 26], "text": "@collapse", "class": "icon", "bind": {"action": "mixer.collapse"}},
+        {"id": "state", "type": "label", "rect": [12, 398, 252, 30], "class": "dim", "bind": {"value": "kx.state"}, "style": {"align": "left", "marquee": True}},
+        {"id": "master", "type": "toggle", "rect": [274, 396, 36, 36], "text": "@power", "class": "power", "bind": {"action": "kx.on"}},
     ],
-    "list": {"rect": [8, 44, 304, 388], "rowHeight": 40, "title": "rowTitle", "slider": "rowSlider", "toggle": "rowToggle", "label": "rowLabel"},
+    "list": {"rect": [8, 40, 304, 350], "rowHeight": 40, "title": "rowTitle", "slider": "rowSlider", "toggle": "rowToggle", "label": "rowLabel"},
 }
 
 files = [

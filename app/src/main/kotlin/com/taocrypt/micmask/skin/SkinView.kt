@@ -31,9 +31,17 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
     class PV(val label: String, val pos: Float, val text: String, val switch: Boolean, val on: Boolean, val setPos: (Float) -> Unit)
     /** 展开机架页的一行：插件标题（带运行 / 旁路开关）或一个参数 */
     sealed class Row {
-        class Title(val text: String, val sub: String, val on: Boolean?, val toggle: (() -> Unit)?) : Row()
+        /**
+         * 插件标题行：[on] 运行 / 旁路开关（null = 无开关），[folded] 折叠状态（null = 不可折叠），[restore] 点「恢复」图标；
+         * 点行 = 折叠 / 展开；名字放不下时跑马灯滚动，点名字 = 暂停 / 继续滚动。[key] 跑马灯状态的键（插件 id）
+         */
+        class Title(val text: String, val sub: String, val on: Boolean?, val toggle: (() -> Unit)?,
+                    val folded: Boolean? = null, val fold: (() -> Unit)? = null, val restore: (() -> Unit)? = null, val key: String = text) : Row()
         class Param(val pv: PV) : Row()
+        /** 一行并排的文字按钮（恢复导入值 / 恢复默认值 / 全部折叠 …）；不可用的按钮变暗且点了没反应 */
+        class Actions(val items: List<Act>) : Row()
     }
+    class Act(val label: String, val enabled: Boolean, val run: () -> Unit)
     interface Host {
         fun param(p: SkinParam): PV?
         fun actionOn(a: String): Boolean?
@@ -57,6 +65,16 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
     private val shown = HashMap<String, Float>()
     private var lastDraw = 0L
     private var scrollY = 0f
+    /** 跑马灯：每个键的当前偏移（px）、是否暂停、本帧是否溢出（决定点名字是暂停还是别的操作） */
+    private val mqOff = HashMap<String, Float>()
+    private val mqPaused = HashSet<String>()
+    private val mqOverflow = HashSet<String>()
+    private var mqActive = false
+    private var mqDt = 16L
+    /** 外部（悬浮调音台）可读写的跑马灯暂停集合，重建视图后保持 */
+    var marqueePaused: MutableSet<String>
+        get() = mqPaused
+        set(v) { mqPaused.clear(); mqPaused.addAll(v) }
 
     override fun onMeasure(wms: Int, hms: Int) {
         val w = (layout.w * dens * userScale).toInt(); val h = (layout.h * dens * userScale).toInt()
@@ -71,6 +89,7 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
     override fun onDraw(c: Canvas) {
         val now = SystemClock.uptimeMillis(); val dt = if (lastDraw == 0L) 16L else min(100L, now - lastDraw); lastDraw = now
         var animating = false
+        mqActive = false; mqDt = dt; mqOverflow.clear()
         layout.bg?.let { b ->
             r.set(0f, 0f, width.toFloat(), height.toFloat())
             val bs = st(b.style, "background")
@@ -81,6 +100,7 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
         for (ctl in layout.controls) animating = drawCtl(c, ctl, dt) or animating
         layout.list?.let { drawList(c, it) }
         if (animating) postInvalidateOnAnimation()
+        else if (mqActive) postInvalidateDelayed((1000L / minOf(30, maxOf(1, res.maxFps))))
     }
 
     private fun anim(id: String, target: Float, ms: Int?, dt: Long): Pair<Float, Boolean> {
@@ -102,20 +122,28 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
             "label" -> {
                 box(c, r, y, y.color, null)
                 val t = labelText(ctl)
-                drawText(c, t, r, y)
+                drawText(c, t, r, y, mkey = ctl.id, mdef = ctl.bind.value == "rack.name")
             }
             "button" -> {
                 val pressed = touch?.ctl === ctl && touch?.inside == true
                 val img = y.states?.get(if (pressed) "pressed" else "normal") ?: y.states?.get("normal") ?: y.image
                 if (img != null) res.image(img.path)?.let { drawFit(c, it, img.slice, r, "stretch", y.opacity) } else box(c, r, y, y.color, null)
                 if (pressed && (img == null || y.states?.get("pressed") == null)) { fill.shader = null; fill.color = 0x33FFFFFF; c.drawRoundRect(r, (y.radius ?: 0f) * s, (y.radius ?: 0f) * s, fill) }
-                drawText(c, ctl.text?.let { host.builtinText(it) }.orEmpty(), r, y.over(SkinStyle(align = "center")))
+                if (SkinIcons.isIcon(ctl.text)) { if (img == null) SkinIcons.draw(c, ctl.text!!, r, alpha(y.iconColor ?: y.textColor ?: 0xFFFFFFFF.toInt(), y.opacity), iconState(ctl)) }
+                else drawText(c, ctl.text?.let { host.builtinText(it) }.orEmpty(), r, y.over(SkinStyle(align = "center")))
             }
             "toggle" -> {
                 val on = ctl.bind.action?.let { host.actionOn(it) } ?: ctl.bind.param?.let { host.param(it)?.on } ?: false
                 val (k, m) = anim(ctl.id, if (on) 1f else 0f, y.anim, dt); moving = m
                 val img = y.states?.get(if (on) "on" else "off")
                 if (img != null) res.image(img.path)?.let { drawFit(c, it, img.slice, r, "stretch", y.opacity) }
+                else if (SkinIcons.isIcon(ctl.text)) {
+                    // 图标式开关（默认皮肤右下角的电源键）：圆形底，开 = 填充色、关 = 轨道色，图标随状态
+                    val rad = (y.radius ?: (min(r.width(), r.height()) / s / 2)) * s
+                    fill.shader = null; fill.color = alpha(blend(y.trackColor ?: 0x33FFFFFF, y.fillColor ?: ACCENT, k), y.opacity)
+                    c.drawRoundRect(r, rad, rad, fill); y.stroke?.let { stroke(c, r, y) }
+                    SkinIcons.draw(c, ctl.text!!, r, alpha(y.iconColor ?: y.thumbColor ?: 0xFFFFFFFF.toInt(), y.opacity), on)
+                }
                 else {
                     val rad = (y.radius ?: (min(r.width(), r.height()) / s / 2)) * s
                     fill.shader = null; fill.color = alpha(blend(y.trackColor ?: 0x33FFFFFF, y.fillColor ?: ACCENT, k), y.opacity)
@@ -127,7 +155,7 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
                     y.thumb?.let { im -> res.image(im.path)?.let { r2.set(cx - d / 2, r.centerY() - d / 2, cx + d / 2, r.centerY() + d / 2); drawFit(c, it, null, r2, "contain", y.opacity) } }
                         ?: c.drawCircle(cx, r.centerY(), d / 2, fill)
                 }
-                ctl.text?.let { drawText(c, host.builtinText(it), r, y.over(SkinStyle(align = "center"))) }
+                ctl.text?.takeIf { !SkinIcons.isIcon(it) }?.let { drawText(c, host.builtinText(it), r, y.over(SkinStyle(align = "center"))) }
             }
             "knob" -> moving = drawKnob(c, ctl, y, dt)
             "slider" -> {
@@ -156,6 +184,8 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
         return moving
     }
 
+    /** 图标的状态：锁 = 是否已锁定；其余按绑定动作的开关状态 */
+    private fun iconState(ctl: SkinCtl): Boolean = ctl.bind.action?.let { host.actionOn(it) } ?: false
     private fun labelText(ctl: SkinCtl): String = ctl.bind.value?.let { host.text(it, ctl.bind.param) } ?: ctl.text?.let { host.builtinText(it) }.orEmpty()
 
     private fun drawKnob(c: Canvas, ctl: SkinCtl, y: SkinStyle, dt: Long): Boolean {
@@ -230,8 +260,11 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
     // ———— 展开机架页：逐插件参数列表 ————
     private var rows: List<Row> = emptyList()
     private val listRect = RectF()
+    /** 本帧各标题行名字区域（点名字判定用） */
+    private val titleText = HashMap<Int, RectF>()
     private fun drawList(c: Canvas, l: SkinList) {
         rows = host.rows()
+        titleText.clear()
         rectOf(l.rect, listRect)
         val rh = l.rowHeight * s
         val maxScroll = max(0f, rows.size * rh - listRect.height()); scrollY = scrollY.coerceIn(0f, maxScroll)
@@ -245,9 +278,25 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
                 is Row.Title -> {
                     val y = st(l.title, "label")
                     box(c, r, y, y.color, null)
-                    val tr2 = RectF(r.left + 8 * s, r.top, r.right - 56 * s, r.bottom)
-                    drawText(c, row.text + if (row.sub.isNotEmpty()) "  " + row.sub else "", tr2, y)
+                    val ic = alpha(y.iconColor ?: y.textColor ?: 0xFFFFFFFF.toInt(), y.opacity)
+                    var left = r.left + 8 * s
+                    if (row.folded != null) { SkinIcons.draw(c, if (row.folded) "@chevronRight" else "@chevronDown", RectF(r.left + 2 * s, r.top, r.left + 22 * s, r.bottom), ic, frac = 0.7f); left = r.left + 22 * s }
+                    val right = r.right - (if (row.on != null) 56 else 8) * s - (if (row.restore != null) 30 else 0) * s
+                    titleText[i] = RectF(left, r.top, right, r.bottom)
+                    drawText(c, row.text + if (row.sub.isNotEmpty()) "  " + row.sub else "", RectF(left, r.top, right, r.bottom), y, mkey = "row:" + row.key, mdef = true)
+                    if (row.restore != null) SkinIcons.draw(c, "@restore", RectF(right + 2 * s, r.top, right + 28 * s, r.bottom), ic, frac = 0.62f)
                     if (row.on != null) { val ty = st(l.toggle, "toggle"); val tg = RectF(r.right - 48 * s, r.centerY() - 10 * s, r.right - 8 * s, r.centerY() + 10 * s); toggleShape(c, tg, ty, row.on) }
+                }
+                is Row.Actions -> {
+                    val y = st(l.label, "label")
+                    val n = row.items.size.coerceAtLeast(1); val gap = 6 * s; val w = (r.width() - 8 * s - gap * (n - 1)) / n
+                    row.items.forEachIndexed { k, a ->
+                        val br = RectF(r.left + 4 * s + k * (w + gap), r.top + 3 * s, r.left + 4 * s + k * (w + gap) + w, r.bottom - 3 * s)
+                        fill.shader = null; fill.color = alpha(if (a.enabled) 0x26FFFFFF else 0x0FFFFFFF, y.opacity)
+                        c.drawRoundRect(br, 8 * s, 8 * s, fill)
+                        val ty = y.over(SkinStyle(align = "center", textColor = if (a.enabled) (y.textColor ?: 0xFFFFFFFF.toInt()) else 0x59FFFFFF))
+                        drawText(c, a.label, br, ty)
+                    }
                 }
                 is Row.Param -> {
                     val ly = st(l.label, "label")
@@ -299,8 +348,30 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
         line.shader = null; line.strokeWidth = sk.width * s; line.color = alpha(sk.color, y.opacity)
         val h = sk.width * s / 2; r2.set(rr.left + h, rr.top + h, rr.right - h, rr.bottom - h); c.drawRoundRect(r2, rad, rad, line)
     }
-    private fun drawText(c: Canvas, t: String, rr: RectF, y: SkinStyle, dy: Float = 0f) {
+    /**
+     * 画一行文字；放不下时：[mkey] 非空且跑马灯开（style.marquee，未指定取 [mdef]）→ 循环滚动（速度 marqueeSpeed dp/s，默认 30；
+     * 点按暂停 / 继续，偏移保持），否则截断加「…」。
+     */
+    private fun drawText(c: Canvas, t: String, rr: RectF, y: SkinStyle, dy: Float = 0f, mkey: String? = null, mdef: Boolean = false) {
         if (t.isEmpty()) return
+        if (mkey != null && (y.marquee ?: mdef)) {
+            text.textSize = (y.fontSize ?: 12f) * s; text.typeface = res.typeface(y.font, y.fontWeight)
+            val tw = text.measureText(t)
+            if (tw > rr.width() && rr.width() > 0) {
+                mqOverflow += mkey
+                text.color = alpha(y.textColor ?: 0xFFFFFFFF.toInt(), y.opacity); text.textAlign = Paint.Align.LEFT
+                val gap = 32 * s; val loop = tw + gap
+                var off = mqOff[mkey] ?: 0f
+                if (mkey !in mqPaused) { off = (off + (y.marqueeSpeed ?: 30f) * s * mqDt / 1000f) % loop; mqActive = true }
+                mqOff[mkey] = off
+                val fm = text.fontMetrics; val by = rr.centerY() - (fm.ascent + fm.descent) / 2 + dy
+                c.save(); c.clipRect(rr)
+                c.drawText(t, rr.left - off, by, text); c.drawText(t, rr.left - off + loop, by, text)
+                c.restore()
+                return
+            }
+            mqOff.remove(mkey)
+        }
         text.color = alpha(y.textColor ?: 0xFFFFFFFF.toInt(), y.opacity)
         text.textSize = (y.fontSize ?: 12f) * s
         text.typeface = res.typeface(y.font, y.fontWeight)
@@ -371,9 +442,10 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
                 val l = layout.list
                 val inList = l != null && run { rectOf(l.rect, listRect); listRect.contains(e.x, e.y) }
                 // 先找紧贴的控件（rect 本身），再找扩展热区，避免相邻热区互相抢
-                val exact = layout.controls.lastOrNull { interactive(it) && run { rectOf(it.rect, r); r.contains(e.x, e.y) } }
+                val exact = layout.controls.lastOrNull { (interactive(it) || (it.type == "label" && it.id in mqOverflow)) && run { rectOf(it.rect, r); r.contains(e.x, e.y) } }
                 val ctl = exact ?: if (inList) null else layout.controls.lastOrNull { interactive(it) && hit(it, e.x, e.y) }
                 touch = when {
+                    ctl != null && ctl.type == "label" -> { host.drag(0, e.rawX, e.rawY); Touch(ctl, -3, e.x, e.y) }
                     ctl != null -> Touch(ctl, -1, e.x, e.y).also { t -> if (ctl.type == "knob") { t.pos0 = ctl.bind.param?.let { host.param(it)?.pos } ?: 0f; rectOf(ctl.rect, r); t.cx = r.centerX(); t.cy = r.centerY(); t.lx = e.x; t.ly = e.y }; if (ctl.type == "slider" || ctl.type == "xy") setByPos(ctl, e.x, e.y) }
                     inList -> Touch(null, ((e.y - listRect.top + scrollY) / (l!!.rowHeight * s)).toInt(), e.x, e.y, mode = 0, pos0 = scrollY)
                     else -> { host.drag(0, e.rawX, e.rawY); Touch(null, -2, e.x, e.y) }
@@ -385,6 +457,7 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
                 val t = touch ?: return false
                 val ctl = t.ctl
                 when {
+                    t.row == -3 -> { if (t.mode == 0 && abs(e.x - t.x0) + abs(e.y - t.y0) > slop) t.mode = 1; if (t.mode == 1) host.drag(1, e.rawX, e.rawY) }
                     ctl != null -> when (ctl.type) {
                         "knob" -> ctl.bind.param?.let { host.param(it) }?.let { pv -> pv.setPos(knobDrag(ctl, t, e.x, e.y)) }
                         "slider", "xy" -> setByPos(ctl, e.x, e.y)
@@ -405,12 +478,13 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
                 val up = e.actionMasked == MotionEvent.ACTION_UP
                 val ctl = t.ctl
                 when {
+                    t.row == -3 -> if (t.mode == 1) host.drag(2, e.rawX, e.rawY) else if (up) ctl?.let { toggleMarquee(it.id) }
                     ctl != null -> if (up && hit(ctl, e.x, e.y)) when (ctl.type) {
                         "button" -> ctl.bind.action?.let { host.act(it) }
                         "toggle" -> ctl.bind.action?.let { host.act(it) } ?: ctl.bind.param?.let { host.param(it) }?.let { pv -> pv.setPos(if (pv.on) 0f else 1f) }
                     }
                     t.row == -2 -> host.drag(2, e.rawX, e.rawY)
-                    up && t.mode == 0 -> rowTap(t.row, e.x)
+                    up && t.mode == 0 -> rowTap(t.row, e.x, e.y)
                 }
                 invalidate(); return true
             }
@@ -435,10 +509,26 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
         val split = listRect.left + listRect.width() * 0.38f; val end = listRect.right - 64 * s
         row.pv.setPos(((x - split) / (end - split)).coerceIn(0f, 1f))
     }
-    private fun rowTap(i: Int, x: Float) {
+    private fun toggleMarquee(k: String) { if (!mqPaused.add(k)) mqPaused.remove(k); invalidate() }
+    /** 标题行：开关区 = 运行 / 旁路；恢复图标 = 恢复菜单；名字在滚动时点名字 = 暂停 / 继续；其余 = 折叠 / 展开 */
+    private fun rowTap(i: Int, x: Float, y: Float) {
         when (val row = rows.getOrNull(i)) {
-            is Row.Title -> row.toggle?.invoke()
+            is Row.Title -> {
+                val right = listRect.right - 4 * s
+                val tt = titleText[i]
+                when {
+                    row.on != null && x >= right - 52 * s -> row.toggle?.invoke()
+                    row.restore != null && tt != null && x > tt.right -> row.restore.invoke()
+                    tt != null && x >= tt.left && x <= tt.right && ("row:" + row.key) in mqOverflow -> toggleMarquee("row:" + row.key)
+                    row.fold != null -> row.fold.invoke()
+                    else -> row.toggle?.invoke()
+                }
+            }
             is Row.Param -> if (row.pv.switch) row.pv.setPos(if (row.pv.on) 0f else 1f) else rowSet(i, x)
+            is Row.Actions -> {
+                val n = row.items.size.coerceAtLeast(1); val w = listRect.width() / n
+                row.items.getOrNull(((x - listRect.left) / w).toInt().coerceIn(0, n - 1))?.takeIf { it.enabled }?.run?.invoke()
+            }
             null -> {}
         }
     }

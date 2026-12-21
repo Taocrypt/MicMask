@@ -68,6 +68,12 @@ class SkinStore(private val ctx: Context) {
         } finally { tmp.deleteRecursively() }
     }
 
+    /** 皮肤原包字节（编辑器「复制一份再改」用）；内置默认皮肤从 assets 读 */
+    fun packageBytes(id: String): ByteArray? =
+        if (id.isEmpty() || id == DEFAULT_ID) ctx.assets.open(ASSET).use { it.readBytes() } else File(root, "$id$EXT").takeIf { it.isFile }?.readBytes()
+    /** 已存在的皮肤 id（编辑器起新 id 时避重） */
+    fun ids(): Set<String> = list().map { it.id }.toSet()
+
     fun delete(id: String) {
         if (id == DEFAULT_ID || id.isEmpty() || id.contains('/') || id.startsWith(".")) return
         File(root, id).deleteRecursively(); File(root, "$id$EXT").delete()
