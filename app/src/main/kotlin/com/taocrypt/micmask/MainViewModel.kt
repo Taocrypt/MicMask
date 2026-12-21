@@ -288,6 +288,11 @@ data class UiState(
     val kxGainDb: Float = Float.NaN,
     val kxGainHigh: Boolean = false,
     val kxRev: Int = 0,
+    /** kX 悬浮调音台开关；.mkxs 皮肤列表、当前皮肤 id（空 = 内置默认）、低功耗（动态背景只显示首帧） */
+    val kxMixer: Boolean = false,
+    val skins: List<com.taocrypt.micmask.skin.SkinStore.Info> = emptyList(),
+    val skinCur: String = "",
+    val skinLowPower: Boolean = false,
     /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
     val aiPostFx: Int = 0,
     val aiPostFxLast: Int = 1,
@@ -541,6 +546,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshVoices()
         migrateRoutingOnce()
         runCatching { restoreLiveFloat() }
+        runCatching { restoreKxMixer() }
         // 旧的独立悬浮球（FloatingPlayService）已并入变声悬浮窗：升级后若还开着就关掉
         runCatching { if (FloatingPlayService.running) FloatingPlayService.toggle(ctx, false) }
 
@@ -1642,6 +1648,66 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.start()
     }
+    // ———— kX 悬浮调音台与 .mkxs 皮肤 ————
+    private val skinStore by lazy { com.taocrypt.micmask.skin.SkinStore(ctx) }
+    fun setKxMixer(on: Boolean) {
+        if (on && !canFloat()) { _state.value = _state.value.copy(toast = tr("请先授予「显示在其他应用上层」权限")); requestFloatPermission(); return }
+        prefs.edit().putBoolean("km_on", on).apply()
+        KxMixerService.toggle(ctx, on)
+        _state.value = _state.value.copy(kxMixer = on)
+    }
+    private fun restoreKxMixer() {
+        if (CrashGuard.safeMode) return
+        if (prefs.getBoolean("km_on", false) && !KxMixerService.running && canFloat()) { KxMixerService.toggle(ctx, true); _state.value = _state.value.copy(kxMixer = true) }
+    }
+    private fun skinRefresh() {
+        val l = runCatching { skinStore.list() }.getOrDefault(emptyList())
+        var cur = skinStore.current
+        if (cur.isNotEmpty() && l.none { it.id == cur }) { cur = ""; skinStore.current = "" }
+        _state.value = _state.value.copy(skins = l, skinCur = cur, skinLowPower = skinStore.lowPower)
+    }
+    fun initSkins() { Thread { runCatching { skinRefresh() } }.start() }
+    /** 导入 .mkxs：整包校验（大小 / 条目 / 路径 / 图片 / 视频 / 字体 / 脚本），不过就整包拒收并提示原因 */
+    fun importSkin(u: android.net.Uri) {
+        Thread {
+            runCatching {
+                val bytes = ctx.contentResolver.openInputStream(u)!!.use { s ->
+                    val b = java.io.ByteArrayOutputStream(); val buf = ByteArray(65536); var t = 0L
+                    while (true) { val n = s.read(buf); if (n < 0) break; t += n
+                        if (t > com.taocrypt.micmask.skin.SkinPackage.MAX_PACKAGE) throw com.taocrypt.micmask.skin.SkinError("皮肤包过大（上限 {0} MB）", com.taocrypt.micmask.skin.SkinPackage.MAX_PACKAGE shr 20)
+                        b.write(buf, 0, n) }
+                    b.toByteArray()
+                }
+                skinStore.import(bytes)
+            }.onSuccess { id ->
+                L.i("UI 导入皮肤：$id"); skinRefresh()
+                _state.value = _state.value.copy(toast = tr("皮肤已导入并启用"))
+            }.onFailure { e ->
+                L.w("导入皮肤失败：${e.message}")
+                val msg = (e as? com.taocrypt.micmask.skin.SkinError)?.let { tr(it.key, *it.args) } ?: tr("不是有效的 .mkxs 皮肤包")
+                _state.value = _state.value.copy(toast = tr("导入皮肤失败：{0}", msg))
+            }
+        }.start()
+    }
+    fun selectSkin(id: String) { Thread { skinStore.current = if (id == com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID) "" else id; skinRefresh() }.start() }
+    fun deleteSkin(id: String) { Thread { skinStore.delete(id); skinRefresh() }.start() }
+    fun setSkinLowPower(v: Boolean) { skinStore.lowPower = v; _state.value = _state.value.copy(skinLowPower = v) }
+    /** 分享皮肤原包（文件名 .mkxs，MIME application/zip） */
+    fun shareSkin(id: String) {
+        Thread {
+            runCatching {
+                val f = skinStore.shareFile(id) ?: return@Thread
+                val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+                val i = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = com.taocrypt.micmask.skin.SkinStore.SHARE_MIME
+                    putExtra(android.content.Intent.EXTRA_STREAM, uri); putExtra(android.content.Intent.EXTRA_TITLE, f.name)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                ctx.startActivity(android.content.Intent.createChooser(i, tr("分享")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { L.e("分享皮肤失败", it); _state.value = _state.value.copy(error = tr("分享失败：{0}", it.message)) }
+        }.start()
+    }
+
     /** 声卡 JamesDSP 设置（保存并即时下发） */
     fun setJdsp(c: com.taocrypt.micmask.inject.JdspCfg) {
         _state.value = _state.value.copy(jdsp = c); prefs.edit().putString("jdsp_card", c.toJson()).apply()
@@ -1761,6 +1827,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             aiTier = prefs.getInt("ai_tier", 0), aiGate = migrateGate(),
             aiFeatTh = prefs.getInt("ai_feat_th", 3), aiSynTh = prefs.getInt("ai_syn_th", 4), showLatNum = prefs.getBoolean(KEY_SHOW_LAT_NUM, true))
         initKx()
+        initSkins()
         syncTune()
         com.taocrypt.micmask.inject.MicInjector.monVol = monVolume()
     }
@@ -3430,7 +3497,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             L.i("UI 恢复悬浮窗")
         }
     }
-    fun refreshLiveFloat() { _state.value = _state.value.copy(liveFloat = LiveFloatService.running) }
+    fun refreshLiveFloat() { _state.value = _state.value.copy(liveFloat = LiveFloatService.running, kxMixer = KxMixerService.running) }
 
     fun setLiveMonitor(on: Boolean) {
         _state.value = _state.value.copy(liveMonitor = on)

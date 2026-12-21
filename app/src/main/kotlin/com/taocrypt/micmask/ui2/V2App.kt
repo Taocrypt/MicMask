@@ -2310,6 +2310,7 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
         // 「增益过高」：参考引擎离线跑测试信号估计的机架总增益 ≥ +12 dB 或明显削波
         if (has && st.kxGainHigh) Text("⚠ " + tr("这套机架总增益估计偏高（约 {0} dB），可能爆音；可在悬浮调音台里调低输出 / 增益类参数。", (if (st.kxGainDb >= 0) "+" else "") + "%.1f".format(st.kxGainDb)),
             Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+        KxMixerRow(vm, st)
         if (has) {
             var showAll by rememberSaveable(st.kxCur) { mutableStateOf(st.kxJustImported) }
             val list = if (showAll) st.kxItems else st.kxItems.filter { it.status != com.taocrypt.micmask.kx.KxRack.OK }
@@ -2323,6 +2324,38 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
         }
         Text(tr("运行 kX 驱动的 FX8010 插件微码（逐样本处理，0 延迟），接在上面的声卡效果之后、JamesDSP 之前。导入 kX 调音台「保存设置」导出的 .kx；近似 = 能运行但部分参数按推断换算或硬件相关项不适用；跳过 = 找不到该插件的微码，按直通旁路。"),
             Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+    }
+}
+
+/** kX 卡里的「悬浮调音台」开关与 .mkxs 皮肤管理（导入 / 切换 / 删除 / 分享 / 低功耗） */
+@Composable
+private fun KxMixerRow(vm: MainViewModel, st: UiState) {
+    val skinPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importSkin(u) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(tr("悬浮调音台"), fontSize = 14.sp)
+            Text(tr("小球 → 紧凑态（总开关、切换机架、主参数）→ 展开逐插件参数；可拖动、收成小球、锁定位置。长按小球关闭。"), fontSize = 12.sp, color = Summary)
+        }
+        Switch(checked = st.kxMixer, onCheckedChange = { vm.setKxMixer(it) })
+    }
+    Text(tr("皮肤（.mkxs）"), Modifier.padding(horizontal = 18.dp).padding(top = 6.dp), fontSize = 13.sp, color = Summary)
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        st.skins.forEach { k ->
+            val sel = if (k.builtin) st.skinCur.isEmpty() else k.id == st.skinCur
+            TextButton(if (k.builtin) tr("默认") else k.name, onClick = { vm.selectSkin(k.id) }, colors = if (sel) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors())
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TextButton(tr("导入 .mkxs"), onClick = { skinPicker.launch(com.taocrypt.micmask.skin.SkinStore.PICK_MIME) })
+        TextButton(tr("分享"), onClick = { vm.shareSkin(st.skinCur.ifEmpty { com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID }) })
+        if (st.skinCur.isNotEmpty()) TextButton(tr("删除皮肤"), onClick = { vm.deleteSkin(st.skinCur) })
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(tr("低功耗：动态背景改静态首帧"), fontSize = 14.sp)
+            Text(tr("皮肤里的 GIF / 动态 WebP / APNG / MP4 背景只显示第一帧。"), fontSize = 12.sp, color = Summary)
+        }
+        Switch(checked = st.skinLowPower, onCheckedChange = { vm.setSkinLowPower(it) })
     }
 }
 

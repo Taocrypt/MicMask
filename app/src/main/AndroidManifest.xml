@@ -161,6 +161,10 @@
             android:name=".LiveFloatService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <!-- feat/kx-rack：kX 机架悬浮调音台（.mkxs 皮肤） -->
+        <service
+            android:name=".KxMixerService"
+            android:exported="false" />
         <!-- 快捷录音悬浮窗（提取音色模型 / 音效包 / 本地音频导入共用）：麦克风或 MediaProjection 录其他 App 的声音 -->
         <service
             android:name=".QuickRecService"
