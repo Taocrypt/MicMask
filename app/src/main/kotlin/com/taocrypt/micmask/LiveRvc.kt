@@ -5,6 +5,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
+import com.taocrypt.micmask.inject.OverrunGuard
 import micmask.core.Fcpe
 import micmask.core.FcpeMel
 import com.taocrypt.micmask.OrtLoad.closeOwned
@@ -49,10 +50,14 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** 包络算法当前带来的额外延迟（ms，旁路 = 0），perf() 报给 App 计入「延迟约」 */
     @Volatile private var fenvLatMs = 0
     private var fenvLogged = false
+    /** AI 输入降噪 GTCRN 的超时自动旁路（采集线程计时，见 [OverrunGuard]）；输入降噪从关到开、或算法切回 AI 降噪时清零恢复 */
+    val gtGuard = OverrunGuard.gtcrn()
     /** 输入/输出降噪；即时生效。输入降噪算法见 [denoiseAlgo]，输出降噪是 TorchGate 式谱门限（alpha.7） */
     @Volatile var denoiseIn = false
+        set(v) { if (v && !field) gtGuard.rearm(); field = v }
     /** 输入降噪算法：[DN_GTCRN]（默认，2.1.4-alpha.15：GTCRN 在采集线程流式降噪，见 [LiveInputDenoise]）/ [DN_LIGHT]（轻量：TorchGate 谱门限，特征线程） */
     @Volatile var denoiseAlgo = DN_GTCRN
+        set(v) { if (v == DN_GTCRN && field != DN_GTCRN) gtGuard.rearm(); field = v }
     /** GTCRN 混回原声的比例 0..1（默认 [DN_DRY_DEFAULT]）：保住擦音、少点「水声」 */
     @Volatile var denoiseDry = DN_DRY_DEFAULT
     /** GTCRN 模型加载 / 推理失败过：本引擎改用轻量算法 */
@@ -2019,12 +2024,16 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val take = minOf(step - fresh, got.size - pos)
                 history.append(got, pos, take)
                 // 输入降噪 GTCRN：与历史窗同步喂（关着时只记样本数），在这条采集线程上逐 hop 推理
-                val useGt = denoiseIn && denoiseAlgo == DN_GTCRN && !gtFailed
+                // 超时自动旁路：连续超预算 → 本次改用轻量算法（与加载 / 推理失败同一条退路），声音不断
+                if (gtGuard.rearmIfAsked()) L.i("输入降噪 GTCRN：超时旁路已清零，重新启用")
+                val useGt = denoiseIn && denoiseAlgo == DN_GTCRN && !gtFailed && !gtGuard.bypassed
                 if (useGt || gtIn.active) {
                     val tg0 = System.nanoTime()
                     try { gtIn.append(got, pos, take, useGt, denoiseDry) }
                     catch (e: Throwable) { gtFailed = true; runCatching { gtIn.close() }; L.e("输入降噪 GTCRN 失败，本次改用轻量算法", e) }
-                    gtNs += System.nanoTime() - tg0
+                    val el = System.nanoTime() - tg0
+                    gtNs += el
+                    if (useGt && gtGuard.feed(el, take * 1_000_000_000L / SR)) L.w("输入降噪 GTCRN 超时，自动旁路（本次改用轻量算法）：${gtGuard.describeTrip()}")
                 } else gtIn.append(got, pos, take, false, 0f)
                 pos += take; fresh += take; sinceSub += take; pulledTotal += take
                 if (fresh < step) break
@@ -2176,7 +2185,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val waitFeat = (t0 - tAvail) / 1_000_000
                 val trace = L.enabled
                 // GTCRN：降噪段已在采集线程做好（dnSnap），抽取后覆盖到 16 kHz 窗口上；轻量（或 GTCRN 失败）走原来的 TorchGate
-                val cleanInput = denoiseIn && dnSnap == null && (denoiseAlgo == DN_LIGHT || gtFailed)
+                val cleanInput = denoiseIn && dnSnap == null && (denoiseAlgo == DN_LIGHT || gtFailed || gtGuard.bypassed)
                 // 门限用原声判断（降噪会把轻声也压低）；推理用降噪后的窗口。关掉再打开时从头重学噪声谱
                 val win48 = if (cleanInput) runCatching { denoiseWindow(win48raw, adv) }.getOrElse { L.e("输入降噪失败", it); denoiseIn = false; win48raw }
                             else { if (!dnFresh) { dnFresh = true; tgIn.reset() }; win48raw }

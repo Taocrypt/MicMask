@@ -42,6 +42,38 @@ mobile-rvc 的解码器结构又移植自 RVC（mobile-rvc 的 THIRD_PARTY_NOTIC
 >
 > （许可条款与上文 MIT 相同）
 
+## 第三方组件 · 虚拟声卡
+
+### libjamesdsp（GPL-2.0，按「任一版本」以 GPL-3.0 随附）与 RootlessJamesDSP（GPL-3.0）
+
+声卡「高级」卡的 JamesDSP 引擎（`app/src/main/cpp/jamesdsp/`，编译为单独的 `libmicmask_jdsp.so`，只在启用该卡时加载）随附
+libjamesdsp 源码副本，上游作者 James Fung（[james34602/JamesDSPManager](https://github.com/james34602/JamesDSPManager)），
+取自 [Audio4Linux/JDSP4Linux](https://github.com/Audio4Linux/JDSP4Linux)（含 ThePBone/JamesDSPManager extensions 分支 subtree 与
+EELStdOutExtension，Tim Schneeberger）。上游文件未修改，版权头原样保留；GPL-2.0 原文见 `app/src/main/cpp/jamesdsp/LICENSE`，
+来源与逐文件许可见 `app/src/main/cpp/jamesdsp/README.micmask`。上游文件头未限定版本，按 GPL-2.0 第 9 节，MicMask 以 GPL-3.0 发布整个程序。
+JNI 封装（`jni_jamesdsp.c`）与 JamesDSP 预设导入（`JdspPresetImport.kt`）的接口思路参考
+[ThePBone/RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP)（GPL-3.0，Tim Schneeberger），代码自写、未复制。
+声卡效果链里电子管、动态低音、限幅阈值 / 释放的思路同样参考 JamesDSP，代码自写。
+
+### RNNoise（BSD-3-Clause）
+
+声卡「清理」卡的降噪与噪声门 / AGC 的语音判定（`app/src/main/cpp/rnnoise/`，RNNoise v0.1.1，[xiph/rnnoise](https://github.com/xiph/rnnoise)）
+随 APK 附带，源码未改动。全文见 `notices/RNNoise-BSD-3.txt`（与 `app/src/main/cpp/rnnoise/COPYING` 相同）：
+
+> rnnoise — https://github.com/xiph/rnnoise
+> BSD-3-Clause, Copyright (c) 2017, Mozilla; Copyright (c) 2007-2017, Jean-Marc Valin; Copyright (c) 2005-2017, Xiph.Org Foundation; Copyright (c) 2003-2004, Mark Borgerding
+
+### MicUp（MIT）
+
+声卡重模块（RNNoise、15 段 EQ、JamesDSP）与 AI 输入降噪 GTCRN 的「预热后连续超预算自动旁路、用户重新打开时清零恢复」
+（`app/src/main/kotlin/com/taocrypt/micmask/inject/OverrunGuard.kt`）思路参考 [papergray/MicUp](https://github.com/papergray/MicUp)
+的插件看门狗，代码为 Kotlin 自写、未复制。全文见 `notices/MicUp-MIT.txt`：
+
+> MicUp — https://github.com/papergray/MicUp
+> MIT License, Copyright (c) 2026 Gray
+>
+> （许可条款与上文 MIT 相同）
+
 ## 第三方组件 · 声纹变声（MeanVC2）
 
 ### MeanVC2 声纹变声（实验，feat/meanvc2；模型按需下载，不随 APK 分发）
@@ -320,6 +352,10 @@ VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件
 | mobile-rvc：原生 NEON fp16 声码器内核（app/src/main/cpp/vocoder） | MIT（见上文） |
 | mobile-rvc：AI 实时「响度跟随」「共振峰」「相位锁定」的思路与默认值（LiveRvc.kt、PhaseLock.kt，Kotlin 重写，共振峰改为 PSOLA） | MIT（见上文） |
 | RVC WebUI：合成器 / 声码器结构（经 mobile-rvc） | MIT（见 notices/RVC-MIT.txt） |
+| libjamesdsp（james34602/JamesDSPManager，经 JDSP4Linux）：声卡「高级」卡 JamesDSP 引擎（app/src/main/cpp/jamesdsp，libmicmask_jdsp.so） | GPL-2.0，按「任一版本」以 GPL-3.0 随附（个别文件 MIT / zlib 类等，见 README.micmask） |
+| RootlessJamesDSP（ThePBone）：JNI 封装接口与预设导入格式思路（jni_jamesdsp.c、JdspPresetImport.kt，自写） | GPL-3.0（见上文） |
+| RNNoise v0.1.1（xiph/rnnoise）：声卡降噪与语音判定（app/src/main/cpp/rnnoise） | BSD-3-Clause（见 notices/RNNoise-BSD-3.txt） |
+| MicUp（papergray/MicUp）：重模块超时自动旁路的思路（OverrunGuard.kt，Kotlin 自写，未复制代码） | MIT（见 notices/MicUp-MIT.txt） |
 | TorchGate（RVC WebUI，Asaf Zorea）/ noisereduce：输入/输出谱门限降噪思路（TorchGate.kt，Kotlin 重写） | MIT（见上文） |
 | GTCRN 流式模型 gtcrn.onnx（Xiaobin-Rong/gtcrn，AI 输入降噪默认算法）/ android-realtime-voice-isolation：流式接法思路（GtcrnStream.kt，Kotlin 自写） | MIT（见上文） |
 | 3D-Speaker CAM++ 说话人嵌入模型（sherpa-onnx 导出的 ONNX，声纹门限按需下载，不随 APK 分发） | Apache-2.0（见上文） |

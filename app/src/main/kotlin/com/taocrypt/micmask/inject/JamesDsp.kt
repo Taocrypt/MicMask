@@ -78,31 +78,112 @@ fun readJdspCfg(d: android.os.Parcel): JdspCfg? {
 }
 
 /**
- * 注入线程上的 JamesDSP 一级：设置从 Binder 线程放进 [pending]，在音频线程 [process] 开头取出并下发，原生对象只在音频线程碰。
- * 关着时什么也不做（不加载 .so）。
+ * 注入线程上的 JamesDSP 一级（feat/soundcard-dsp test4 重写）。
+ *
+ * - 设置：Binder 线程 [set] 把最新一份放进原子引用，音频线程下一块开头取走（最新覆盖旧值，不加锁）。
+ * - 轻参数（混响开关 / 预设、动态低音、电子管、限幅、输出增益）：音频线程在下一块开头对当前实例直接下发（libjamesdsp 这几项只改结构体里的系数，不分配）。
+ * - 重变化（打开 / 关闭、liveprog 脚本变化）：后台线程「jdsp-build」新建一个实例、配好全部参数并编译脚本（加载原生库也在这里），
+ *   做好后放进 [ready]；音频线程下一块开头原子换上，旧实例与新实例交叉淡化一块后交回后台线程释放。音频线程从不 nCreate / nFree / 编译脚本。
+ *   （libjamesdsp 的全局内存计数不是线程安全的，创建与释放都只在后台线程上做。）
+ * - 超时自动旁路：处理计时，连续超预算 → 跳过（[guard]），用户在界面重新打开 JamesDSP 卡时清零恢复。
  */
-class JdspStage(private val sr: Int) {
-    @Volatile private var pending: JdspCfg? = null
-    private var cur = JdspCfg(); private var jd: JamesDsp? = null
+class JdspStage(private val sr: Int, private val block: Int = 480) {
+    private class Built(val j: JamesDsp?, val cfg: JdspCfg)
+    private val cfgBox = java.util.concurrent.atomic.AtomicReference<JdspCfg?>(null)
+    private val ready = java.util.concurrent.atomic.AtomicReference<Built?>(null)
+    private val buildReq = java.util.concurrent.atomic.AtomicReference<JdspCfg?>(null)
+    private val retire = java.util.concurrent.atomic.AtomicReferenceArray<JamesDsp?>(4)
+    @Volatile private var worker: Thread? = null
+    // 写方（set，已互斥）
+    private var lastSet: JdspCfg? = null
+    // 音频线程
+    private var cur = JdspCfg()
+    private var inst: JamesDsp? = null
+    private var applied = JdspCfg()
+    private var fading: JamesDsp? = null
+    private var retireLater: JamesDsp? = null
+    private var fadeBuf = FloatArray(block)
+    /** 超时自动旁路看门狗 */
+    val guard = OverrunGuard.card("JamesDSP")
     /** 最近一次 liveprog 编译结果（>0 成功）；未编译 0 */
     @Volatile var liveResult = 0; private set
-    fun set(c: JdspCfg) { pending = c }
+    /** 后台已建好实例的次数（测试 / 日志用） */
+    @Volatile var builds = 0; private set
+
+    @Synchronized fun set(c: JdspCfg) {
+        val last = lastSet
+        if (c.on && last?.on != true) guard.rearm()
+        val heavy = last == null || c.on != last.on || (c.on && (c.liveOn != last.liveOn || c.live != last.live))
+        cfgBox.set(c)
+        if (heavy && (c.on || last?.on == true)) { buildReq.set(c); wake() }
+        lastSet = c
+    }
+
+    private fun wake() {
+        val w = worker ?: synchronized(this) {
+            worker ?: Thread({ workLoop() }, "jdsp-build").also { it.isDaemon = true; worker = it; it.start() }
+        }
+        java.util.concurrent.locks.LockSupport.unpark(w)
+    }
+
+    private fun workLoop() {
+        while (true) {
+            for (i in 0 until retire.length()) retire.getAndSet(i, null)?.let { runCatching { it.release() } }
+            val c = buildReq.getAndSet(null)
+            if (c == null) { java.util.concurrent.locks.LockSupport.parkNanos(200_000_000L); continue }
+            val j = if (c.on && JamesDsp.available) runCatching { JamesDsp(sr, block) }.getOrNull()?.takeIf { it.ok } else null
+            if (j != null) {
+                j.reverb(c.reverbOn, c.reverbPreset); j.bass(c.bassOn, c.bassGain); j.tube(c.tubeOn, c.tubeDb)
+                j.limiter(c.limTh, c.limRel); j.postGain(c.post)
+                liveResult = if (c.liveOn && c.live.isNotBlank()) j.liveprog(true, c.live) else 0
+                builds++
+            } else if (!c.on) liveResult = 0
+            ready.getAndSet(Built(j, c))?.j?.let { runCatching { it.release() } }   // 上一份音频线程还没取走，直接丢
+        }
+    }
+
+    private fun toRetire(j: JamesDsp) {
+        for (i in 0 until retire.length()) if (retire.compareAndSet(i, null, j)) { worker?.let { java.util.concurrent.locks.LockSupport.unpark(it) }; return }
+        retireLater = j   // 槽满（极少）：下一块再交
+    }
+
+    /** 音频线程：原地处理一块 */
     fun process(x: FloatArray, n: Int) {
-        pending?.let { pending = null; apply(it) }
-        if (!cur.on) return
-        jd?.process(x, n)
+        retireLater?.let { retireLater = null; toRetire(it) }
+        guard.rearmIfAsked()
+        cfgBox.getAndSet(null)?.let { cur = it }
+        ready.getAndSet(null)?.let { b ->
+            val old = inst
+            inst = b.j; applied = b.cfg
+            if (old != null) { if (b.j != null && fading == null) fading = old else toRetire(old) }
+        }
+        val j = inst
+        if (j != null && applied !== cur) { light(j, applied, cur); applied = cur }
+        if (!cur.on || j == null || guard.bypassed) { fading?.let { fading = null; toRetire(it) }; return }
+        val t0 = System.nanoTime()
+        val f = fading
+        if (f != null) {
+            fading = null
+            if (fadeBuf.size < n) fadeBuf = FloatArray(n)
+            System.arraycopy(x, 0, fadeBuf, 0, n)
+            f.process(fadeBuf, n); j.process(x, n)
+            for (i in 0 until n) { val w = (i + 0.5f) / n; x[i] = fadeBuf[i] * (1f - w) + x[i] * w }
+            toRetire(f)
+        } else j.process(x, n)
+        guard.feed(System.nanoTime() - t0, n * 1_000_000_000L / sr)
     }
-    private fun apply(c: JdspCfg) {
-        val old = cur; cur = c
-        if (!c.on) return
-        if (jd == null) { if (!JamesDsp.available) { cur = c.copy(on = false); return }; jd = JamesDsp(sr).takeIf { it.ok } ?: run { cur = c.copy(on = false); return } }
-        val j = jd!!; val first = !old.on
-        if (first || old.reverbOn != c.reverbOn || old.reverbPreset != c.reverbPreset) j.reverb(c.reverbOn, c.reverbPreset)
-        if (first || old.bassOn != c.bassOn || old.bassGain != c.bassGain) j.bass(c.bassOn, c.bassGain)
-        if (first || old.tubeOn != c.tubeOn || old.tubeDb != c.tubeDb) j.tube(c.tubeOn, c.tubeDb)
-        if (first || old.limTh != c.limTh || old.limRel != c.limRel) j.limiter(c.limTh, c.limRel)
-        if (first || old.post != c.post) j.postGain(c.post)
-        if (first || old.liveOn != c.liveOn || old.live != c.live) liveResult = if (c.liveOn && c.live.isNotBlank()) j.liveprog(true, c.live) else { j.liveprog(false, null); 0 }
+
+    private fun light(j: JamesDsp, a: JdspCfg, c: JdspCfg) {
+        if (a.reverbOn != c.reverbOn || a.reverbPreset != c.reverbPreset) j.reverb(c.reverbOn, c.reverbPreset)
+        if (a.bassOn != c.bassOn || a.bassGain != c.bassGain) j.bass(c.bassOn, c.bassGain)
+        if (a.tubeOn != c.tubeOn || a.tubeDb != c.tubeDb) j.tube(c.tubeOn, c.tubeDb)
+        if (a.limTh != c.limTh || a.limRel != c.limRel) j.limiter(c.limTh, c.limRel)
+        if (a.post != c.post) j.postGain(c.post)
     }
-    fun release() { jd?.release(); jd = null }
+
+    /** 当前被自动旁路的位 */
+    fun autoOffBits(): Int = if (guard.bypassed) OverrunGuard.BIT_JDSP else 0
+
+    /** 关掉并在后台释放（不在音频线程调用时也安全：只是请求关闭） */
+    fun release() = set((lastSet ?: JdspCfg()).copy(on = false))
 }

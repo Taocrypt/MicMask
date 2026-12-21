@@ -64,11 +64,50 @@ class FxChain(private val sr: Int = 48000) {
             for (i in 0 until N) if (abs(q[i] - n[i]) > 1e-3f && i !in PARAM_ONLY) return false
             return true
         }
+        private val NEUTRAL = neutral()
+        private val SKIP = BooleanArray(N).also { for (i in PARAM_ONLY) it[i] = true }
+        /** 同 [isNeutral]，但要求已是 [N] 项、不分配（音频线程用） */
+        private fun isNeutralN(q: FloatArray): Boolean {
+            for (i in 0 until N) if (!SKIP[i] && abs(q[i] - NEUTRAL[i]) > 1e-3f) return false
+            return true
+        }
+        private fun wantDn(q: FloatArray, sr: Int) = sr == 48000 && q[P_DENOISE] > 0f
+        private fun wantVad(q: FloatArray, sr: Int) = sr == 48000 && q[P_DENOISE] <= 0f && (q[P_AGC] > 0.5f || (q[P_GATE] > -79f && q[P_GATE_VAD] > 0f))
+        private fun eqOn(q: FloatArray): Boolean { for (k in 0 until EQ_N) if (q[P_EQ0 + k] != 0f) return true; return false }
     }
 
-    @Volatile private var pending: FloatArray? = null
-    private var p = neutral()
-    fun set(params: FloatArray) { if (params.size >= 17) pending = pad(params) }
+    /**
+     * 参数下发（feat/soundcard-dsp test4）：Binder 线程 [set] 写进三缓冲（[ParamTripleBuffer]），音频线程在下一块开头取最新一份，
+     * 两边都不分配、音频线程不加锁。原来是一个 @Volatile 引用「读出来再置空」，Binder 在两步之间写入的新值会被丢掉（拖旋钮最后一下不生效）。
+     * RNNoise 原生实例也在 Binder 线程先建好放进 [rnSpare] / [rnVadSpare]，音频线程只取走，不再在音频线程里 malloc。
+     */
+    private val box = ParamTripleBuffer(N)
+    private val pIn = FloatArray(N)
+    private val p = neutral()
+    private val rnSpare = java.util.concurrent.atomic.AtomicReference<RnNoise?>(null)
+    private val rnVadSpare = java.util.concurrent.atomic.AtomicReference<RnNoise?>(null)
+    @Volatile private var rnHeld = false
+    @Volatile private var rnVadHeld = false
+    // 只在写方（set，已互斥）读写：用来判断「模块从关到开」→ 清零该模块的超时旁路
+    private var lastDn = false; private var lastVadW = false; private var lastEqOn = false
+    /** 超时自动旁路：RNNoise（降噪 / 只做 VAD）与 15 段 EQ 各一个看门狗，见 [OverrunGuard] */
+    val guardRn = OverrunGuard.card("RNNoise")
+    val guardEq = OverrunGuard.card("15段EQ")
+    /** 当前被自动旁路的模块位（OverrunGuard.BIT_*） */
+    fun autoOffBits(): Int = (if (guardRn.bypassed) OverrunGuard.BIT_RNNOISE else 0) or (if (guardEq.bypassed) OverrunGuard.BIT_EQ15 else 0)
+
+    @Synchronized fun set(params: FloatArray) {
+        if (params.size < 17) return
+        val q = pad(params)
+        val dnW = wantDn(q, sr); val vadW = wantVad(q, sr)
+        if (dnW && !rnHeld && rnSpare.get() == null && RnNoise.available) RnNoise().takeIf { it.ok }?.let { if (!rnSpare.compareAndSet(null, it)) it.release() }
+        if (vadW && !rnVadHeld && rnVadSpare.get() == null && RnNoise.available) RnNoise().takeIf { it.ok }?.let { if (!rnVadSpare.compareAndSet(null, it)) it.release() }
+        val eo = eqOn(q)
+        if ((dnW && !lastDn) || (vadW && !lastVadW)) guardRn.rearm()
+        if (eo && !lastEqOn) guardEq.rearm()
+        lastDn = dnW; lastVadW = vadW; lastEqOn = eo
+        box.publish(q)
+    }
 
     // ---- biquad ----
     private class Bq { var b0 = 1f; var b1 = 0f; var b2 = 0f; var a1 = 0f; var a2 = 0f; var z1 = 0f; var z2 = 0f
@@ -159,10 +198,10 @@ class FxChain(private val sr: Int = 48000) {
     /** 当前语音概率 0..1；拿不到（RNNoise 不可用 / 没在跑）时 -1，调用方退回能量判断 */
     private var vad = -1f
     /** 释放原生降噪状态（FxChain 用完时调；不调也只是进程内一份小内存） */
-    fun release() { rn?.release(); rn = null; rnVad?.release(); rnVad = null }
+    fun release() { rn?.release(); rn = null; rnVad?.release(); rnVad = null; rnSpare.getAndSet(null)?.release(); rnVadSpare.getAndSet(null)?.release(); rnHeld = false; rnVadHeld = false }
 
     private fun apply(n: FloatArray) {
-        p = n
+        if (n !== p) System.arraycopy(n, 0, p, 0, N)
         gateOn = n[P_GATE] > -79f; gateTh = 10f.pow(n[P_GATE] / 20f)
         gateThClose = gateTh * 0.5f
         humN = when (n[P_HUM].roundToInt()) { 1 -> 4; 2 -> 4; else -> 0 }
@@ -172,7 +211,7 @@ class FxChain(private val sr: Int = 48000) {
         limCeil = 10f.pow(n[P_LIM_TH].coerceIn(-24f, -0.5f) / 20f)
         limRel = exp(-1f / (n[P_LIM_REL].coerceIn(10f, 500f) / 1000f * sr))
         dn = if (sr == 48000) n[P_DENOISE].coerceIn(0f, 1f) else 0f   // RNNoise 只支持 48 kHz
-        if (dn > 0f && rn == null && RnNoise.available) rn = RnNoise().takeIf { it.ok }
+        if (dn > 0f && rn == null) { rn = rnSpare.getAndSet(null); rnHeld = rn != null }
         drive = n[P_DRIVE].coerceIn(0f, 1f); comp = n[P_COMP].coerceIn(0f, 1f); chorus = n[P_CHORUS].coerceIn(0f, 1f)
         echo = n[P_ECHO].coerceIn(0f, 1f); ecLen = (n[P_ECHO_MS].coerceIn(60f, 600f) * sr / 1000).toInt().coerceAtMost(ecBuf.size - 1); ecFb = n[P_ECHO_FB].coerceIn(0f, 0.85f)
         rev = n[P_REVERB].coerceIn(0f, 1f); val room = n[P_ROOM].coerceIn(0f, 1f); fb = 0.70f + 0.28f * room; damp = 0.4f - 0.3f * room
@@ -191,31 +230,38 @@ class FxChain(private val sr: Int = 48000) {
         gateVadTh = n[P_GATE_VAD].coerceIn(0f, 1f)
         sclip = n[P_SOFTCLIP].coerceIn(0f, 1f)
         val needVad = sr == 48000 && dn == 0f && (agcOn || (gateOn && gateVadTh > 0f))
-        if (needVad && rnVad == null && RnNoise.available) rnVad = RnNoise().takeIf { it.ok }
+        if (needVad && rnVad == null) { rnVad = rnVadSpare.getAndSet(null); rnVadHeld = rnVad != null }
         if (!needVad) vaN = 0
         if (dn == 0f && !needVad) vad = -1f
-        active = !isNeutral(n)
+        active = !isNeutralN(p)
     }
 
     /** 控制速率：EQ / 低切 / 增益朝目标平滑（约 20 ms 走完 63%），系数随之重算 */
-    private fun ctrl(force: Boolean) {
-        val k = 0.08f
-        fun ap(c: Float, t: Float, eps: Float) = if (abs(t - c) < eps) t else c + (t - c) * k
+    private fun ap(c: Float, t: Float, eps: Float) = if (abs(t - c) < eps) t else c + (t - c) * 0.08f
+    private fun ctrl(force: Boolean) { ctrlA(force); ctrlEq(force); ctrlC() }
+    /** 第一段（去嗡 / 门 / 低切 / 三段）的平滑 */
+    private fun ctrlA(force: Boolean) {
         val nl = ap(curLow, p[P_LOW], 0.01f); val nm = ap(curMid, p[P_MID], 0.01f); val nh = ap(curHigh, p[P_HIGH], 0.01f); val nc = ap(curLc, p[P_LOWCUT], 0.2f)
         // 增益走回 0 时不再过滤波器（省算力），同时清掉 z1/z2：否则下次再开时会带着旧状态出一个咔哒
         if (force || nl != curLow) { curLow = nl; setShelf(lo, 120f, curLow, false); if (curLow == 0f) lo.reset() }
         if (force || nm != curMid) { curMid = nm; setPeak(mid, 1500f, curMid, 0.9); if (curMid == 0f) mid.reset() }
         if (force || nh != curHigh) { curHigh = nh; setShelf(hi, 6000f, curHigh, true); if (curHigh == 0f) hi.reset() }
         if (force || nc != curLc) { curLc = nc; if (curLc > 25f) setHp(hpf, curLc) }
+        val lc = curLc > 25f; if (!lc && lcOn) hpf.reset(); lcOn = lc   // lcOn 只在这里算（apply 里算会在平滑途中误开 / 误关）
+    }
+    /** 第二段（15 段 EQ）的平滑 */
+    private fun ctrlEq(force: Boolean) {
         for (k in 0 until EQ_N) { val t = p[P_EQ0 + k]; val c = ap(curEq[k], t, 0.01f)
             if (force || c != curEq[k]) { curEq[k] = c; setPeak(eq[k], EQ_F[k], c, 1.8); if (c == 0f) eq[k].reset() } }
-        val lc = curLc > 25f; if (!lc && lcOn) hpf.reset(); lcOn = lc   // lcOn 只在这里算（apply 里算会在平滑途中误开 / 误关）
-        curOut = ap(curOut, outG, 1e-4f); curPre = ap(curPre, preG, 1e-4f)
     }
+    /** 第三段（输出 / 前级增益）的平滑 */
+    private fun ctrlC() { curOut = ap(curOut, outG, 1e-4f); curPre = ap(curPre, preG, 1e-4f) }
+    /** 15 段 EQ 是否已全部归零且不再变化（这一块可以整段跳过） */
+    private fun eqIdle(): Boolean { for (k in 0 until EQ_N) if (curEq[k] != 0f || p[P_EQ0 + k] != 0f) return false; return true }
 
     private fun settled(): Boolean {
         if (!(curOut == outG && curPre == preG && curLow == p[P_LOW] && curMid == p[P_MID] && curHigh == p[P_HIGH] && curLc == p[P_LOWCUT])) return false
-        for (k in 0 until EQ_N) if (curEq[k] != p[P_EQ0 + k]) return false
+        if (!guardEq.bypassed) for (k in 0 until EQ_N) if (curEq[k] != p[P_EQ0 + k]) return false
         return true
     }
 
@@ -278,13 +324,25 @@ class FxChain(private val sr: Int = 48000) {
 
     /** 原地处理一块 float（-1..1） */
     fun process(x: FloatArray, n: Int) {
-        pending?.let { pending = null; apply(it) }
+        if (box.poll(pIn)) apply(pIn)
+        guardRn.rearmIfAsked()
+        if (guardEq.rearmIfAsked()) for (k in 0 until EQ_N) eq[k].reset()
         // 全部中性时直接返回——但要等平滑都走完（否则从「有效果」切回「原声」时会卡在半路的系数上）
         if (!active && settled()) return
-        if (dn > 0f) { denoise(x, n); vad = lastVad } else if (rnVad != null) vadAnalyze(x, n)
-        if (dn > 0f) Unit else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; java.util.Arrays.fill(dnDryPrev, 0f) }
+        val audioNs = n * 1_000_000_000L / sr
+        // 降噪 / VAD（RNNoise）：计时，连续超预算就旁路（声音不断，门 / AGC 退回能量判断）
+        val rnBy = guardRn.bypassed
+        if (!rnBy && (dn > 0f || rnVad != null)) {
+            val t0 = System.nanoTime()
+            if (dn > 0f) { denoise(x, n); vad = lastVad } else vadAnalyze(x, n)
+            if ((dn > 0f && rn != null) || rnVad != null) guardRn.feed(System.nanoTime() - t0, audioNs)
+        } else if (rnBy) vad = -1f
+        if (dn > 0f && !rnBy) Unit else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; java.util.Arrays.fill(dnDryPrev, 0f) }
+        // 三段逐样本处理（控制速率计数从同一处起，系数更新落在与原来一样的样本上，输出逐样本不变）
+        val c0 = ctrlCnt
+        var c = c0
         for (i in 0 until n) {
-            if (++ctrlCnt >= CTRL) { ctrlCnt = 0; ctrl(false); if (agcOn) agcCtrl() }
+            if (++c >= CTRL) { c = 0; ctrlA(false) }
             var s = x[i]
             for (k in 0 until humN) s = hum[k].run(s)
             if (gateOn) {
@@ -300,7 +358,24 @@ class FxChain(private val sr: Int = 48000) {
             if (curLow != 0f) s = lo.run(s)
             if (curMid != 0f) s = mid.run(s)
             if (curHigh != 0f) s = hi.run(s)
-            for (k in 0 until EQ_N) if (curEq[k] != 0f) s = eq[k].run(s)
+            x[i] = s
+        }
+        // 15 段 EQ：单独一段、单独计时
+        if (!guardEq.bypassed && !eqIdle()) {
+            val t0 = System.nanoTime()
+            c = c0
+            for (i in 0 until n) {
+                if (++c >= CTRL) { c = 0; ctrlEq(false) }
+                var s = x[i]
+                for (k in 0 until EQ_N) if (curEq[k] != 0f) s = eq[k].run(s)
+                x[i] = s
+            }
+            if (guardEq.feed(System.nanoTime() - t0, audioNs)) for (k in 0 until EQ_N) eq[k].reset()
+        }
+        c = c0
+        for (i in 0 until n) {
+            if (++c >= CTRL) { c = 0; ctrlC(); if (agcOn) agcCtrl() }
+            var s = x[i]
             if (desAmt > 0f) {
                 val h = desHp.run(s); val ah = abs(h)
                 desEnv += (ah - desEnv) * (if (ah > desEnv) desAtk else desRel)
@@ -395,6 +470,7 @@ class FxChain(private val sr: Int = 48000) {
             limG = if (tg < limG) tg + (limG - tg) * limAtk else tg + (limG - tg) * limRel
             x[i] = softClip(s * limG)
         }
+        ctrlCnt = c
     }
 
     // ---- 输出限幅 ----

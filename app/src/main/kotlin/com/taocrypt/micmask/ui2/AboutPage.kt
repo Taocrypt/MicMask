@@ -105,7 +105,7 @@ object AboutLinks {
     )
 
     /**
-     * 参考项目按功能分组（用户 12-15 16:33 定序）：实时变声 → 声纹变声 → 文字转语音 → 音高提取与人声处理 →
+     * 参考项目按功能分组（用户 12-15 16:33 定序）：实时变声 → 虚拟声卡（test4 新增）→ 声纹变声 → 文字转语音 → 音高提取与人声处理 →
      * 推理运行时 → 系统权限与注入 → 界面组件；组内顺序同样按用户给定。关于页摘要、参考项目页共用；README 致谢列表同分组同序。
      */
     val REF_GROUPS get() = listOf(
@@ -114,6 +114,13 @@ object AboutLinks {
             Triple("atri-vc", tr("本项目的起点，实时 RVC 安卓实现"), "https://github.com/spider996/atri-vc"),
             Triple("mobile-rvc", tr("手机端实时变声参考（状态行、分享导入、文件变声分段等思路）；原生 NEON fp16 声码器内核移植自此项目（MIT）"), "https://github.com/nasuiyile/mobile-rvc"),
             Triple("RVC-Android", tr("安卓端 RVC 推理方案参考（性能优化思路）"), "https://github.com/ouor/RVC-Android"),
+        ),
+        // test4：新增「虚拟声卡」分组（GTCRN 仍在「音高提取与人声处理」）
+        tr("虚拟声卡") to listOf(
+            Triple("libjamesdsp", tr("声卡「高级」卡的 JamesDSP 音效引擎（james34602，GPL-2.0，按「任一版本」以 GPL-3.0 随附），单独原生库，按需加载"), "https://github.com/james34602/JamesDSPManager"),
+            Triple("RootlessJamesDSP", tr("JamesDSP 原生封装接口与预设导入格式参考（ThePBone，GPL-3.0），代码自写"), "https://github.com/ThePBone/RootlessJamesDSP"),
+            Triple("RNNoise", tr("声卡「清理」卡的降噪与语音判定（Xiph.Org，BSD-3-Clause），随 APK 附带"), "https://github.com/xiph/rnnoise"),
+            Triple("MicUp", tr("重模块超时自动旁路等思路参考（papergray，MIT），代码自写"), "https://github.com/papergray/MicUp"),
         ),
         tr("声纹变声") to listOf(
             Triple("MeanVC2", tr("实验性的声纹变声引擎：零样本流式音色转换（ASLP-lab，代码与权重 Apache-2.0），模型按需下载"), "https://github.com/ASLP-lab/MeanVC2"),

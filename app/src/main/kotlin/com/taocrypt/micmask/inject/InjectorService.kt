@@ -5477,6 +5477,20 @@ class InjectorService : Binder {
         java.io.File("/proc/self/status").readLines().first { it.startsWith("VmRSS") }.filter { it.isDigit() }.toInt() / 1024
     }.getOrDefault(-1)
 
+    /** 超时自动旁路：上次报给 App 的位；触发 / 恢复的日志在这里写（Binder 线程，不在音频线程拼字符串） */
+    @Volatile private var fxOffLast = 0
+    private fun fxAutoOffPoll(): Int {
+        val e = engine
+        // GTCRN 的触发日志由 LiveRvc 采集线程自己写
+        for (g in arrayOf(fx.guardRn, fx.guardEq, jds.guard)) if (g.takeReport())
+            slog('W', "超时自动旁路：${g.describeTrip()}；音频流不中断，界面重新打开该模块可恢复")
+        val bits = fx.autoOffBits() or jds.autoOffBits() or (if (e?.gtGuard?.bypassed == true) OverrunGuard.BIT_GTCRN else 0)
+        val cleared = fxOffLast and bits.inv()
+        if (cleared != 0) slog('I', "超时自动旁路已清零恢复：位=$cleared（用户重新打开了模块）")
+        fxOffLast = bits
+        return bits
+    }
+
     private fun status(): String {
         val total = pcm.size
         val pos = playPos.coerceAtLeast(0)
@@ -5510,6 +5524,7 @@ class InjectorService : Binder {
             "slow=${slowApps.statusValue()}",
             "note=${outHint.ifEmpty { if (tuneFocus != 0 && liveExternal) focus.note else "" }.ifEmpty { engine?.tierNote.orEmpty() }}",
             "muted=${if (micMuted) 1 else 0}",
+            "fxoff=${fxAutoOffPoll()}",
             "mdir=${modelDirErr.orEmpty().replace('|', '/')}",
             "err=$lastError",
         ).joinToString("|")

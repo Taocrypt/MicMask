@@ -126,6 +126,12 @@ Grouped by function, most important first within each group (same as "About → 
 - [mobile-rvc](https://github.com/nasuiyile/mobile-rvc): reference for real-time voice changing on phones; the native NEON fp16 vocoder kernel is ported from this project, and the loudness follow, formant shift and phase lock parameters also follow its implementation (MIT, see NOTICE.md)
 - [RVC-Android](https://github.com/ouor/RVC-Android): reference for RVC inference on Android
 
+**Virtual sound card**
+- [libjamesdsp](https://github.com/james34602/JamesDSPManager): the JamesDSP effects engine behind the sound card's Advanced card (james34602, GPL-2.0, shipped under GPL-3.0 via the "any later version" clause); separate native library, loaded on demand
+- [RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP): reference for the JamesDSP native wrapper interface and preset import format (ThePBone, GPL-3.0); code written independently
+- [RNNoise](https://github.com/xiph/rnnoise): noise reduction and speech detection for the sound card's Cleanup card (Xiph.Org, BSD-3-Clause), bundled with the APK
+- [MicUp](https://github.com/papergray/MicUp): reference for ideas such as automatically bypassing heavy modules that time out (papergray, MIT); code written independently
+
 **Voiceprint voice changing**
 - [MeanVC2](https://github.com/ASLP-lab/MeanVC2): experimental voiceprint engine, zero-shot streaming voice conversion (ASLP-lab, code and weights Apache-2.0), models downloaded on demand
 - [MeanVC2-ONNX](https://github.com/kiarina/meanvc2_onnx): ONNX export of MeanVC2 (kiarina, Apache-2.0); MicMask's MeanVC2 streaming inference and voiceprint extraction are ported line by line from its meanvc2_onnx

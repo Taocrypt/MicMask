@@ -274,6 +274,8 @@ data class UiState(
     val fxCardPreset: String = "原声",
     /** 声卡末端可选 JamesDSP 引擎设置 */
     val jdsp: com.taocrypt.micmask.inject.JdspCfg = com.taocrypt.micmask.inject.JdspCfg(),
+    /** 注入进程报的超时自动旁路模块位（inject.OverrunGuard.BIT_*）；0 = 没有 */
+    val fxAutoOff: Int = 0,
     /** 最近一次 JamesDSP 预设导入的逐项结果（声卡页显示，点「知道了」清掉） */
     val jdspImport: List<JdspPresetImport.Item>? = null,
     /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
@@ -450,6 +452,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 else _state.value.copy(liveMsg = tr("检测到第三方 Shizuku 兼容版：已改用自启方式启动注入进程，请再点一次开始"))
         }
         // 外放回音（两台外放、同时开麦 → 对方声音被收进麦克风再变声送回、越来越尖）：每次变声最多提示一次，可「不再提示」
+        // 注入进程把太慢的重模块自动旁路了（RNNoise / 15 段 EQ / JamesDSP / AI 输入降噪）：界面在对应模块旁提示
+        com.taocrypt.micmask.inject.MicInjector.onFxAutoOff = { bits -> _state.value = _state.value.copy(fxAutoOff = bits) }
         com.taocrypt.micmask.inject.MicInjector.onEchoRisk = {
             if (prefs.getBoolean("echo_hint_off", false)) L.i("UI 外放回音提示：已设「不再提示」，不弹")
             else {

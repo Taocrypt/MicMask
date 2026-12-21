@@ -842,7 +842,7 @@ object MicInjector {
     /** 设置「停止注入」：当前的先让它自清理退出，再清掉所有注入进程（含卡死的） */
     fun forceKillAll(app: Context): String {
         livePollOwner.set(null)
-        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""
+        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff()
         val b = binder
         if (b != null && b !is InjectorService) exitInjector(b, "用户强制停止")
         else if (b is InjectorService) runCatching { call(InjectorService.TX_DISARM) { } }
@@ -1096,7 +1096,7 @@ object MicInjector {
                     val kv = s.split("|").mapNotNull { p -> p.split("=", limit = 2).takeIf { it.size == 2 } }
                         .associate { it[0] to it[1] }
                     if (kv["phase"] != "LIVE") {
-                        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""
+                        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff()
                         val e = kv["err"].orEmpty()
                         main.post { if (livePollOwner.get() === poll) status(if (e.isNotEmpty()) tr("已停止：{0}", e) else tr("已停止")) }
                         setPhase(if (e.isNotEmpty()) Phase.ERROR else Phase.IDLE, if (e.isNotEmpty()) e else tr("实时变声已停止"))
@@ -1104,6 +1104,7 @@ object MicInjector {
                     }
                     engGen = kv["gen"]?.toIntOrNull() ?: -1
                     kv["muted"]?.let { micMuted = it == "1" }
+                    (kv["fxoff"]?.toIntOrNull() ?: 0).let { fo -> if (fo != fxAutoOff) { fxAutoOff = fo; main.post { onFxAutoOff?.invoke(fo) } } }
                     engState = kv["eng"].orEmpty()
                     noteCorrupt(engState)
                     // round7 R1：注入进程报推理加载卡住（engineLock 30 s 无进展）→ 交给界面自动重启注入进程（每次变声只触发一次）
@@ -1134,6 +1135,10 @@ object MicInjector {
     @Volatile var onEngineStuck: (() -> Unit)? = null
     /** 外放回音风险（外放 + 目标持续录音 + 其他应用在播放）：每次变声最多回调一次 */
     @Volatile var onEchoRisk: (() -> Unit)? = null
+    /** 注入进程报的「超时自动旁路」模块位（OverrunGuard.BIT_*；0 = 没有）；变化时在主线程回调 [onFxAutoOff] */
+    @Volatile var fxAutoOff = 0; private set
+    @Volatile var onFxAutoOff: ((Int) -> Unit)? = null
+    private fun clearFxAutoOff() { if (fxAutoOff != 0) { fxAutoOff = 0; main.post { onFxAutoOff?.invoke(0) } } }
 
     // ------------------------------------------------------------ shell 没有音频路由权限的记忆（alpha.32）
 
@@ -1249,7 +1254,7 @@ object MicInjector {
      */
     fun recycleStuck(app: Context, why: String) {
         livePollOwner.set(null)
-        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""
+        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff()
         val b = binder
         binder = null
         if (b != null && b !is InjectorService) exitInjector(b, why) else if (b is InjectorService) runCatching { val d = Parcel.obtain(); val r = Parcel.obtain(); try { b.transact(InjectorService.TX_DISARM, d, r, 0) } finally { d.recycle(); r.recycle() } }
@@ -1671,7 +1676,7 @@ object MicInjector {
         muteCarry = app == null && liveOn && micMuted
         muteCarryAt = android.os.SystemClock.elapsedRealtime()
         livePollOwner.set(null)
-        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""
+        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff()
         val b = binder
         val ok = b != null && runCatching { call(InjectorService.TX_DISARM) { }; true }.getOrDefault(false)
         setPhase(Phase.IDLE, tr("实时变声已停止，真麦克风已还原"))

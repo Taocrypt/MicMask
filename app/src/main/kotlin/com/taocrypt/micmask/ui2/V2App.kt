@@ -1239,6 +1239,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
                 }
             }
         }
+        if (dnAlgo == 0 && st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_GTCRN != 0)
+            AutoOffHint(tr("AI 降噪已因超时自动关闭：本机处理不过来，本次改用轻量降噪，声音不断。关掉再打开输入降噪可重试。"))
         if (dnAlgo == 0) {
             var dry by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiDnDry()) }
             Row(Modifier.padding(top = 10.dp)) { Text(tr("保留原声"), Modifier.weight(1f), fontSize = 14.sp); Text("$dry%", color = Summary) }
@@ -2271,7 +2273,7 @@ private val PARAM_ONLY = setOf(FxChain.P_ECHO_MS, FxChain.P_ECHO_FB, FxChain.P_R
 private fun FxModule.isOn(p: List<Float>): Boolean { val n = FxChain.neutral(); return idxs.any { it !in PARAM_ONLY && kotlin.math.abs(p[it] - n[it]) > 1e-3f } }
 
 @Composable
-private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Boolean) -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Boolean) -> Unit, autoOff: Boolean = false, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     var open by rememberSaveable(title) { mutableStateOf(on) }
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp)) {
@@ -2280,9 +2282,16 @@ private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Bool
                 Text(latency, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(end = 10.dp))
                 top.yukonga.miuix.kmp.basic.Switch(checked = on, onCheckedChange = { onToggle(it); if (it) open = true })
             }
+            if (on && autoOff) AutoOffHint(tr("已因超时自动关闭：本机处理不过来，为保证声音不断已跳过此模块。关掉再打开此卡可重试。"))
             if (open) Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
         }
     }
+}
+
+/** 超时自动旁路提示（注入进程报某模块处理太慢、已自动跳过） */
+@Composable
+private fun AutoOffHint(text: String) {
+    Text("⚠ " + text, Modifier.padding(horizontal = 16.dp).padding(top = 6.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
 }
 
 @Composable
@@ -2321,12 +2330,14 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
                 }
             }
         }
-        ModCard(modClean.title, if (p[FxChain.P_DENOISE] > 0f) tr("+10 ms") else tr("0 ms"), modClean.isOn(p), { vm.setFxModule(modClean.idxs, it, modClean.defaults) }) {
+        ModCard(modClean.title, if (p[FxChain.P_DENOISE] > 0f) tr("+10 ms") else tr("0 ms"), modClean.isOn(p), { vm.setFxModule(modClean.idxs, it, modClean.defaults) },
+            autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_RNNOISE != 0) {
             KnobRow(vm, st, listOf(ctlDenoise, ctlHum, ctlGate))
             KnobRow(vm, st, listOf(ctlGateHp, ctlGateVad))
             Text(tr("降噪去掉电流声、风扇声等底噪（多 10 ms 延迟）；去嗡专消 50/60 Hz 交流嗡声；噪声门侧链高通让嗡声 / 风噪不再误开门，语音阈值要求 RNNoise 判定为人声才开门。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
         }
-        ModCard(modEq.title, tr("0 ms"), modEq.isOn(p), { vm.setFxModule(modEq.idxs, it, modEq.defaults) }) {
+        ModCard(modEq.title, tr("0 ms"), modEq.isOn(p), { vm.setFxModule(modEq.idxs, it, modEq.defaults) },
+            autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_EQ15 != 0) {
             KnobRow(vm, st, listOf(ctlLowCut, ctlLow, ctlMid, ctlHigh))
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 for (k in 0 until FxChain.EQ_N) {
@@ -2355,7 +2366,8 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
             KnobRow(vm, st, listOf(ctlEcho, ctlEchoMs, ctlEchoFb))
             Text(tr("合唱 / 回声 / 混响为单声道，对方能听到；立体声类效果（声场展宽、交叉馈送）仅耳返，麦克风是单声道，这里不提供。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
         }
-        ModCard("高级（JamesDSP）", if (j.on) tr("约 0 ms（推算）") else tr("0 ms"), j.on, { vm.setJdsp(j.copy(on = it)) }) {
+        ModCard("高级（JamesDSP）", if (j.on) tr("约 0 ms（推算）") else tr("0 ms"), j.on, { vm.setJdsp(j.copy(on = it)) },
+            autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_JDSP != 0) {
             if (!com.taocrypt.micmask.inject.JamesDsp.available) Text(tr("本机加载 JamesDSP 引擎失败，此卡不生效。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("混响（progenitor）"), Modifier.weight(1f), fontSize = 14.sp)
