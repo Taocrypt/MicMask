@@ -842,7 +842,7 @@ object MicInjector {
     /** 设置「停止注入」：当前的先让它自清理退出，再清掉所有注入进程（含卡死的） */
     fun forceKillAll(app: Context): String {
         livePollOwner.set(null)
-        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff()
+        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff(); kxSig = 0
         val b = binder
         if (b != null && b !is InjectorService) exitInjector(b, "用户强制停止")
         else if (b is InjectorService) runCatching { call(InjectorService.TX_DISARM) { } }
@@ -1096,7 +1096,7 @@ object MicInjector {
                     val kv = s.split("|").mapNotNull { p -> p.split("=", limit = 2).takeIf { it.size == 2 } }
                         .associate { it[0] to it[1] }
                     if (kv["phase"] != "LIVE") {
-                        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff()
+                        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff(); kxSig = 0
                         val e = kv["err"].orEmpty()
                         main.post { if (livePollOwner.get() === poll) status(if (e.isNotEmpty()) tr("已停止：{0}", e) else tr("已停止")) }
                         setPhase(if (e.isNotEmpty()) Phase.ERROR else Phase.IDLE, if (e.isNotEmpty()) e else tr("实时变声已停止"))
@@ -1254,7 +1254,7 @@ object MicInjector {
      */
     fun recycleStuck(app: Context, why: String) {
         livePollOwner.set(null)
-        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff()
+        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff(); kxSig = 0
         val b = binder
         binder = null
         if (b != null && b !is InjectorService) exitInjector(b, why) else if (b is InjectorService) runCatching { val d = Parcel.obtain(); val r = Parcel.obtain(); try { b.transact(InjectorService.TX_DISARM, d, r, 0) } finally { d.recycle(); r.recycle() } }
@@ -1616,6 +1616,16 @@ object MicInjector {
         runCatching { call(InjectorService.TX_LIVE_FX, { d -> d.writeInt(a.size); a.forEach { d.writeFloat(it) }; d.writeInt(postFx); (jdsp ?: JdspCfg()).write(d) }) { } }
     }
 
+    /** feat/kx-rack：最近一次成功载入注入进程的 kX 机架签名（注入重启 / 停止后清零，下次 sendFx 时重载） */
+    @Volatile var kxSig = 0
+    /** kX 机架：op 1 载入（data = Image，null/空 = 卸载）、2 参数命令、3 开关（data[0]）。返回注入进程的回执 int，失败 -1 */
+    fun kx(op: Int, data: IntArray?): Int {
+        if (!liveOn) return -1
+        return runCatching { call(InjectorService.TX_KX, { d -> d.writeInt(op); if (op == 3) d.writeInt(data?.getOrNull(0) ?: 0) else { val a = data ?: IntArray(0); d.writeInt(a.size); a.forEach { d.writeInt(it) } } }) { r -> r.readInt() } }.getOrDefault(-1)
+    }
+    /** kX 机架状态：on、上一块耗时 ns、指令数、NaN 拦截；不支持时 null */
+    fun kxStat(): LongArray? = if (!liveOn) null else runCatching { call(InjectorService.TX_KX, { d -> d.writeInt(4) }) { r -> longArrayOf(r.readInt().toLong(), r.readLong(), r.readLong(), r.readInt().toLong()) } }.getOrNull()
+
     /** 语音包：把 48k mono s16le 文件交给注入进程混进麦克风通道。返回采样数，失败 -1 */
     fun playSfx(f: File, gain: Float, loop: Boolean): Int = runCatching {
         ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
@@ -1676,7 +1686,7 @@ object MicInjector {
         muteCarry = app == null && liveOn && micMuted
         muteCarryAt = android.os.SystemClock.elapsedRealtime()
         livePollOwner.set(null)
-        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff()
+        liveOn = false; micMuted = false; perfLine = ""; perfDetail = ""; clearFxAutoOff(); kxSig = 0
         val b = binder
         val ok = b != null && runCatching { call(InjectorService.TX_DISARM) { }; true }.getOrDefault(false)
         setPhase(Phase.IDLE, tr("实时变声已停止，真麦克风已还原"))

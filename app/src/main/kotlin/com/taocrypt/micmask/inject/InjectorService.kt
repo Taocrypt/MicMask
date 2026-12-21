@@ -58,6 +58,8 @@ class InjectorService : Binder {
     private val fx = FxChain(SR)
     /** 声卡末端可选 JamesDSP（关着时不加载原生库） */
     private val jds = JdspStage(SR)
+    /** feat/kx-rack：声卡「kX 机架」（FX8010 解释器，逐样本、零延迟；FxChain 之后、JamesDSP 之前） */
+    private val kxs = com.taocrypt.micmask.kx.KxStage()
     private var jdsLast: JdspCfg? = null
     @Volatile private var fxLast: FloatArray? = null
     /** after-211：App 最近一次 TX_LIVE_FX 带来的 AI 后期来源（-1 非 AI 模式，-2 未收到 / 旧 App） */
@@ -200,6 +202,9 @@ class InjectorService : Binder {
         const val TX_USER_APPS = 33
         /** 耳返音量（2.1.4-alpha.15）：float 0..1，只调耳返 AudioTrack 的播放音量（不改 PCM、不改 AEC 参考）；不影响耳返开关 */
         const val TX_LIVE_MONVOL = 34
+        /** feat/kx-rack：kX 机架。int op：1 载入 Image（int n + n 个 int；n=0 卸载）、2 参数命令（int n + n 个 int，四元组）、3 开关（int 0/1）、
+         *  4 状态（回 on、上一块耗时 ns、上一块指令数、NaN 拦截次数）。旧注入进程不认这个码，App 侧忽略失败即可 */
+        const val TX_KX = 35
         const val USER_APPS_MAGIC = 0x55415031
         /** round10：状态行提示「这些目标没接入进程内供音」的前缀（App 侧 MicInjector 按前缀翻译） */
         const val ZYG_HINT_PREFIX = "供音未接入："
@@ -655,6 +660,16 @@ class InjectorService : Binder {
                     reply?.writeNoException()
                     for (value in result) reply?.writeInt(value)
                     return true
+                }
+                TX_KX -> {
+                    when (data.readInt()) {
+                        1 -> { val n = data.readInt().coerceIn(0, 1 shl 20); val img = IntArray(n) { data.readInt() }
+                            val ok = kxs.load(if (n == 0) null else img); slog('I', if (n == 0) "kX 机架：卸载" else if (ok) "kX 机架：载入 ${n} 字" else "kX 机架：载入失败（原生库或 Image 无效）")
+                            reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0); return true }
+                        2 -> { val n = data.readInt().coerceIn(0, 1 shl 16); val c = IntArray(n) { data.readInt() }; val put = kxs.push(c); reply?.writeNoException(); reply?.writeInt(put); return true }
+                        3 -> { kxs.setOn(data.readInt() != 0); reply?.writeNoException(); reply?.writeInt(if (kxs.on) 1 else 0); return true }
+                        else -> { reply?.writeNoException(); reply?.writeInt(if (kxs.on) 1 else 0); reply?.writeLong(kxs.lastNs); reply?.writeLong(kxs.lastInstr); reply?.writeInt(kxs.nanGuard); return true }
+                    }
                 }
                 TX_LIVE_FX -> {
                     val n = data.readInt().coerceIn(0, 64)
@@ -4658,7 +4673,7 @@ class InjectorService : Binder {
                     lastExt = fxBuf[hop - 1]
                     if (pk > VOICED_PEAK) lastVoicedNs = System.nanoTime()
                     applyMicMute(fxBuf, hop)
-                    fx.process(fxBuf, hop); jds.process(fxBuf, hop); voiceTap(fxBuf, hop); mixSfx(fxBuf, hop)
+                    fx.process(fxBuf, hop); kxs.process(fxBuf, hop); jds.process(fxBuf, hop); voiceTap(fxBuf, hop); mixSfx(fxBuf, hop)
                     for (i in 0 until hop) {
                         var v = (fxBuf[i] * 32767f).toInt().coerceIn(-32768, 32767)
                         if (v == 0) v = rnd.nextInt(5) - 2
@@ -4696,7 +4711,7 @@ class InjectorService : Binder {
                     fxBuf[i] = if (ratio == 1f) x else shifter.process(x, ratio)
                 }
                 applyMicMute(fxBuf, hop)
-                fx.process(fxBuf, hop); jds.process(fxBuf, hop); voiceTap(fxBuf, hop); mixSfx(fxBuf, hop)
+                fx.process(fxBuf, hop); kxs.process(fxBuf, hop); jds.process(fxBuf, hop); voiceTap(fxBuf, hop); mixSfx(fxBuf, hop)
                 for (i in 0 until hop) {
                     val y = fxBuf[i]
                     // 微弱抖动，避免出现整段纯 0（微信会判定录音异常）
