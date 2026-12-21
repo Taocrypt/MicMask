@@ -19,7 +19,9 @@ add_library(micmask_vocoder SHARED
   proc/jni_proc.cpp
   # 虚拟声卡输入降噪：RNNoise v0.1.1（Xiph，BSD-3，见 rnnoise/COPYING）
   rnnoise/denoise.c rnnoise/rnn.c rnnoise/rnn_data.c rnnoise/pitch.c rnnoise/kiss_fft.c rnnoise/celt_lpc.c
-  rnnoise/jni_rnnoise.c)
+  rnnoise/jni_rnnoise.c
+  # kX 机架：FX8010 DSP 指令解释器（自写；语义依据 kX Project 头文件与文档，见 kx/kx_engine.h）
+  kx/kx_engine.cpp kx/jni_kx.cpp)
 target_include_directories(micmask_vocoder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/magisk-module/native)
 target_compile_options(micmask_vocoder PRIVATE -O3 -fvisibility=hidden -ffunction-sections -fdata-sections
   -Wall -Wextra -Wno-unused-parameter)
