@@ -1913,7 +1913,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     fun dropSynth() {
         stop()
         // A first voice selection can mark a brand-new engine dirty before its affinity policy is configured.
-        if (pump == null && shiftWorker == null && netG == null && voc == null) return
+        if (pump == null && shiftWorker == null && netG == null && voc == null && parkedVoc == null) return
         awaitStoppedWork()
         runCatching { voc?.close() }; voc = null; runCatching { parkedVoc?.close() }; parkedVoc = null; runCatching { netG?.closeOwned() }; netG = null
         curName = null; noB50Logged = false; temporaryTier = false; resumedTier = false; index = null
@@ -1930,7 +1930,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
         awaitStoppedWork()
         synExec.measure { hint.close(); phLocal.get()?.second?.close(); phLocal.remove() }
         spk.close()
-        runCatching { hubert?.closeOwned() }; runCatching { f0?.s?.closeOwned() }; runCatching { voc?.close() }; runCatching { netG?.closeOwned() }
+        runCatching { hubert?.closeOwned() }; runCatching { f0?.s?.closeOwned() }; runCatching { voc?.close() }
+        runCatching { parkedVoc?.close() }; parkedVoc = null
+        runCatching { netG?.closeOwned() }
         hubert = null; f0 = null; voc = null; netG = null; hubertNpu = false
         runCatching { mtkHub?.close() }; mtkHub = null
         runCatching { mtkRm?.close() }; mtkRm = null
