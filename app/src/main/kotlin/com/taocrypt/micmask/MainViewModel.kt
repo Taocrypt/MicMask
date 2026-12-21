@@ -288,6 +288,8 @@ data class UiState(
     val kxGainDb: Float = Float.NaN,
     val kxGainHigh: Boolean = false,
     val kxRev: Int = 0,
+    /** 当前那套是旧存档（没有导入副本：「恢复导入值」恢复到首次用本版载入时的值） */
+    val kxLegacyOrig: Boolean = false,
     /** kX 悬浮调音台开关；.mkxs 皮肤列表、当前皮肤 id（空 = 内置默认）、低功耗（动态背景只显示首帧） */
     val kxMixer: Boolean = false,
     val skins: List<com.taocrypt.micmask.skin.SkinStore.Info> = emptyList(),
@@ -1565,10 +1567,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setKxParam(pgm: Int, idx: Int, v: Int) = kxEdit { live, rack -> if (live != null) live.setParam(pgm, idx, v) else { rack.slot(pgm)?.params?.let { if (idx in it.indices) it[idx] = v }; IntArray(0) } }
     /** 插件运行方式：0 运行 / 1 旁路 / 2 静音 */
     fun setKxMode(pgm: Int, mode: Int) = kxEdit { live, rack -> if (live != null) live.setMode(pgm, mode) else { rack.slot(pgm)?.takeIf { it.status != com.taocrypt.micmask.kx.KxRack.SKIP }?.mode = mode; IntArray(0) } }
-    private fun kxEdit(f: (com.taocrypt.micmask.kx.KxLive?, com.taocrypt.micmask.kx.KxRack) -> IntArray) {
+    /**
+     * 恢复参数：[defaults] = false 恢复导入值，true 恢复插件默认值（kX 源码默认参数 / 微码初值；没有来源的插件不动）；
+     * [pgm] = null 整套。正在跑时只下发差分命令（不整套重载）。
+     */
+    fun restoreKx(pgm: Int?, defaults: Boolean) = kxEdit(toast = if (defaults) tr("已恢复插件默认值") else tr("已恢复导入值")) { live, rack ->
+        if (live != null) { if (defaults) live.restoreDefaults(pgm) else live.restoreImported(pgm) }
+        else {
+            for (s in rack.slots) { if (pgm != null && s.pgm != pgm) continue
+                (if (defaults) s.defaults else s.orig)?.let { t -> t.copyInto(s.params, 0, 0, minOf(t.size, s.params.size)) } }
+            IntArray(0)
+        }
+    }
+    private fun kxEdit(toast: String? = null, f: (com.taocrypt.micmask.kx.KxLive?, com.taocrypt.micmask.kx.KxRack) -> IntArray) {
         kxExec.execute {
             runCatching {
                 val inj = com.taocrypt.micmask.inject.MicInjector
+                var kxItemsNew: List<com.taocrypt.micmask.kx.KxStore.Item>? = null
                 synchronized(kxLock) {
                     val id = _state.value.kxCur
                     val rack = kxEditRack(id) ?: return@execute
@@ -1576,8 +1591,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val cmds = f(live, rack)
                     if (live == null) kxLive = null   // 没在跑：下次 syncKx 按新参数整套载入
                     if (cmds.isNotEmpty()) inj.kx(2, cmds)
+                    kxItemsNew = kxStore.items(rack)
                 }
-                _state.value = _state.value.copy(kxRev = _state.value.kxRev + 1)
+                _state.value = _state.value.copy(kxRev = _state.value.kxRev + 1, kxItems = kxItemsNew ?: _state.value.kxItems, toast = toast ?: _state.value.toast)
                 kxSaveF?.cancel(false)
                 kxSaveF = kxExec.schedule({ runCatching { kxSaveAndGain() }.onFailure { L.e("kX 机架：保存参数失败", it) } }, 500, java.util.concurrent.TimeUnit.MILLISECONDS)
             }.onFailure { L.e("kX 机架：改参数失败", it) }
@@ -1609,8 +1625,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val list = kxStore.list()
         var cur = kxStore.current
         if (list.none { it.id == cur }) { cur = list.firstOrNull()?.id.orEmpty(); kxStore.current = cur }
-        val items = kxStore.load(cur)?.let { kxStore.items(it) } ?: emptyList()
-        _state.value = _state.value.copy(kxOn = kxStore.on, kxRacks = list, kxCur = cur, kxItems = items, kxJustImported = justImported, kxGainDb = Float.NaN, kxGainHigh = false)
+        val loaded = synchronized(kxLock) { kxEditRack(cur) }
+        val items = loaded?.let { kxStore.items(it) } ?: emptyList()
+        _state.value = _state.value.copy(kxOn = kxStore.on, kxRacks = list, kxCur = cur, kxItems = items, kxLegacyOrig = loaded?.legacyOrig == true, kxJustImported = justImported, kxGainDb = Float.NaN, kxGainHigh = false)
         if (cur.isNotEmpty()) kxExec.execute { runCatching { kxGain(cur, synchronized(kxLock) { kxEditRack(cur)?.let { r -> runCatching { r.compile().image }.getOrNull() } }) } }
     }
     fun initKx() { Thread { runCatching { kxRefresh() }.onFailure { L.e("kX 机架：读取保存的机架失败", it) } }.start() }
@@ -1689,6 +1706,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.start()
     }
+    // ———— App 内皮肤编辑器 ————
+    /** 编辑器用：皮肤原包（[id] 空 = 内置默认） */
+    fun skinBytes(id: String): ByteArray? = runCatching { skinStore.packageBytes(id) }.getOrNull()
+    fun skinIds(): Set<String> = runCatching { skinStore.ids() }.getOrDefault(emptySet())
+    /** 保存编辑器产物：走与导入同一套整包校验，存为皮肤并启用。返回错误文字（null = 成功） */
+    fun saveEditedSkin(bytes: ByteArray): String? = runCatching { skinStore.import(bytes) }.fold(
+        onSuccess = { id -> L.i("UI 皮肤编辑器：保存 $id（${bytes.size} 字节）"); skinRefresh(); null },
+        onFailure = { e -> (e as? com.taocrypt.micmask.skin.SkinError)?.let { tr(it.key, *it.args) } ?: (e.message ?: tr("保存皮肤失败")) })
     fun selectSkin(id: String) { Thread { skinStore.current = if (id == com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID) "" else id; skinRefresh() }.start() }
     fun deleteSkin(id: String) { Thread { skinStore.delete(id); skinRefresh() }.start() }
     fun setSkinLowPower(v: Boolean) { skinStore.lowPower = v; _state.value = _state.value.copy(skinLowPower = v) }

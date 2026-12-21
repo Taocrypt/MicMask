@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -2293,11 +2294,17 @@ private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Bool
 private fun KxRackCard(vm: MainViewModel, st: UiState) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importKx(u) }
     val has = st.kxCur.isNotEmpty()
-    ModCard("kX 机架", tr("0 ms"), st.kxOn && has, { if (it && !has) picker.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) else vm.setKxOn(it) }) {
+    ModCard("kX 机架", tr("0 ms"), st.kxOn && has, { if (it && !has) picker.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) else vm.setKxOn(it) },
+        autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_KX != 0) {
         if (!com.taocrypt.micmask.kx.KxNative.available) Text(tr("本机加载 kX 解释器失败，此卡不生效。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
         if (st.kxRacks.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             st.kxRacks.forEach { e ->
-                TextButton(e.name, onClick = { vm.selectKx(e.id) }, colors = if (e.id == st.kxCur) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors())
+                // 名字太长：按钮里跑马灯（宽度封顶 160 dp），点名字暂停 / 继续；点按钮其他处切换
+                val sel = e.id == st.kxCur
+                Box(Modifier.background(if (sel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp))
+                    .clickable { vm.selectKx(e.id) }.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    MarqueeText(e.name, Modifier.widthIn(max = 160.dp), fontSize = 14.sp, color = if (sel) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer, key = "kxr:" + e.id)
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2318,13 +2325,30 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
         KxMixerRow(vm, st)
         if (has) {
             var showAll by rememberSaveable(st.kxCur) { mutableStateOf(st.kxJustImported) }
-            val list = if (showAll) st.kxItems else st.kxItems.filter { it.status != com.taocrypt.micmask.kx.KxRack.OK }
+            val list = if (showAll) st.kxItems else st.kxItems.filter { it.status != com.taocrypt.micmask.kx.KxRack.OK || !it.imported }
             Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val changed = st.kxItems.count { !it.imported }
+                    Text(if (changed > 0) tr("{0} 个插件的参数改过", changed) else tr("参数与导入时一致"), Modifier.weight(1f), fontSize = 12.sp, color = Summary)
+                    TextButton(tr("整套恢复导入值"), onClick = { vm.restoreKx(null, false) }, enabled = changed > 0)
+                }
+                if (st.kxLegacyOrig) Text(tr("这套是旧版本保存的，没有导入时的参数副本：「恢复导入值」恢复到本版首次载入它时的参数。重新导入 .kx 可得到真正的导入值。"), fontSize = 12.sp, color = Summary)
                 list.forEach { it2 ->
                     val s = when (it2.status) { com.taocrypt.micmask.kx.KxRack.OK -> tr("已支持"); com.taocrypt.micmask.kx.KxRack.APPROX -> tr("近似"); else -> tr("跳过") }
-                    Text("$s · ${it2.name}" + if (it2.note.isNotEmpty() && it2.status != com.taocrypt.micmask.kx.KxRack.OK) "（${tr(it2.note)}）" else "", fontSize = 13.sp)
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("$s · ", fontSize = 13.sp)
+                            MarqueeText(it2.name, Modifier.weight(1f), fontSize = 13.sp, key = "kxi:" + st.kxCur + ":" + it2.pgm)
+                            if (!it2.imported) Text(tr("已改"), fontSize = 11.sp, color = MiuixTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+                        }
+                        if (it2.note.isNotEmpty() && it2.status != com.taocrypt.micmask.kx.KxRack.OK) Text(tr(it2.note), fontSize = 12.sp, color = Summary)
+                        if (it2.hasParams) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(tr("恢复导入值"), onClick = { vm.restoreKx(it2.pgm, false) }, enabled = !it2.imported)
+                            TextButton(if (it2.hasDefaults) tr("恢复插件默认值") else tr("无插件默认值"), onClick = { vm.restoreKx(it2.pgm, true) }, enabled = it2.hasDefaults && !it2.atDefault)
+                        }
+                    }
                 }
-                TextButton(if (showAll) tr("只看近似 / 跳过") else tr("显示全部插件"), onClick = { showAll = !showAll; vm.clearKxImport() })
+                TextButton(if (showAll) tr("只看近似 / 跳过 / 改过的") else tr("显示全部插件"), onClick = { showAll = !showAll; vm.clearKxImport() })
             }
         }
         Text(tr("运行 kX 驱动的 FX8010 插件微码（逐样本处理，0 延迟），接在上面的声卡效果之后、JamesDSP 之前。导入 kX 调音台「保存设置」导出的 .kx；近似 = 能运行但部分参数按推断换算或硬件相关项不适用；跳过 = 找不到该插件的微码，按直通旁路。"),
@@ -2355,6 +2379,14 @@ private fun KxMixerRow(vm: MainViewModel, st: UiState) {
         TextButton(tr("分享"), onClick = { vm.shareSkin(st.skinCur.ifEmpty { com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID }) })
         if (st.skinCur.isNotEmpty()) TextButton(tr("删除皮肤"), onClick = { vm.deleteSkin(st.skinCur) })
     }
+    // App 内制作皮肤：新建空白 / 复制当前皮肤再改（内置默认皮肤只能复制）/ 直接编辑自己导入或做的皮肤
+    var editor by remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TextButton(tr("新建皮肤"), onClick = { editor = null to false })
+        TextButton(tr("复制当前皮肤再改"), onClick = { editor = st.skinCur.ifEmpty { com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID } to false })
+        if (st.skinCur.isNotEmpty()) TextButton(tr("编辑当前皮肤"), onClick = { editor = st.skinCur to true })
+    }
+    editor?.let { (from, inPlace) -> SkinEditorDialog(vm, from, inPlace) { editor = null } }
     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(tr("低功耗：动态背景改静态首帧"), fontSize = 14.sp)
