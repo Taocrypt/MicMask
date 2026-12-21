@@ -9,7 +9,9 @@ import java.io.File
  */
 class KxStore(private val ctx: Context) {
     class Entry(val id: String, val name: String, val counts: IntArray)
-    class Item(val name: String, val status: Int, val note: String, val tail: Int = KxUi.TAIL_NONE)
+    /** 一个插件在 kX 卡里的一行；[pgm] 插件 id，[hasDefaults] 有插件默认值来源，[imported] / [atDefault] 当前是否等于导入值 / 默认值 */
+    class Item(val name: String, val status: Int, val note: String, val tail: Int = KxUi.TAIL_NONE,
+               val pgm: Int = -1, val hasDefaults: Boolean = false, val imported: Boolean = true, val atDefault: Boolean = false, val hasParams: Boolean = false)
 
     private val dir = File(ctx.filesDir, "kx/racks")
     private val prefs = com.taocrypt.micmask.Prefs.main(ctx)
@@ -51,7 +53,7 @@ class KxStore(private val ctx: Context) {
         if (current == id) current = list().firstOrNull()?.id.orEmpty()
     }
 
-    fun items(rack: KxRack): List<Item> = rack.slots.map { Item(it.name, it.status, it.note, KxUi.tailKind(it)) }
+    fun items(rack: KxRack): List<Item> = rack.slots.map { Item(it.name, it.status, it.note, KxUi.tailKind(it), it.pgm, it.defaults != null, it.isImported(), it.isDefault(), it.params.isNotEmpty() && it.status != KxRack.SKIP) }
 
     companion object {
         /** 机架签名：内容变了才重新下发 Image */
