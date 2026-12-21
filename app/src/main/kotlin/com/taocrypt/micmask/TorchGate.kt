@@ -3,6 +3,7 @@ package com.taocrypt.micmask
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.log10
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -11,7 +12,7 @@ import kotlin.math.sqrt
  * STFT → 每个频点的噪声 dB 均值 + nStd（2.5，合成谐波+白噪声测试：底噪 -17 dB、人声段 SNR 17.4→12.2）倍标准差作门限 → 高于门限的保留 → 掩码按 prop 衰减
  * → 频率、时间三角核平滑 → 乘回频谱 → iSTFT。
  * 原版不给噪声样本时用「这一段自己」的均值和标准差：人声占这一段四成以上时门限会高过人声，把人声一起压掉
- * （合成谐波测试 SNR 15→3 dB）。这里改成跨调用持续跟踪的噪声谱：低于估计时快跟、高于时慢涨（约 5 s），方差同样跟踪。
+ * （合成谐波测试 SNR 15→3 dB）。这里跨调用跟踪噪声谱：低于估计时快跟，宽带噪声慢涨，保留持续有声段。
  * 与原版的差别：n_fft 用 2048（原版 RVC 实时用 4×480=1920，这里取 2 的幂省去 Bluestein），hop 512；
  * 平滑核可分离，按行列两次一维卷积做。
  * 非线程安全：每条处理线程各用一个实例。
@@ -74,6 +75,7 @@ class TorchGate(
         val spectrumRe = Array(frames) { FloatArray(nBin) }
         val spectrumIm = Array(frames) { FloatArray(nBin) }
         val mask = Array(frames) { FloatArray(nBin) }
+        val noiseLike = BooleanArray(frames)
         val re = DoubleArray(nFft)
         val im = DoubleArray(nFft)
         val row = FloatArray(nBin)
@@ -115,12 +117,19 @@ class TorchGate(
             val o = f * hop
             for (i in 0 until nFft) { re[i] = (xp[o + i] * win[i]).toDouble(); im[i] = 0.0 }
             fft(re, im, false)
+            var powerSum = 0.0
+            var logPowerSum = 0.0
             for (k in 0 until nBin) {
                 sRe[f][k] = re[k].toFloat(); sIm[f][k] = im[k].toFloat()
                 val a = sqrt(re[k] * re[k] + im[k] * im[k])
                 val d = (20 * log10(a + 1.1920929e-7)).toFloat()
                 mask[f][k] = d
+                powerSum += a * a
+                logPowerSum += mask[f][k] / 10.0
             }
+            // Broadband frames can still update the estimate after silence.
+            work.noiseLike[f] = powerSum > 1e-16 &&
+                10.0.pow(logPowerSum / nBin) / (powerSum / nBin) >= .2
         }
         // 噪声谱：首次用本段每个频点最低的 20% 帧初始化；之后逐帧（只学新帧）低于均值快跟、高于均值慢涨
         val mean = nMean ?: run {
@@ -138,7 +147,7 @@ class TorchGate(
                 val d = row[k]
                 val th = mean[k] + nStd * sqrt(nVar[k])
                 row[k] = prop * ((if (d > th) 1f else 0f) - 1f) + 1f
-                if (f >= f0) {
+                if (f >= f0 && (d <= th || work.noiseLike[f])) {
                     val e = d - mean[k]
                     val a = if (e < 0) 0.1f else 0.002f   // 帧长约 10.7 ms：下跟约 0.1 s，上涨约 5 s
                     mean[k] += a * e
