@@ -63,6 +63,24 @@ object KxUi {
         return v.coerceIn(p.min.toLong(), p.max.toLong()).toInt()
     }
 
+    /**
+     * 会留「尾巴」的效果类型，按插件类型名（不是包里的实例名）+ 延迟内存判断：混响 / 回声（延迟 + 反馈）。
+     * 用户包里常把回声插件起成「豆子效果」之类的名字，旁路了混响还听到一串回声时，靠这个标记找到它。
+     */
+    const val TAIL_NONE = 0; const val TAIL_REVERB = 1; const val TAIL_ECHO = 2
+    private val REVERB = Regex("(?i)reverb|混响")
+    private val ECHO = Regex("(?i)delay|echo|回声")
+    fun tailKind(s: KxSlot): Int {
+        if (s.status == KxRack.SKIP) return TAIL_NONE
+        val n = (s.def?.kxName ?: "") + " " + s.mc.name
+        val mem = s.mc.itram + s.mc.xtram
+        return when {
+            REVERB.containsMatchIn(n) -> TAIL_REVERB
+            ECHO.containsMatchIn(n) && mem >= 4800 -> TAIL_ECHO   // ≥ 100 ms 的延迟线才算回声（短延迟是镶边 / 合唱类）
+            else -> TAIL_NONE
+        }
+    }
+
     class Ref(val slot: KxSlot, val idx: Int) { val p: KxP get() = slot.paramDefs[idx] }
 
     private val MAIN_WORDS = listOf("输出增益", "输出电平", "主输出推子", "增益", "湿声", "混响电平", "电平", "音高", "阈值", "压缩比")

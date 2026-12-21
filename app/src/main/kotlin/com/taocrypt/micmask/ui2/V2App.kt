@@ -2310,6 +2310,11 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
         // 「增益过高」：参考引擎离线跑测试信号估计的机架总增益 ≥ +12 dB 或明显削波
         if (has && st.kxGainHigh) Text("⚠ " + tr("这套机架总增益估计偏高（约 {0} dB），可能爆音；可在悬浮调音台里调低输出 / 增益类参数。", (if (st.kxGainDb >= 0) "+" else "") + "%.1f".format(st.kxGainDb)),
             Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+        // 包里有回声（延迟 + 反馈）插件：旁路混响后仍听到一串重复的尾巴，多半来自它（按插件类型名显示）
+        if (has) st.kxItems.filter { it.tail == com.taocrypt.micmask.kx.KxUi.TAIL_ECHO }.map { it.name }.distinct().takeIf { it.isNotEmpty() }?.let { echo ->
+            Text(tr("这套里有回声插件 {0}（延迟 + 反馈）：只旁路混响仍会听到一串逐渐变小的重复尾巴，要去掉请在悬浮调音台里一并旁路它。", echo.joinToString("、")),
+                Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+        }
         KxMixerRow(vm, st)
         if (has) {
             var showAll by rememberSaveable(st.kxCur) { mutableStateOf(st.kxJustImported) }

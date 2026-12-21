@@ -319,9 +319,12 @@ class KxMixerService : Service() {
             val r = rack() ?: return listOf(SkinView.Row.Title(tr("先在声卡页导入 .kx"), "", null, null))
             val out = ArrayList<SkinView.Row>()
             for (s in r.slots) {
-                val sub = when (s.status) { KxRack.APPROX -> tr("近似"); KxRack.SKIP -> tr("跳过"); else -> "" }
+                val kind = when (KxUi.tailKind(s)) { KxUi.TAIL_REVERB -> tr("混响"); KxUi.TAIL_ECHO -> tr("回声"); else -> "" }
+                val sub = listOf(kind, when (s.status) { KxRack.APPROX -> tr("近似"); KxRack.SKIP -> tr("跳过"); else -> "" }).filter { it.isNotEmpty() }.joinToString(" · ")
+                // 目标值只算一次：setKxMode 在 kx-ui 线程里异步改同一个 slot.mode，旧写法点完后再按 s.mode 取反一次，
+                // 若后台先跑完就会把界面状态翻回「运行」，下一次点击变成「旁路 → 旁路」不下发命令（看起来像旁路没生效）。
                 out += SkinView.Row.Title(s.name, sub, if (s.status == KxRack.SKIP) null else s.mode == 0,
-                    if (s.status == KxRack.SKIP) null else ({ vm()?.setKxMode(s.pgm, if (s.mode == 0) 1 else 0); s.mode = if (s.mode == 0) 1 else 0; skinView?.invalidate() }))
+                    if (s.status == KxRack.SKIP) null else ({ val m = if (s.mode == 0) 1 else 0; s.mode = m; vm()?.setKxMode(s.pgm, m); skinView?.invalidate() }))
                 s.paramDefs.forEachIndexed { i, p -> if (p.name != "保留" && p.max > p.min) pv(s, i)?.let { out += SkinView.Row.Param(it) } }
             }
             return out

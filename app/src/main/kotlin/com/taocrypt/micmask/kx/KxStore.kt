@@ -9,7 +9,7 @@ import java.io.File
  */
 class KxStore(private val ctx: Context) {
     class Entry(val id: String, val name: String, val counts: IntArray)
-    class Item(val name: String, val status: Int, val note: String)
+    class Item(val name: String, val status: Int, val note: String, val tail: Int = KxUi.TAIL_NONE)
 
     private val dir = File(ctx.filesDir, "kx/racks")
     private val prefs = com.taocrypt.micmask.Prefs.main(ctx)
@@ -51,7 +51,7 @@ class KxStore(private val ctx: Context) {
         if (current == id) current = list().firstOrNull()?.id.orEmpty()
     }
 
-    fun items(rack: KxRack): List<Item> = rack.slots.map { Item(it.name, it.status, it.note) }
+    fun items(rack: KxRack): List<Item> = rack.slots.map { Item(it.name, it.status, it.note, KxUi.tailKind(it)) }
 
     companion object {
         /** 机架签名：内容变了才重新下发 Image */

@@ -2625,5 +2625,6 @@
   "前瞻": "Look-ahead",
   "拐点类型": "Knee type",
   "电平": "Level",
-  "音高": "Pitch"
+  "音高": "Pitch",
+  "这套里有回声插件 {0}（延迟 + 反馈）：只旁路混响仍会听到一串逐渐变小的重复尾巴，要去掉请在悬浮调音台里一并旁路它。": "This rack has an echo plugin {0} (delay + feedback): bypassing only the reverb still leaves a repeating tail that fades out. To remove it, bypass it too in the floating mixer."
 }
