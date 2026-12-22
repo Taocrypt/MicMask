@@ -11,7 +11,7 @@ OUT = os.path.join(ROOT, 'app/src/main/assets/skins/default.mkxs')
 
 ACCENT = '#3482FF'
 manifest = {
-    "format": 1, "id": "micmask.default", "name": "MicMask", "version": "1.1.0", "author": "MicMask",
+    "format": 1, "id": "micmask.default", "name": "MicMask", "version": "1.1.1", "author": "MicMask",
     "layouts": {"compact": "layout/compact.json", "rack": "layout/rack.json"},
     "maxFps": 30, "styles": "layout/styles.json",
 }
@@ -50,10 +50,10 @@ compact = {
     "controls": [
         {"id": "lock", "type": "button", "rect": [8, 8, 26, 26], "text": "@lock", "class": "icon", "bind": {"action": "mixer.lock"}},
         {"id": "prev", "type": "button", "rect": [40, 8, 26, 26], "text": "@prev", "class": "icon", "bind": {"action": "kx.prev"}},
-        {"id": "name", "type": "label", "rect": [70, 8, 140, 26], "class": "title", "bind": {"value": "rack.name"}, "style": {"align": "center", "marquee": True}},
-        {"id": "next", "type": "button", "rect": [214, 8, 26, 26], "text": "@next", "class": "icon", "bind": {"action": "kx.next"}},
-        {"id": "rack", "type": "button", "rect": [244, 8, 22, 26], "text": "@menu", "class": "icon", "bind": {"action": "mixer.rack"}},
-        {"id": "hide", "type": "button", "rect": [270, 8, 22, 26], "text": "@collapse", "class": "icon", "bind": {"action": "mixer.collapse"}},
+        {"id": "name", "type": "label", "rect": [70, 8, 136, 26], "class": "title", "bind": {"value": "rack.name"}, "style": {"align": "center", "marquee": True}},
+        {"id": "next", "type": "button", "rect": [210, 8, 26, 26], "text": "@next", "class": "icon", "bind": {"action": "kx.next"}},
+        {"id": "rack", "type": "button", "rect": [240, 8, 26, 26], "text": "@menu", "class": "icon", "bind": {"action": "mixer.rack"}},
+        {"id": "hide", "type": "button", "rect": [270, 8, 26, 26], "text": "@collapse", "class": "icon", "bind": {"action": "mixer.collapse"}},
     ] + [
         c for i in range(4) for c in (
             {"id": f"k{i}", "type": "knob", "rect": [12 + i * 66, 46, 56, 56], "bind": {"param": f"kx:main={i}"}},

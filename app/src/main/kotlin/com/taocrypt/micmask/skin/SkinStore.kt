@@ -89,6 +89,20 @@ class SkinStore(private val ctx: Context) {
         return out
     }
 
+    /** test12 批量分享：几套原包拷到 cache/skinshare/（重名加序号），返回文件 */
+    fun shareFiles(ids: List<String>): List<File> {
+        val d = File(ctx.cacheDir, "skinshare").apply { deleteRecursively(); mkdirs() }
+        val used = HashSet<String>()
+        return ids.mapNotNull { id ->
+            val src = if (id == DEFAULT_ID || id.isEmpty()) null else (File(root, "$id$EXT").takeIf { it.isFile } ?: return@mapNotNull null)
+            val base = (if (src == null) "micmask-default" else id).replace(Regex("[^A-Za-z0-9._-]"), "_")
+            var n = base; var k = 2; while (!used.add(n)) n = "$base-${k++}"
+            val out = File(d, n + EXT)
+            if (src != null) src.copyTo(out, true) else ctx.assets.open(ASSET).use { i -> out.outputStream().use { i.copyTo(it) } }
+            out
+        }
+    }
+
     companion object {
         const val EXT = SkinPackage.EXT
         const val DEFAULT_ID = "micmask.default"

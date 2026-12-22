@@ -295,6 +295,9 @@ data class UiState(
     val skins: List<com.taocrypt.micmask.skin.SkinStore.Info> = emptyList(),
     val skinCur: String = "",
     val skinLowPower: Boolean = false,
+    /** test12：机架 / 皮肤列表里置顶的 id（列表本身已按置顶 + 手动顺序排好） */
+    val kxRackPins: Set<String> = emptySet(),
+    val skinPins: Set<String> = emptySet(),
     /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
     val aiPostFx: Int = 0,
     val aiPostFxLast: Int = 1,
@@ -1640,19 +1643,91 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         selectKx(l[((if (i < 0) 0 else i) + d).mod(l.size)].id)
     }
 
+    // ———— test12：机架 / 皮肤列表的手动顺序与置顶（ListArrange，记在 Prefs kx_rack_order / kx_rack_pins、skin_order / skin_pins）————
+    private fun <T> arranged(key: String, l: List<T>, id: (T) -> String): Pair<List<T>, List<String>> {
+        val pins = ListArrange.decode(prefs.getString(key + "_pins", null))
+        val ord = ListArrange.arrange(l.map(id), ListArrange.decode(prefs.getString(key + "_order", null)), pins)
+        val by = l.associateBy(id)
+        return ord.mapNotNull { by[it] } to pins.filter { it in by }
+    }
+    private fun saveArr(key: String, r: Pair<List<String>, List<String>>) {
+        prefs.edit().putString(key + "_order", ListArrange.encode(r.first)).putString(key + "_pins", ListArrange.encode(r.second)).apply()
+    }
+    fun moveKxRack(from: Int, to: Int) { val l = _state.value.kxRacks.map { it.id }; saveArr("kx_rack", ListArrange.move(l, l.filter { it in _state.value.kxRackPins }, from, to)); Thread { kxRefresh() }.start() }
+    fun pinKxRack(id: String) { val l = _state.value.kxRacks.map { it.id }; saveArr("kx_rack", ListArrange.togglePin(l, l.filter { it in _state.value.kxRackPins }, id)); Thread { kxRefresh() }.start() }
+    fun moveSkin(from: Int, to: Int) { val l = _state.value.skins.map { it.id }; saveArr("skin", ListArrange.move(l, l.filter { it in _state.value.skinPins }, from, to)); Thread { skinRefresh() }.start() }
+    fun pinSkin(id: String) { val l = _state.value.skins.map { it.id }; saveArr("skin", ListArrange.togglePin(l, l.filter { it in _state.value.skinPins }, id)); Thread { skinRefresh() }.start() }
+    fun deleteKxMany(ids: Collection<String>) {
+        Thread {
+            synchronized(kxLock) { if (kxEditId in ids) { kxEdit = null; kxEditId = ""; kxLive = null; kxLoadedId = "" } }
+            ids.forEach { kxStore.delete(it) }; kxRefresh(); runCatching { syncKx() }
+        }.start()
+    }
+    /** 机架导出：每套存成 <名字>.kxrack（就是保存的 JSON，含当前参数、旁路与导入副本），可在「导入 .kx」里导回 */
+    fun shareKxRacks(ids: Collection<String>) {
+        Thread {
+            runCatching {
+                val files = kxStore.exportFiles(ids.toList(), java.io.File(ctx.cacheDir, "kxshare"))
+                shareFiles(files, "application/json")
+            }.onFailure { L.e("导出机架失败", it); _state.value = _state.value.copy(error = tr("分享失败：{0}", it.message)) }
+        }.start()
+    }
+    private fun shareFiles(files: List<java.io.File>, mime: String) {
+        if (files.isEmpty()) return
+        val uris = ArrayList(files.map { androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", it) })
+        val i = if (uris.size == 1) android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, uris[0]).putExtra(android.content.Intent.EXTRA_TITLE, files[0].name)
+            else android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, uris)
+        i.type = mime; i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        i.clipData = android.content.ClipData.newRawUri(files[0].name, uris[0]).also { c -> uris.drop(1).forEach { c.addItem(android.content.ClipData.Item(it)) } }
+        ctx.startActivity(android.content.Intent.createChooser(i, tr("分享")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    fun deleteSkins(ids: Collection<String>) { Thread { ids.forEach { if (it != com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID) skinStore.delete(it) }; skinRefresh() }.start() }
+    fun shareSkins(ids: Collection<String>) {
+        Thread {
+            runCatching { shareFiles(skinStore.shareFiles(ids.toList()), com.taocrypt.micmask.skin.SkinStore.SHARE_MIME) }
+                .onFailure { L.e("分享皮肤失败", it); _state.value = _state.value.copy(error = tr("分享失败：{0}", it.message)) }
+        }.start()
+    }
+    /** 皮肤改名：改 manifest 的 name 后按原 id 重新打包保存（走整包校验），不改变当前启用的皮肤 */
+    fun renameSkin(id: String, name: String) {
+        val n = name.trim().take(64); if (n.isEmpty() || id == com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID) return
+        Thread {
+            runCatching {
+                val cur = skinStore.current
+                val d = com.taocrypt.micmask.skin.SkinDoc.fromPackage(skinStore.packageBytes(id) ?: return@runCatching)
+                d.name = n
+                skinStore.import(d.build().first)
+                skinStore.current = cur
+                skinRefresh()
+            }.onFailure { e -> L.e("皮肤改名失败", e); _state.value = _state.value.copy(toast = (e as? com.taocrypt.micmask.skin.SkinError)?.let { tr(it.key, *it.args) } ?: tr("保存皮肤失败")) }
+        }.start()
+    }
+
     private fun kxRefresh(justImported: Boolean = false) {
-        val list = kxStore.list()
+        val (list, kxPins) = arranged("kx_rack", kxStore.list()) { it.id }
         var cur = kxStore.current
         if (list.none { it.id == cur }) { cur = list.firstOrNull()?.id.orEmpty(); kxStore.current = cur }
         val loaded = synchronized(kxLock) { kxEditRack(cur) }
         val items = loaded?.let { kxStore.items(it) } ?: emptyList()
-        _state.value = _state.value.copy(kxOn = kxStore.on, kxRacks = list, kxCur = cur, kxItems = items, kxLegacyOrig = loaded?.legacyOrig == true, kxJustImported = justImported, kxGainDb = Float.NaN, kxGainHigh = false)
+        _state.value = _state.value.copy(kxOn = kxStore.on, kxRacks = list, kxRackPins = kxPins.toSet(), kxCur = cur, kxItems = items, kxLegacyOrig = loaded?.legacyOrig == true, kxJustImported = justImported, kxGainDb = Float.NaN, kxGainHigh = false)
         if (cur.isNotEmpty()) kxExec.execute { runCatching { kxGain(cur, synchronized(kxLock) { kxEditRack(cur)?.let { r -> runCatching { r.compile().image }.getOrNull() } }) } }
     }
     fun initKx() { Thread { runCatching { kxRefresh() }.onFailure { L.e("kX 机架：读取保存的机架失败", it) } }.start() }
+    /**
+     * test12：kX 总开关同时管悬浮调音台——开 = 启动 KxMixerService（没有悬浮窗权限时推出授权页，授权回来 [refreshLiveFloat] 自动打开），
+     * 关 = 一并关闭调音台。浮窗上的最小化只收成侧边方块，不走这里。
+     */
     fun setKxOn(on: Boolean) {
         kxStore.on = on; _state.value = _state.value.copy(kxOn = on)
         Thread { runCatching { syncKx() } }.start()
+        kxMixerFollow(on, ask = true)
+    }
+    @Volatile private var kmWaitPerm = false
+    private fun kxMixerFollow(on: Boolean, ask: Boolean) {
+        if (!on) { kmWaitPerm = false; if (KxMixerService.running) KxMixerService.toggle(ctx, false); _state.value = _state.value.copy(kxMixer = false); return }
+        if (CrashGuard.safeMode) return
+        if (canFloat()) { kmWaitPerm = false; if (!KxMixerService.running) KxMixerService.toggle(ctx, true); _state.value = _state.value.copy(kxMixer = true) }
+        else if (ask) { kmWaitPerm = true; _state.value = _state.value.copy(toast = tr("悬浮调音台需要「显示在其他应用上层」权限，授权后自动打开")); requestFloatPermission() }
     }
     fun selectKx(id: String) {
         Thread { kxStore.current = id; kxRefresh(); runCatching { syncKx() } }.start()
@@ -1702,7 +1777,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     while (true) { val n = s.read(buf); if (n < 0) break; t += n; require(t <= com.taocrypt.micmask.kx.KxFile.MAX_BYTES) { "too large" }; b.write(buf, 0, n) }
                     b.toByteArray()
                 }
-                kxStore.import(bytes, name)
+                if (com.taocrypt.micmask.kx.KxStore.looksLikeRackJson(bytes)) kxStore.importJson(bytes, name) else kxStore.import(bytes, name)
             }.onSuccess {
                 kxRefresh(justImported = true)
                 val c = _state.value.kxItems.groupingBy { it.status }.eachCount()
@@ -1716,21 +1791,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     // ———— kX 悬浮调音台与 .mkxs 皮肤 ————
     private val skinStore by lazy { com.taocrypt.micmask.skin.SkinStore(ctx) }
-    fun setKxMixer(on: Boolean) {
-        if (on && !canFloat()) { _state.value = _state.value.copy(toast = tr("请先授予「显示在其他应用上层」权限")); requestFloatPermission(); return }
-        prefs.edit().putBoolean("km_on", on).apply()
-        KxMixerService.toggle(ctx, on)
-        _state.value = _state.value.copy(kxMixer = on)
-    }
+    /** test12 起悬浮调音台跟随 kX 总开关（旧的独立开关 km_on 只在首次启动时清掉，之后忽略）；保留给浮窗长按小球 = 关 kX */
+    fun setKxMixer(on: Boolean) = setKxOn(on)
     private fun restoreKxMixer() {
         if (CrashGuard.safeMode) return
-        if (prefs.getBoolean("km_on", false) && !KxMixerService.running && canFloat()) { KxMixerService.toggle(ctx, true); _state.value = _state.value.copy(kxMixer = true) }
+        if (prefs.contains("km_on")) prefs.edit().remove("km_on").apply()
+        if (kxStore.on && kxStore.current.isNotEmpty()) kxMixerFollow(true, ask = false)
     }
     private fun skinRefresh() {
-        val l = runCatching { skinStore.list() }.getOrDefault(emptyList())
+        val (l, sp) = arranged("skin", runCatching { skinStore.list() }.getOrDefault(emptyList())) { it.id }
         var cur = skinStore.current
         if (cur.isNotEmpty() && l.none { it.id == cur }) { cur = ""; skinStore.current = "" }
-        _state.value = _state.value.copy(skins = l, skinCur = cur, skinLowPower = skinStore.lowPower)
+        _state.value = _state.value.copy(skins = l, skinPins = sp.toSet(), skinCur = cur, skinLowPower = skinStore.lowPower)
     }
     fun initSkins() { Thread { runCatching { skinRefresh() } }.start() }
     /** 导入 .mkxs：整包校验（大小 / 条目 / 路径 / 图片 / 视频 / 字体 / 脚本），不过就整包拒收并提示原因 */
@@ -3571,7 +3643,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             L.i("UI 恢复悬浮窗")
         }
     }
-    fun refreshLiveFloat() { _state.value = _state.value.copy(liveFloat = LiveFloatService.running, kxMixer = KxMixerService.running) }
+    fun refreshLiveFloat() {
+        // test12：kX 总开关打开时缺悬浮窗权限 → 从授权页回来就自动打开悬浮调音台
+        if (kmWaitPerm && kxStore.on && canFloat()) kxMixerFollow(true, ask = false)
+        _state.value = _state.value.copy(liveFloat = LiveFloatService.running, kxMixer = KxMixerService.running)
+    }
 
     fun setLiveMonitor(on: Boolean) {
         _state.value = _state.value.copy(liveMonitor = on)

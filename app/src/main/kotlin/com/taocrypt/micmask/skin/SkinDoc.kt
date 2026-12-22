@@ -272,6 +272,14 @@ class SkinDoc private constructor(
         files.clear(); files.putAll(s.f)
     }
     /** 改动前调用：记一个撤销点，清空重做 */
+    /** test12：一键套用预设配色（一次快照，撤销一步回到套用前） */
+    fun applyPalette(p: SkinPalette) {
+        snapshot()
+        for ((t, k, v) in p.entries()) {
+            if (t == "background") { for (l in layouts.keys.toList()) { setBg(l, "style.color", v, snap = false); setBg(l, "style.gradient", null, snap = false) } ; setType(t, k, v, snap = false) }
+            else setType(t, k, v, snap = false)
+        }
+    }
     fun snapshot() { undo.addLast(cap()); if (undo.size > 100) undo.removeFirst(); redo.clear() }
     val canUndo get() = undo.isNotEmpty()
     val canRedo get() = redo.isNotEmpty()

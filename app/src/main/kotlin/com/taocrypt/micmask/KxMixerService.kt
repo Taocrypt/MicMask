@@ -86,9 +86,9 @@ class KxMixerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null) { stopSelf(); return START_NOT_STICKY }   // 被系统重建：不自己弹出（打开 App 时按 km_on 恢复）
+        if (intent == null) { stopSelf(); return START_NOT_STICKY }   // 被系统重建：不自己弹出（打开 App 时按 kX 总开关恢复）
         I18n.init(applicationContext)
-        if (intent.action == "hide") { prefs.edit().putBoolean("km_on", false).apply(); remove(); stopSelf(); return START_NOT_STICKY }
+        if (intent.action == "hide") { remove(); stopSelf(); return START_NOT_STICKY }
         if (root == null) {
             if (!FloatingPlayService.canDraw(this, "kX 悬浮调音台")) { stopSelf(); return START_NOT_STICKY }
             add()
@@ -115,13 +115,17 @@ class KxMixerService : Service() {
         ball = makeBall()
         r.addView(ball)
         wm.addView(r, lp)
+        OverlayShy.listen(shyL); OverlayShy.apply(wm, r, lp)
         p.registerOnSharedPreferenceChangeListener(prefL)
         runCatching { registerReceiver(screenRx, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON) }) }
         loadSkin()
         h.post(tick)
     }
 
+    private val shyL: () -> Unit = { if (root != null) OverlayShy.apply(wm, root, lp) }
+
     private fun remove() {
+        OverlayShy.unlisten(shyL)
         KxSearchInput.close()
         h.removeCallbacks(tick); ph.removeCallbacksAndMessages(null)
         runCatching { prefs.unregisterOnSharedPreferenceChangeListener(prefL) }

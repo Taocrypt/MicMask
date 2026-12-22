@@ -2540,26 +2540,8 @@ private fun KxTabs(labels: List<String>, sel: Int, onSel: (Int) -> Unit) {
 private fun KxRackTab(vm: MainViewModel, st: UiState, pick: () -> Unit) {
     val has = st.kxCur.isNotEmpty()
     if (st.kxRacks.isNotEmpty()) KxRackList(vm, st)
-    var rename by remember { mutableStateOf(false) }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        TextButton(tr("导入 .kx"), onClick = pick)
-        if (has) TextButton(tr("改名"), onClick = { rename = true })
-        if (has) TextButton(tr("删除这套"), onClick = { vm.deleteKx(st.kxCur) })
-    }
-    if (rename) {
-        val cur = st.kxRacks.firstOrNull { it.id == st.kxCur }?.name.orEmpty()
-        var text by remember { mutableStateOf(cur) }
-        WindowDialog(show = true, title = tr("机架名称"), onDismissRequest = { rename = false }) {
-            Column {
-                TextField(value = text, onValueChange = { text = it.take(48) }, label = tr("名称"), singleLine = true)
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(tr("取消"), onClick = { rename = false }, modifier = Modifier.weight(1f))
-                    TextButton(tr("保存"), onClick = { vm.renameKx(st.kxCur, text); rename = false }, modifier = Modifier.weight(1f),
-                        enabled = text.isNotBlank(), colors = ButtonDefaults.textButtonColorsPrimary())
-                }
-            }
-        }
+        TextButton(tr("导入 .kx / .kxrack"), onClick = pick)
     }
     if (has) Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
         val changed = st.kxItems.count { !it.imported }
@@ -2573,59 +2555,18 @@ private fun KxRackTab(vm: MainViewModel, st: UiState, pick: () -> Unit) {
 }
 
 /**
- * test11：机架列表两种布局（卡片网格 / 紧凑列表，右上角小图标切换，记在 Prefs kx_rack_layout），
- * 数量多时只显示前 [KxRackListFold.CARD_N] / [KxRackListFold.LIST_N] 个（当前选中项始终可见），下方「展开全部 (N)」/「收起」切换。
+ * 机架列表（test12 起用共用的 [ManagedList]）：卡片 / 列表两种布局（Prefs kx_rack_layout）、多时折叠（当前项始终可见）、
+ * 拖动排序与置顶（kx_rack_order / kx_rack_pins）、长按多选批量删除 / 导出分享（.kxrack）、单项菜单改名 / 删除。
  */
 @Composable
 private fun KxRackList(vm: MainViewModel, st: UiState) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    var grid by remember { mutableStateOf(com.taocrypt.micmask.Prefs.main(ctx).getInt("kx_rack_layout", 0) == 0) }
-    var all by rememberSaveable { mutableStateOf(false) }
-    val racks = st.kxRacks
-    val shown = com.taocrypt.micmask.kx.KxRackListFold.visible(racks.map { it.id }, st.kxCur, if (grid) com.taocrypt.micmask.kx.KxRackListFold.CARD_N else com.taocrypt.micmask.kx.KxRackListFold.LIST_N, all)
-        .map { i -> racks[i] }
-    val primary = MiuixTheme.colorScheme.primary
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(tr("机架（{0}）", racks.size), Modifier.weight(1f), fontSize = 13.sp, color = Summary)
-        Box(Modifier.clip(RoundedCornerShape(8.dp)).clickable { grid = !grid; com.taocrypt.micmask.Prefs.main(ctx).edit().putInt("kx_rack_layout", if (grid) 0 else 1).apply() }
-            .padding(horizontal = 8.dp, vertical = 4.dp)) {
-            Text(if (grid) "☰" else "▦", fontSize = 16.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        }
-    }
-    @Composable fun stat(e: com.taocrypt.micmask.kx.KxStore.Entry): String {
+    fun stat(e: com.taocrypt.micmask.kx.KxStore.Entry): String {
         val n = e.counts.sum()
         return tr("{0} 个插件", n) + (if (e.counts.getOrElse(1) { 0 } > 0) " · " + tr("近似 {0}", e.counts[1]) else "") + (if (e.counts.getOrElse(2) { 0 } > 0) " · " + tr("跳过 {0}", e.counts[2]) else "")
     }
-    if (grid) Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        shown.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEach { e ->
-                    val sel = e.id == st.kxCur
-                    Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if (sel) primary else MiuixTheme.colorScheme.secondaryContainer)
-                        .clickable { vm.selectKx(e.id) }.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                        val fg = if (sel) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer
-                        MarqueeText(e.name, Modifier.fillMaxWidth(), fontSize = 14.sp, color = fg, key = "kxr:" + e.id)
-                        Text(stat(e), fontSize = 11.sp, color = fg.copy(alpha = 0.75f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    }
-                }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-    } else Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        shown.forEach { e ->
-            val sel = e.id == st.kxCur
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (sel) primary.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent)
-                .clickable { vm.selectKx(e.id) }.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (sel) "●" else "○", fontSize = 11.sp, color = if (sel) primary else Summary, modifier = Modifier.padding(end = 8.dp))
-                MarqueeText(e.name, Modifier.weight(1f), fontSize = 14.sp, key = "kxrl:" + e.id)
-                Text(stat(e), fontSize = 11.sp, color = Summary, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
-            }
-        }
-    }
-    val limit = if (grid) com.taocrypt.micmask.kx.KxRackListFold.CARD_N else com.taocrypt.micmask.kx.KxRackListFold.LIST_N
-    if (racks.size > limit) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        TextButton(if (all) tr("收起") else tr("展开全部 ({0})", racks.size), onClick = { all = !all })
-    }
+    ManagedList(tr("机架"), "kx_rack_layout", st.kxRacks.map { MItem(it.id, it.name, stat(it)) }, st.kxCur, st.kxRackPins,
+        onSelect = { vm.selectKx(it) }, onMove = { a, b -> vm.moveKxRack(a, b) }, onPin = { vm.pinKxRack(it) },
+        onRename = { id, n -> vm.renameKx(id, n) }, onDelete = { vm.deleteKxMany(it) }, onShare = { vm.shareKxRacks(it) })
 }
 
 /** 「插件」页：逐插件状态、展开后参数滑块（开关类用开关）、固定到首页、恢复导入值 / 插件默认值 */
@@ -2733,34 +2674,26 @@ private fun KxParamRow(vm: MainViewModel, slot: com.taocrypt.micmask.kx.KxSlot, 
     }
 }
 
-/** kX 卡里的「悬浮调音台」开关与 .mkxs 皮肤管理（导入 / 切换 / 删除 / 分享 / 低功耗） */
+/**
+ * kX 卡「外观」页：.mkxs 皮肤管理（test12：悬浮调音台不再单独开关，跟随 kX 总开关）。
+ * 皮肤列表用共用的 [ManagedList]：卡片 = 缩略预览 + 名称 + 作者 + 使用中；列表 = 紧凑单行；拖动排序 / 置顶 / 多选批量删除与分享 / 改名。
+ */
 @Composable
 private fun KxMixerRow(vm: MainViewModel, st: UiState) {
     val skinPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importSkin(u) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(tr("悬浮调音台"), fontSize = 14.sp)
-            Text(tr("小球 → 紧凑态（总开关、切换机架、主参数）→ 展开逐插件参数；可拖动、收成小球、锁定位置。长按小球关闭。"), fontSize = 12.sp, color = Summary)
-        }
-        Switch(checked = st.kxMixer, onCheckedChange = { vm.setKxMixer(it) })
-    }
-    Text(tr("皮肤（.mkxs）"), Modifier.padding(horizontal = 18.dp).padding(top = 6.dp), fontSize = 13.sp, color = Summary)
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        st.skins.forEach { k ->
-            val sel = if (k.builtin) st.skinCur.isEmpty() else k.id == st.skinCur
-            TextButton(if (k.builtin) tr("默认") else k.name, onClick = { vm.selectSkin(k.id) }, colors = if (sel) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors())
-        }
-    }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        TextButton(tr("导入 .mkxs"), onClick = { skinPicker.launch(com.taocrypt.micmask.skin.SkinStore.PICK_MIME) })
-        TextButton(tr("分享"), onClick = { vm.shareSkin(st.skinCur.ifEmpty { com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID }) })
-        if (st.skinCur.isNotEmpty()) TextButton(tr("删除皮肤"), onClick = { vm.deleteSkin(st.skinCur) })
-    }
-    // App 内制作皮肤：新建空白 / 复制当前皮肤再改（内置默认皮肤只能复制）/ 直接编辑自己导入或做的皮肤
+    Text(tr("悬浮调音台跟随 kX 总开关：打开 kX 即显示，浮窗上「最小化」收成侧边方块，关掉 kX 一并关闭。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+    val curId = st.skinCur.ifEmpty { com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID }
+    ManagedList(tr("皮肤（.mkxs）"), "skin_layout",
+        st.skins.map { k -> MItem(k.id, if (k.builtin) tr("默认") else k.name, k.author.ifBlank { tr("未署名") }, fixed = k.builtin) }, curId, st.skinPins,
+        onSelect = { vm.selectSkin(it) }, onMove = { a, b -> vm.moveSkin(a, b) }, onPin = { vm.pinSkin(it) },
+        onRename = { id, n -> vm.renameSkin(id, n) }, onDelete = { vm.deleteSkins(it) }, onShare = { vm.shareSkins(it) },
+        thumb = { e, m -> SkinThumb(vm, e.id, st.skins.firstOrNull { it.id == e.id }?.let { it.name + "|" + it.author + "|" + st.skins.size }, m) })
+    // App 内制作皮肤：新建（复制内置默认）/ 复制当前皮肤再改 / 直接编辑自己导入或做的皮肤
     var editor by remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TextButton(tr("导入 .mkxs"), onClick = { skinPicker.launch(com.taocrypt.micmask.skin.SkinStore.PICK_MIME) })
         TextButton(tr("新建皮肤"), onClick = { editor = null to false })
-        TextButton(tr("复制当前皮肤再改"), onClick = { editor = st.skinCur.ifEmpty { com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID } to false })
+        TextButton(tr("复制当前皮肤再改"), onClick = { editor = curId to false })
         if (st.skinCur.isNotEmpty()) TextButton(tr("编辑当前皮肤"), onClick = { editor = st.skinCur to true })
     }
     editor?.let { (from, inPlace) -> SkinEditorDialog(vm, from, inPlace) { editor = null } }

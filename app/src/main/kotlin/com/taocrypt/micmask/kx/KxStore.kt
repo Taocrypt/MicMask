@@ -46,6 +46,35 @@ class KxStore(private val ctx: Context) {
         return next
     }
 
+    /** test12：导入 [exportFiles] 导出的 .kxrack（保存用 JSON）：解析 + 编译通过才存为新的一套并设为当前；同名追加 (2)、(3)… */
+    fun importJson(bytes: ByteArray, displayName: String): String {
+        require(bytes.size <= KxFile.MAX_BYTES * 4) { "too large" }
+        val rack = KxRack.fromJson(String(bytes, Charsets.UTF_8), lib) ?: throw IllegalArgumentException("bad rack json")
+        require(rack.slots.isNotEmpty()) { "no plugins" }
+        rack.compile()
+        val base = rack.name.ifBlank { displayName.substringAfterLast('/').substringBeforeLast('.').take(48).ifBlank { "kX" } }
+        rack.name = uniqueName(base)
+        dir.mkdirs()
+        val next = nextId()
+        File(dir, "$next.json").writeText(rack.toJson())
+        current = next
+        return next
+    }
+    private fun nextId() = ((dir.listFiles()?.mapNotNull { it.name.removeSuffix(".json").toIntOrNull() }?.maxOrNull() ?: 0) + 1).toString().padStart(4, '0')
+    fun uniqueName(base: String): String = com.taocrypt.micmask.ListArrange.uniqueName(base.take(48), list().map { it.name }.toSet())
+    /** 导出：每套拷成 <out>/<名字>.kxrack（文件名去掉非法字符，重名加序号） */
+    fun exportFiles(ids: List<String>, out: File): List<File> {
+        out.deleteRecursively(); out.mkdirs()
+        val names = list().associate { it.id to it.name }
+        val used = HashSet<String>()
+        return ids.mapNotNull { id ->
+            val src = File(dir, "$id.json").takeIf { it.isFile } ?: return@mapNotNull null
+            val base = (names[id] ?: id).replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").trim('_', '.').take(48).ifEmpty { id }
+            var n = base; var k = 2; while (!used.add(n.lowercase())) n = "$base ($k)".also { k++ }
+            File(out, "$n$RACK_EXT").also { src.copyTo(it, true) }
+        }
+    }
+
     fun save(id: String, rack: KxRack) { dir.mkdirs(); File(dir, "$id.json").writeText(rack.toJson()) }
 
     fun delete(id: String) {
@@ -56,6 +85,13 @@ class KxStore(private val ctx: Context) {
     fun items(rack: KxRack): List<Item> = rack.slots.map { Item(it.name, it.status, it.note, KxUi.tailKind(it), it.pgm, it.defaults != null, it.isImported(), it.isDefault(), it.params.isNotEmpty() && it.status != KxRack.SKIP) }
 
     companion object {
+        const val RACK_EXT = ".kxrack"
+        /** 文件内容像不像保存的机架 JSON（.kxrack）：以 { 开头且有 "pgms" */
+        fun looksLikeRackJson(b: ByteArray): Boolean {
+            var i = 0; while (i < b.size && (b[i] == ' '.code.toByte() || b[i] == '\n'.code.toByte() || b[i] == '\r'.code.toByte() || b[i] == '\t'.code.toByte() || b[i] == 0xEF.toByte() || b[i] == 0xBB.toByte() || b[i] == 0xBF.toByte())) i++
+            if (i >= b.size || b[i] != '{'.code.toByte()) return false
+            return String(b, i, minOf(b.size - i, 4096), Charsets.UTF_8).contains("\"pgms\"")
+        }
         /** 机架签名：内容变了才重新下发 Image */
         fun sig(img: IntArray): Int = img.contentHashCode().let { if (it == 0) 1 else it }
     }

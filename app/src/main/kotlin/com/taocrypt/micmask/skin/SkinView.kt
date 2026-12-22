@@ -127,6 +127,12 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
         val y = st(ctl.style, ctl.type)
         rectOf(ctl.rect, r)
         y.size?.let { sz -> val cx = r.centerX(); val cy = r.centerY(); r.set(cx - sz[0] * s / 2, cy - sz[1] * s / 2, cx + sz[0] * s / 2, cy + sz[1] * s / 2) }
+        // test12：图标按钮 / 图标开关（锁头、左右、菜单、最小化、电源…）一律按 min(宽, 高) 画成居中正方形，圆角夹到半边长，
+        // 布局或皮肤覆盖尺寸给了不等宽高时也保持正圆（不再被挤成椭圆）；热区仍按原矩形且不小于 40dp（见 hit）
+        if ((ctl.type == "button" || ctl.type == "toggle") && SkinIcons.isIcon(ctl.text) && abs(r.width() - r.height()) > 0.5f) {
+            val side = min(r.width(), r.height()); val cx = r.centerX(); val cy = r.centerY()
+            r.set(cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2)
+        }
         var moving = false
         when (ctl.type) {
             "image" -> (y.image ?: y.states?.get("normal"))?.let { im -> res.image(im.path)?.let { drawFit(c, it, im.slice, r, "contain", y.opacity) } }
