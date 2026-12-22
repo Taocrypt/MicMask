@@ -4,18 +4,18 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 页面内试听：直接走扬声器/耳机（媒体通道），不进麦克风。 */
 object SoundPreview {
-    @Volatile private var track: AudioTrack? = null
-    @Volatile private var gen = 0
+    private val gen = AtomicInteger()
 
-    fun stop() { gen++; track?.let { t -> runCatching { t.pause(); t.flush(); t.stop() }; t.release() }; track = null }
+    // UI only revokes playback. The writer retains its track until write actually returns.
+    fun stop() { gen.incrementAndGet() }
 
     /** 返回时长 ms；onEnd 在播完（未被打断）时回调 */
     fun play(f: File, gain: Float, onEnd: () -> Unit): Long {
-        stop()
-        val my = gen
+        val my = gen.incrementAndGet()
         val bytes = f.readBytes()
         val n = bytes.size / 2
         val t = AudioTrack.Builder()
@@ -24,17 +24,30 @@ object SoundPreview {
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(SoundBoard.SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2, 19200))
             .build()
-        track = t
-        t.setVolume(gain.coerceIn(0f, 1f))
-        t.play()
         Thread {
-            var off = 0
-            while (off < bytes.size && gen == my) {
-                val w = t.write(bytes, off, minOf(9600, bytes.size - off))
-                if (w <= 0) break
-                off += w
+            var completed = false
+            try {
+                if (gen.get() != my) return@Thread
+                t.setVolume(gain.coerceIn(0f, 1f))
+                t.play()
+                var off = 0
+                while (off < bytes.size && gen.get() == my) {
+                    val w = t.write(bytes, off, minOf(9600, bytes.size - off))
+                    if (w <= 0) break
+                    off += w
+                }
+                if (gen.get() == my) {
+                    Thread.sleep(150)
+                    completed = true
+                }
+            } catch (e: Throwable) {
+                L.e("试听播放失败", e)
+                completed = true
+            } finally {
+                runCatching { t.stop() }
+                runCatching { t.release() }
             }
-            if (gen == my) { Thread.sleep(150); if (gen == my) { stop(); onEnd() } }
+            if (completed && gen.compareAndSet(my, my + 1)) onEnd()
         }.apply { isDaemon = true; name = "sfx-preview" }.start()
         return n * 1000L / SoundBoard.SR
     }
