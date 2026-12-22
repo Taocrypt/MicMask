@@ -10,7 +10,7 @@ class KxSortTest {
     private val cmp = String.CASE_INSENSITIVE_ORDER
 
     @Test fun cycle() {
-        assertEquals(1, KxSort.next(0)); assertEquals(2, KxSort.next(1)); assertEquals(0, KxSort.next(2)); assertEquals(1, KxSort.next(9))
+        assertEquals(1, KxSort.next(0)); assertEquals(2, KxSort.next(1)); assertEquals(0, KxSort.next(2)); assertEquals(0, KxSort.next(9))   // 越界按倒序处理，下一步回默认
     }
     @Test fun modes() {
         assertEquals(names, KxSort.apply(names, KxSort.DEFAULT, cmp) { it })
