@@ -17,14 +17,14 @@ class KxSearchTest {
     }
 
     @Test fun matchByTypeInstanceZhEnPinyin() {
-        val rv = slot("80100009-0adf-11d6-bfbc-d4f706e10c52", "豆子效果")
+        val rv = slot("80100009-0adf-11d6-bfbc-d4f706e10c52", "回声机")
         val en = mapOf("混响" to "Reverb", "延迟回声" to "Delay / echo")
         val tr = { t: String -> en[t] ?: t }
         assertTrue(KxSearch.matches(rv, "reverb", tr))
         assertTrue(KxSearch.matches(rv, "混响", tr))
         assertTrue(KxSearch.matches(rv, "HX", tr))
-        assertTrue("实例名", KxSearch.matches(rv, "豆子", tr))
-        assertTrue("实例名拼音", KxSearch.matches(rv, "dz", tr))
+        assertTrue("实例名", KxSearch.matches(rv, "回声", tr))
+        assertTrue("实例名拼音", KxSearch.matches(rv, "hs", tr))
         assertTrue(KxSearch.matches(rv, "", tr))
         assertFalse(KxSearch.matches(rv, "chorus", tr))
         val dl = slot("bc7d0aa0-118a-11d8-b0d0-94d55a284910", "x")

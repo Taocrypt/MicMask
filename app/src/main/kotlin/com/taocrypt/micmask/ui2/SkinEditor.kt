@@ -11,12 +11,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -221,8 +219,6 @@ private fun catHint(c: String) = when (c) {
     else -> tr("应用到默认调音台里所有这一类控件；控件自己写了的样式优先")
 }
 
-
-
 /** 图片超出 2048 边长 / 不是静态图时：静态图缩到 2048 以内转 PNG，动图不能缩（返回 null，交给原错误提示） */
 private fun shrinkImage(b: ByteArray, ext: String): ByteArray? {
     if (ext == "gif" || ext == "apng") return null
@@ -370,9 +366,4 @@ private fun BgPanel(d: SkinDoc, lay: String, bump: () -> Unit, pick: (String, (S
     Chips(tr("铺放"), listOf("cover" to tr("铺满裁切"), "contain" to tr("完整显示"), "stretch" to tr("拉伸")), bg["fit"] as? String, { d.setBg(lay, "fit", it); bump() }, allowNone = true)
     @Suppress("UNCHECKED_CAST") val st = bg["style"] as? Map<String, Any?>
     StylePanel({ k -> k.split('.').fold(st as Any?) { o, kk -> (o as? Map<*, *>)?.get(kk) } }, { k, v -> d.setBg(lay, "style.$k", v); bump() }, "background", pick)
-}
-
-private fun valueName(v: String) = when (v) {
-    "rack.name" -> tr("机架名"); "param.name" -> tr("参数名"); "param.value" -> tr("参数值"); "kx.gain" -> tr("增益估计"); "kx.state" -> tr("运行状态")
-    "kx.latency" -> tr("实时延迟"); else -> tr("负载")
 }

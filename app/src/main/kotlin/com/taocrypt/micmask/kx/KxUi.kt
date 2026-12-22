@@ -65,7 +65,7 @@ object KxUi {
 
     /**
      * 会留「尾巴」的效果类型，按插件类型名（不是包里的实例名）+ 延迟内存判断：混响 / 回声（延迟 + 反馈）。
-     * 用户包里常把回声插件起成「豆子效果」之类的名字，旁路了混响还听到一串回声时，靠这个标记找到它。
+     * 用户包里的实例名常与插件类型无关，旁路了混响还听到一串回声时，靠这个标记找到它。
      */
     const val TAIL_NONE = 0; const val TAIL_REVERB = 1; const val TAIL_ECHO = 2
     private val REVERB = Regex("(?i)reverb|混响")
