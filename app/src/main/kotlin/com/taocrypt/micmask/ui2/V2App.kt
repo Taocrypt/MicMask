@@ -2310,9 +2310,10 @@ private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Bool
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp)) {
             Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text((if (open) "▾ " else "▸ ") + tr(title), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                LatencyChip(latency)
+                Text((if (open) "▾ " else "▸ ") + tr(title), Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 if (menu.isNotEmpty()) MoreMenu(menu)
+                Spacer(Modifier.weight(1f))
+                LatencyChip(latency)
                 top.yukonga.miuix.kmp.basic.Switch(checked = on, onCheckedChange = { onToggle(it); if (it) open = true })
             }
             if (on && autoOff) AutoOffHint(tr("已因超时自动关闭：本机处理不过来，为保证声音不断已跳过此模块。关掉再打开此卡可重试。"))
@@ -2339,9 +2340,11 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text((if (open) "▾ " else "▸ ") + tr("高级（JamesDSP）"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                LatencyChip(if (j.on) tr("约 +0 ms") else tr("0 ms"))
+                // test13：标题 → ⋯ → 弹性空白 → 延迟胶囊 → 总开关（各模块卡一致）
+                Text((if (open) "▾ " else "▸ ") + tr("高级（JamesDSP）"), Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 MoreMenu(listOf(tr("从文件导入预设（.tar）") to onImport, tr("恢复默认") to { vm.setJdsp(com.taocrypt.micmask.inject.JdspCfg(on = j.on)) }))
+                Spacer(Modifier.weight(1f))
+                LatencyChip(if (j.on) tr("约 +0 ms") else tr("0 ms"))
                 Switch(checked = j.on, onCheckedChange = { vm.setJdsp(j.copy(on = it)); if (it) setOpen(true) })
             }
             val status = listOf(tr("已启用 {0} / {1} 个子效果", subs.count { it }, subs.size), tr("作用于发送（对方能听到）")).joinToString(" · ")
@@ -2368,9 +2371,10 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
                 JdspSlider(tr("释放"), j.limRel, 1f, 300f, "${j.limRel.roundToInt()} ms", true) { vm.setJdsp(j.copy(limRel = it)) }
             }
             JdspGroup("live", tr("脚本（Liveprog）"), listOf(j.liveOn), { if (j.live.isNotBlank()) vm.setJdsp(j.copy(liveOn = it)) else if (it) onEel() }) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (j.live.isBlank()) tr("未载入脚本") else tr("已载入：{0}", j.liveName.ifEmpty { tr("脚本") }), Modifier.weight(1f), fontSize = 13.sp, color = Summary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    TextButton(tr("选择 .eel 脚本"), onClick = onEel)
+                // test13：设置行样式（与皮肤编辑器背景图行同一组件）：标题「脚本」+ 当前文件名，右侧小号描边「选择」，已选时另有 × 清除
+                SetRow(tr("脚本"), if (j.live.isBlank()) tr("未选择") else j.liveName.ifEmpty { tr("脚本") }) {
+                    SmallBtn(tr("选择"), outline = true, onClick = onEel)
+                    if (j.live.isNotBlank()) SmallBtn("×") { vm.setJdsp(j.copy(live = "", liveName = "", liveOn = false)) }
                 }
                 Text(tr("liveprog 是 EEL2 脚本（@init / @sample），部分立体声脚本在单声道下效果会不同。"), fontSize = 12.sp, color = Summary)
             }

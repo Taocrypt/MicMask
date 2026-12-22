@@ -2871,5 +2871,6 @@
   "预设包里的文件过大（上限 {0} MB）": "A file in the preset package is too large (limit {0} MB)",
   "预设包里没有 preset.json": "The preset package has no preset.json",
   "预设包版本较新（{0}），请先升级 App": "The preset package is from a newer version ({0}); please update the app",
-  "外部文件校验失败：{0}": "External file failed verification: {0}"
+  "外部文件校验失败：{0}": "External file failed verification: {0}",
+  "选择": "Choose"
 }

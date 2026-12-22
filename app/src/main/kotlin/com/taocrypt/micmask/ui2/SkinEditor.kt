@@ -504,24 +504,6 @@ private fun Chips(label: String, options: List<Pair<String, String>>, cur: Strin
     }
 }
 
-/** test12：设置行 = 标题 + 副标题（当前值，单行省略）+ 右侧小按钮 */
-@Composable
-private fun SetRow(title: String, value: String?, actions: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(value ?: tr("无"), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { actions() }
-    }
-}
-@Composable
-private fun SmallBtn(t: String, primary: Boolean = false, onClick: () -> Unit) {
-    Text(t, Modifier.clip(RoundedCornerShape(14.dp)).background(if (primary) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
-        .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 5.dp), fontSize = 13.sp, maxLines = 1,
-        color = if (primary) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
-}
-
 @Composable
 private fun ImgField(label: String, v: Any?, pick: (String, (String) -> Unit) -> Unit, onSet: (String?) -> Unit) {
     SetRow(label, v as? String) {
