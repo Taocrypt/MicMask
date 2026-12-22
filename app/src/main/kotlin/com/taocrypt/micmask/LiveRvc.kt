@@ -691,6 +691,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private var prevTail: FloatArray? = null
     private val decimator = LiveDecimator()
     private val streamMel = Mel.Sliding()
+    private val streamFcpe = FcpeMel.Sliding()
+    private var lastFcpeEnd = 0L
     private val fadeIn = FloatArray(XF_FR * UPP) { i -> (0.5 - 0.5 * cos(PI * (i + 0.5) / (XF_FR * UPP))).toFloat() }
 
     /** 选择缓存键：模型文件 + 系统指纹 + ORT 版本 + CPU 拓扑 + 设置。v4 起不含 versionCode（升级 App 不再重测；改选择口径时手动改 v 号） */
@@ -1419,6 +1421,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         startT = System.nanoTime(); synchronized(trouble) { trouble.clear() }
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if ((tier == 3 || autoCut) && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
+        lastFcpeEnd = 0L; streamFcpe.reset()
         history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; fenv.reset(); fenvLatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
             stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
             stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0; wAdm.clear(); twDrop0 = 0; twGated0 = 0 }
@@ -2173,7 +2176,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val hub = runHubert(a16, index, indexRate, keepRaw = keepRaw)
                 val phone = hub.phone; val idxMs = hub.indexMs
                 val tR = System.nanoTime()
-                val f0All = runF0(a16, if (adv % 3 == 0) adv / 3 else 0)
+                val f0All = runF0(a16, if (adv % 3 == 0) adv / 3 else 0, inEnd)
                 check(f0All.isNotEmpty() && f0All.all { it.isFinite() && it >= 0f }) { "基频输出无效" }
                 val tE = System.nanoTime()
                 lastFeatT = tE
@@ -2577,9 +2580,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     /** 音高：按当前音高会话走 RMVPE 或 FCPE，输出同为 100 帧/秒的 f0（Hz，0 = 清音），1.02 s 窗口 103 帧 */
-    private fun runF0(x16: FloatArray, advance: Int = 0): FloatArray {
+    private fun runF0(x16: FloatArray, advance: Int = 0, captureEnd: Long? = null): FloatArray {
         val p = f0!!
-        return if (p.kind == 1) runFcpe(p.s, x16) else runRmvpe(p.s, x16, advance)
+        return if (p.kind == 1) runFcpe(p.s, x16, captureEnd) else runRmvpe(p.s, x16, advance)
     }
 
     /** 加载音高会话：要 FCPE 但文件缺失或加载失败时退回 RMVPE 并记警告 */
@@ -2635,8 +2638,17 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     /** FCPE：Slaney log-mel [1,T,128] → salience [1,T,360] → local_argmax（阈值 0.006） */
-    private fun runFcpe(s: OrtSession, x16: FloatArray): FloatArray {
-        val mel = FcpeMel.logMel(x16)
+    private fun runFcpe(s: OrtSession, x16: FloatArray, captureEnd: Long?): FloatArray {
+        val mel = if (captureEnd != null && BLOCK == 30 && CpuPin.qualcomm) {
+            val delta = captureEnd - lastFcpeEnd
+            val shift = if (lastFcpeEnd > 0 && delta in 1 until WIN48.toLong() && delta % 3L == 0L)
+                (delta / 3L).toInt() else 0
+            lastFcpeEnd = captureEnd
+            streamFcpe.borrowLogMel(x16, shift)
+        } else {
+            if (captureEnd != null) lastFcpeEnd = 0L
+            FcpeMel.logMel(x16)
+        }
         val t = FcpeMel.frames(x16.size)
         OnnxTensor.createTensor(env, RvcFeatureInput.fill(mel), longArrayOf(1, t.toLong(), FcpeMel.N_MELS.toLong())).use { tin ->
             s.run(mapOf(s.inputInfo.keys.first() to tin)).use { res ->
