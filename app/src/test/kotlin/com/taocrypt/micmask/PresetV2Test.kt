@@ -82,10 +82,21 @@ class PresetV2Test {
         assertFalse(PresetMkx.safePath("a/../b")); assertTrue(PresetMkx.safePath("kx/a b (2).kxrack"))
         expectError(zip(listOf("x.json" to pj)), "预设包里有不安全的路径：{0}")
         expectError(zip(listOf("files/a" to byteArrayOf(1))), "预设包里没有 preset.json")
-        expectError(ByteArray(10), "不是 .mkx 预设包")
+        expectError(ByteArray(10), "不是 .mvscp 预设包")
         expectError(zip(listOf("preset.json" to pj, "files/big" to ByteArray(PresetMkx.MAX_FILE + 1))), "预设包里的文件过大（上限 {0} MB）")
         expectError(zip(listOf("preset.json" to """{"mkx":9,"preset":{}}""".toByteArray())), "预设包版本较新（{0}），请先升级 App")
         assertEquals("a_b.mkx", PresetMkx.safeName("../a/b/a:b.mkx"))
+    }
+
+    /** test13：后缀改 .mvscp，旧 .mkx 照认；两种后缀同一 zip 结构 */
+    @Test fun mvscpExt() {
+        assertEquals(".mvscp", PresetMkx.EXT)
+        assertTrue(PresetMkx.isPackageExt("mvscp"))
+        assertTrue(PresetMkx.isPackageExt("mkx"))
+        assertFalse(PresetMkx.isPackageExt("mkxs"))
+        assertFalse(PresetMkx.isPackageExt("kxrack"))
+        assertEquals("application/octet-stream", PresetMkx.MIME)
+        assertEquals("名字.mvscp", PresetMkx.safeName("名字" + PresetMkx.EXT))
     }
 
     private fun expectError(b: ByteArray, key: String) {

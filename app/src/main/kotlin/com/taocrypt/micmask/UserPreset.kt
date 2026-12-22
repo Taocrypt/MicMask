@@ -60,7 +60,7 @@ data class UserPreset(val name: String, val mode: Int, val semis: Float, val fx:
  * - [modBak]：模块卡关闭时记下的参数（Prefs fxmod_<首参数下标>，逗号分隔）。模块开 / 关本身由 fx 决定（关 = 参数回中性），这里保证套用后再打开模块能回到预设里的值。
  * - [jdsp]：JamesDSP 整份设置（JdspCfg.toJson，键 on / rv / … / lo / ln / lp）；lp = Liveprog 脚本正文。
  * - [kxOn] / [kx]：kX 总开关与当前机架引用。
- * - [files]：引用的外部文件（kX 机架 .kxrack、Liveprog 脚本），打包 .mkx 时放进 files/，文本码里只留名字与 sha256。
+ * - [files]：引用的外部文件（kX 机架 .kxrack、Liveprog 脚本），打包 .mvscp 时放进 files/，文本码里只留名字与 sha256。
  */
 data class CardExtra(
     val modBak: Map<String, String> = emptyMap(),

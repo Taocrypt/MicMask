@@ -1008,7 +1008,7 @@ private fun PresetBar(vm: MainViewModel, st: UiState, mode: Int, builtins: List<
     if (importing) WindowDialog(show = true, title = tr("导入预设"), onDismissRequest = { importing = false }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(tr("从剪贴板导入"), onClick = { importing = false; vm.importPresetFromClipboard() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
-            TextButton(tr("从文件导入（.mkx / 分享码 .txt）"), onClick = { importing = false; filePicker.launch(arrayOf("text/plain", "application/zip", "application/octet-stream", "*/*")) }, modifier = Modifier.fillMaxWidth())
+            TextButton(tr("从文件导入（.mvscp / 分享码 .txt）"), onClick = { importing = false; filePicker.launch(arrayOf("text/plain", "application/zip", "application/octet-stream", "*/*")) }, modifier = Modifier.fillMaxWidth())
             TextButton(tr("取消"), onClick = { importing = false }, modifier = Modifier.fillMaxWidth())
         }
     }
@@ -1043,7 +1043,7 @@ private fun PresetBar(vm: MainViewModel, st: UiState, mode: Int, builtins: List<
             }
         }
     }
-    // test12：引用了外部文件（kX 机架、Liveprog 脚本）的预设分享前问一句：打包成 .mkx，还是只发文本码
+    // test12：引用了外部文件（kX 机架、Liveprog 脚本）的预设分享前问一句：打包成 .mvscp，还是只发文本码
     shareAsk?.let { p ->
         var pack by remember(p) { mutableStateOf(true) }
         val names = p.card?.files.orEmpty().joinToString("、") { it.name }
@@ -1052,7 +1052,7 @@ private fun PresetBar(vm: MainViewModel, st: UiState, mode: Int, builtins: List<
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(tr("打包外部文件"), fontSize = 15.sp)
-                        Text(if (pack) tr("生成 .mkx 预设包（含外部文件与校验），对方导入即可用") else tr("只发文本分享码；对方没有这些文件时，导入后对应模块会被关闭"), fontSize = 12.sp, color = Summary)
+                        Text(if (pack) tr("生成 .mvscp 预设包（含外部文件与校验），对方导入即可用") else tr("只发文本分享码；对方没有这些文件时，导入后对应模块会被关闭"), fontSize = 12.sp, color = Summary)
                     }
                     Switch(checked = pack, onCheckedChange = { pack = it })
                 }

@@ -1467,7 +1467,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         saveUserPresets(mode, _state.value.userPresets[mode].orEmpty().map { if (it.name == old) it.copy(name = nm) else it })
     }
     fun applyUserPreset(p: UserPreset) { applyUserPreset(p, null) }
-    /** [ext]：.mkx 里带来的外部文件（包内路径 → 内容）；null = 本机预设 / 文本码 */
+    /** [ext]：.mvscp（旧 .mkx）里带来的外部文件（包内路径 → 内容）；null = 本机预设 / 文本码 */
     private fun applyUserPreset(p: UserPreset, ext: Map<String, ByteArray>?) {
         if (p.mode == 1) setPitchSemis(p.semis)
         if (p.mode == 2) {
@@ -1578,7 +1578,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         android.os.Handler(android.os.Looper.getMainLooper()).post { kxMixerFollow(card.kxOn, ask = card.kxOn) }
     }
 
-    /** 分享预设：[pack] = false 文本码（系统分享文字）；true 打包 .mkx（preset.json + files/，FileProvider 分享） */
+    /** 分享预设：[pack] = false 文本码（系统分享文字）；true 打包 .mvscp（preset.json + files/，FileProvider 分享） */
     fun sharePreset(p: UserPreset, pack: Boolean = false) {
         if (!pack || p.card?.hasExternal != true) {
             val code = p.toShareCode()
@@ -1628,7 +1628,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
         return importPresetText(text, tr("剪贴板里没有预设分享码"))
     }
-    /** test11：「从文件导入」——读含分享码的文本文件（.txt 等，≤ 1 MB）；zip 容器（.mkx）暂未支持，给出提示 */
+    /** 「从文件导入」：zip 开头的按 .mvscp / 旧 .mkx 预设包导入（看内容不看后缀），其余按含分享码的文本文件读 */
     fun importPresetFromUri(u: android.net.Uri) {
         Thread {
             val bytes = runCatching { ctx.contentResolver.openInputStream(u)!!.use { ins ->
@@ -1644,10 +1644,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.start()
     }
-    /** .mkx：整包校验（大小 / zip slip / sha256，见 PresetMkx.unpack）后按预设导入，外部文件在套用时解到私有目录重新绑定 */
+    /** .mvscp / .mkx：整包校验（大小 / zip slip / sha256，见 PresetMkx.unpack）后按预设导入，外部文件在套用时解到私有目录重新绑定 */
     private fun importPresetMkx(bytes: ByteArray) {
         val u = runCatching { PresetMkx.unpack(bytes) }.getOrElse { e ->
-            L.w("导入 .mkx 失败：${e.message}")
+            L.w("导入预设包失败：${e.message}")
             _state.value = _state.value.copy(toast = tr("导入预设包失败：{0}", (e as? PresetMkx.MkxError)?.let { tr(it.key, *it.args) } ?: tr("预设包格式不对")))
             return
         }
@@ -5596,8 +5596,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fun nameOf(u: Uri) = (runCatching { AudioIo.displayName(ctx, u) }.getOrNull() ?: u.lastPathSegment ?: "").lowercase()
         val names = uris.associateWith { nameOf(it) }
         fun ext(u: Uri) = names[u]!!.substringAfterLast('.', "").substringBefore('?')
-        // test12：.mkx 预设包 → 导入预设；.mkxs → 皮肤；.kx / .kxrack → kX 机架
-        val mkx = uris.filter { ext(it) == "mkx" }
+        // test12：预设包 → 导入预设（test13 起 .mvscp，旧 .mkx 照认）；.mkxs → 皮肤；.kx / .kxrack → kX 机架
+        val mkx = uris.filter { PresetMkx.isPackageExt(ext(it)) }
         val skins = uris.filter { ext(it) == "mkxs" }
         val racks = uris.filter { ext(it) == "kx" || ext(it) == "kxrack" }
         val own = (mkx + skins + racks).toSet()

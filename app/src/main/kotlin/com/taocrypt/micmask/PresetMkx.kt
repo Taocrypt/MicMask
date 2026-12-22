@@ -8,7 +8,8 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * .mkx 预设包（test12，格式见 docs/preset-spec.md）：zip，里面
+ * .mvscp 预设包（test12 起，test13 由 .mkx 改名；格式见 docs/preset-spec.md）：zip，里面
+ * （导入端继续认旧后缀 .mkx，内部同一 zip 结构；preset.json 里的版本键仍叫 "mkx"）
  * - preset.json：{"mkx": 1, "app": "MicMask", "preset": <UserPreset v2>}；preset.card.files 列出每个外部文件的 path / sha256 / size；
  * - files/<path>：外部文件原样（kX 机架 .kxrack、Liveprog 脚本）。
  * 读包时：整包 ≤ [MAX_PACKAGE]、条目 ≤ [MAX_ENTRIES]、单个文件 ≤ [MAX_FILE]（按实际解压字节数计，不信 zip 头）；
@@ -17,11 +18,16 @@ import java.util.zip.ZipOutputStream
  */
 object PresetMkx {
     const val FORMAT = 1
-    const val EXT = ".mkx"
+    const val EXT = ".mvscp"
+    /** 旧后缀（test12 导出的包），导入照认 */
+    const val LEGACY_EXT = ".mkx"
+    /** 后缀（不带点、小写）是不是预设包 */
+    fun isPackageExt(ext: String) = ext == EXT.drop(1) || ext == LEGACY_EXT.drop(1)
     const val MAX_PACKAGE = 8 shl 20
     const val MAX_FILE = 4 shl 20
     const val MAX_ENTRIES = 32
-    const val MIME = "application/zip"
+    /** 分享 MIME：系统不认识 .mvscp，用通用二进制（application/zip 会让部分接收方按压缩包改名 / 解压），文件名保持 .mvscp */
+    const val MIME = "application/octet-stream"
 
     class MkxError(val key: String, vararg val args: Any) : Exception(key)
     class Unpacked(val preset: UserPreset, val files: Map<String, ByteArray>)
@@ -55,7 +61,7 @@ object PresetMkx {
 
     fun unpack(bytes: ByteArray): Unpacked {
         if (bytes.size > MAX_PACKAGE) throw MkxError("预设包过大（上限 {0} MB）", MAX_PACKAGE shr 20)
-        if (!isZip(bytes)) throw MkxError("不是 .mkx 预设包")
+        if (!isZip(bytes)) throw MkxError("不是 .mvscp 预设包")
         var json: ByteArray? = null
         val files = HashMap<String, ByteArray>()
         var n = 0; var total = 0L
