@@ -5395,9 +5395,8 @@ class InjectorService : Binder {
         val list = am?.activeRecordingConfigurations ?: return 0
         val getUid = android.media.AudioRecordingConfiguration::class.java.getMethod("getClientUid")
         // round7 N15：手动目标只数 ARMED 的 uid（以前输入法等非目标录音也算「目标在录」，还会触发「目标开麦」裁积压）；系统藏起 uid（-1）时照旧计入
-        list.count { val u = getUid.invoke(it) as Int
-            if (u == Process.myUid() || u == ShellAudioRecord.REC_UID || (u == callerUid && u >= 0) || telephonyRec(it)) false
-            else if (!scopeAll && u >= 0) u in targetUids else true }
+        list.count { TargetOpenRules.countRecording(getUid.invoke(it) as Int, scopeAll, targetUids,
+            callerUid, Process.myUid(), ShellAudioRecord.REC_UID, telephonyRec(it)) }
     }.getOrDefault(0)
 
     /**
