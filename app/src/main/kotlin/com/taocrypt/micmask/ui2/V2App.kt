@@ -2301,13 +2301,18 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
     val has = st.kxCur.isNotEmpty()
     val on = st.kxOn && has
     val autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_KX != 0
+    // test11：整卡折叠（与其他模块卡一致：点标题栏切换；折叠时仍显示总开关与一行状态），记在 Prefs kx_card_open
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var open by remember { mutableStateOf(com.taocrypt.micmask.Prefs.main(ctx).getBoolean("kx_card_open", true)) }
+    val setOpen = { v: Boolean -> open = v; com.taocrypt.micmask.Prefs.main(ctx).edit().putBoolean("kx_card_open", v).apply() }
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(tr("kX 机架"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text((if (open) "▾ " else "▸ ") + tr("kX 机架"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                 Text(tr("0 ms"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(end = 10.dp))
-                Switch(checked = on, onCheckedChange = { if (it && !has) pick() else vm.setKxOn(it) })
+                Switch(checked = on, onCheckedChange = { if (it && !has) pick() else vm.setKxOn(it); if (it) setOpen(true) })
             }
+            if (!open) { KxStatusLine(vm, st, on); return@Column }
             // 当前机架名 + 上一套 / 下一套
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 val many = st.kxRacks.size > 1
@@ -2629,6 +2634,17 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
             KnobRow(vm, st, listOf(ctlEcho, ctlEchoMs, ctlEchoFb))
             Text(tr("合唱 / 回声 / 混响为单声道，对方能听到；立体声类效果（声场展宽、交叉馈送）仅耳返，麦克风是单声道，这里不提供。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
         }
+        ModCard(modOut.title, tr("0 ms"), modOut.isOn(p), { vm.setFxModule(modOut.idxs, it, modOut.defaults) }) {
+            // test11：四个旋钮一行等宽四列；窄屏缩小旋钮而不换行，标签 / 数值单行不溢出
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                listOf(ctlOutWide, ctlSoftClip, ctlLimTh, ctlLimRel).forEach { c ->
+                    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                        val ks = minOf(56.dp, maxWidth - 8.dp).coerceAtLeast(32.dp)
+                        Knob(tr(c.label), c.norm(st.fxCard[c.idx]), size = ks, text = c.show(st.fxCard[c.idx]), reset = c.norm(FxChain.neutral()[c.idx]), oneLine = true) { vm.setFx(2, c.idx, c.denorm(it)) }
+                    }
+                }
+            }
+        }
         KxRackCard(vm, st)
         ModCard("高级（JamesDSP）", if (j.on) tr("约 0 ms（推算）") else tr("0 ms"), j.on, { vm.setJdsp(j.copy(on = it)) },
             autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_JDSP != 0) {
@@ -2664,12 +2680,6 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
                 TextButton(tr("选择 .eel 脚本"), onClick = { eelPicker.launch(arrayOf("*/*")) })
             }
             Text(tr("JamesDSP 引擎接在声卡链末端：单声道复制成立体声处理后取左声道。liveprog 是 EEL2 脚本（@init / @sample），部分立体声脚本在单声道下效果会不同。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
-        }
-        ModCard(modOut.title, tr("0 ms"), modOut.isOn(p), { vm.setFxModule(modOut.idxs, it, modOut.defaults) }) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                ValKnob(tr(ctlOutWide.label), p[FxChain.P_OUT], -24f, 24f, ctlOutWide.show(p[FxChain.P_OUT]), 0f) { vm.setFx(2, FxChain.P_OUT, it) }
-            }
-            KnobRow(vm, st, listOf(ctlSoftClip, ctlLimTh, ctlLimRel))
         }
         Text(tr("未启用的模块默认收起，点标题展开。双击旋钮或推子复位。耳返开关在设置里，外放会啸叫，请戴耳机。"), Modifier.padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 12.sp, color = Summary)
     }
@@ -3553,7 +3563,7 @@ private fun RepoPreviewRow(vm: MainViewModel, m: ModelRepo.RModel) {
 
 /** 仿真旋钮：上下拖动调值，270° 行程 */
 @Composable
-fun Knob(label: String, value: Float, size: Dp = 64.dp, text: String? = null, reset: Float? = null, onChange: (Float) -> Unit) {
+fun Knob(label: String, value: Float, size: Dp = 64.dp, text: String? = null, reset: Float? = null, oneLine: Boolean = false, onChange: (Float) -> Unit) {
     val track = MiuixTheme.colorScheme.secondaryContainer
     val accent = MiuixTheme.colorScheme.primary
     val body = MiuixTheme.colorScheme.surfaceContainerHigh
@@ -3575,8 +3585,9 @@ fun Knob(label: String, value: Float, size: Dp = 64.dp, text: String? = null, re
             drawLine(accent, center + Offset(cos(a), sin(a)) * (r * 0.25f), center + Offset(cos(a), sin(a)) * (r * 0.6f),
                 strokeWidth = sw * 0.7f, cap = StrokeCap.Round)
         }
-        Text(label, fontSize = 12.sp)
-        Text(text ?: "${(value * 100).roundToInt()}", fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        val ov = if (oneLine) androidx.compose.ui.text.style.TextOverflow.Ellipsis else androidx.compose.ui.text.style.TextOverflow.Clip
+        Text(label, fontSize = 12.sp, maxLines = if (oneLine) 1 else Int.MAX_VALUE, overflow = ov, softWrap = !oneLine, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Text(text ?: "${(value * 100).roundToInt()}", fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = if (oneLine) 1 else Int.MAX_VALUE, overflow = ov, softWrap = !oneLine)
     }
 }
 

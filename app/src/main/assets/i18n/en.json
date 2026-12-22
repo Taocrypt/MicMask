@@ -2768,9 +2768,6 @@
   "下一个": "Next",
   "返回（收起到紧凑态）": "Back (to compact)",
   "排序": "Sort",
-  "按名称正序": "Name A→Z",
-  "按名称倒序": "Name Z→A",
-  "机架加载顺序": "Rack load order",
   "已固定到首页第 {0} 个旋钮": "Pinned to home knob {0}",
   "为首页第 {0} 个旋钮选参数": "Pick a parameter for home knob {0}",
   "长按下面任一参数": "Long-press any parameter below",
@@ -2804,5 +2801,10 @@
   "机架名称": "Rack name",
   "首页旋钮已固定 {0} / {1}": "Home knobs pinned {0} / {1}",
   "已固定 {0}": "Pinned {0}",
-  "首页 {0} 个旋钮都已固定，先取消一个": "All {0} home knobs are pinned; unpin one first"
+  "首页 {0} 个旋钮都已固定，先取消一个": "All {0} home knobs are pinned; unpin one first",
+  "默认顺序": "Default order",
+  "名称正序": "Name A→Z",
+  "名称倒序": "Name Z→A",
+  "排序：{0}": "Sort: {0}",
+  "搜索插件": "Search plugins"
 }

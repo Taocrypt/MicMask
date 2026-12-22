@@ -75,7 +75,6 @@ class KxMixerService : Service() {
     private var folded: MutableSet<Int> = HashSet(); private var foldRack = ""
     private var restoreOpen = -1
     private val mqPaused = HashSet<String>()
-    private var search: android.widget.EditText? = null
     private var lastRev = -1; private var lastCur = ""; private var lastOn = false
 
     private val prefs get() = Prefs.main(applicationContext)
@@ -115,8 +114,6 @@ class KxMixerService : Service() {
         root = r
         ball = makeBall()
         r.addView(ball)
-        // 搜索时窗口可聚焦且 WATCH_OUTSIDE_TOUCH：点窗外收起输入法并恢复 NOT_FOCUSABLE
-        r.setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_OUTSIDE && imeOn) setFocusable(false); false }
         wm.addView(r, lp)
         p.registerOnSharedPreferenceChangeListener(prefL)
         runCatching { registerReceiver(screenRx, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON) }) }
@@ -125,6 +122,7 @@ class KxMixerService : Service() {
     }
 
     private fun remove() {
+        KxSearchInput.close()
         h.removeCallbacks(tick); ph.removeCallbacksAndMessages(null)
         runCatching { prefs.unregisterOnSharedPreferenceChangeListener(prefL) }
         runCatching { unregisterReceiver(screenRx) }
@@ -304,9 +302,9 @@ class KxMixerService : Service() {
     /** 按当前模式重建面板（紧凑态 / 机架页各用皮肤里的一个布局；皮肤没有 rack 布局时用内置默认皮肤的） */
     private fun build() {
         val r = root ?: return
-        if (imeOn) setFocusable(false)   // 重建会换掉 EditText：先收起输入法、恢复 NOT_FOCUSABLE
+        if (imeOn) setFocusable(false)   // 重建会换掉搜索行：先关掉输入界面
         skinView?.let { mqPaused.clear(); mqPaused.addAll(it.marqueePaused) }
-        panel?.let { r.removeView(it) }; panel = null; skinView = null; video = null; search = null
+        panel?.let { r.removeView(it) }; panel = null; skinView = null; video = null; searchShow = null; searchClear = null
         val rs = res
         ball?.visibility = if (mode == BALL || rs == null) View.VISIBLE else View.GONE
         if (mode == BALL || rs == null) placeBall() else if (lastPlaced == BALL) placePanel()
@@ -340,7 +338,6 @@ class KxMixerService : Service() {
                     sv.listTopInset = bh.toFloat()
                     pn.addView(searchBar(scale), FrameLayout.LayoutParams(lb.width().toInt(), bh).apply { leftMargin = lb.left.toInt(); topMargin = lb.top.toInt() })
                 }
-                sv.setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN && imeOn) setFocusable(false); false }
             }
             r.addView(pn, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             panel = pn; skinView = sv
@@ -350,118 +347,110 @@ class KxMixerService : Service() {
     }
 
     /**
-     * 悬浮窗默认 FLAG_NOT_FOCUSABLE（不抢其他 App 的输入法与返回键）；点搜索框时临时去掉（同时去掉 ALT_FOCUSABLE_IM，
-     * 加 NOT_TOUCH_MODAL + WATCH_OUTSIDE_TOUCH 免得挡住底下 App，softInputMode=adjustPan|stateVisible），
-     * 等窗口真拿到焦点再 showSoftInput（0 / 80 / 200 / 400 ms 重试，最后一次 SHOW_FORCED 兜底）。
-     * 失焦（点列表 / 点窗外 / 按返回 / 输入法「完成」）或收起时 hide 并恢复。用 [imeOn] 记状态而不是 hasFocus：
-     * clearFocus 在触摸模式下会把焦点又塞回第一个可聚焦的 EditText，hasFocus 判据会让第二次点击不再弹键盘。
+     * test11：面板窗口始终 FLAG_NOT_FOCUSABLE，不再临时改 flags（test10 的去 NOT_FOCUSABLE + showSoftInput 重试在 vivo OriginOS 真机无效）。
+     * 点面板里的搜索框 → [KxSearchInput] 另开可聚焦的输入界面（首选透明 Activity，700 ms 内没起来改用独立可聚焦浮窗），
+     * 文字逐字回传到这里过滤。[setFocusable] 只剩「确保面板 flags 为原样」一个用途（旧调用点保留），并顺带关掉输入界面。
      */
     private var imeOn = false
     private fun setFocusable(on: Boolean) {
+        if (on) { openInput(); return }
+        if (KxSearchInput.shown != 0 || KxSearchInput.sink != null) KxSearchInput.close()
+        imeOn = false
         val r = root ?: return
         val F = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE; val A = WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
         val M = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL; val O = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-        val imm = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-        val et = search
-        if (!on) {
-            h.removeCallbacks(imeRetry)
-            if (et != null) { imm?.hideSoftInputFromWindow(et.windowToken, 0); et.clearFocus() }
-        }
-        imeOn = on && et != null
-        val want = if (imeOn) (lp.flags and (F or A).inv()) or M or O else (lp.flags or F) and (M or O).inv()
-        val sim = if (imeOn) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-                  else WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
-        if (want != lp.flags || sim != lp.softInputMode) { lp.flags = want; lp.softInputMode = sim; runCatching { wm.updateViewLayout(r, lp) } }
-        if (imeOn && et != null) { et.requestFocus(); imeTry = 0; h.removeCallbacks(imeRetry); h.post(imeRetry) }
+        val want = ((lp.flags or F) and (A or M or O).inv())
+        if (want != lp.flags) { lp.flags = want; lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED; runCatching { wm.updateViewLayout(r, lp) } }
     }
-    private var imeTry = 0
-    private val imeRetry = object : Runnable {
-        override fun run() {
-            val et = search ?: return
-            if (!imeOn) return
-            val imm = getSystemService(android.view.inputmethod.InputMethodManager::class.java) ?: return
-            if (!et.isFocused) et.requestFocus()
-            val last = imeTry >= 3
-            val ok = et.hasWindowFocus() && imm.showSoftInput(et, if (last) @Suppress("DEPRECATION") android.view.inputmethod.InputMethodManager.SHOW_FORCED else android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-            if (!ok && last && android.os.Build.VERSION.SDK_INT >= 30) et.windowInsetsController?.show(android.view.WindowInsets.Type.ime())
-            if (!ok && !last) { imeTry++; h.postDelayed(this, longArrayOf(80, 200, 400)[imeTry - 1]) }
-        }
+    private val inputSink = object : KxSearchInput.Sink {
+        override fun onText(s: String) { h.post { if (query != s) { query = s; restoreOpen = -1; searchShow?.text = s; searchClear?.invalidate(); skinView?.invalidate() } } }
+        override fun onClosed() { h.post { imeOn = false; searchShow?.isActivated = false } }
+    }
+    private fun openInput() {
+        if (root == null) return
+        setFocusable(false)   // 先确保面板 flags 原样
+        imeOn = true; searchShow?.isActivated = true
+        KxSearchInput.open(this, query, inputSink)
     }
 
-    /** 展开页搜索是否展开（收起时只剩放大镜按钮；有搜索词时总是展开） */
-    private var searchOpen = false
-    /** 排序：0 = 机架加载顺序，1 = 名称正序，2 = 名称倒序；按机架记在 km_sort_<机架 id> */
-    private fun sortMode(): Int = prefs.getInt("km_sort_" + (vm()?.state?.value?.kxCur.orEmpty()), 0).coerceIn(0, 2)
-    private fun setSortMode(m: Int) { prefs.edit().putInt("km_sort_" + (vm()?.state?.value?.kxCur.orEmpty()), m).apply() }
+    /** 展开页搜索行是否展开（折叠时只剩折叠头：「搜索」+ 当前排序标识 + 排序按钮；有搜索词时总是展开）；记在 km_search_open */
+    private var searchOpen: Boolean
+        get() = query.isNotEmpty() || prefs.getBoolean("km_search_open", true)
+        set(v) { prefs.edit().putBoolean("km_search_open", v).apply() }
+    /** 排序：0 = 默认顺序（机架加载顺序），1 = 插件名正序，2 = 插件名倒序；按机架记在 km_sort_<机架 id> */
+    private fun sortMode(): Int = prefs.getInt("km_sort_" + rackId(), 0).coerceIn(0, 2)
+    private fun setSortMode(m: Int) { prefs.edit().putInt("km_sort_" + rackId(), m).apply() }
+    private fun sortLabel(m: Int = sortMode()) = when (m) { com.taocrypt.micmask.kx.KxSort.ASC -> tr("名称正序"); com.taocrypt.micmask.kx.KxSort.DESC -> tr("名称倒序"); else -> tr("默认顺序") }
+    private var searchShow: android.widget.TextView? = null
+    private var searchClear: View? = null
 
     /**
-     * 展开页面板内的工具条：[放大镜：展开 / 收起搜索] [搜索框 + ×（展开时）] [排序：默认 → 名称正序 → 倒序]。
-     * 搜索框即时过滤插件（类型名 / 实例名 / 中英类别名 / 拼音首字母）。样式可由皮肤 styles.types.search 覆盖（color / stroke / radius / textColor / fontSize / iconColor）。
+     * 展开页面板内的搜索行（占列表区域顶部一条，列表让出高度）：
+     *  展开：[▾ 折叠] [搜索框（点按另开输入界面）+ ×] [排序按钮紧挨在输入框右侧]
+     *  折叠：[▸ 展开] [「搜索插件」+ 当前排序标识] [排序按钮]
+     * 排序按 默认顺序 → 名称正序 → 名称倒序 循环，切换时 toast 当前排序。样式可由皮肤 styles.types.search 覆盖（color / stroke / radius / textColor / fontSize / iconColor）。
      */
     private fun searchBar(scale: Float): View {
         val def = com.taocrypt.micmask.skin.SkinStyle(color = 0xF2202428.toInt(), radius = 8f, stroke = com.taocrypt.micmask.skin.SkinStroke(1f, 0x59FFFFFF),
             textColor = 0xFFFFFFFF.toInt(), iconColor = 0xE6FFFFFF.toInt(), fontSize = 13f)
         val sy = res?.loaded?.r?.styles?.types?.get("search")?.over(def) ?: def
         val ic = sy.iconColor ?: 0xE6FFFFFF.toInt()
-        if (query.isNotEmpty()) searchOpen = true
-        val bar = FrameLayout(this)
+        val tc = sy.textColor ?: 0xFFFFFFFF.toInt()
+        val bar = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         bar.setPadding(dp(4f * scale), dp(3f * scale), dp(4f * scale), dp(3f * scale))
         val btn = dp(30f * scale)
-        val et = object : android.widget.EditText(this) {
-            // 输入法开着时返回键先到这里（setOnKeyListener 收不到）：收起输入法并恢复 NOT_FOCUSABLE
-            override fun onKeyPreIme(k: Int, e: android.view.KeyEvent): Boolean {
-                if (k == android.view.KeyEvent.KEYCODE_BACK && e.action == android.view.KeyEvent.ACTION_UP && imeOn) { setFocusable(false); return true }
-                return super.onKeyPreIme(k, e)
-            }
-        }.apply {
-            setText(query); setSelection(query.length)
-            hint = tr("搜索插件（名称 / 类别 / 拼音首字母）")
-            textSize = (sy.fontSize ?: 13f) * scale; setSingleLine(); setTextColor(sy.textColor ?: 0xFFFFFFFF.toInt())
-            setHintTextColor(((sy.textColor ?: 0xFFFFFFFF.toInt()) and 0xFFFFFF) or 0xB3000000.toInt())
-            // 不透明深底 + 细描边：任何皮肤背景上都看得清（test9 的 15% 白太透）
-            background = GradientDrawable().apply { cornerRadius = dp((sy.radius ?: 8f) * scale).toFloat(); setColor(sy.color ?: 0xF2202428.toInt())
-                sy.stroke?.let { setStroke(dp(it.width).coerceAtLeast(1), it.color) } }
-            setPadding(dp(8f * scale), 0, dp(28f * scale), 0)
-            gravity = Gravity.CENTER_VERTICAL
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            isFocusableInTouchMode = true
-            setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_UP && !imeOn) setFocusable(true); false }
-            setOnEditorActionListener { _, _, _ -> setFocusable(false); true }
-            setOnKeyListener { _, k, e -> if (k == android.view.KeyEvent.KEYCODE_BACK && e.action == android.view.KeyEvent.ACTION_UP) { setFocusable(false); true } else false }
-            setOnFocusChangeListener { _, f -> if (!f && imeOn) setFocusable(false) }
-            addTextChangedListener(object : android.text.TextWatcher {
-                override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
-                override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
-                override fun afterTextChanged(e: android.text.Editable?) { query = e?.toString().orEmpty(); restoreOpen = -1; skinView?.invalidate() }
-            })
+        val fieldBg = GradientDrawable().apply { cornerRadius = dp((sy.radius ?: 8f) * scale).toFloat(); setColor(sy.color ?: 0xF2202428.toInt())
+            sy.stroke?.let { setStroke(dp(it.width).coerceAtLeast(1), it.color) } }
+        // 显示用的「输入框」：不可聚焦（面板窗口保持 NOT_FOCUSABLE），点按另开输入界面；文字随输入实时更新
+        val show = android.widget.TextView(this).apply {
+            text = query; hint = tr("搜索插件（名称 / 类别 / 拼音首字母）")
+            textSize = (sy.fontSize ?: 13f) * scale; setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(tc); setHintTextColor((tc and 0xFFFFFF) or 0xB3000000.toInt())
+            background = fieldBg; setPadding(dp(8f * scale), 0, dp(28f * scale), 0); gravity = Gravity.CENTER_VERTICAL
+            isFocusable = false; isClickable = true
+            setOnClickListener { openInput() }
         }
-        search = et
+        searchShow = show
+        val clear = IconView("@clear", ic).apply { setOnClickListener { if (query.isNotEmpty()) { query = ""; show.text = ""; restoreOpen = -1; invalidate(); skinView?.invalidate(); if (KxSearchInput.shown != 0) KxSearchInput.close() } } }
+        searchClear = clear
         val field = FrameLayout(this)
-        field.addView(et, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        field.addView(IconView("@clear", ic).apply { setOnClickListener { et.setText("") } }, FrameLayout.LayoutParams(dp(28f * scale), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
-        val sort = IconView("@sort", ic).apply {
-            contentDescription = tr("排序")
-            setOnClickListener { setSortMode((sortMode() + 1) % 3); invalidate(); skinView?.invalidate()
-                runCatching { android.widget.Toast.makeText(this@KxMixerService, when (sortMode()) { 1 -> tr("按名称正序"); 2 -> tr("按名称倒序"); else -> tr("机架加载顺序") }, android.widget.Toast.LENGTH_SHORT).show() } }
+        field.addView(show, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        field.addView(clear, FrameLayout.LayoutParams(dp(28f * scale), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
+        // 折叠头：「搜索插件 · 当前排序」，点按展开
+        val head = android.widget.TextView(this).apply {
+            textSize = (sy.fontSize ?: 13f) * scale; setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(tc); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6f * scale), 0, dp(4f * scale), 0)
+            isClickable = true
         }
-        val toggle = IconView("@search", ic).apply { contentDescription = tr("搜索") }
+        val toggle = IconView("@chev", ic).apply { contentDescription = tr("搜索") }
+        val sort = IconView("@sort", ic).apply { contentDescription = tr("排序") }
         fun apply() {
-            field.visibility = if (searchOpen) View.VISIBLE else View.GONE
-            toggle.active = searchOpen; toggle.invalidate()
+            val open = searchOpen
+            field.visibility = if (open) View.VISIBLE else View.GONE
+            head.visibility = if (open) View.GONE else View.VISIBLE
+            head.text = tr("搜索插件") + " · " + tr("排序：{0}", sortLabel())
+            toggle.active = !open; toggle.invalidate()
+            sort.contentDescription = tr("排序：{0}", sortLabel())
         }
-        toggle.setOnClickListener {
-            searchOpen = !searchOpen
-            if (!searchOpen) { setFocusable(false); if (query.isNotEmpty()) et.setText("") }
+        val flip = View.OnClickListener {
+            val open = !searchOpen
+            if (!open) { setFocusable(false); if (query.isNotEmpty()) { query = ""; show.text = ""; skinView?.invalidate() } }
+            searchOpen = open
             apply()
-            if (searchOpen) setFocusable(true)
         }
-        bar.addView(toggle, FrameLayout.LayoutParams(btn, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START))
-        bar.addView(field, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { leftMargin = btn + dp(2f); rightMargin = btn + dp(2f) })
-        bar.addView(sort, FrameLayout.LayoutParams(btn, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
+        toggle.setOnClickListener(flip); head.setOnClickListener(flip)
+        sort.setOnClickListener {
+            setSortMode(com.taocrypt.micmask.kx.KxSort.next(sortMode())); sort.invalidate(); apply(); skinView?.invalidate()
+            toast(tr("排序：{0}", sortLabel()))
+        }
+        bar.addView(toggle, android.widget.LinearLayout.LayoutParams(btn, ViewGroup.LayoutParams.MATCH_PARENT))
+        bar.addView(field, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { leftMargin = dp(2f) })
+        bar.addView(head, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        bar.addView(sort, android.widget.LinearLayout.LayoutParams(btn, ViewGroup.LayoutParams.MATCH_PARENT).apply { leftMargin = dp(2f) })
         apply()
         return bar
     }
-    /** 小图标按钮（SkinIcons 自绘；@clear 画成 ×；@sort 按当前排序画三态：默认 = 三道等长线、正序 = 由短到长 + ↓、倒序 = 由长到短 + ↑）。[active] 时画浅色圆底 */
+    /** 小图标按钮（SkinIcons 自绘；@clear 画成 ×；@sort 按当前排序画三态：默认 = 三道等长线、正序 = 由短到长 + ↓、倒序 = 由长到短 + ↑）。[active] 时画浅色圆底（@chev 不画底：active = 折叠，画 ▸，否则 ▾） */
     private inner class IconView(val name: String, val color: Int = 0xE6FFFFFF.toInt()) : View(this@KxMixerService) {
         var active = false
         private val pnt = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { style = android.graphics.Paint.Style.STROKE; strokeCap = android.graphics.Paint.Cap.ROUND; this.color = color }
@@ -470,7 +459,7 @@ class KxMixerService : Service() {
         override fun onDraw(c: android.graphics.Canvas) {
             val r = android.graphics.RectF(0f, 0f, width.toFloat(), height.toFloat())
             val sq = minOf(width, height) * 0.9f
-            if (active || isPressed) c.drawRoundRect(r.centerX() - sq / 2, r.centerY() - sq / 2, r.centerX() + sq / 2, r.centerY() + sq / 2, sq / 4, sq / 4, bg)
+            if ((active && name != "@chev") || isPressed) c.drawRoundRect(r.centerX() - sq / 2, r.centerY() - sq / 2, r.centerX() + sq / 2, r.centerY() + sq / 2, sq / 4, sq / 4, bg)
             when (name) {
                 "@clear" -> { if (query.isEmpty()) return; val d = minOf(width, height) * 0.18f; pnt.strokeWidth = d / 2.5f
                     c.drawLine(r.centerX() - d, r.centerY() - d, r.centerX() + d, r.centerY() + d, pnt); c.drawLine(r.centerX() - d, r.centerY() + d, r.centerX() + d, r.centerY() - d, pnt) }
@@ -486,6 +475,7 @@ class KxMixerService : Service() {
                         else { c.drawLine(ax - 3f * u, top + 3f * u, ax, top, pnt); c.drawLine(ax + 3f * u, top + 3f * u, ax, top, pnt) }
                     }
                 }
+                "@chev" -> com.taocrypt.micmask.skin.SkinIcons.draw(c, if (active) "@chevronRight" else "@chevronDown", r, color, frac = 0.6f)
                 else -> com.taocrypt.micmask.skin.SkinIcons.draw(c, name, r, color, frac = 0.55f)
             }
         }
@@ -642,7 +632,7 @@ class KxMixerService : Service() {
             val shown0 = r.slots.filter { q.isEmpty() || com.taocrypt.micmask.kx.KxSearch.matches(it, q) { t -> tr(t) } }
             // test10：排序（默认 = 机架加载顺序；名称按当前语言的显示名，中文按 Collator 排）
             val coll = java.text.Collator.getInstance(java.util.Locale.getDefault())
-            val shown = when (sortMode()) { 1 -> shown0.sortedWith { a, b -> coll.compare(a.name, b.name) }; 2 -> shown0.sortedWith { a, b -> coll.compare(b.name, a.name) }; else -> shown0 }
+            val shown = com.taocrypt.micmask.kx.KxSort.apply(shown0, sortMode(), { a, b -> coll.compare(a, b) }) { it.name }
             val pn = pins()
             if (pinTarget >= 0) {
                 val cur = com.taocrypt.micmask.kx.KxPins.resolve(r, pn).getOrNull(pinTarget)
@@ -652,10 +642,12 @@ class KxMixerService : Service() {
                     SkinView.Act(tr("完成"), true) { pinTarget = -1; skinView?.invalidate() },
                 ))
             }
-            // 顶部一行：全部折叠 / 全部展开 / 整套恢复导入值
+            // 顶部一行：全部折叠 / 全部展开（合并为一个切换按钮：全部展开时显示「全部折叠」，否则「全部展开」）/ 整套恢复导入值
+            val foldable = r.slots.filter { sl -> sl.paramDefs.any { it.name != "保留" && it.max > it.min } }.map { it.pgm }
+            val collapseNext = com.taocrypt.micmask.kx.KxSort.foldAllNext(foldable, fs)
             out += SkinView.Row.Actions(listOf(
-                SkinView.Act(tr("全部折叠"), q.isEmpty() && fs.size < r.slots.size) { fs.clear(); r.slots.forEach { fs += it.pgm }; saveFold(); skinView?.invalidate() },
-                SkinView.Act(tr("全部展开"), q.isEmpty() && fs.isNotEmpty()) { fs.clear(); saveFold(); skinView?.invalidate() },
+                SkinView.Act(if (collapseNext) tr("全部折叠") else tr("全部展开"), q.isEmpty() && foldable.isNotEmpty()) {
+                    if (collapseNext) { fs.clear(); fs.addAll(foldable) } else fs.clear(); saveFold(); skinView?.invalidate() },
                 SkinView.Act(tr("整套恢复导入值"), r.slots.any { !it.isImported() }) { vm()?.restoreKx(null, false); skinView?.invalidate() },
             ))
             if (shown.isEmpty()) out += SkinView.Row.Title(tr("没有匹配「{0}」的插件", q), "", null, null)

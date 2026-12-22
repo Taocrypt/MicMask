@@ -117,6 +117,17 @@
             android:excludeFromRecents="true"
             android:taskAffinity="com.taocrypt.micmask.crash"
             android:theme="@style/Theme.MicMask.Crash" />
+        <!-- test11：悬浮调音台搜索输入（透明对话框样式，独立任务栈，不进最近任务，离开即结束） -->
+        <activity
+            android:name=".KxSearchInputActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.taocrypt.micmask.kxinput"
+            android:launchMode="singleInstance"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|uiMode|screenLayout|smallestScreenSize"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustPan"
+            android:theme="@style/Theme.MicMask.KxInput" />
         <!-- Tailscale 插件宿主：插件 .so 只加载进 :ts 进程，崩溃不影响 App -->
         <service
             android:name=".link.TsService"
