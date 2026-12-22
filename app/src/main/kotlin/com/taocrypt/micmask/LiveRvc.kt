@@ -2084,15 +2084,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
     }
 
-    /** 输入降噪：只处理新进来的 adv 个样本（前面带 2048 个上下文），接到 dnHist 末尾；返回降噪后的窗口 */
+    /** 按采集实际推进量更新输入降噪历史。 */
     private fun denoiseWindow(win48: FloatArray, adv: Int): FloatArray {
-        val ctxN = 2048
-        val a = if (dnFresh) WIN48 - ctxN else adv.coerceIn(1, WIN48 - ctxN)
-        val s0 = WIN48 - a - ctxN
-        val y = tgIn.process(win48.copyOfRange(s0, WIN48), ctxN)
-        System.arraycopy(dnHist, a, dnHist, 0, WIN48 - a)
-        System.arraycopy(y, ctxN, dnHist, WIN48 - a, a)
-        if (dnFresh) System.arraycopy(y, 0, dnHist, s0, ctxN)
+        tgIn.appendWindow(win48, dnHist, adv, dnFresh)
         dnFresh = false
         return dnHist
     }

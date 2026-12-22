@@ -92,20 +92,35 @@ class TorchGate(
 
     /** All reads of x finish before reconstruction writes output, so the live synth can filter its owned wave in place. */
     fun process(x: FloatArray, learnFrom: Int = 0, output: FloatArray): FloatArray {
-        val n = x.size
-        require(output.size == n)
+        require(output.size == x.size)
+        return processRange(x, 0, learnFrom, output, 0)
+    }
+
+    /** Update the denoised window in place. The FFT context is bounded by the
+     * actual overlap; a skipped block can leave fewer than nFft samples or none. */
+    internal fun appendWindow(x: FloatArray, history: FloatArray, advance: Int, fresh: Boolean): FloatArray {
+        require(x !== history && x.size == history.size && x.size >= nFft && advance > 0)
+        val count = if (fresh) x.size else minOf(advance, x.size)
+        val overlap = x.size - count
+        val context = minOf(nFft, overlap)
+        if (overlap > 0) history.copyInto(history, 0, count, x.size)
+        return processRange(x, overlap - context, if (fresh) nFft else context, history, context)
+    }
+
+    private fun processRange(x: FloatArray, start: Int, learnFrom: Int, output: FloatArray, skip: Int): FloatArray {
+        val n = x.size - start
         if (n < nFft / 2 + 1) {
-            if (x !== output) x.copyInto(output)
+            if (x !== output) x.copyInto(output, start + skip, start + skip)
             return output
         }
         val pad = nFft / 2
         val work = workspace?.takeIf { it.length == n } ?: Workspace(n).also { workspace = it }
         // center=True，反射填充
         val xp = work.padded
-        x.copyInto(xp, pad)
+        x.copyInto(xp, pad, start)
         for (i in 0 until pad) {
-            xp[i] = x[pad - i]
-            xp[pad + n + i] = x[n - 2 - i]
+            xp[i] = x[start + pad - i]
+            xp[pad + n + i] = x[x.size - 2 - i]
         }
         val nFr = work.frames
         val sRe = work.spectrumRe; val sIm = work.spectrumIm
@@ -166,7 +181,10 @@ class TorchGate(
         val out = work.output; out.fill(0.0)
         val wsum = work.windowSum
         val ht = kT.size / 2
-        for (f in 0 until nFr) {
+        // Context spectra still contribute to smoothing. Only skip inverse
+        // transforms whose entire overlap-add support precedes the new data.
+        val firstFrame = maxOf(0, Math.floorDiv(pad + skip - nFft, hop) + 1)
+        for (f in firstFrame until nFr) {
             tmp.fill(0f)
             for (j in kT.indices) {
                 val row = mask[(f + j - ht).coerceIn(0, nFr - 1)]
@@ -180,9 +198,9 @@ class TorchGate(
             val o = f * hop
             for (i in 0 until nFft) out[o + i] += re[i] / nFft * win[i]
         }
-        for (i in output.indices) {
+        for (i in skip until n) {
             val j = i + pad
-            output[i] = if (wsum[j] > 1e-8) (out[j] / wsum[j]).toFloat() else 0f
+            output[start + i] = if (wsum[j] > 1e-8) (out[j] / wsum[j]).toFloat() else 0f
         }
         return output
     }
