@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -45,4 +47,25 @@ internal fun SmallBtn(t: String, primary: Boolean = false, outline: Boolean = fa
     }
     Text(t, m.clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 5.dp), fontSize = 13.sp, maxLines = 1,
         color = when { primary -> MiuixTheme.colorScheme.onPrimary; outline -> MiuixTheme.colorScheme.primary; else -> MiuixTheme.colorScheme.onSecondaryContainer })
+}
+
+/**
+ * test13：紧凑选项小卡（chip）网格：比 TextButton 小一号，选中高亮（主色底），放不下自动换行，不横向溢出。
+ * 声卡页 JamesDSP 卡的选项组（混响预设等）用它。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ChipGrid(labels: List<String>, sel: Int, modifier: Modifier = Modifier, onSel: (Int) -> Unit) {
+    FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        labels.forEachIndexed { i, t ->
+            val on = i == sel
+            val shape = RoundedCornerShape(10.dp)
+            Text(t, Modifier.clip(shape)
+                .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
+                .then(if (on) Modifier else Modifier.border(1.dp, MiuixTheme.colorScheme.secondaryContainer, shape))
+                .clickable { onSel(i) }.padding(horizontal = 10.dp, vertical = 5.dp),
+                fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+        }
+    }
 }

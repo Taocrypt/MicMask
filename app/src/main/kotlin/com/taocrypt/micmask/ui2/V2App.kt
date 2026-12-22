@@ -2354,11 +2354,8 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
             if (!open) return@Column
             JdspGroup("space", tr("空间 / 混响"), listOf(j.reverbOn), { vm.setJdsp(j.copy(reverbOn = it)) }) {
                 Text(tr("混响（progenitor）") + " · " + tr(com.taocrypt.micmask.inject.JdspCfg.REVERB_PRESETS.getOrElse(j.reverbPreset) { "默认" }), fontSize = 13.sp, color = Summary)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    com.taocrypt.micmask.inject.JdspCfg.REVERB_PRESETS.forEachIndexed { i, n ->
-                        TextButton(tr(n), onClick = { vm.setJdsp(j.copy(reverbPreset = i, reverbOn = true)) }, colors = if (j.reverbPreset == i) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors())
-                    }
-                }
+                // test13：小一号的选项小卡，选中高亮，换行排列（不再横向滚动 / 溢出）
+                ChipGrid(com.taocrypt.micmask.inject.JdspCfg.REVERB_PRESETS.map { tr(it) }, j.reverbPreset) { i -> vm.setJdsp(j.copy(reverbPreset = i, reverbOn = true)) }
             }
             JdspGroup("tone", tr("低音 / 音色"), listOf(j.bassOn, j.tubeOn), { vm.setJdsp(j.copy(bassOn = it, tubeOn = it)) }) {
                 JdspSwitchRow(tr("动态低音"), j.bassOn) { vm.setJdsp(j.copy(bassOn = it)) }
