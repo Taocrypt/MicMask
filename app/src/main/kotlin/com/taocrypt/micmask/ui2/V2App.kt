@@ -2462,12 +2462,30 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var open by remember { mutableStateOf(com.taocrypt.micmask.Prefs.main(ctx).getBoolean("kx_card_open", true)) }
     val setOpen = { v: Boolean -> open = v; com.taocrypt.micmask.Prefs.main(ctx).edit().putBoolean("kx_card_open", v).apply() }
+    // test13：打开 kX 时说明悬浮调音台跟随总开关（原「外观」页里的说明行），可勾「不再提醒」（Prefs kx_mixer_tip_off；悬浮窗设置「恢复默认」时清掉）
+    var mixerTip by remember { mutableStateOf(false) }
+    if (mixerTip) {
+        var never by remember { mutableStateOf(false) }
+        WindowDialog(show = true, title = tr("悬浮调音台"), summary = tr("打开 kX 即显示悬浮调音台；「最小化」收成侧边方块，关掉 kX 一并关闭。"), onDismissRequest = { mixerTip = false }) {
+            Column {
+                Row(Modifier.fillMaxWidth().clickable { never = !never }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(state = ToggleableState(never), onClick = { never = !never })
+                    Text(tr("不再提醒"), fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp))
+                }
+                TextButton(tr("知道了"), onClick = { if (never) com.taocrypt.micmask.Prefs.main(ctx).edit().putBoolean("kx_mixer_tip_off", true).apply(); mixerTip = false },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), colors = ButtonDefaults.textButtonColorsPrimary())
+            }
+        }
+    }
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text((if (open) "▾ " else "▸ ") + tr("kX 机架"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                 LatencyChip(tr("0 ms"))
-                Switch(checked = on, onCheckedChange = { if (it && !has) pick() else vm.setKxOn(it); if (it) setOpen(true) })
+                Switch(checked = on, onCheckedChange = {
+                    if (it && !has) pick() else vm.setKxOn(it); if (it) setOpen(true)
+                    if (it && !com.taocrypt.micmask.Prefs.main(ctx).getBoolean("kx_mixer_tip_off", false)) mixerTip = true
+                })
             }
             if (!open) { KxStatusLine(vm, st, on); return@Column }
             // 当前机架名（test11：去掉两侧上一套 / 下一套，切换在「机架」页点选）
@@ -2703,7 +2721,6 @@ private fun KxParamRow(vm: MainViewModel, slot: com.taocrypt.micmask.kx.KxSlot, 
 @Composable
 private fun KxMixerRow(vm: MainViewModel, st: UiState) {
     val skinPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importSkin(u) }
-    Text(tr("悬浮调音台跟随 kX 总开关：打开 kX 即显示，浮窗上「最小化」收成侧边方块，关掉 kX 一并关闭。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
     val curId = st.skinCur.ifEmpty { com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID }
     ManagedList(tr("皮肤"), "skin_layout",
         st.skins.map { k -> MItem(k.id, if (k.builtin) tr("默认") else k.name, k.author.ifBlank { tr("未署名") }, fixed = k.builtin) }, curId, st.skinPins,
@@ -3129,7 +3146,7 @@ private fun FloatLookSettings() {
         Text(tr("恢复默认"), Modifier.clip(RoundedCornerShape(8.dp)).clickable {
             // 一次性写入，悬浮窗只重建一次；窗口宽高也一并恢复
             sp.edit().remove("lf_ball_dp").remove("lf_ball_alpha").remove("lf_panel_scale").remove("lf_panel_alpha")
-                .remove("lf_autohide").remove("lf_panel_w").remove("lf_panel_h").apply()
+                .remove("lf_autohide").remove("lf_panel_w").remove("lf_panel_h").remove("kx_mixer_tip_off").apply()
             ball = 45f; ballA = 0.9f; scale = 0.85f; panelA = 1f; ah = true
         }.padding(vertical = 4.dp), fontSize = 14.sp, color = MiuixTheme.colorScheme.primary)
     }

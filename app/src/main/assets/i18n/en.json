@@ -2872,5 +2872,7 @@
   "预设包里没有 preset.json": "The preset package has no preset.json",
   "预设包版本较新（{0}），请先升级 App": "The preset package is from a newer version ({0}); please update the app",
   "外部文件校验失败：{0}": "External file failed verification: {0}",
-  "选择": "Choose"
+  "选择": "Choose",
+  "不再提醒": "Don't remind me again",
+  "打开 kX 即显示悬浮调音台；「最小化」收成侧边方块，关掉 kX 一并关闭。": "Turning on kX shows the floating mixer; \"Minimize\" tucks it into a side tab, and turning kX off closes it."
 }
