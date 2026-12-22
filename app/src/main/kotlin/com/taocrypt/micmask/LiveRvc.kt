@@ -2792,11 +2792,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     /** 拆分（首次会处理模型）+ 前半图会话；不支持返回 null */
-    private fun splitFor(f: Any?, owner: OrtSession): Pair<NeonVocoder.Split, OrtSession>? {
+    private fun splitFor(f: Any?, owner: OrtSession, fullWave: Boolean = false): Pair<NeonVocoder.Split, OrtSession>? {
         if (f !is File) return null
         if (compatOf(owner) != null) return null
         if (!NeonVocoder.available()) { L.w("live 声码器：原生库不可用（${NeonVocoder.loadError}）"); return null }
-        val sp = NeonVocoder.prepare(env, f, effS) ?: return null
+        val sp = NeonVocoder.prepare(env, f, effS, fullWave) ?: return null
         val pre = affinity.synthPool(effS) { OrtLoad.create(env, sp.pre) {
             sessionOptions(effS).apply {
                 // 前半图跑完马上轮到声码器，ORT 线程别空转抢核
@@ -2865,7 +2865,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
         if (f !is File) return null
         val t = System.nanoTime()
-        val (sp, pre) = splitFor(f, owner) ?: return null
+        val (sp, pre) = splitFor(f, owner, fullWave = true) ?: return null
         try {
             val probe = VocPath(owner, pre, sp, "", "probe", { _, _, _, _ -> FloatArray(0) }, {})
             val zl = preRun(probe, ph, pi, pf).zl
