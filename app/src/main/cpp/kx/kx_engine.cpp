@@ -7,11 +7,6 @@
 
 namespace kx {
 
-static inline int32_t sat32(int64_t v) {
-    if (v > 0x7fffffffLL) return 0x7fffffff;
-    if (v < -0x80000000LL) return (int32_t)0x80000000;
-    return (int32_t)v;
-}
 static inline int bitlen(uint32_t v) { return v ? 32 - __builtin_clz(v) : 0; }
 
 static inline int32_t applySign(int32_t y, bool neg, int32_t mode) {
@@ -92,7 +87,7 @@ Rack* Rack::create(const int32_t* img, size_t n) {
     k->nreg_ = nreg; k->ncode_ = ncode; k->nprog_ = nprog; k->ntram_ = ntram; k->nacc_ = nacc;
     k->micL_ = img[6]; k->micR_ = img[7]; k->outL_ = img[8]; k->outR_ = img[9]; k->auxL_ = img[10]; k->auxR_ = img[11]; k->flags_ = img[12];
     const int32_t* p = img + HDR;
-    k->r_ = new (std::nothrow) int32_t[nreg]; k->init_ = new (std::nothrow) int32_t[nreg];
+    k->r_ = new (std::nothrow) int32_t[nreg + 1]; k->init_ = new (std::nothrow) int32_t[nreg];
     k->code_ = new (std::nothrow) Ins[ncode ? ncode : 1];
     k->prog_ = new (std::nothrow) Prog[nprog ? nprog : 1];
     k->tram_ = new (std::nothrow) Tram[ntram ? ntram : 1];
@@ -121,12 +116,26 @@ Rack* Rack::create(const int32_t* img, size_t n) {
         Acc& a = k->acc_[i]; a.data = p[0]; a.addr = p[1]; a.tram = p[2]; a.write = p[3];
         if (!ok(a.data) || !ok(a.addr) || a.tram < 0 || a.tram >= ntram) { delete k; return nullptr; }
     }
-    k->r_[S_ZERO] = 0; k->r_[S_SINK] = 0;
+    k->r_[S_ZERO] = 0; k->r_[S_SINK] = 0; k->r_[nreg] = 0;
+    // 预解码：每个程序段 [start, start+len) 拷成紧凑段并追加 D_END；dmap_ 记原指令 → 预解码位置（C_PATCH 用）
+    k->dcode_ = new (std::nothrow) DIns[(size_t)ncode + nprog + 1];
+    k->dmap_ = new (std::nothrow) int32_t[ncode ? ncode : 1];
+    k->dstart_ = new (std::nothrow) int32_t[nprog ? nprog : 1];
+    if (!k->dcode_ || !k->dmap_ || !k->dstart_) { delete k; return nullptr; }
+    for (int i = 0; i < ncode; i++) k->dmap_[i] = -1;
+    int32_t d = 0;
+    for (int i = 0; i < nprog; i++) {
+        const Prog& g = k->prog_[i];
+        k->dstart_[i] = d;
+        for (int j = 0; j < g.len; j++) { const int32_t ci = g.start + j; if (k->dmap_[ci] < 0) k->dmap_[ci] = d; k->decodeAt(d, ci); d++; }
+        k->dcode_[d] = DIns{nreg, S_ZERO, S_ZERO, S_ZERO, D_END, 1, 0, 0}; d++;
+    }
+    k->ndcode_ = d;
     return k;
 }
 
 Rack::~Rack() {
-    delete[] r_; delete[] init_; delete[] code_; delete[] prog_; delete[] tram_; delete[] acc_; delete[] tramMem_;
+    delete[] r_; delete[] init_; delete[] code_; delete[] dcode_; delete[] dmap_; delete[] dstart_; delete[] prog_; delete[] tram_; delete[] acc_; delete[] tramMem_;
 }
 
 bool Rack::push(const Cmd& c) {
@@ -149,6 +158,7 @@ void Rack::drain() {
                     Ins& in = code_[c.a];
                     if (c.b == 0) in.op = c.c & 0xf;
                     else if (c.c >= 0 && c.c < nreg_) { if (c.b == 1) in.r = c.c; else if (c.b == 2) in.a = c.c; else if (c.b == 3) in.x = c.c; else if (c.b == 4) in.y = c.c; }
+                    decode(c.a);
                 }
                 break;
             case C_MODE: if (c.a >= 0 && c.a < nprog_) prog_[c.a].mode = c.b; break;
@@ -163,61 +173,107 @@ void Rack::drain() {
     qr_.store(rd, std::memory_order_release);
 }
 
-// 热循环（真机 test8：A55 级小核上 350 条/样本约 4–5 ms/10 ms 块，主要花在 switch 的同一处间接跳转反复猜错）：
-// 1) 累加器的饱和值镜像在 R[S_ACCUM]（每条指令后更新），读操作数不再逐个判断「是不是 ACCUM」；
-// 2) 用标签地址做「每条指令末尾各自跳转」（direct threading 的轻量形式），分支预测按指令种类分开记。
-// 语义与 switch 版逐位一致（主机单测 KxRackNativeTest / KxEngineTest 对照 Kotlin 参考引擎）。
-inline void Rack::run(const Prog& g) {
-    int32_t* R = r_;
-    const Ins* c = code_ + g.start;
-    const int len = g.len;
+// 预解码一条：同一条原指令若出现在多个程序段（理论上不会，程序段互不重叠）只改第一处——为稳妥这里扫全部段。
+void Rack::decode(int32_t ci) {
+    for (int i = 0; i < nprog_; i++) {
+        const Prog& g = prog_[i];
+        if (ci >= g.start && ci < g.start + g.len) decodeAt(dstart_[i] + (ci - g.start), ci);
+    }
+}
+
+void Rack::decodeAt(int32_t d, int32_t ci) {
+    const Ins& in = code_[ci];
+    const int32_t op = in.op & 0xf;
+    DIns& o = dcode_[d];
+    o.a = in.a; o.x = in.x; o.y = in.y; o.pad0 = o.pad1 = 0;
+    // 写入槽：>= S_FIRST 照写；S_CCR = 直接写 CCR（惰性 CCR 取结果本身）；其余（SINK / ACCUM / 噪声 …）丢弃 → 哑槽
+    o.r = in.r >= S_FIRST ? in.r : nreg_;
+    const bool satOp = op == MACS || op == MACS1 || op == MACINTS || op == ACC3 || op == INTERP;
+    o.fk = op == SKIP ? 1 : (in.r == S_CCR ? 2 : (satOp ? 0 : 1));
+    // 读 R[a] 的 32 位值（饱和后的累加器）只有这些指令用到；MACS 类 a=ACCUM 直接取 64 位累加器，不必物化
+    const bool usesA32 = op == MACMV || op == ANDXOR || op == TSTNEG || op == LIMIT || op == LIMIT1 || op == LOG || op == EXP || op == SKIP;
+    uint8_t pre = 0;
+    if ((usesA32 && in.a == S_ACCUM) || in.x == S_ACCUM || in.y == S_ACCUM) pre |= PRE_ACC;
+    if (in.a == S_CCR || in.x == S_CCR || in.y == S_CCR) pre |= PRE_CCR;
+    o.op = (uint8_t)(op | pre);
+}
+
+// 热循环（test10 重写）：真机 test9 约 30 ns/条。现在：
+// 1) 预解码成紧凑数组（DIns），每段末尾 D_END 哨兵，循环里不再比较 pc 与 len；不可写的目的槽改成哑槽，写回无分支；
+// 2) CCR 标志惰性计算：只记最后一条的 (res, acc, fk)，仅在有指令读 CCR（SKIP 常见）或段结束时才算 flags；
+// 3) 累加器的饱和镜像 R[S_ACCUM] 同样惰性，只在有指令以 32 位读 ACCUM 时物化；
+// 4) 标签地址跳转（每条指令末尾各自间接跳转），预解码的 op 直接是表下标（含前置物化变体）。
+// 语义与旧版 / Kotlin 参考引擎逐位一致（tools/kx/host_check.cpp 对照 KxGoldenDumpTest 输出）。
+#define KX_SAT(v) ((v) > 0x7fffffffLL ? (int32_t)0x7fffffff : ((v) < -0x80000000LL ? (int32_t)0x80000000 : (int32_t)(v)))
+inline void Rack::run(int32_t pi) {
+    int32_t* __restrict R = r_;
+    const DIns* in = dcode_ + dstart_[pi];
+    const DIns* const end0 = dcode_ + dstart_[pi] + prog_[pi].len;   // 本段 D_END 位置
     int64_t acc = accum_;
-    R[S_ACCUM] = sat32(acc);
-    int pc = 0;
-    const Ins* in;
-    int32_t res; bool s;
-    int64_t av; int32_t av32, xv, yv;
+    // 惰性 CCR：段开始时等于寄存器里的值（fk=2 → 直接取 lres）
+    int32_t lres = R[S_CCR]; int64_t lacc = 0; uint32_t lfk = 2;
+    int32_t res; int64_t av; int32_t av32, xv, yv;
+#define KX_CCR() (lfk == 2 ? lres : (int32_t)flags(lres, lfk == 0 && (int64_t)lres != lacc))
 #if defined(__GNUC__) || defined(__clang__)
-    static const void* const T[16] = { &&L_MACS, &&L_MACS1, &&L_MACW, &&L_MACW1, &&L_MACINTS, &&L_MACINTW, &&L_ACC3, &&L_MACMV,
-                                       &&L_ANDXOR, &&L_TSTNEG, &&L_LIMIT, &&L_LIMIT1, &&L_LOG, &&L_EXP, &&L_INTERP, &&L_SKIP };
-#define KX_NEXT() do { if (++pc >= len) goto L_END; in = c + pc; av32 = R[in->a]; xv = R[in->x]; yv = R[in->y]; \
-        av = in->a == S_ACCUM ? acc : (int64_t)av32; s = false; goto *T[in->op & 0xf]; } while (0)
-#define KX_W() do { R[S_CCR] = (int32_t)flags(res, s); if (in->r >= S_FIRST) R[in->r] = res; else if (in->r == S_CCR) R[S_CCR] = res; R[S_ACCUM] = sat32(acc); KX_NEXT(); } while (0)
-    if (len <= 0) goto L_END;
-    pc = -1; KX_NEXT();
-L_MACS: acc = av + (((int64_t)xv * yv) >> 31); res = sat32(acc); s = res != acc; KX_W();
-L_MACS1: acc = av + ((-((int64_t)xv * yv)) >> 31); res = sat32(acc); s = res != acc; KX_W();
-L_MACW: acc = av + (((int64_t)xv * yv) >> 31); res = (int32_t)(uint32_t)acc; KX_W();
-L_MACW1: acc = av + ((-((int64_t)xv * yv)) >> 31); res = (int32_t)(uint32_t)acc; KX_W();
-L_MACINTS: acc = av + (int64_t)xv * yv; res = sat32(acc); s = res != acc; KX_W();
-L_MACINTW: acc = av + (int64_t)xv * yv; res = (int32_t)(uint32_t)acc; KX_W();
-L_ACC3: acc = av + (int64_t)xv + yv; res = sat32(acc); s = res != acc; KX_W();
-L_MACMV: acc = acc + (((int64_t)xv * yv) >> 31); res = av32; KX_W();
-L_ANDXOR: res = (av32 & xv) ^ yv; acc = res; KX_W();
-L_TSTNEG: res = av32 >= yv ? xv : ~xv; acc = res; KX_W();
-L_LIMIT: res = av32 >= yv ? xv : yv; acc = res; KX_W();
-L_LIMIT1: res = av32 < yv ? xv : yv; acc = res; KX_W();
-L_LOG: res = dsp_log(av32, xv, yv); acc = res; KX_W();
-L_EXP: res = dsp_exp(av32, xv, yv); acc = res; KX_W();
-L_INTERP: acc = av + (((int64_t)xv * ((int64_t)yv - av)) >> 31); res = sat32(acc); s = res != acc; KX_W();
+    static const void* const T[0x80] = {
+#define KX_ROW(P) &&P##MACS, &&P##MACS1, &&P##MACW, &&P##MACW1, &&P##MACINTS, &&P##MACINTW, &&P##ACC3, &&P##MACMV, \
+                  &&P##ANDXOR, &&P##TSTNEG, &&P##LIMIT, &&P##LIMIT1, &&P##LOG, &&P##EXP, &&P##INTERP, &&P##SKIP
+        KX_ROW(L_), KX_ROW(P_), KX_ROW(P_), KX_ROW(P_),   // 0x00 普通、0x10/0x20/0x30 先物化
+        &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END,
+        &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END,
+        &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END,
+        &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END, &&L_END };
+#undef KX_ROW
+    // 前置物化：任一 PRE 位都把两样都写回（便宜，且省一层分支）
+#define KX_PRE(OP) P_##OP: R[S_ACCUM] = KX_SAT(acc); R[S_CCR] = KX_CCR(); goto L_##OP;
+#define KX_LD() do { av32 = R[in->a]; xv = R[in->x]; yv = R[in->y]; } while (0)
+#define KX_GO() do { goto *T[in->op]; } while (0)
+#define KX_W(FK) do { R[in->r] = res; lres = res; lacc = acc; lfk = (FK); ++in; KX_GO(); } while (0)
+#define KX_AV() (in->a == S_ACCUM ? acc : (int64_t)av32)
+    KX_GO();
+    KX_PRE(MACS) KX_PRE(MACS1) KX_PRE(MACW) KX_PRE(MACW1) KX_PRE(MACINTS) KX_PRE(MACINTW) KX_PRE(ACC3) KX_PRE(MACMV)
+    KX_PRE(ANDXOR) KX_PRE(TSTNEG) KX_PRE(LIMIT) KX_PRE(LIMIT1) KX_PRE(LOG) KX_PRE(EXP) KX_PRE(INTERP) KX_PRE(SKIP)
+L_MACS: KX_LD(); av = KX_AV(); acc = av + (((int64_t)xv * yv) >> 31); res = KX_SAT(acc); KX_W(in->fk);
+L_MACS1: KX_LD(); av = KX_AV(); acc = av + ((-((int64_t)xv * yv)) >> 31); res = KX_SAT(acc); KX_W(in->fk);
+L_MACW: KX_LD(); av = KX_AV(); acc = av + (((int64_t)xv * yv) >> 31); res = (int32_t)(uint32_t)acc; KX_W(in->fk);
+L_MACW1: KX_LD(); av = KX_AV(); acc = av + ((-((int64_t)xv * yv)) >> 31); res = (int32_t)(uint32_t)acc; KX_W(in->fk);
+L_MACINTS: KX_LD(); av = KX_AV(); acc = av + (int64_t)xv * yv; res = KX_SAT(acc); KX_W(in->fk);
+L_MACINTW: KX_LD(); av = KX_AV(); acc = av + (int64_t)xv * yv; res = (int32_t)(uint32_t)acc; KX_W(in->fk);
+L_ACC3: KX_LD(); av = KX_AV(); acc = av + (int64_t)xv + yv; res = KX_SAT(acc); KX_W(in->fk);
+L_MACMV: KX_LD(); acc = acc + (((int64_t)xv * yv) >> 31); res = av32; KX_W(in->fk);
+L_ANDXOR: KX_LD(); res = (av32 & xv) ^ yv; acc = res; KX_W(in->fk);
+L_TSTNEG: KX_LD(); res = av32 >= yv ? xv : ~xv; acc = res; KX_W(in->fk);
+L_LIMIT: KX_LD(); res = av32 >= yv ? xv : yv; acc = res; KX_W(in->fk);
+L_LIMIT1: KX_LD(); res = av32 < yv ? xv : yv; acc = res; KX_W(in->fk);
+L_LOG: KX_LD(); res = dsp_log(av32, xv, yv); acc = res; KX_W(in->fk);
+L_EXP: KX_LD(); res = dsp_exp(av32, xv, yv); acc = res; KX_W(in->fk);
+L_INTERP: KX_LD(); av = KX_AV(); acc = av + (((int64_t)xv * ((int64_t)yv - av)) >> 31); res = KX_SAT(acc); KX_W(in->fk);
 L_SKIP:
-    if (in->r >= S_FIRST) R[in->r] = av32;
-    if (ccTest((uint32_t)av32, (uint32_t)xv)) { const uint32_t n = (uint32_t)yv; pc = n >= (uint32_t)(len - pc) ? len : pc + (int)n; }
-    KX_NEXT();
-#undef KX_NEXT
+    KX_LD();
+    R[in->r] = av32;   // r < S_FIRST 时是哑槽
+    if (ccTest((uint32_t)av32, (uint32_t)xv)) { const uint32_t n = (uint32_t)yv; const uint32_t left = (uint32_t)(end0 - in); in = n >= left ? end0 : in + 1 + n; }
+    else ++in;
+    KX_GO();
+#undef KX_PRE
+#undef KX_LD
+#undef KX_GO
 #undef KX_W
+#undef KX_AV
 #else
-    for (pc = 0; pc < len; pc++) {
-        in = c + pc;
-        av32 = R[in->a]; av = in->a == S_ACCUM ? acc : (int64_t)av32; xv = R[in->x]; yv = R[in->y]; s = false;
-        switch (in->op & 0xf) {
-            case MACS: acc = av + (((int64_t)xv * yv) >> 31); res = sat32(acc); s = res != acc; break;
-            case MACS1: acc = av + ((-((int64_t)xv * yv)) >> 31); res = sat32(acc); s = res != acc; break;
+    for (;;) {
+        const uint8_t op = in->op;
+        if (op & D_END) break;
+        if (op & (PRE_ACC | PRE_CCR)) { R[S_ACCUM] = KX_SAT(acc); R[S_CCR] = KX_CCR(); }
+        av32 = R[in->a]; xv = R[in->x]; yv = R[in->y];
+        av = in->a == S_ACCUM ? acc : (int64_t)av32;
+        switch (op & 0xf) {
+            case MACS: acc = av + (((int64_t)xv * yv) >> 31); res = KX_SAT(acc); break;
+            case MACS1: acc = av + ((-((int64_t)xv * yv)) >> 31); res = KX_SAT(acc); break;
             case MACW: acc = av + (((int64_t)xv * yv) >> 31); res = (int32_t)(uint32_t)acc; break;
             case MACW1: acc = av + ((-((int64_t)xv * yv)) >> 31); res = (int32_t)(uint32_t)acc; break;
-            case MACINTS: acc = av + (int64_t)xv * yv; res = sat32(acc); s = res != acc; break;
+            case MACINTS: acc = av + (int64_t)xv * yv; res = KX_SAT(acc); break;
             case MACINTW: acc = av + (int64_t)xv * yv; res = (int32_t)(uint32_t)acc; break;
-            case ACC3: acc = av + (int64_t)xv + yv; res = sat32(acc); s = res != acc; break;
+            case ACC3: acc = av + (int64_t)xv + yv; res = KX_SAT(acc); break;
             case MACMV: acc = acc + (((int64_t)xv * yv) >> 31); res = av32; break;
             case ANDXOR: res = (av32 & xv) ^ yv; acc = res; break;
             case TSTNEG: res = av32 >= yv ? xv : ~xv; acc = res; break;
@@ -225,20 +281,22 @@ L_SKIP:
             case LIMIT1: res = av32 < yv ? xv : yv; acc = res; break;
             case LOG: res = dsp_log(av32, xv, yv); acc = res; break;
             case EXP: res = dsp_exp(av32, xv, yv); acc = res; break;
-            case INTERP: acc = av + (((int64_t)xv * ((int64_t)yv - av)) >> 31); res = sat32(acc); s = res != acc; break;
-            default:
-                if (in->r >= S_FIRST) R[in->r] = av32;
-                if (ccTest((uint32_t)av32, (uint32_t)xv)) { const uint32_t n = (uint32_t)yv; pc = n >= (uint32_t)(len - pc) ? len : pc + (int)n; }
-                continue;
+            case INTERP: acc = av + (((int64_t)xv * ((int64_t)yv - av)) >> 31); res = KX_SAT(acc); break;
+            default: {
+                R[in->r] = av32;
+                if (ccTest((uint32_t)av32, (uint32_t)xv)) { const uint32_t n = (uint32_t)yv; const uint32_t left = (uint32_t)(end0 - in); in = n >= left ? end0 : in + 1 + n; }
+                else ++in;
+                continue; }
         }
-        R[S_CCR] = (int32_t)flags(res, s);
-        if (in->r >= S_FIRST) R[in->r] = res;
-        else if (in->r == S_CCR) R[S_CCR] = res;
-        R[S_ACCUM] = sat32(acc);
+        R[in->r] = res; lres = res; lacc = acc; lfk = in->fk; ++in;
     }
 #endif
 L_END:
+    R[S_CCR] = KX_CCR();
+    R[S_ACCUM] = KX_SAT(acc);
+    R[nreg_] = 0;
     accum_ = acc;
+#undef KX_CCR
 }
 
 void Rack::step(int32_t inL, int32_t inR, int32_t auxL, int32_t auxR, int32_t* outL, int32_t* outR) {
@@ -254,7 +312,7 @@ void Rack::step(int32_t inL, int32_t inR, int32_t auxL, int32_t auxR, int32_t* o
     int64_t ni = 0;
     for (int i = 0; i < nprog_; i++) {
         const Prog& g = prog_[i];
-        if (g.mode == 0) { run(g); ni += g.len; }
+        if (g.mode == 0) { run(i); ni += g.len; }
         else if (g.mode == 1) { for (int j = 0; j < g.nbp; j++) R[g.bpOut[j]] = R[g.bpIn[j]]; }
         else { for (int j = 0; j < g.nbp; j++) R[g.bpOut[j]] = 0; }
     }
@@ -264,7 +322,8 @@ void Rack::step(int32_t inL, int32_t inR, int32_t auxL, int32_t auxR, int32_t* o
         const Acc& a = acc_[i];
         if (!a.write) continue;
         Tram& t = tram_[a.tram];
-        int32_t pos = (int32_t)(((uint32_t)R[a.addr] >> 11) % (uint32_t)t.size) + t.base; if (pos >= t.size) pos -= t.size;
+        uint32_t o = (uint32_t)R[a.addr] >> 11; if (o >= (uint32_t)t.size) o %= (uint32_t)t.size;   // 常见情况免除法
+        int32_t pos = (int32_t)o + t.base; if (pos >= t.size) pos -= t.size;
         t.buf[pos] = R[a.data];
     }
     for (int i = 0; i < ntram_; i++) { Tram& t = tram_[i]; t.base = t.base == 0 ? t.size - 1 : t.base - 1; }
@@ -272,7 +331,8 @@ void Rack::step(int32_t inL, int32_t inR, int32_t auxL, int32_t auxR, int32_t* o
         const Acc& a = acc_[i];
         if (a.write) continue;
         Tram& t = tram_[a.tram];
-        int32_t pos = (int32_t)(((uint32_t)R[a.addr] >> 11) % (uint32_t)t.size) + t.base; if (pos >= t.size) pos -= t.size;
+        uint32_t o = (uint32_t)R[a.addr] >> 11; if (o >= (uint32_t)t.size) o %= (uint32_t)t.size;   // 常见情况免除法
+        int32_t pos = (int32_t)o + t.base; if (pos >= t.size) pos -= t.size;
         R[a.data] = t.buf[pos];
     }
     dbac_ = (dbac_ - 1) & 0xfffff;

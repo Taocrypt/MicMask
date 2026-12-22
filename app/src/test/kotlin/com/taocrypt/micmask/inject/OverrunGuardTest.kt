@@ -81,4 +81,36 @@ class OverrunGuardTest {
         val gt = OverrunGuard.gtcrn()
         assertEquals(0.5f, gt.budgetFrac); assertEquals(5, gt.limit); assertEquals(100_000_000L, gt.windowNs)
     }
+
+    // test10：kX 专用判据——真机 test8/test9 单块 4–6 ms / 10 ms 并未断音，不能旁路
+    @Test fun kxDoesNotTripAtTypicalPhoneLoad() {
+        val g = OverrunGuard.kx()
+        repeat(OverrunGuard.CARD_WARMUP) { g.feed(0, blk) }
+        repeat(2000) { i -> g.feed(if (i % 7 == 0) 7_000_000L else 5_500_000L, blk) }   // 55% 为主，偶有 70%
+        assertFalse(g.bypassed)
+    }
+
+    @Test fun kxTripsOnSustainedOverload() {
+        val g = OverrunGuard.kx()
+        repeat(OverrunGuard.CARD_WARMUP) { g.feed(0, blk) }
+        repeat(OverrunGuard.KX_LIMIT - 1) { assertFalse(g.feed(8_000_000L, blk)) }   // 80% > 75%
+        assertTrue(g.feed(8_000_000L, blk))
+    }
+
+    @Test fun kxHysteresisHoldsStreakBetween60And75() {
+        val g = OverrunGuard.kx()
+        repeat(OverrunGuard.CARD_WARMUP) { g.feed(0, blk) }
+        repeat(30) { g.feed(8_000_000L, blk) }
+        repeat(100) { g.feed(6_800_000L, blk) }   // 68%：不清零也不增加
+        assertEquals(30, g.streak)
+        g.feed(5_000_000L, blk)                    // 50% < 60%：清零
+        assertEquals(0, g.streak)
+    }
+
+    @Test fun kxBlockLongerThanAudioCountsDouble() {
+        val g = OverrunGuard.kx()
+        repeat(OverrunGuard.CARD_WARMUP) { g.feed(0, blk) }
+        repeat(OverrunGuard.KX_LIMIT / 2 - 1) { assertFalse(g.feed(12_000_000L, blk)) }
+        assertTrue(g.feed(12_000_000L, blk))
+    }
 }

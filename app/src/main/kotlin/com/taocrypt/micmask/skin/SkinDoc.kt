@@ -159,6 +159,27 @@ class SkinDoc private constructor(
         val bg = (l["background"] as? MutableMap<String, Any?>) ?: LinkedHashMap<String, Any?>().also { l["background"] = it }
         setPath(bg, path, value)
     }
+    /**
+     * test10 样式编辑：styles.types.<type> 的字段（type = knob / slider / button / toggle / meter / label / ball / list / search / background）。
+     * 没有 styles 时建一个（manifest 的 styles 路径由 normalize 补上）；value = null 删除该键。
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun setType(type: String, path: String, value: Any?, snap: Boolean = true) {
+        if (snap) snapshot()
+        val st = styles ?: LinkedHashMap<String, Any?>().also { styles = it }
+        val types = (st["types"] as? MutableMap<String, Any?>) ?: LinkedHashMap<String, Any?>().also { st["types"] = it }
+        val t = (types[type] as? MutableMap<String, Any?>) ?: LinkedHashMap<String, Any?>().also { types[type] = it }
+        setPath(t, path, value)
+        if (t.isEmpty()) types.remove(type)
+        normalize()
+    }
+    @Suppress("UNCHECKED_CAST")
+    fun getType(type: String, path: String): Any? {
+        var o: Any? = ((styles?.get("types") as? Map<String, Any?>)?.get(type))
+        for (k in path.split('.')) o = (o as? Map<String, Any?>)?.get(k)
+        return o
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun bg(lay: String): Map<String, Any?> = (layouts[lay]?.get("background") as? Map<String, Any?>) ?: emptyMap()
 

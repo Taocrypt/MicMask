@@ -11,6 +11,10 @@ interface KxBackend {
     fun process(h: Long, buf: FloatArray, n: Int)
     fun push(h: Long, cmds: IntArray): Int
     fun instr(h: Long): Long
+    /** 当前线程所在 CPU（-1 = 不知道）、亲和位图（-1 = 读不到）、设亲和；默认实现给单测假后端用 */
+    fun cpu(): Int = -1
+    fun affinity(): Long = -1L
+    fun setAffinity(bits: Long): Boolean = false
 }
 
 object KxNativeBackend : KxBackend {
@@ -20,6 +24,9 @@ object KxNativeBackend : KxBackend {
     override fun process(h: Long, buf: FloatArray, n: Int) = KxNative.nProcess(h, buf, n)
     override fun push(h: Long, cmds: IntArray) = KxNative.nPush(h, cmds)
     override fun instr(h: Long) = KxNative.nInstr(h)
+    override fun cpu() = runCatching { KxNative.nCpu() }.getOrDefault(-1)
+    override fun affinity() = runCatching { KxNative.nGetAff() }.getOrDefault(-1L)
+    override fun setAffinity(bits: Long) = runCatching { KxNative.nSetAff(bits) }.getOrDefault(false)
 }
 
 /**
@@ -52,9 +59,9 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
     /** 正在跑的句柄（诊断用；0 = 没有） */
     val current: Long get() = cur
     private val lock = Any()
-    /** 超时自动旁路（与声卡链其余重模块同一套看门狗：块时长 35% 预算、预热 1 s、连续 20 块超时 → 旁路，音频不断）。
+    /** 超时自动旁路（test10：kX 专用判据 [OverrunGuard.kx]——块时长 75% 预算、超块时长记 2 次、连续 50 次才旁路、回落到 60% 以下才清零；预热 1 s；音频不断）。
      *  音频线程 feed；总开关从关到开 / 重新载入机架时 rearm。被旁路时本级按直通（不改样本） */
-    val guard = com.taocrypt.micmask.inject.OverrunGuard.card("kX")
+    val guard = com.taocrypt.micmask.inject.OverrunGuard.kx()
     /** 采样率（块时长换算用；声卡链 48 kHz） */
     var sampleRate = 48000
     /** 负载窗口（约 1 s，音频线程累加，[takeLoad] 读走清零）：块耗时 / 块时长 的平均与峰值（%） */
@@ -67,6 +74,18 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
     private var wBlocks = 0; private var wIdle = 0; private var wSamples = 0L; private var wNs = 0L; private var wMaxNs = 0L
     private var wPkIn = 0f; private var wPkOut = 0f; private var wNan = 0; private var wInstr = 0L; private var wDiffBlocks = 0
     private var everLoaded = false
+    /** 本窗各 CPU 上跑的块数（最多 16 核） */
+    private val wCpu = IntArray(16)
+
+    /**
+     * test10 避开小核：Binder 线程在载入时填非小核列表（InjectorService 用 CpuPin.bigCores()；空 = 不处理）。
+     * 音频线程每 5 s 诊断时：本窗超过一半的块跑在小核上、且负载均值 ≥ 25% → 把本线程（注入 pcm 线程，声卡链全在这里）
+     * 亲和限制到这些核一次；kX 关掉 / 卸载时恢复原亲和。
+     */
+    @Volatile var preferCores: IntArray = IntArray(0)
+    private var origAff = 0L
+    private var pinned = false
+    private var pinNote: String? = null
 
     fun load(img: IntArray?): Boolean = synchronized(lock) {
         freeRetired()
@@ -100,7 +119,7 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
         }
         val h = cur
         guard.rearmIfAsked()
-        if (h == 0L || !on || guard.bypassed) { if (everLoaded) wIdle++; return }
+        if (h == 0L || !on || guard.bypassed) { if (everLoaded) wIdle++; if (pinned && (h == 0L || !on)) unpin(); return }
         val t0 = System.nanoTime()
         var pi = 0f; for (i in 0 until n) { val a = abs(x[i]); if (a > pi) pi = a }
         val first = x[0]; val mid = x[n / 2]
@@ -119,6 +138,7 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
         if (t0 - lStartNs >= 1_000_000_000L) { loadAvg = if (lN > 0) (lSum / lN).toFloat() else 0f; loadPeak = lPeak.toFloat(); lSum = 0.0; lN = 0; lPeak = 0.0; lStartNs = t0 }
         lastInstr = be.instr(h)
         wBlocks++; wSamples += n; wNs += dt; if (dt > wMaxNs) wMaxNs = dt
+        val cpu = be.cpu(); if (cpu in wCpu.indices) wCpu[cpu]++
         if (pi > wPkIn) wPkIn = pi; if (po > wPkOut) wPkOut = po
         wInstr += lastInstr
         if (x[0] != first || x[n / 2] != mid) wDiffBlocks++
@@ -134,12 +154,43 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
         val s = "kX 机架 5s：on=${if (on) 1 else 0} 运行=${wBlocks} 块 空转=${wIdle} 块 句柄=${if (h == 0L) "无" else "0x" + java.lang.Long.toHexString(h)}" +
             (if (wBlocks > 0) " 指令 ${wInstr / maxOf(1L, wSamples)}/样本 单块 均 ${"%.3f".format(wNs / wBlocks / 1e6)}ms 最大 ${"%.3f".format(wMaxNs / 1e6)}ms" +
                 " 峰值 in ${db(wPkIn)}dB → out ${db(wPkOut)}dB 改动块 $wDiffBlocks/$wBlocks" else "") +
-            " NaN 拦截 $wNan"
+            " NaN 拦截 $wNan" + cpuDiag()
+        wCpu.fill(0)
         wBlocks = 0; wIdle = 0; wSamples = 0; wNs = 0; wMaxNs = 0; wPkIn = 0f; wPkOut = 0f; wNan = 0; wInstr = 0; wDiffBlocks = 0
         if (h == 0L && !on) everLoaded = latestHandleUnsafe() != 0L   // 卸载后只再报这一行
         return s
     }
     private fun latestHandleUnsafe() = latest
+
+    private fun bits(cores: IntArray): Long { var b = 0L; for (c in cores) if (c in 0..63) b = b or (1L shl c); return b }
+    private fun unpin() { if (origAff > 0L) be.setAffinity(origAff); pinned = false; pinNote = "已恢复原亲和" }
+    private fun mhz(c: Int, f: String) = runCatching { java.io.File("/sys/devices/system/cpu/cpu$c/cpufreq/$f").readText().trim().toLong() / 1000 }.getOrNull()
+
+    /** 诊断尾巴：本窗 CPU 分布、亲和、最常驻那颗核的当前 / 最高频率；必要时把线程挪离小核（见 [preferCores]） */
+    private fun cpuDiag(): String {
+        var tot = 0; var top = -1
+        for (i in wCpu.indices) { tot += wCpu[i]; if (top < 0 || wCpu[i] > wCpu[top]) top = i }
+        if (tot == 0) return if (pinNote != null) "；" + pinNote.also { pinNote = null } else ""
+        val dist = wCpu.indices.filter { wCpu[it] > 0 }.joinToString(" ") { "cpu$it×${wCpu[it]}" }
+        val aff = be.affinity()
+        val affS = if (aff <= 0L) "?" else (0..63).filter { aff and (1L shl it) != 0L }.joinToString(",")
+        val fq = "cpu$top ${mhz(top, "scaling_cur_freq") ?: "?"}/${mhz(top, "cpuinfo_max_freq") ?: "?"}MHz"
+        val pref = preferCores
+        var note = pinNote; pinNote = null
+        if (!pinned && pref.isNotEmpty() && on) {
+            val onLittle = wCpu.indices.filter { it !in pref }.sumOf { wCpu[it] }
+            if (onLittle * 2 > tot && wBlocks > 0 && wNs / wBlocks * 100 / maxOf(1L, wSamples / wBlocks * 1_000_000_000L / sampleRate) >= 25) {
+                val want = bits(pref)
+                origAff = if (aff > 0L) aff else 0L
+                if (want != 0L && (aff <= 0L || want and aff != 0L)) {
+                    val w = if (aff > 0L) want and aff else want
+                    pinned = be.setAffinity(w)
+                    note = if (pinned) "本线程 ${onLittle * 100 / tot}% 的块在小核上 → 已限制到 cpu${pref.joinToString(",")}" else "想挪离小核但设亲和失败"
+                }
+            }
+        }
+        return "；CPU 分布 $dist（亲和 $affS；常驻 $fq）" + (if (note != null) "；$note" else "")
+    }
 
     fun release() = synchronized(lock) {
         freeRetired(); val c = cur; cur = 0L; if (c != 0L) be.free(c)

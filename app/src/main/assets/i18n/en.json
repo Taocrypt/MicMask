@@ -2631,7 +2631,7 @@
   "处理超时，已自动旁路（关掉总开关再打开可重试）": "Processing too slow, auto-bypassed (turn the master switch off and on to retry)",
   "全部折叠": "Collapse all",
   "全部展开": "Expand all",
-  "整套恢复导入值": "Restore all imported values",
+  "整套恢复导入值": "Restore all imported",
   "没有匹配「{0}」的插件": "No plugin matches \"{0}\"",
   "恢复导入值": "Restore imported",
   "无插件默认值": "No plugin defaults",

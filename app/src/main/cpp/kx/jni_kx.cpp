@@ -1,6 +1,7 @@
 // MicMask kX 机架 JNI（com.taocrypt.micmask.kx.KxNative）。Copyright (c) 2026 Taocrypt. GPL-3.0-or-later.
 #include <jni.h>
 #include <vector>
+#include <sched.h>
 #include "kx_engine.h"
 
 using kx::Rack;
@@ -55,6 +56,24 @@ JNIEXPORT jlong JNICALL Java_com_taocrypt_micmask_kx_KxNative_nInstr(JNIEnv*, jc
 JNIEXPORT jint JNICALL Java_com_taocrypt_micmask_kx_KxNative_nReg(JNIEnv*, jclass, jlong h, jint i) {
     Rack* k = reinterpret_cast<Rack*>(h);
     return k ? k->reg(i) : 0;
+}
+
+// test10：诊断 / 避开小核（音频线程调用；sched_getcpu 走 vDSO，几十 ns）
+JNIEXPORT jint JNICALL Java_com_taocrypt_micmask_kx_KxNative_nCpu(JNIEnv*, jclass) { return sched_getcpu(); }
+
+JNIEXPORT jlong JNICALL Java_com_taocrypt_micmask_kx_KxNative_nGetAff(JNIEnv*, jclass) {
+    cpu_set_t m; CPU_ZERO(&m);
+    if (sched_getaffinity(0, sizeof(m), &m) != 0) return -1;
+    jlong bits = 0; for (int i = 0; i < 64; i++) if (CPU_ISSET(i, &m)) bits |= (jlong)1 << i;
+    return bits;
+}
+
+// 当前线程亲和设为 bits（低 64 核）；成功返回 true
+JNIEXPORT jboolean JNICALL Java_com_taocrypt_micmask_kx_KxNative_nSetAff(JNIEnv*, jclass, jlong bits) {
+    if (bits == 0) return JNI_FALSE;
+    cpu_set_t m; CPU_ZERO(&m);
+    for (int i = 0; i < 64; i++) if (bits & ((jlong)1 << i)) CPU_SET(i, &m);
+    return sched_setaffinity(0, sizeof(m), &m) == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

@@ -28,6 +28,10 @@ constexpr int MAX_BP = 16;
 constexpr int PROG_INTS = 4 + 2 * MAX_BP;
 
 struct Ins { int32_t op, r, a, x, y; };
+// 预解码指令（test10）：op 已合并「先把累加器 / CCR 物化回寄存器」的前置标志（op | PRE_*），r 已改写成实际写入槽
+// （不可写的槽 → 哑槽 nreg），fk = 惰性 CCR 的计算方式（0 饱和类，1 非饱和，2 直接写 CCR）。每个程序段末尾一条 D_END。
+struct DIns { int32_t r, a, x, y; uint8_t op, fk, pad0, pad1; };
+enum : uint8_t { PRE_ACC = 0x10, PRE_CCR = 0x20, D_END = 0x40 };
 struct Prog { int32_t start, len, mode, nbp; int32_t bpIn[MAX_BP], bpOut[MAX_BP]; };
 struct Tram { int32_t* buf; int32_t size; int32_t base; };
 struct Acc { int32_t data, addr, tram, write; };
@@ -54,11 +58,13 @@ public:
 private:
     Rack() = default;
     void drain();
-    inline void run(const Prog& p);
-    int32_t nreg_ = 0, ncode_ = 0, nprog_ = 0, ntram_ = 0, nacc_ = 0;
+    inline void run(int32_t prog);
+    void decode(int32_t i);
+    void decodeAt(int32_t d, int32_t ci);
+    int32_t nreg_ = 0, ncode_ = 0, ndcode_ = 0, nprog_ = 0, ntram_ = 0, nacc_ = 0;
     int32_t micL_ = S_ZERO, micR_ = S_ZERO, outL_ = S_ZERO, outR_ = S_ZERO, auxL_ = S_SINK, auxR_ = S_SINK, flags_ = 0;
     int32_t* r_ = nullptr; int32_t* init_ = nullptr;
-    Ins* code_ = nullptr; Prog* prog_ = nullptr; Tram* tram_ = nullptr; Acc* acc_ = nullptr; int32_t* tramMem_ = nullptr;
+    Ins* code_ = nullptr; DIns* dcode_ = nullptr; int32_t* dmap_ = nullptr; int32_t* dstart_ = nullptr; Prog* prog_ = nullptr; Tram* tram_ = nullptr; Acc* acc_ = nullptr; int32_t* tramMem_ = nullptr;
     int64_t accum_ = 0; uint32_t rng_ = 0x12345678u; int32_t dbac_ = 0;
     int64_t lastInstr_ = 0;
     static constexpr int QN = 4096;

@@ -145,7 +145,9 @@ class SkinStyle(
 
 /** styles.json：可复用的样式类（classes）与按控件类型的默认样式（types） */
 class SkinStyles(val classes: Map<String, SkinStyle>, val types: Map<String, SkinStyle>) {
+    /** 不是布局控件、但可在 styles.types 里给样式的部件：控制台背景、展开页插件行、收起后的侧边方块（ball）、展开页搜索框（search） */
     companion object {
+        val EXTRA_TYPES = setOf("background", "list", "ball", "search")
         val EMPTY = SkinStyles(emptyMap(), emptyMap())
         private val CLS = Regex("[A-Za-z0-9_-]{1,40}")
         fun parse(v: Any?, files: Map<String, SkinPackage.Entry>, m: SkinManifest): SkinStyles {
@@ -154,7 +156,7 @@ class SkinStyles(val classes: Map<String, SkinStyle>, val types: Map<String, Ski
             J.obj(o["classes"])?.forEach { (k, s) -> if (!CLS.matches(k)) throw SkinError("样式类名不合法：{0}", k); cls[k] = SkinStyle.parse(s, files, m, "classes.$k") }
             if (cls.size > 256) throw SkinError("样式类过多（上限 {0}）", 256)
             val types = LinkedHashMap<String, SkinStyle>()
-            J.obj(o["types"])?.forEach { (k, s) -> if (k !in SkinCtl.TYPES && k != "background" && k != "list") throw SkinError("未知控件类型：{0}", k); types[k] = SkinStyle.parse(s, files, m, "types.$k") }
+            J.obj(o["types"])?.forEach { (k, s) -> if (k !in SkinCtl.TYPES && k !in SkinStyles.EXTRA_TYPES) throw SkinError("未知控件类型：{0}", k); types[k] = SkinStyle.parse(s, files, m, "types.$k") }
             return SkinStyles(cls, types)
         }
     }

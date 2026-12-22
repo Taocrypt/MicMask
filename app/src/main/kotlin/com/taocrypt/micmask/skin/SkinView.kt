@@ -37,7 +37,8 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
          */
         class Title(val text: String, val sub: String, val on: Boolean?, val toggle: (() -> Unit)?,
                     val folded: Boolean? = null, val fold: (() -> Unit)? = null, val restore: (() -> Unit)? = null, val key: String = text) : Row()
-        class Param(val pv: PV) : Row()
+        /** [key] 宿主自用的标识（如 "pgm:idx"，长按固定到首页用）；[pinned] 已固定到首页第几个（0 起，-1 = 没有），标签后画小标记 */
+        class Param(val pv: PV, val key: String? = null, val pinned: Int = -1) : Row()
         /** 一行并排的文字按钮（恢复导入值 / 恢复默认值 / 全部折叠 …）；不可用的按钮变暗且点了没反应 */
         class Actions(val items: List<Act>) : Row()
     }
@@ -52,6 +53,10 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
         fun rows(): List<Row>
         /** 在空白处拖动：phase 0 按下 / 1 移动 / 2 松手 */
         fun drag(phase: Int, rawX: Float, rawY: Float)
+        /** test10：长按绑定了参数的控件（紧凑态旋钮等）；返回 true = 已处理（本次按压不再调参数） */
+        fun longPressParam(p: SkinParam): Boolean = false
+        /** test10：长按展开页列表里的一行（参数行用来「固定到首页」） */
+        fun longPressRow(row: Row): Boolean = false
     }
 
     private val dens = resources.displayMetrics.density
@@ -83,6 +88,12 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
 
     private fun st(c: SkinStyle, type: String) = c.over(res.fallback(type))
     private fun rectOf(a: FloatArray, out: RectF) = out.set(a[0] * s, a[1] * s, (a[0] + a[2]) * s, (a[1] + a[3]) * s)
+    /** test10：展开页列表顶部让出的高度（px），宿主在这块放面板内的搜索 / 排序工具条 */
+    var listTopInset = 0f
+        set(v) { field = v; invalidate() }
+    /** 列表区域（已扣掉 [listTopInset] 之前的原始矩形，px）；没有列表返回 false */
+    fun listBounds(out: RectF): Boolean { val l = layout.list ?: return false; rectOf(l.rect, out); return true }
+    private fun listRectOf(l: SkinList, out: RectF) { rectOf(l.rect, out); out.top = minOf(out.bottom, out.top + listTopInset) }
     private fun alpha(c: Int, o: Float?) = if (o == null) c else ((((c ushr 24) * o).toInt().coerceIn(0, 255)) shl 24) or (c and 0xFFFFFF)
 
     // ———— 绘制 ————
@@ -262,10 +273,22 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
     private val listRect = RectF()
     /** 本帧各标题行名字区域（点名字判定用） */
     private val titleText = HashMap<Int, RectF>()
+    /** 本帧各按钮行的按钮矩形（点按判定与绘制同一套布局） */
+    private val actRects = HashMap<Int, List<RectF>>()
+    /** 按钮行布局：总宽 = 行宽 - 两边 4 dp - 间隔；文字（+ 两边各 6 dp 内边距）都放得下时多余宽度按比例分给各按钮，否则等分（drawText 单行省略） */
+    private fun actionRects(row: Row.Actions, r: RectF, y: SkinStyle): List<RectF> {
+        val n = row.items.size.coerceAtLeast(1); val gap = 6 * s; val avail = r.width() - 8 * s - gap * (n - 1)
+        text.textSize = (y.fontSize ?: 12f) * s; text.typeface = res.typeface(y.font, y.fontWeight)
+        val need = row.items.map { text.measureText(it.label) + 12 * s + 2 * s }
+        val sum = need.sum()
+        val ws = if (sum <= avail && sum > 0) need.map { it + (avail - sum) / n } else List(n) { avail / n }
+        var x = r.left + 4 * s
+        return ws.map { w -> RectF(x, r.top + 3 * s, x + w, r.bottom - 3 * s).also { x += w + gap } }
+    }
     private fun drawList(c: Canvas, l: SkinList) {
         rows = host.rows()
-        titleText.clear()
-        rectOf(l.rect, listRect)
+        titleText.clear(); actRects.clear()
+        listRectOf(l, listRect)
         val rh = l.rowHeight * s
         val maxScroll = max(0f, rows.size * rh - listRect.height()); scrollY = scrollY.coerceIn(0f, maxScroll)
         c.save(); c.clipRect(listRect)
@@ -288,20 +311,33 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
                     if (row.on != null) { val ty = st(l.toggle, "toggle"); val tg = RectF(r.right - 48 * s, r.centerY() - 10 * s, r.right - 8 * s, r.centerY() + 10 * s); toggleShape(c, tg, ty, row.on) }
                 }
                 is Row.Actions -> {
+                    // 按钮宽度按文字测量自适应（放得下时按文字宽比例分，否则等分 + 单行省略），文字水平垂直居中。
+                    // 注意 over() 是「接收者优先」：按钮自己的居中 / 颜色要放在接收者一侧，否则会被皮肤 label 的 align=left 盖掉。
                     val y = st(l.label, "label")
-                    val n = row.items.size.coerceAtLeast(1); val gap = 6 * s; val w = (r.width() - 8 * s - gap * (n - 1)) / n
+                    val brs = actionRects(row, r, y)
+                    actRects[i] = brs
                     row.items.forEachIndexed { k, a ->
-                        val br = RectF(r.left + 4 * s + k * (w + gap), r.top + 3 * s, r.left + 4 * s + k * (w + gap) + w, r.bottom - 3 * s)
+                        val br = brs[k]
                         fill.shader = null; fill.color = alpha(if (a.enabled) 0x26FFFFFF else 0x0FFFFFFF, y.opacity)
                         c.drawRoundRect(br, 8 * s, 8 * s, fill)
-                        val ty = y.over(SkinStyle(align = "center", textColor = if (a.enabled) (y.textColor ?: 0xFFFFFFFF.toInt()) else 0x59FFFFFF))
-                        drawText(c, a.label, br, ty)
+                        val pad = 6 * s; val inner = RectF(br.left + pad, br.top, br.right - pad, br.bottom)
+                        // 放不下时先把字号缩到最小 80%，再不行由 drawText 单行省略
+                        val fs0 = y.fontSize ?: 12f
+                        text.textSize = fs0 * s; text.typeface = res.typeface(y.font, y.fontWeight)
+                        val tw = text.measureText(a.label)
+                        val fs = if (tw > inner.width() && tw > 0) max(fs0 * 0.8f, fs0 * inner.width() / tw) else fs0
+                        val ty = SkinStyle(fontSize = fs, align = "center", textColor = if (a.enabled) (y.textColor ?: 0xFFFFFFFF.toInt()) else 0x59FFFFFF, marquee = false).over(y)
+                        drawText(c, a.label, inner, ty)
                     }
                 }
                 is Row.Param -> {
                     val ly = st(l.label, "label")
                     val split = r.left + r.width() * 0.38f
-                    drawText(c, row.pv.label, RectF(r.left + 8 * s, r.top, split - 4 * s, r.bottom), ly)
+                    if (row.pinned >= 0) {   // 已固定到首页：标签前一个小圆点 + 序号
+                        val cx = r.left + 10 * s; fill.shader = null; fill.color = alpha(ACCENT, ly.opacity); c.drawCircle(cx, r.centerY(), 6 * s, fill)
+                        drawText(c, (row.pinned + 1).toString(), RectF(cx - 6 * s, r.top, cx + 6 * s, r.bottom), SkinStyle(fontSize = 8f, align = "center", textColor = 0xFFFFFFFF.toInt(), marquee = false).over(ly))
+                        drawText(c, row.pv.label, RectF(r.left + 20 * s, r.top, split - 4 * s, r.bottom), ly)
+                    } else drawText(c, row.pv.label, RectF(r.left + 8 * s, r.top, split - 4 * s, r.bottom), ly)
                     if (row.pv.switch) { val ty = st(l.toggle, "toggle"); toggleShape(c, RectF(r.right - 48 * s, r.centerY() - 10 * s, r.right - 8 * s, r.centerY() + 10 * s), ty, row.pv.on) }
                     else {
                         val sy = st(l.slider, "slider")
@@ -350,7 +386,7 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
     }
     /**
      * 画一行文字；放不下时：[mkey] 非空且跑马灯开（style.marquee，未指定取 [mdef]）→ 循环滚动（速度 marqueeSpeed dp/s，默认 30；
-     * 点按暂停 / 继续，偏移保持），否则截断加「…」。
+     * 点按暂停时回到开头、继续从头滚），否则截断加「…」。
      */
     private fun drawText(c: Canvas, t: String, rr: RectF, y: SkinStyle, dy: Float = 0f, mkey: String? = null, mdef: Boolean = false) {
         if (t.isEmpty()) return
@@ -362,7 +398,7 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
                 text.color = alpha(y.textColor ?: 0xFFFFFFFF.toInt(), y.opacity); text.textAlign = Paint.Align.LEFT
                 val gap = 32 * s; val loop = tw + gap
                 var off = mqOff[mkey] ?: 0f
-                if (mkey !in mqPaused) { off = (off + (y.marqueeSpeed ?: 30f) * s * mqDt / 1000f) % loop; mqActive = true }
+                if (mkey in mqPaused) off = 0f else { off = (off + (y.marqueeSpeed ?: 30f) * s * mqDt / 1000f) % loop; mqActive = true }
                 mqOff[mkey] = off
                 val fm = text.fontMetrics; val by = rr.centerY() - (fm.ascent + fm.descent) / 2 + dy
                 c.save(); c.clipRect(rr)
@@ -398,9 +434,20 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
     }
 
     // ———— 触摸 ————
-    private class Touch(val ctl: SkinCtl?, val row: Int, val x0: Float, val y0: Float, var inside: Boolean = true, var mode: Int = 0, var pos0: Float = 0f, var cx: Float = 0f, var cy: Float = 0f, var aPrev: Float = Float.NaN, var lx: Float = 0f, var ly: Float = 0f)
+    private class Touch(val ctl: SkinCtl?, val row: Int, val x0: Float, val y0: Float, var inside: Boolean = true, var mode: Int = 0, var pos0: Float = 0f, var cx: Float = 0f, var cy: Float = 0f, var aPrev: Float = Float.NaN, var lx: Float = 0f, var ly: Float = 0f, var long: Boolean = false)
     private var touch: Touch? = null
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+    /** 长按：按下后在 [ViewConfiguration.getLongPressTimeout] 内没移动超过 slop → 交给宿主（参数控件 / 列表行） */
+    private val longRun = Runnable {
+        val t = touch ?: return@Runnable
+        val ctl = t.ctl
+        val done = when {
+            ctl != null && t.mode == 0 -> ctl.bind.param?.let { p -> host.param(p)?.let { pv -> if (ctl.type == "knob") pv.setPos(t.pos0) }; host.longPressParam(p) } ?: false
+            ctl == null && t.row >= 0 && t.mode == 0 -> rows.getOrNull(t.row)?.let { host.longPressRow(it) } ?: false
+            else -> false
+        }
+        if (done) { t.long = true; t.mode = 3; runCatching { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }; invalidate() }
+    }
 
     private fun hit(ctl: SkinCtl, x: Float, y: Float): Boolean {
         rectOf(ctl.rect, r)
@@ -440,7 +487,7 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val l = layout.list
-                val inList = l != null && run { rectOf(l.rect, listRect); listRect.contains(e.x, e.y) }
+                val inList = l != null && run { listRectOf(l, listRect); listRect.contains(e.x, e.y) }
                 // 先找紧贴的控件（rect 本身），再找扩展热区，避免相邻热区互相抢
                 val exact = layout.controls.lastOrNull { (interactive(it) || (it.type == "label" && it.id in mqOverflow)) && run { rectOf(it.rect, r); r.contains(e.x, e.y) } }
                 val ctl = exact ?: if (inList) null else layout.controls.lastOrNull { interactive(it) && hit(it, e.x, e.y) }
@@ -451,11 +498,17 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
                     else -> { host.drag(0, e.rawX, e.rawY); Touch(null, -2, e.x, e.y) }
                 }
                 parent?.requestDisallowInterceptTouchEvent(true)
+                removeCallbacks(longRun)
+                if (touch?.ctl?.bind?.param != null || (touch?.ctl == null && (touch?.row ?: -1) >= 0)) postDelayed(longRun, ViewConfiguration.getLongPressTimeout().toLong())
                 invalidate(); return true
             }
             MotionEvent.ACTION_MOVE -> {
                 val t = touch ?: return false
+                if (t.long) return true
                 val ctl = t.ctl
+                if (ctl != null && ctl.type == "knob" && t.mode == 0) { if (abs(e.x - t.x0) + abs(e.y - t.y0) > slop) { t.mode = 1; removeCallbacks(longRun) } else return true }
+                if (ctl == null && t.mode == 0 && abs(e.x - t.x0) + abs(e.y - t.y0) > slop) removeCallbacks(longRun)
+                if (ctl != null && ctl.type != "knob" && abs(e.x - t.x0) + abs(e.y - t.y0) > slop) removeCallbacks(longRun)
                 when {
                     t.row == -3 -> { if (t.mode == 0 && abs(e.x - t.x0) + abs(e.y - t.y0) > slop) t.mode = 1; if (t.mode == 1) host.drag(1, e.rawX, e.rawY) }
                     ctl != null -> when (ctl.type) {
@@ -475,6 +528,8 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val t = touch ?: return false
                 touch = null
+                removeCallbacks(longRun)
+                if (t.long) { invalidate(); return true }
                 val up = e.actionMasked == MotionEvent.ACTION_UP
                 val ctl = t.ctl
                 when {
@@ -509,7 +564,8 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
         val split = listRect.left + listRect.width() * 0.38f; val end = listRect.right - 64 * s
         row.pv.setPos(((x - split) / (end - split)).coerceIn(0f, 1f))
     }
-    private fun toggleMarquee(k: String) { if (!mqPaused.add(k)) mqPaused.remove(k); invalidate() }
+    /** 暂停 / 继续都把偏移归零：暂停时文字从头显示，继续时从头滚。 */
+    private fun toggleMarquee(k: String) { if (!mqPaused.add(k)) mqPaused.remove(k); mqOff[k] = 0f; invalidate() }
     /** 标题行：开关区 = 运行 / 旁路；恢复图标 = 恢复菜单；名字在滚动时点名字 = 暂停 / 继续；其余 = 折叠 / 展开 */
     private fun rowTap(i: Int, x: Float, y: Float) {
         when (val row = rows.getOrNull(i)) {
@@ -526,8 +582,10 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
             }
             is Row.Param -> if (row.pv.switch) row.pv.setPos(if (row.pv.on) 0f else 1f) else rowSet(i, x)
             is Row.Actions -> {
-                val n = row.items.size.coerceAtLeast(1); val w = listRect.width() / n
-                row.items.getOrNull(((x - listRect.left) / w).toInt().coerceIn(0, n - 1))?.takeIf { it.enabled }?.run?.invoke()
+                val rs = actRects[i]
+                val k = if (rs != null) rs.indexOfFirst { x >= it.left - 3 * s && x <= it.right + 3 * s }
+                        else { val n = row.items.size.coerceAtLeast(1); ((x - listRect.left) / (listRect.width() / n)).toInt().coerceIn(0, n - 1) }
+                row.items.getOrNull(k)?.takeIf { it.enabled }?.run?.invoke()
             }
             null -> {}
         }
@@ -548,7 +606,7 @@ class SkinRes(val loaded: SkinStore.Loaded, private val fallbackTypes: Map<Strin
     val anyAnimated get() = images.values.any { it.animated }
 
     init {
-        val paths = loaded.r.layouts.values.flatMap { it.media() }.filter { loaded.r.entries[it]?.kind == SkinPackage.Kind.IMAGE }.toSet()
+        val paths = (loaded.r.layouts.values.flatMap { it.media() } + loaded.r.styles.types.values.flatMap { st -> st.images().map { it.path } }).filter { loaded.r.entries[it]?.kind == SkinPackage.Kind.IMAGE }.toSet()
         for (p in paths) loaded.bytes(p)?.let { b -> SkinImage.decode(b, p, maxFps, lowPower)?.let { images[p] = it } }
         for ((name, path) in loaded.r.manifest.fonts) runCatching {
             val f = loaded.file(path) ?: return@runCatching

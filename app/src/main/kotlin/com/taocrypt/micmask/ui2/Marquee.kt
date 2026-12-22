@@ -25,7 +25,7 @@ import top.yukonga.miuix.kmp.basic.Text
 
 /**
  * 名字太长时循环滚动的一行文字（跑马灯）。放得下时就是普通 Text；放不下时以 [speedDp] dp/s 匀速滚动、首尾间隔 32 dp 循环，
- * 点一下暂停（停在当前位置），再点继续。暂停状态按 [key] 记住（旋转屏幕 / 重组不丢）。
+ * 点一下暂停（回到开头、文字从头显示），再点从头继续滚。暂停状态按 [key] 记住（旋转屏幕 / 重组不丢）。
  */
 @Composable
 fun MarqueeText(text: String, modifier: Modifier = Modifier, fontSize: TextUnit = TextUnit.Unspecified, color: Color = Color.Unspecified, key: String = text, speedDp: Float = 30f) {
@@ -37,11 +37,12 @@ fun MarqueeText(text: String, modifier: Modifier = Modifier, fontSize: TextUnit 
     val speed = with(dens) { speedDp.dp.toPx() }
     val gap = with(dens) { 32.dp.roundToPx() }
     LaunchedEffect(text, paused, overflow, loop) {
+        if (paused) off = 0f
         if (!overflow || paused || loop <= 0) return@LaunchedEffect
         var last = 0L
         while (true) withFrameNanos { t -> if (last != 0L) off = (off + speed * (t - last) / 1e9f) % loop; last = t }
     }
-    val click = if (overflow) Modifier.clickable(remember { MutableInteractionSource() }, null) { paused = !paused } else Modifier
+    val click = if (overflow) Modifier.clickable(remember { MutableInteractionSource() }, null) { paused = !paused; off = 0f } else Modifier
     Box(modifier.clipToBounds().then(click)) {
         Layout(content = {
             Text(text, fontSize = fontSize, color = color, maxLines = 1, softWrap = false)

@@ -19,8 +19,14 @@ class OverrunGuard(
     val limit: Int,
     val warmupWindows: Int,
     val windowNs: Long,
+    /** 滞回：一窗耗时低于 音频时长 × [resetFrac] 才把连续计数清零；介于 resetFrac 与 budgetFrac 之间保持计数不变。默认 = budgetFrac（旧行为） */
+    val resetFrac: Float = budgetFrac,
+    /** 一窗耗时超过音频时长（真的来不及、会断音）时一次记 [hardWeight] 窗；默认 1（旧行为） */
+    val hardWeight: Int = 1,
 ) {
     private val budgetPermille = Math.round(budgetFrac * 1000f).toLong()
+    private val resetPermille = Math.round(resetFrac * 1000f).toLong()
+    private fun frac(au: Long, pm: Long) = au / 1000L * pm + au % 1000L * pm / 1000L
     @Volatile var bypassed = false; private set
     /** 触发时那一窗的耗时 / 预算 / 音频时长（纳秒），日志用 */
     @Volatile var tripElapsedNs = 0L; private set
@@ -46,15 +52,16 @@ class OverrunGuard(
         accElapsed = 0L; accAudio = 0L
         windows++
         if (windows <= warmupWindows) return false
-        val budget = au / 1000L * budgetPermille + au % 1000L * budgetPermille / 1000L
+        val budget = frac(au, budgetPermille)
         if (el > budget) {
-            if (++streak >= limit) {
+            streak += if (el > au) hardWeight else 1
+            if (streak >= limit) {
                 tripElapsedNs = el; tripBudgetNs = budget; tripAudioNs = au
                 bypassed = true
                 reportGen.incrementAndGet()
                 return true
             }
-        } else streak = 0
+        } else if (el <= frac(au, resetPermille)) streak = 0
         return false
     }
 
@@ -93,6 +100,15 @@ class OverrunGuard(
         const val GT_WINDOW_NS = 100_000_000L
 
         fun card(name: String) = OverrunGuard(name, CARD_FRAC, CARD_LIMIT, CARD_WARMUP, CARD_WINDOW_NS)
+        /**
+         * test10：kX 机架（逐样本、不增加延迟；真机 test8 单块 4–5 ms / 10 ms 并未断音，test9 用 35% 预算频繁误旁路）。
+         * 只在真会断音时旁路：预算 = 块时长 75%（kX 之后的 JamesDSP / 写注入一般 < 1 ms）；一块超过块时长本身记 2 次；
+         * 连续计 50 次（≈ 0.5 s 持续超 75%）才旁路；滞回：要回落到 60% 以下才清零，介于 60–75% 时计数不增不减。
+         */
+        const val KX_FRAC = 0.75f
+        const val KX_RESET_FRAC = 0.60f
+        const val KX_LIMIT = 50
+        fun kx() = OverrunGuard("kX", KX_FRAC, KX_LIMIT, CARD_WARMUP, CARD_WINDOW_NS, resetFrac = KX_RESET_FRAC, hardWeight = 2)
         fun gtcrn() = OverrunGuard("GTCRN", GT_FRAC, GT_LIMIT, GT_WARMUP, GT_WINDOW_NS)
 
         /** 自动旁路位（注入进程 status 的 fxoff=，界面据此显示提示） */

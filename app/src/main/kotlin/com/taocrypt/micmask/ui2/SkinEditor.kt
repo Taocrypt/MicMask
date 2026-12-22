@@ -2,10 +2,7 @@ package com.taocrypt.micmask.ui2
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,13 +29,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -46,11 +38,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.taocrypt.micmask.L
 import com.taocrypt.micmask.MainViewModel
-import com.taocrypt.micmask.skin.SkinBind
-import com.taocrypt.micmask.skin.SkinCtl
 import com.taocrypt.micmask.skin.SkinDoc
 import com.taocrypt.micmask.skin.SkinError
-import com.taocrypt.micmask.skin.SkinIcons
 import com.taocrypt.micmask.skin.SkinLayout
 import com.taocrypt.micmask.skin.SkinParam
 import com.taocrypt.micmask.skin.SkinRes
@@ -69,9 +58,11 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * App 内调音台皮肤编辑器（全屏对话框）：画布按悬浮窗尺寸，点选 / 拖动 / 拖右下角缩放控件，属性面板改绑定、样式、背景，
- * 撤销 / 重做，实时预览直接用 [SkinView] 渲染打好的包（与悬浮调音台同一套渲染与校验），保存为 .mkxs 并启用。
- * [copyFrom]：null = 新建空白；否则复制该皮肤（内置默认皮肤 id = micmask.default）再改；[editInPlace] = 覆盖原皮肤（仅用户导入 / 制作的）。
+ * App 内调音台「样式编辑器」（全屏对话框，test10 起）：布局固定为默认调音台，不增删 / 拖动控件；按控件类别改样式
+ * （styles.types.<类别>：颜色 / 渐变 / 圆角 / 描边 / 阴影 / 字体 / 换图多状态），以及控制台背景（颜色、渐变、图片 / GIF / 动态 WebP / APNG / MP4、
+ * 透明度、圆角）。实时预览用固定布局，直接用 [SkinView] 渲染打好的包（与悬浮调音台同一套渲染与校验），保存为 .mkxs 并启用。
+ * [copyFrom]：null = 新建（复制内置默认皮肤）；否则复制该皮肤再改；[editInPlace] = 覆盖原皮肤（仅用户导入 / 制作的）。
+ * 旧的自由布局皮肤照常导入显示；在这里编辑它只改样式类与背景，原布局原样保留。
  */
 @Composable
 fun SkinEditorDialog(vm: MainViewModel, copyFrom: String?, editInPlace: Boolean, onClose: () -> Unit) {
@@ -93,8 +84,9 @@ fun SkinEditorDialog(vm: MainViewModel, copyFrom: String?, editInPlace: Boolean,
             runCatching {
                 val ids = vm.skinIds()
                 if (copyFrom == null) {
+                    // 新建 = 复制内置默认皮肤（固定布局），只改样式与背景
                     var n = 1; while ("my.skin$n" in ids) n++
-                    SkinDoc.blank("my.skin$n", tr("我的皮肤 {0}", n))
+                    SkinDoc.fromPackage(vm.skinBytes(SkinStore.DEFAULT_ID) ?: throw SkinError("找不到文件：{0}", SkinStore.DEFAULT_ID)).also { it.id = "my.skin$n"; it.name = tr("我的皮肤 {0}", n) }
                 } else {
                     val d = SkinDoc.fromPackage(vm.skinBytes(copyFrom) ?: throw SkinError("找不到文件：{0}", copyFrom))
                     if (!editInPlace) {
@@ -177,11 +169,11 @@ fun SkinEditorDialog(vm: MainViewModel, copyFrom: String?, editInPlace: Boolean,
                 }
             }
             err?.let { Text("⚠ $it", Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.error) }
-            // —— 画布 ——
+            // —— 实时预览（固定布局，不可点选拖动）——
             val (lw, lh) = d.size(lay)
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.TopCenter) {
                 val maxW = minOf(maxWidth.value, 380f); val maxH = 300f
-                val sc = minOf(maxW / lw.toFloat(), maxH / lh.toFloat())   // 每个布局 dp → 屏幕 dp
+                val sc = minOf(maxW / lw.toFloat(), maxH / lh.toFloat())
                 val boxW = (lw * sc).toFloat().dp; val boxH = (lh * sc).toFloat().dp
                 Box(Modifier.size(boxW, boxH).background(Color(0xFF3A3A3C))) {
                     preview?.let { (res, l) ->
@@ -193,69 +185,43 @@ fun SkinEditorDialog(vm: MainViewModel, copyFrom: String?, editInPlace: Boolean,
                             }
                         })
                     }
-                    val dens = LocalDensity.current
-                    val pxPerUnit = with(dens) { sc.dp.toPx() }
-                    var drag by remember { mutableStateOf<IntArray?>(null) }   // [模式 0 移动 / 1 缩放, 首次]
-                    Canvas(Modifier.fillMaxSize()
-                        .pointerInput(lay, rev) {
-                            detectTapGestures { o ->
-                                val x = o.x / pxPerUnit; val y = o.y / pxPerUnit
-                                sel = d.controls(lay).lastOrNull { c -> d.rect(lay, c["id"] as String)?.let { r -> x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3] } == true }?.get("id") as? String
-                            }
-                        }
-                        .pointerInput(lay, sel) {
-                            detectDragGestures(onDragStart = { o ->
-                                val id = sel; val r = id?.let { d.rect(lay, it) }
-                                val x = o.x / pxPerUnit; val y = o.y / pxPerUnit
-                                drag = when {
-                                    r == null -> null
-                                    kotlin.math.abs(x - (r[0] + r[2])) < 14 / sc && kotlin.math.abs(y - (r[1] + r[3])) < 14 / sc -> intArrayOf(1, 1)
-                                    x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3] -> intArrayOf(0, 1)
-                                    else -> null
-                                }
-                            }, onDragEnd = { drag = null; panelGen++ }, onDragCancel = { drag = null; panelGen++ }) { ch, dv ->
-                                val g = drag ?: return@detectDragGestures
-                                val id = sel ?: return@detectDragGestures
-                                val r = d.rect(lay, id) ?: return@detectDragGestures
-                                ch.consume()
-                                val dx = dv.x / pxPerUnit; val dy = dv.y / pxPerUnit
-                                if (g[0] == 0) d.setRect(lay, id, r[0] + dx, r[1] + dy, r[2], r[3], snap = g[1] == 1)
-                                else d.setRect(lay, id, r[0], r[1], r[2] + dx, r[3] + dy, snap = g[1] == 1)
-                                g[1] = 0; bump()
-                            }
-                        }) {
-                        if (rev < 0) return@Canvas
-                        val id = sel ?: return@Canvas
-                        val r = d.rect(lay, id) ?: return@Canvas
-                        val tl = Offset((r[0] * pxPerUnit).toFloat(), (r[1] * pxPerUnit).toFloat()); val sz = Size((r[2] * pxPerUnit).toFloat(), (r[3] * pxPerUnit).toFloat())
-                        drawRect(Color(0xFF3482FF), tl, sz, style = Stroke(2.dp.toPx()))
-                        drawCircle(Color(0xFF3482FF), 6.dp.toPx(), Offset(tl.x + sz.width, tl.y + sz.height))
-                    }
                 }
             }
-            // —— 添加控件 ——
+            // —— 控件类别 ——
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (t in SkinCtl.TYPES) TextButton("+ " + typeName(t), onClick = { sel = d.add(lay, t); panelGen++; bump() })
-                TextButton(tr("背景"), onClick = { sel = null })
-                if (sel != null) TextButton(tr("删除"), onClick = { d.delete(lay, sel!!); sel = null; panelGen++; bump() })
+                for ((k, t) in STYLE_CATS) TextButton(t(), onClick = { sel = k; panelGen++ },
+                    colors = if ((sel ?: "background") == k) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors())
             }
             // —— 属性面板 ——
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 androidx.compose.runtime.key(panelGen, sel, lay) {
-                    val id = sel
-                    if (id == null || d.control(lay, id) == null) BgPanel(d, lay, bump, ::pickMedia, rev)
-                    else CtlPanel(vm, d, lay, id, bump, ::pickMedia, rev)
+                    val cat = sel ?: "background"
+                    if (cat == "background") BgPanel(d, lay, bump, ::pickMedia, rev)
+                    else {
+                        Text(catHint(cat), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        StylePanel({ k -> d.getType(cat, k) }, { k, v -> d.setType(cat, k, v); bump() }, cat, ::pickMedia)
+                    }
                 }
             }
         }
     }
 }
 
-
-private fun typeName(t: String) = when (t) {
-    "knob" -> tr("旋钮"); "slider" -> tr("推子"); "button" -> tr("按钮"); "toggle" -> tr("开关"); "meter" -> tr("电平表")
-    "xy" -> tr("XY 板"); "label" -> tr("文字"); else -> tr("图片")
+/** 可改样式的控件类别（styles.types 的键）与显示名；background = 控制台背景（按布局） */
+private val STYLE_CATS: List<Pair<String, () -> String>> = listOf(
+    "background" to { tr("背景") }, "knob" to { tr("旋钮") }, "slider" to { tr("滑块") }, "button" to { tr("按钮") }, "toggle" to { tr("开关") },
+    "meter" to { tr("电平表") }, "label" to { tr("文字") }, "ball" to { tr("侧边收起方块") }, "list" to { tr("插件行") }, "search" to { tr("搜索框") })
+private fun catHint(c: String) = when (c) {
+    "button" -> tr("锁头、菜单、最小化、上一套 / 下一套等图标按钮")
+    "toggle" -> tr("电源（总开关）等开关")
+    "label" -> tr("机架名、状态行、参数名等文字")
+    "ball" -> tr("收起后贴屏幕边的小方块（预览里不显示，保存后在悬浮窗里生效）；尺寸 size = [宽, 高] dp")
+    "list" -> tr("展开页的插件标题行、参数行与其中的滑块 / 开关")
+    "search" -> tr("展开页面板内的搜索框（预览里不显示，保存后在悬浮窗里生效）")
+    else -> tr("应用到默认调音台里所有这一类控件；控件自己写了的样式优先")
 }
+
+
 
 /** 图片超出 2048 边长 / 不是静态图时：静态图缩到 2048 以内转 PNG，动图不能缩（返回 null，交给原错误提示） */
 private fun shrinkImage(b: ByteArray, ext: String): ByteArray? {
@@ -330,7 +296,7 @@ private fun ImgField(label: String, v: Any?, pick: (String, (String) -> Unit) ->
 private fun StylePanel(get: (String) -> Any?, set: (String, Any?) -> Unit, type: String, pick: (String, (String) -> Unit) -> Unit) {
     Text(tr("样式"), fontSize = 15.sp)
     ColorField(tr("底色"), get("color")) { set("color", it) }
-    if (type in setOf("knob", "slider", "meter", "toggle", "xy")) {
+    if (type in setOf("knob", "slider", "meter", "toggle", "xy", "list")) {
         ColorField(tr("轨道色"), get("trackColor")) { set("trackColor", it) }
         ColorField(tr("填充色"), get("fillColor")) { set("fillColor", it) }
         ColorField(tr("滑块 / 帽颜色"), get("thumbColor")) { set("thumbColor", it) }
@@ -338,7 +304,12 @@ private fun StylePanel(get: (String) -> Any?, set: (String, Any?) -> Unit, type:
         NumField(tr("滑块帽直径 dp"), get("thumbSize"), 0.0, 512.0) { set("thumbSize", it) }
         NumField(tr("刻度数"), get("tickCount"), 0.0, 64.0) { set("tickCount", it) }
     }
-    if (type in setOf("button", "toggle")) ColorField(tr("图标颜色"), get("iconColor")) { set("iconColor", it) }
+    if (type in setOf("button", "toggle", "ball", "search")) ColorField(tr("图标颜色"), get("iconColor")) { set("iconColor", it) }
+    if (type == "ball") {
+        @Suppress("UNCHECKED_CAST") val sz = (get("size") as? List<*>)?.map { (it as? Number)?.toDouble() }
+        NumField(tr("宽 dp"), sz?.getOrNull(0), 16.0, 64.0) { v -> set("size", if (v == null) null else listOf(v, sz?.getOrNull(1) ?: 56.0)) }
+        NumField(tr("高 dp"), sz?.getOrNull(1), 24.0, 120.0) { v -> set("size", if (v == null) null else listOf(sz?.getOrNull(0) ?: 26.0, v)) }
+    }
     ColorField(tr("文字颜色"), get("textColor")) { set("textColor", it) }
     NumField(tr("字体大小"), get("fontSize"), 4.0, 96.0) { set("fontSize", it) }
     Chips(tr("对齐"), listOf("left" to tr("左"), "center" to tr("居中"), "right" to tr("右")), get("align") as? String, { set("align", it) }, allowNone = true)
@@ -376,7 +347,8 @@ private fun StylePanel(get: (String) -> Any?, set: (String, Any?) -> Unit, type:
             ImgField(tr("刻度"), get("ticks"), pick) { set("ticks", it) }
         }
         "xy" -> ImgField(tr("滑块帽"), get("thumb"), pick) { set("thumb", it) }
-        "button" -> { ImgField(tr("常态图"), get("states.normal"), pick) { set("states.normal", it) }; ImgField(tr("按下图"), get("states.pressed"), pick) { set("states.pressed", it) } }
+        "button", "ball" -> { ImgField(tr("常态图"), get("states.normal"), pick) { set("states.normal", it) }; ImgField(tr("按下图"), get("states.pressed"), pick) { set("states.pressed", it) } }
+        "search", "list" -> Text(tr("此类不支持换图"), fontSize = 12.sp)
         "toggle" -> { ImgField(tr("开状态图"), get("states.on"), pick) { set("states.on", it) }; ImgField(tr("关状态图"), get("states.off"), pick) { set("states.off", it) } }
         else -> ImgField(tr("图片"), get("image"), pick) { set("image", it) }
     }
@@ -400,45 +372,6 @@ private fun BgPanel(d: SkinDoc, lay: String, bump: () -> Unit, pick: (String, (S
     StylePanel({ k -> k.split('.').fold(st as Any?) { o, kk -> (o as? Map<*, *>)?.get(kk) } }, { k, v -> d.setBg(lay, "style.$k", v); bump() }, "background", pick)
 }
 
-@Composable
-private fun CtlPanel(vm: MainViewModel, d: SkinDoc, lay: String, id: String, bump: () -> Unit, pick: (String, (String) -> Unit) -> Unit, rev: Int) {
-    if (rev < 0) return
-    val type = d.get(lay, id, "type") as? String ?: return
-    Text("${typeName(type)} · $id", fontSize = 15.sp)
-    val r = d.rect(lay, id) ?: return
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for ((i, n) in listOf(tr("X"), tr("Y"), tr("宽"), tr("高")).withIndex())
-            Box(Modifier.weight(1f)) { NumField(n, r[i], if (i < 2) -4096.0 else 1.0, 4096.0) { v -> if (v != null) { val a = r.copyOf(); a[i] = v; d.setRect(lay, id, a[0], a[1], a[2], a[3]); bump() } } }
-    }
-    // —— 绑定 ——
-    Text(tr("绑定"), fontSize = 15.sp)
-    val paramOpts = buildList {
-        for (n in 0 until 8) add("kx:main=$n" to tr("主参数 {0}", n + 1))
-        vm.kxRack()?.let { rk -> for (s in rk.slots) s.paramDefs.forEachIndexed { k, p -> if (p.max > p.min && p.name != "保留") add("kx:slot=${s.pgm}:p=$k" to "${s.name} · ${com.taocrypt.micmask.kx.KxUi.label(p.name) { t, a -> tr(t, *a) }}") } }
-    }
-    fun setB(k: String, v: Any?) { d.set(lay, id, "bind.$k", v); bump() }
-    when (type) {
-        "knob", "slider" -> Chips(tr("参数（主参数适合通用皮肤；下面是当前机架的具体插件参数）"), paramOpts, d.get(lay, id, "bind.param") as? String, { setB("param", it) })
-        "xy" -> { Chips(tr("X 参数"), paramOpts, d.get(lay, id, "bind.x") as? String, { setB("x", it) }); Chips(tr("Y 参数"), paramOpts, d.get(lay, id, "bind.y") as? String, { setB("y", it) }) }
-        "button" -> Chips(tr("动作"), SkinBind.ACTIONS.map { it to actionName(it) }, d.get(lay, id, "bind.action") as? String, { setB("action", it) })
-        "toggle" -> { Chips(tr("动作"), SkinBind.ACTIONS.filter { it == "kx.on" || it == "mixer.lock" }.map { it to actionName(it) }, d.get(lay, id, "bind.action") as? String, { setB("action", it) }, allowNone = true)
-            Chips(tr("或参数（开关类）"), paramOpts, d.get(lay, id, "bind.param") as? String, { setB("param", it) }, allowNone = true) }
-        "meter" -> Chips(tr("电平来源"), SkinBind.METERS.map { it to meterName(it) }, d.get(lay, id, "bind.meter") as? String, { setB("meter", it) })
-        "label" -> { Chips(tr("显示内容"), SkinBind.VALUES.map { it to valueName(it) }, d.get(lay, id, "bind.value") as? String, { setB("value", it) }, allowNone = true)
-            if (d.get(lay, id, "bind.value") in setOf("param.name", "param.value")) Chips(tr("参数"), paramOpts, d.get(lay, id, "bind.param") as? String, { setB("param", it) }) }
-    }
-    if (type in setOf("button", "toggle", "label")) {
-        Field(tr("文字（或图标名）"), d.get(lay, id, "text") as? String ?: "", { v -> d.set(lay, id, "text", v?.take(64)); bump() })
-        if (type != "label") Chips(tr("内置矢量图标"), SkinIcons.NAMES.keys.filter { it != "@rack" && it != "@compact" }.map { it to tr(SkinIcons.NAMES.getValue(it)) }, d.get(lay, id, "text") as? String, { d.set(lay, id, "text", it); bump() }, allowNone = true)
-    }
-    StylePanel({ k -> d.get(lay, id, "style.$k") }, { k, v -> d.set(lay, id, "style.$k", v); bump() }, type, pick)
-}
-
-private fun actionName(a: String) = when (a) {
-    "kx.on" -> tr("总开关"); "kx.next" -> tr("下一套机架"); "kx.prev" -> tr("上一套机架"); "mixer.collapse" -> tr("收成小球"); "mixer.expand" -> tr("紧凑态")
-    "mixer.rack" -> tr("紧凑态 ↔ 机架页"); "mixer.lock" -> tr("锁定位置"); else -> tr("打开 App")
-}
-private fun meterName(m: String) = when (m) { "in" -> tr("输入电平"); "out" -> tr("输出电平"); "kx.load" -> tr("kX 负载"); else -> tr("总增益估计") }
 private fun valueName(v: String) = when (v) {
     "rack.name" -> tr("机架名"); "param.name" -> tr("参数名"); "param.value" -> tr("参数值"); "kx.gain" -> tr("增益估计"); "kx.state" -> tr("运行状态")
     "kx.latency" -> tr("实时延迟"); else -> tr("负载")
