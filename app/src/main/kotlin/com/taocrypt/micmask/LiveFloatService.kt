@@ -25,8 +25,11 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.SeekBar
 import android.widget.TextView
 import com.taocrypt.micmask.inject.MicInjector
 import com.taocrypt.micmask.ui2.cardPresets
@@ -53,6 +56,24 @@ class LiveFloatService : Service() {
         private const val RING_BUSY = 0xFFFF9F0A.toInt()
         /** round5：麦克风临时静音中（色环 + 角标 + 按钮同色） */
         private const val MUTE_RED = 0xFFE5484D.toInt()
+        // ---- 浮窗表面设计令牌（仅音效网格与播放控制条使用；模式/预设行沿用原 ACCENT 蓝）----
+        /** 面板底：#0E1116 @ ~0.94（实色半透明，不用 RenderEffect/blur，避免 GPU 负担加重断流） */
+        private const val FLOAT_BG = 0xF00E1116.toInt()
+        /** pad 底：#181C23 */
+        private const val FLOAT_PAD = 0xFF181C23.toInt()
+        /** pad 发丝描边：#272E3A 1dp */
+        private const val FLOAT_STROKE = 0xFF272E3A.toInt()
+        /** 激活绿：#10B981（播放中 / 进度 / NR ON / 过滤 chip） */
+        private const val FLOAT_ACCENT = 0xFF10B981.toInt()
+        /** 激活绿 14% tint 填充 */
+        private const val FLOAT_ACCENT_FILL = 0x2410B981
+        /** 本地音频琥珀：#F59E0B（左 stripe + LOCAL 角标） */
+        private const val FLOAT_LOCAL = 0xFFF59E0B.toInt()
+        /** 停止/紧急：#EF4444（描边 + 高对比文字） */
+        private const val FLOAT_STOP = 0xFFEF4444.toInt()
+        /** 主文字 #F3F4F6 / 次文字 #9CA3AF */
+        private const val FLOAT_TEXT = 0xFFF3F4F6.toInt()
+        private const val FLOAT_SUB = 0xFF9CA3AF.toInt()
     }
 
     private val h = Handler(Looper.getMainLooper())
@@ -88,7 +109,58 @@ class LiveFloatService : Service() {
     private val sfxHead = ArrayList<View>()
     private var lastSfxKey = ""
     private var lastPresetKey = ""
+    /** 模式行按 key 差量重建（不再每秒 removeAllViews，遥测 tick 不扰动网格） */
+    private var lastModeKey = ""
+    /** 过滤（0=全部 1=置顶 2=本地音频 3=我的音效）/ 网格列数 / 窗口钉住（lf_pin 不在 LOOK_KEYS，切换不重建窗口、滚动状态不丢） */
+    private var lfFilter = 0
+    private var lfCols = 3
+    private var pinOn = false
+    private lateinit var sfxToolbar: LinearLayout
     private var lastStatT = 0L
+    /** 搜索词（内存过滤，不持久化——新窗口会话从空开始）+ 搜索框焦点态 */
+    private var lfQuery = ""
+    private var searchEdit: EditText? = null
+    private var searchClear: TextView? = null
+    private var searchFocused = false
+    /** 播放 deck：进度（wall-clock 估算——引擎无 progress 回调）+ 全局音量 + LOOP */
+    private lateinit var deckPct: TextView
+    private lateinit var deckLoop: TextView
+    private lateinit var deckProgress: ProgressBar
+    private lateinit var deckVol: SeekBar
+    private lateinit var deckVolPct: TextView
+    private var volDragging = false
+    private var sfxStartMs = 0L
+    private var lastDeckId = ""
+
+    /** 搜索 debounce ~150ms（纯内存 contains，无 IO；重建只动网格与 chip，搜索框本体不重建 → 焦点/IME 不断） */
+    private val queryRun = Runnable {
+        val q = searchEdit?.text?.toString()?.trim().orEmpty()
+        if (q != lfQuery) { lfQuery = q; refresh(true) }
+        searchClear?.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /** deck 进度节流 250ms——仅 sfxPlaying && expanded 时走表；LOOP 时取模回绕 */
+    private val deckTick = object : Runnable {
+        override fun run() {
+            val st = vm()?.state?.value
+            val playing = st?.sfxPlaying
+            if (playing == null || !expanded) { stopDeckTick(); return }
+            val s = st.sounds.firstOrNull { it.id == playing }
+            if (s != null && s.durMs > 0) {
+                val el = SystemClock.uptimeMillis() - sfxStartMs
+                val frac = if (st.sfxLoop) (el % s.durMs).toDouble() / s.durMs else (el.toDouble() / s.durMs).coerceAtMost(1.0)
+                if (::deckProgress.isInitialized) deckProgress.progress = (frac * 1000).toInt().coerceIn(0, 1000)
+                if (::deckPct.isInitialized) deckPct.text = "${(frac * 100).toInt()}%"
+            }
+            h.postDelayed(this, 250)
+        }
+    }
+    private fun startDeckTick() { if (!h.hasCallbacks(deckTick)) h.postDelayed(deckTick, 250) }
+    private fun stopDeckTick() {
+        h.removeCallbacks(deckTick)
+        if (::deckProgress.isInitialized) deckProgress.progress = 0
+        if (::deckPct.isInitialized) deckPct.text = "—"
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -138,10 +210,15 @@ class LiveFloatService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
             PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = p.getInt("lf_x", dp(8)); y = p.getInt("lf_y", dp(200)) }
 
-        dockRight = p.getBoolean("lf_right", false); homeY = lp.y
-        ballDp = p.getInt("lf_ball_dp", 45).coerceIn(32, 80); ballAlpha = p.getFloat("lf_ball_alpha", 0.9f).coerceIn(0.2f, 1f)
-        ps = p.getFloat("lf_panel_scale", 0.85f).coerceIn(0.7f, 1.5f); panelAlpha = p.getFloat("lf_panel_alpha", 1f).coerceIn(0.3f, 1f)
-        lastSfxKey = ""; lastPresetKey = ""; 
+        // 仅首次运行默认值（不覆盖用户已保存的偏好）：默认停靠右侧（面板伸向拇指区、左侧模拟摇杆区保持干净）+ 悬浮球 52dp + 内容缩放 1.0
+        dockRight = p.getBoolean("lf_right", true); homeY = lp.y
+        ballDp = p.getInt("lf_ball_dp", 52).coerceIn(32, 80); ballAlpha = p.getFloat("lf_ball_alpha", 0.9f).coerceIn(0.2f, 1f)
+        ps = p.getFloat("lf_panel_scale", 1.0f).coerceIn(0.7f, 1.5f); panelAlpha = p.getFloat("lf_panel_alpha", 1f).coerceIn(0.3f, 1f)
+        lfFilter = p.getInt("lf_filter", 0).coerceIn(0, 3)
+        lfCols = if (p.getInt("lf_grid_cols", 3) == 4) 4 else 3
+        pinOn = p.getBoolean("lf_pin", false)
+        lastSfxKey = ""; lastPresetKey = ""; lastModeKey = ""; sfxChips.clear()
+        lfQuery = ""; searchFocused = false; sfxStartMs = 0L; lastDeckId = ""
         p.unregisterOnSharedPreferenceChangeListener(prefL); p.registerOnSharedPreferenceChangeListener(prefL)
         // 悬浮球 = App 图标 + 状态色环（灰=未开启，蓝=变声中，橙=AI 还在输出）
         ring = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x00000000); setStroke(dp(3), RING_OFF) }
@@ -193,23 +270,172 @@ class LiveFloatService : Service() {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             // after-211：模式行可横向滑动（窗口被拖窄时不再挤扁按钮）；默认宽 / 双击恢复仍按整行按钮宽度（fitDefaultWidth）
-            addView(HorizontalScrollView(this@LiveFloatService).apply { isHorizontalScrollBarEnabled = false; isFillViewport = true
-                (modeRow.parent as? ViewGroup)?.removeView(modeRow); addView(modeRow) })
+            // 右侧加 Pin（钉住当前位置，不再自动半藏屏边）与 Collapse（收起；仅 GONE 面板，不重建 → 滚动状态不丢）
+            val pinBtn = TextView(this@LiveFloatService).apply {
+                text = "📌"; textSize = 12f * ps; gravity = Gravity.CENTER; includeFontPadding = false
+                setPadding(sdp(4), sdp(4), sdp(4), sdp(4)); alpha = if (pinOn) 1f else 0.4f
+                contentDescription = tr("置顶")
+                setOnClickListener {
+                    cancelHide()
+                    pinOn = !pinOn
+                    Prefs.main(applicationContext).edit().putBoolean("lf_pin", pinOn).apply()
+                    alpha = if (pinOn) 1f else 0.4f
+                    if (pinOn) cancelHide() else scheduleHide()
+                }
+            }
+            val collapseBtn = TextView(this@LiveFloatService).apply {
+                text = "▾"; textSize = 13f * ps; setTextColor(FLOAT_SUB); gravity = Gravity.CENTER; includeFontPadding = false
+                setPadding(sdp(6), sdp(4), sdp(6), sdp(4)); contentDescription = tr("收起")
+                setOnClickListener { setExpanded(false) }
+            }
+            addView(LinearLayout(this@LiveFloatService).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isBaselineAligned = false
+                addView(HorizontalScrollView(this@LiveFloatService).apply { isHorizontalScrollBarEnabled = false; isFillViewport = true
+                    (modeRow.parent as? ViewGroup)?.removeView(modeRow); addView(modeRow) },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(pinBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sdp(2) })
+                addView(collapseBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            })
             addView(recRow)
             addView(space(8)); addView(HorizontalScrollView(this@LiveFloatService).apply { isHorizontalScrollBarEnabled = false; addView(presetRow) })
             addView(postWrap)
             sfxHead.clear()
-            listOf(space(8), TextView(this@LiveFloatService).apply { text = tr("音效包"); setTextColor(0xFF999999.toInt()); textSize = 11f * ps }, space(2))
+            // 工具栏（过滤 全部/置顶/本地/我的音效 + 密度 3x/4x + 🔒 徽标）——随音效包区块一起显隐
+            sfxToolbar = LinearLayout(this@LiveFloatService).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isBaselineAligned = false
+            }
+            val toolbarScroll = HorizontalScrollView(this@LiveFloatService).apply { isHorizontalScrollBarEnabled = false; addView(sfxToolbar) }
+            // 搜索框——debounce 150ms 内存过滤；获焦才临时去 FLAG_NOT_FOCUSABLE，失焦/Done/Back/收起必恢复
+            searchEdit = EditText(this@LiveFloatService).apply {
+                hint = tr("搜索音效"); setHintTextColor(FLOAT_SUB)
+                setTextColor(FLOAT_TEXT); setHighlightColor(FLOAT_ACCENT_FILL); textSize = 11.5f * ps
+                setSingleLine(true); includeFontPadding = false; imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                setPadding(sdp(8), sdp(6), sdp(8), sdp(6))
+                background = GradientDrawable().apply { setColor(FLOAT_PAD); cornerRadius = dp(8).toFloat(); setStroke(dp(1), FLOAT_STROKE) }
+                setOnFocusChangeListener { _, has ->
+                    searchFocused = has
+                    setWindowFocusable(has)
+                    if (!has) hideIme()
+                }
+                setOnEditorActionListener { _, _, _ -> searchEdit?.clearFocus(); true }
+                setOnKeyListener { v, keyCode, event ->
+                    if (keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) {
+                        v.clearFocus(); hideIme(); true
+                    } else false
+                }
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun afterTextChanged(s: android.text.Editable?) { h.removeCallbacks(queryRun); h.postDelayed(queryRun, 150) }
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                })
+            }
+            searchClear = TextView(this@LiveFloatService).apply {
+                text = "✕"; setTextColor(FLOAT_SUB); textSize = 13f * ps; gravity = Gravity.CENTER; includeFontPadding = false
+                // ≥38dp 命中区
+                setPadding(sdp(10), sdp(8), sdp(10), sdp(8)); minHeight = dp(38); visibility = View.GONE
+                setOnClickListener { searchEdit?.setText(""); searchEdit?.clearFocus(); hideIme() }
+            }
+            val searchRow = LinearLayout(this@LiveFloatService).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isBaselineAligned = false
+                addView(searchEdit, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(searchClear, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sdp(2) })
+            }
+            listOf(space(8), TextView(this@LiveFloatService).apply { text = tr("音效包"); setTextColor(FLOAT_SUB); textSize = 11f * ps }, space(2),
+                searchRow, space(3), toolbarScroll, space(4))
                 .forEach { v -> sfxHead += v; addView(v) }
             addView(sfxRow)
         }
         bodyScroll = android.widget.ScrollView(this).apply { isVerticalScrollBarEnabled = false; isFillViewport = false; addView(body) }
+        // 播放控制条（固定行，不随网格滚动）：全名+LOOP+STOP ／ 进度条（估算）+百分比 ／ 全局音量
+        deckName = TextView(this).apply {
+            setTextColor(FLOAT_SUB); textSize = 12f * ps; gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END; includeFontPadding = false; text = "—"
+        }
+        deckStop = TextView(this).apply {
+            text = tr("停止"); setTextColor(FLOAT_STOP); textSize = 13f * ps; setTypeface(Typeface.DEFAULT_BOLD)
+            background = GradientDrawable().apply { setColor(0x00000000); setStroke(dp(1), FLOAT_STOP); cornerRadius = dp(R2).toFloat() }
+            // ≥48dp 高命中区 + ≥60dp 宽；字居中
+            gravity = Gravity.CENTER; minHeight = dp(48); minWidth = dp(60); includeFontPadding = false
+            setPadding(sdp(12), sdp(8), sdp(12), sdp(8)); alpha = 0.35f
+            setOnClickListener {
+                cancelHide()
+                vm()?.stopSound()
+                val cur = vm()?.state?.value
+                paintSfx(cur); updateDeck(cur)
+            }
+        }
+        // 进度百分比（monospace，数字宽度恒定不抖）
+        deckPct = TextView(this).apply {
+            setTextColor(FLOAT_SUB); textSize = 10f * ps; typeface = Typeface.MONOSPACE; includeFontPadding = false
+            gravity = Gravity.END; text = "—"; setPadding(sdp(4), 0, sdp(2), 0)
+        }
+        // LOOP 开关——复用 setSfxLoop（绿描边+tint=开）；点击 toggleLoop()
+        deckLoop = TextView(this).apply {
+            text = "LOOP"; setTextColor(FLOAT_SUB); textSize = 12f * ps; setTypeface(Typeface.DEFAULT_BOLD)
+            gravity = Gravity.CENTER; includeFontPadding = false
+            background = GradientDrawable().apply { setColor(0x00000000); cornerRadius = dp(R2).toFloat(); setStroke(dp(1), FLOAT_STROKE) }
+            // ≥48dp 高命中区（与 STOP 同排同高，单手盲触不跑偏）+ ≥58dp 宽
+            minHeight = dp(48); minWidth = dp(58)
+            setPadding(sdp(10), sdp(8), sdp(10), sdp(8))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sdp(6) }
+            setOnClickListener { cancelHide(); toggleLoop() }
+        }
+        // 进度条（细条，绿色 tint；数值由 deckTick 250ms 节流写入）
+        deckProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000; progress = 0
+            setProgressTintList(android.content.res.ColorStateList.valueOf(FLOAT_ACCENT))
+            layoutParams = LinearLayout.LayoutParams(0, sdp(5), 1f).apply { marginEnd = sdp(2) }
+        }
+        // 全局音量 SeekBar（0–150% ↔ setSfxGain；拖动中不写 state，松手才提交，避免每像素 flood prefs）
+        deckVol = SeekBar(this).apply {
+            max = 150; progress = Math.round((vm()?.state?.value?.sfxGain ?: 0.8f) * 100)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, v: Int, fromUser: Boolean) {
+                    if (::deckVolPct.isInitialized) deckVolPct.text = "$v%"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) { volDragging = true }
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    volDragging = false
+                    vm()?.setSfxGain(sb.progress / 100f)
+                }
+            })
+        }
+        deckVolPct = TextView(this).apply {
+            setTextColor(FLOAT_SUB); textSize = 10f * ps; typeface = Typeface.MONOSPACE; includeFontPadding = false
+            gravity = Gravity.END; text = "80%"; setPadding(sdp(2), 0, 0, 0)
+        }
+        val deckRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(0, sdp(6), 0, 0)
+            addView(LinearLayout(this@LiveFloatService).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isBaselineAligned = false
+                addView(deckName, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(deckLoop)
+                addView(deckStop, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sdp(6) })
+            })
+            addView(LinearLayout(this@LiveFloatService).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isBaselineAligned = false
+                setPadding(0, sdp(4), 0, 0)
+                addView(deckProgress)
+                addView(deckPct)
+            })
+            addView(LinearLayout(this@LiveFloatService).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isBaselineAligned = false
+                setPadding(0, sdp(2), 0, 0)
+                addView(TextView(this@LiveFloatService).apply {
+                    text = "🔊"; textSize = 10f * ps; includeFontPadding = false
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = sdp(4) }
+                })
+                addView(deckVol)
+                addView(deckVolPct)
+            })
+        }
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; visibility = View.GONE
-            background = round(0xE61C1C1E.toInt(), 10); setPadding(sdp(12), sdp(10), sdp(12), sdp(10)); alpha = panelAlpha
+            background = round(FLOAT_BG, 10); setPadding(sdp(12), sdp(10), sdp(12), sdp(10)); alpha = panelAlpha
             layoutParams = LinearLayout.LayoutParams(pw, ph).apply { topMargin = dp(6) }
             addView(bodyScroll, scrollLp(ph))
-            addView(space(8)); addView(bottomWrap)
+            addView(deckRow); addView(space(8)); addView(bottomWrap)
         }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = if (dockRight) Gravity.END else Gravity.START; addView(ball); addView(panel)
@@ -217,7 +443,18 @@ class LiveFloatService : Service() {
         attachDrag(ball)
         wm.addView(root, lp)
         peeked = false
-        root?.post { place(false) }
+        root?.post {
+            // 未手动设过高度时，内容超过屏幕 78% 就封顶（网格走 bodyScroll 内滚，窗口不会伸出屏幕外）
+            if (Prefs.main(applicationContext).getInt("lf_panel_h", 0) <= 0) {
+                val maxH = (screen().second * 0.78f).toInt()
+                if (maxH > 0 && panel.height >= maxH) {
+                    val l = panel.layoutParams as LinearLayout.LayoutParams
+                    l.height = maxH; panel.layoutParams = l
+                    bodyScroll?.layoutParams = scrollLp(maxH)
+                }
+            }
+            place(false)
+        }
         tick(); scheduleHide()
     }
 
@@ -226,8 +463,9 @@ class LiveFloatService : Service() {
         if (resizing || Prefs.main(applicationContext).getInt("lf_panel_w", 0) > 0) return
         val p = panel.layoutParams as? LinearLayout.LayoutParams ?: return
         modeRow.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        val want = minOf(maxOf(dp(268), modeRow.measuredWidth + panel.paddingLeft + panel.paddingRight), screen().first - dp(8))
-        val base = minOf(dp(268), screen().first - dp(8))
+        // 默认宽度 268→300dp（网格 pad 更宽，音效名不易被截断）
+        val want = minOf(maxOf(dp(300), modeRow.measuredWidth + panel.paddingLeft + panel.paddingRight), screen().first - dp(8))
+        val base = minOf(dp(300), screen().first - dp(8))
         val target = maxOf(base, want)
         if (p.width != target) { p.width = target; panel.layoutParams = p; root?.post { place(true) } }
     }
@@ -240,7 +478,7 @@ class LiveFloatService : Service() {
     /** 右下角缩放柄：长按后拖动缩放控制窗，松手保存 */
     private var bodyScroll: android.widget.ScrollView? = null
     /** 控制窗宽高（px）：宽默认 268dp，高 0 = 随内容 */
-    private fun panelW() = Prefs.main(applicationContext).getInt("lf_panel_w", 268).let { minOf(dp(it), screen().first - dp(8)) }
+    private fun panelW() = Prefs.main(applicationContext).getInt("lf_panel_w", 300).let { minOf(dp(it), screen().first - dp(8)) }
     private fun panelH() = Prefs.main(applicationContext).getInt("lf_panel_h", 0).let { if (it <= 0) ViewGroup.LayoutParams.WRAP_CONTENT else minOf(dp(it), screen().second - dp(80)) }
     private fun scrollLp(ph: Int) = if (ph == ViewGroup.LayoutParams.WRAP_CONTENT) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(-1, 0, 1f)
 
@@ -396,7 +634,8 @@ class LiveFloatService : Service() {
     // 收起几秒后半隐藏到屏幕边缘，碰一下恢复
     private var peeked = false
     private val hideRun = Runnable { peek() }
-    private fun autoHide() = Prefs.main(applicationContext).getBoolean("lf_autohide", true)
+    /** Pin（lf_pin）后悬浮窗固定当前位置，不再自动半藏屏边；lf_pin 不在 LOOK_KEYS，切换不触发窗口重建 */
+    private fun autoHide() = !pinOn && Prefs.main(applicationContext).getBoolean("lf_autohide", true)
     private fun cancelHide() = h.removeCallbacks(hideRun)
     private fun scheduleHide() { cancelHide(); if (!expanded && autoHide()) h.postDelayed(hideRun, 3000) }
     private fun peek() {
@@ -421,9 +660,27 @@ class LiveFloatService : Service() {
         place(true)
     }
 
+    /** 动态切换 FLAG_NOT_FOCUSABLE——仅搜索框获焦期间移除；失焦/Done/Back/收起/移除必恢复，背景应用焦点永不被卡住 */
+    private fun setWindowFocusable(on: Boolean) {
+        val r = root ?: return
+        lp.flags = if (on) lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        else lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        runCatching { wm.updateViewLayout(r, lp) }
+    }
+    private fun hideIme() {
+        runCatching {
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(searchEdit?.windowToken, 0)
+        }
+    }
+
     private fun setExpanded(on: Boolean) {
         expanded = on
         cancelHide(); if (peeked) { peeked = false; ball.alpha = ballAlpha }
+        if (!on) {
+            // 收起时停进度 ticker + 退出搜索焦点（经 focus listener 恢复 FLAG_NOT_FOCUSABLE）；view 仅 GONE 不销毁 → 滚动位置不丢
+            stopDeckTick(); searchEdit?.clearFocus()
+        }
         panel.visibility = if (on) View.VISIBLE else View.GONE
         panel.alpha = 0f; if (on) panel.animate().alpha(1f).setDuration(160).start()
         refresh(true)
@@ -458,7 +715,18 @@ class LiveFloatService : Service() {
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
-        super.onConfigurationChanged(newConfig); root?.post { place(false) }
+        super.onConfigurationChanged(newConfig)
+        root?.post {
+            // 旋转后重新应用高度封顶（用户未手动设高时），再重新贴边定位
+            if (Prefs.main(applicationContext).getInt("lf_panel_h", 0) <= 0 && panel.height > 0) {
+                val maxH = (screen().second * 0.78f).toInt()
+                if (maxH > 0 && panel.height > maxH) {
+                    val l = panel.layoutParams as LinearLayout.LayoutParams
+                    l.height = maxH; panel.layoutParams = l; bodyScroll?.layoutParams = scrollLp(maxH)
+                }
+            }
+            place(false)
+        }
     }
 
     // AI 变声时快速轮询输出状态，给色环上色
@@ -502,45 +770,51 @@ class LiveFloatService : Service() {
         // 性能：每秒一次
         val now = System.currentTimeMillis()
         if (force || now - lastStatT >= 900) { lastStatT = now; stat.text = statText() }
-        // 模式按钮
-        modeRow.removeAllViews()
+        // 模式按钮：只在模式相关状态变化时重建（1 秒遥测 tick 不再每秒 removeAllViews，避免扰动父容器布局）
+        val mkey = "$mode|$on|$speaker|${st?.liveMonitor}|${st?.liveAec}|${if (on && MicInjector.liveOn) MicInjector.micMuted else false}|${st?.aiPostFx}|${runCatching { MicInjector.shizukuGranted() }.getOrDefault(false)}"
         recRow.visibility = if (speaker) View.VISIBLE else View.GONE
-        if (speaker) {
-            MODES.take(2).forEachIndexed { i, n ->
-                modeRow.addView(chip(n, if (mode == i) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.pickMode(i) })
+        if (force || mkey != lastModeKey) {
+            lastModeKey = mkey
+            modeRow.removeAllViews()
+            if (speaker) {
+                MODES.take(2).forEachIndexed { i, n ->
+                    modeRow.addView(chip(n, if (mode == i) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.pickMode(i) })
+                }
+                paintRec(st)
+            } else MODES.forEachIndexed { i, n ->
+                // 声卡依赖 Shizuku 注入：未授权（外放模式）时不显示
+                if (i == 2 && !runCatching { com.taocrypt.micmask.inject.MicInjector.shizukuGranted() }.getOrDefault(false)) return@forEachIndexed
+                val sel = st != null && mode == i
+                modeRow.addView(chip(if (on && sel) "■ $n" else n, if (on && sel) ACCENT else if (sel) 0x553482FF else 0x33FFFFFF, R1) {
+                    if (vm == null) openApp() else vm.startMode(i)
+                })
             }
-            paintRec(st)
-        } else MODES.forEachIndexed { i, n ->
-            // 声卡依赖 Shizuku 注入：未授权（外放模式）时不显示
-            if (i == 2 && !runCatching { com.taocrypt.micmask.inject.MicInjector.shizukuGranted() }.getOrDefault(false)) return@forEachIndexed
-            val sel = st != null && mode == i
-            modeRow.addView(chip(if (on && sel) "■ $n" else n, if (on && sel) ACCENT else if (sel) 0x553482FF else 0x33FFFFFF, R1) {
-                if (vm == null) openApp() else vm.startMode(i)
-            })
-        }
-        if (!speaker) {
-            // 耳返（放在声卡后面）：只写「耳返」，颜色标识开关；戴耳机用，外放会啸叫
-            val mon = st?.liveMonitor == true
-            modeRow.addView(chip(tr("耳返"), if (mon) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.requestLiveMonitor(!mon, fromFloat = true) })
-            // 降噪（通话录音源，带回声消除/降噪）：变声中切换会自动重启一次
-            val aec = st?.liveAec == true
-            modeRow.addView(chip(tr("降噪"), if (aec) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.toggleLiveAecAnywhere() })
-            // round5：麦克风临时静音（只在注入变声中显示）：人声置零，音效包 / 本地音频照常送出；停止变声自动复位
-            if (on && MicInjector.liveOn) {
-                val muted = MicInjector.micMuted
-                modeRow.addView(chip(if (muted) tr("已静音") else tr("静音"), if (muted) MUTE_RED else 0x33FFFFFF, R1) { toggleMute() })
-            }
-            // after-211：AI 模式下「后期」按钮，点一下在 后期（无）→ 普通 → 声卡 之间循环，变声中即时生效
-            if (mode == 0) {
-                val pf = st?.aiPostFx ?: 0
-                val name = if (pf == com.taocrypt.micmask.AiPostFx.CARD) tr("声卡") else if (pf == com.taocrypt.micmask.AiPostFx.NORMAL) tr("普通") else tr("后期")
-                modeRow.addView(chip(name, if (pf != 0) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.toggleAiPostFx() })
+            if (!speaker) {
+                // 耳返（放在声卡后面）：只写「耳返」，颜色标识开关；戴耳机用，外放会啸叫
+                val mon = st?.liveMonitor == true
+                modeRow.addView(chip(tr("耳返"), if (mon) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.requestLiveMonitor(!mon, fromFloat = true) })
+                // 降噪（通话录音源，带回声消除/降噪）：变声中切换会自动重启一次
+                val aec = st?.liveAec == true
+                modeRow.addView(chip(tr("降噪"), if (aec) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.toggleLiveAecAnywhere() })
+                // round5：麦克风临时静音（只在注入变声中显示）：人声置零，音效包 / 本地音频照常送出；停止变声自动复位
+                if (on && MicInjector.liveOn) {
+                    val muted = MicInjector.micMuted
+                    modeRow.addView(chip(if (muted) tr("已静音") else tr("静音"), if (muted) MUTE_RED else 0x33FFFFFF, R1) { toggleMute() })
+                }
+                // after-211：AI 模式下「后期」按钮，点一下在 后期（无）→ 普通 → 声卡 之间循环，变声中即时生效
+                if (mode == 0) {
+                    val pf = st?.aiPostFx ?: 0
+                    val name = if (pf == com.taocrypt.micmask.AiPostFx.CARD) tr("声卡") else if (pf == com.taocrypt.micmask.AiPostFx.NORMAL) tr("普通") else tr("后期")
+                    modeRow.addView(chip(name, if (pf != 0) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.toggleAiPostFx() })
+                }
             }
         }
         fitDefaultWidth()
-        // 语音包。round5：播放 / 停止只改按钮文字和颜色，不再整栏重建——以前每次开始 / 结束播放都 removeAllViews 重建，
-        // 各分组的横向滚动和面板的纵向滚动都被重置回开头（用户看到的「播放后悬浮窗位置重置」）。素材 / 分组变化需要重建时也先记下滚动位置再恢复。
-        val sk = "${st?.sounds?.joinToString(",") { it.id }}|${st?.packsOff}|${vm != null}"
+
+        // 语音包：播放 / 停止不再整栏重建——素材区为纵向等宽网格，唯一滚动轴 = bodyScroll；
+        // 播放状态走 paintSfx 就地改色（文字不变 → 零宽度变化），重建只发生在素材/分组 key 变化时，且重建前保存、重建后恢复 scrollY。
+        val pinsKey = Prefs.main(applicationContext).getStringSet("sfx_pins", emptySet()).orEmpty().sorted().joinToString(",")
+        val sk = "${st?.sounds?.joinToString(",") { it.id }}|${st?.packsOff}|${vm != null}|$lfFilter|$lfCols|$pinsKey|$lfQuery"
         if (force || sk != lastSfxKey) {
             if (sk != lastSfxKey || sfxChips.isEmpty()) {
                 lastSfxKey = sk
@@ -604,54 +878,239 @@ class LiveFloatService : Service() {
         }.start()
     }
 
-    /** 音效包按钮：id → 按钮（播放状态变化时就地改字改色） */
-    private val sfxChips = LinkedHashMap<String, Pair<TextView, String>>()
-    private var sfxStop: View? = null
-    /** 各分组横向滚动位置（按分组名记，重建 / 重新挂窗后恢复） */
-    private val sfxScrollX = HashMap<String, Int>()
-    private val sfxScrolls = HashMap<String, HorizontalScrollView>()
+    /** 网格 pad：id → (根容器, 标签, 是否本地, 全名)。播放状态只改根容器底色/描边与标签颜色——不改文字 → 零宽度变化 → 滚动不跳 */
+    private class SfxPad(val root: android.widget.FrameLayout, val label: TextView, val local: Boolean, val name: String)
+    private val sfxChips = LinkedHashMap<String, SfxPad>()
+    /** 播放 deck：当前音效全名 + 常驻 STOP + 进度 / 音量 / LOOP */
+    private lateinit var deckName: TextView
+    private lateinit var deckStop: TextView
+
+    /** 网格列数（lf_grid_cols 持久化，3/4 切换） */
+    private fun gridCols() = lfCols
+    /** pad 高度：跟随内容缩放但不低于 48dp 触摸标准 */
+    private fun padH() = maxOf(sdp(56), dp(48))
+    private fun padDrawable(local: Boolean, playing: Boolean): GradientDrawable {
+        val d = GradientDrawable()
+        d.setColor(if (playing) FLOAT_ACCENT_FILL else FLOAT_PAD)
+        d.cornerRadius = dp(8).toFloat()
+        d.setStroke(dp(1), if (playing) FLOAT_ACCENT else FLOAT_STROKE)
+        return d
+    }
+    /** 显示别名（纯函数，不改 path/URI）：长名且含「 - 」时取最后一段（去掉「艺术家 - 」前缀），全名在 deck 显示 */
+    private fun fmtLabel(raw: String): String {
+        val n = raw.trim()
+        if (n.length <= 20) return n
+        val i = n.lastIndexOf(" - ")
+        return if (i in 0 until n.length - 3) n.substring(i + 3).trim().ifEmpty { n } else n
+    }
+
+    /** 工具栏 chip（绿描边+tint=激活；点击即写 prefs，短暂延迟后 refresh(true) 差量重建，避免触摸期间重入） */
+    private fun toolChip(text: String, active: Boolean, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text; setTextColor(if (active) FLOAT_ACCENT else FLOAT_SUB)
+        textSize = 11f * ps; gravity = Gravity.CENTER; includeFontPadding = false
+        background = GradientDrawable().apply {
+            setColor(if (active) FLOAT_ACCENT_FILL else 0x00000000)
+            cornerRadius = dp(R2).toFloat(); setStroke(dp(1), if (active) FLOAT_ACCENT else FLOAT_STROKE)
+        }
+        setPadding(sdp(9), sdp(4), sdp(9), sdp(4))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = sdp(5) }
+        setOnClickListener { cancelHide(); onClick(); h.postDelayed({ refresh(true) }, 80) }
+    }
+
+    /** 工具栏——过滤（全部/置顶/本地音频/我的音效）+ 密度 3x/4x + 🔒 徽标（网格滚动位置已锁定，播放/遥测不重置） */
+    private fun rebuildToolbar() {
+        if (!::sfxToolbar.isInitialized) return
+        sfxToolbar.removeAllViews()
+        listOf(tr("全部") to 0, tr("置顶") to 1, tr("本地音频") to 2, tr("我的音效") to 3).forEach { (label, f) ->
+            sfxToolbar.addView(toolChip(label, lfFilter == f) {
+                lfFilter = f; Prefs.main(applicationContext).edit().putInt("lf_filter", f).apply()
+            })
+        }
+        sfxToolbar.addView(toolChip("${lfCols}x", false) {
+            lfCols = if (lfCols == 3) 4 else 3
+            Prefs.main(applicationContext).edit().putInt("lf_grid_cols", lfCols).apply()
+        })
+        sfxToolbar.addView(TextView(this).apply {
+            text = "🔒"; textSize = 10f * ps; alpha = 0.75f; includeFontPadding = false
+            setPadding(sdp(4), sdp(4), sdp(2), sdp(4)); contentDescription = tr("滚动位置锁定")
+        })
+    }
 
     private fun rebuildSfx(vm: MainViewModel?, st: UiState?) {
-        sfxScrolls.forEach { (k, v) -> sfxScrollX[k] = v.scrollX }
+        // 纵向滚动位置先记后恢复（唯一滚动轴 = bodyScroll；重建只发生在素材/分组变化时，播放状态永不重建）
         val y = bodyScroll?.scrollY ?: 0
-        sfxRow.removeAllViews(); sfxChips.clear(); sfxScrolls.clear(); sfxStop = null
+        sfxRow.removeAllViews(); sfxChips.clear()
         sfxHead.forEach { it.visibility = View.VISIBLE }; sfxRow.visibility = View.VISIBLE
-        if (vm == null || st == null) return
-        if (st.sounds.isEmpty()) sfxRow.addView(chip(tr("去 App 导入素材"), 0x33FFFFFF) { openApp() })
-        val stopWrap = LinearLayout(this).apply { setPadding(0, sdp(2), 0, sdp(2)); visibility = View.GONE
-            addView(chip(tr("■ 停止音效"), 0xFFE5484D.toInt()) { vm()?.stopSound() }) }
-        sfxStop = stopWrap; sfxRow.addView(stopWrap)
-        // 按分组展示：每组一个小标题 + 一行横向滚动
-        st.sounds.filter { it.pack !in st.packsOff }.groupBy { it.pack }.forEach { (pack, list) ->
-            val title = when (pack) { SoundBoard.PACK_FX -> tr("预设音效"); SoundBoard.PACK_LOCAL -> tr("本地音频"); else -> pack }
-            sfxRow.addView(TextView(this).apply { text = "▍$title"; setTextColor(0xFFBBBBBB.toInt()); textSize = 10.5f * ps; setPadding(0, sdp(4), 0, sdp(3)) })
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            list.forEach { so ->
-                val c = chip(so.name, 0x33FFFFFF, onLong = { vm()?.playSoundSpeaker(so.id) }) { vm()?.playSound(so.id) }
-                sfxChips[so.id] = c to so.name; row.addView(c)
+        if (vm == null || st == null) { bodyScroll?.let { b -> b.post { b.scrollTo(0, y) } }; return }
+        rebuildToolbar()
+        val pins = Prefs.main(applicationContext).getStringSet("sfx_pins", emptySet()).orEmpty()
+        var visible = st.sounds.filter { it.pack !in st.packsOff }
+        visible = when (lfFilter) {
+            1 -> visible.filter { it.id in pins }
+            2 -> visible.filter { it.pack == SoundBoard.PACK_LOCAL }
+            3 -> visible.filter { it.pack != SoundBoard.PACK_LOCAL && it.pack != SoundBoard.PACK_FX }
+            else -> visible
+        }
+        // 搜索 = 内存大小写不敏感 contains（全名 / 显示别名 / 分组名）；debounce 已在输入端（queryRun 150ms）处理
+        val q = lfQuery
+        if (q.isNotEmpty()) visible = visible.filter { it.name.contains(q, true) || it.pack.contains(q, true) || fmtLabel(it.name).contains(q, true) }
+        // 置顶项静态排前（稳定排序保留各组原序）；只在重建时重排，播放中绝不移动
+        visible = visible.sortedBy { if (it.id in pins) 0 else 1 }
+        if (visible.isEmpty()) {
+            sfxRow.addView(if (st.sounds.isEmpty()) chip(tr("去 App 导入素材"), 0x33FFFFFF) { openApp() }
+                else TextView(this).apply { text = tr("无匹配素材"); setTextColor(FLOAT_SUB); textSize = 11f * ps; setPadding(sdp(2), sdp(6), sdp(2), sdp(6)) })
+        } else {
+            val cols = gridCols(); val pH = padH()
+            visible.chunked(cols).forEach { rowItems ->
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                rowItems.forEach { so ->
+                    val local = so.pack == SoundBoard.PACK_LOCAL
+                    val label = TextView(this).apply {
+                        text = fmtLabel(so.name)
+                        setTextColor(FLOAT_TEXT); textSize = 11.5f * ps; maxLines = 2
+                        // 标签用半粗体（sans-serif-medium）
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        gravity = Gravity.CENTER; includeFontPadding = false
+                        setPadding(sdp(6), sdp(2), sdp(6), sdp(2))
+                    }
+                    val pad = android.widget.FrameLayout(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, pH, 1f).apply {
+                            marginStart = sdp(3); marginEnd = sdp(3); topMargin = sdp(3); bottomMargin = sdp(3)
+                        }
+                        background = padDrawable(local, false)
+                        // 左侧色条——#F59E0B（本地音频）/ #10B981（预设与我的音效）；左角随 pad 圆角
+                        // （显式调 setCornerRadii：getter 仅 API 29，避免合成属性）
+                        // this@LiveFloatService：di dalam apply(FrameLayout) `this` = pad, bukan Service（Context）
+                        addView(View(this@LiveFloatService).apply {
+                            layoutParams = android.widget.FrameLayout.LayoutParams(sdp(3), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                            }
+                            background = GradientDrawable().apply {
+                                setColor(if (local) FLOAT_LOCAL else FLOAT_ACCENT)
+                                setCornerRadii(floatArrayOf(dp(8).toFloat(), dp(8).toFloat(), 0f, 0f, 0f, 0f, dp(8).toFloat(), dp(8).toFloat()))
+                            }
+                        })
+                        addView(label, android.widget.FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                        if (local) addView(TextView(this@LiveFloatService).apply {
+                            text = "LOCAL"; setTextColor(FLOAT_LOCAL); textSize = 7f * ps
+                            includeFontPadding = false; setPadding(sdp(3), 0, sdp(3), 0)
+                            layoutParams = android.widget.FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                                Gravity.BOTTOM or Gravity.END)
+                        })
+                        // 右上角星形角标 = 置顶切换（独立点击区，不触发播放）；★ 已置顶（琥珀）/ ☆ 未置顶（暗）
+                        // 固定 34dp 命中盒（wrap 内容仅 ~18dp，指尖难中）；字形居中、盒贴 TOP|END
+                        addView(TextView(this@LiveFloatService).apply {
+                            text = if (so.id in pins) "★" else "☆"
+                            setTextColor(if (so.id in pins) FLOAT_LOCAL else 0x66FFFFFF)
+                            textSize = 12f * ps; gravity = Gravity.CENTER; includeFontPadding = false
+                            layoutParams = android.widget.FrameLayout.LayoutParams(dp(34), dp(34), Gravity.TOP or Gravity.END)
+                            setOnClickListener {
+                                cancelHide()
+                                val cur = Prefs.main(applicationContext).getStringSet("sfx_pins", emptySet()).orEmpty().toMutableSet()
+                                if (!cur.add(so.id)) cur.remove(so.id)
+                                Prefs.main(applicationContext).edit().putStringSet("sfx_pins", cur).apply()
+                                refresh(true)
+                            }
+                        })
+                        // 点击 = 送麦播放（toggle）；长按 = 外放播放。只就地改色，不触发整栏重建 / refresh(true)
+                        setOnClickListener {
+                            cancelHide()
+                            vm.playSound(so.id)
+                            val cur = vm()?.state?.value
+                            paintSfx(cur); updateDeck(cur)
+                        }
+                        setOnLongClickListener {
+                            vm.playSoundSpeaker(so.id)
+                            val cur = vm()?.state?.value
+                            paintSfx(cur); updateDeck(cur); true
+                        }
+                    }
+                    sfxChips[so.id] = SfxPad(pad, label, local, so.name)
+                    row.addView(pad)
+                }
+                // 末行补空位：所有 pad 等宽（weight 均分），最后一行不出现窄块
+                repeat(cols - rowItems.size) {
+                    row.addView(View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, pH, 1f).apply {
+                            marginStart = sdp(3); marginEnd = sdp(3); topMargin = sdp(3); bottomMargin = sdp(3)
+                        }
+                        visibility = View.INVISIBLE
+                    })
+                }
+                sfxRow.addView(row)
             }
-            val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
-            sfxScrolls[pack] = hs
-            sfxRow.addView(hs)
-            sfxScrollX[pack]?.let { x -> hs.post { hs.scrollTo(x, 0) } }
         }
         bodyScroll?.let { b -> b.post { b.scrollTo(0, y) } }
     }
 
     private fun paintSfx(st: UiState?) {
         val playing = st?.sfxPlaying
+        // O(1) 就地更新：只改底色/描边/标签颜色，文字不变 → 零宽度变化 → 滚动位置不跳
         sfxChips.forEach { (id, p) ->
-            val (c, name) = p; val on = id == playing
-            val t = (if (on) "▶ " else "") + name
-            if (c.text.toString() != t) { c.text = t; c.background = round(if (on) ACCENT else 0x33FFFFFF, R2) }
+            val on = id == playing
+            p.root.background = padDrawable(p.local, on)
+            p.label.setTextColor(if (on) FLOAT_ACCENT else FLOAT_TEXT)
         }
-        sfxStop?.visibility = if (playing != null) View.VISIBLE else View.GONE
+        updateDeck(st)
         if (st != null) {
             // 音效包全部关闭：整栏（小标题 + 间隔 + 内容）隐藏；开任一包或正在放音效时恢复显示
             val hide = st.sounds.isNotEmpty() && st.sounds.none { it.pack !in st.packsOff } && playing == null
             sfxHead.forEach { it.visibility = if (hide) View.GONE else View.VISIBLE }
             sfxRow.visibility = if (hide) View.GONE else View.VISIBLE
         }
+    }
+
+    /** 播放 deck：播放中显示全名 + STOP 提亮；空闲显示「—」+ STOP 变暗（常驻不消失）；同步 LOOP / 音量 / 进度 ticker 生命周期 */
+    private fun updateDeck(st: UiState?) {
+        if (!::deckName.isInitialized) return
+        val playing = st?.sfxPlaying
+        val s = st?.sounds?.firstOrNull { it.id == playing }
+        if (s != null) {
+            deckName.text = "▶ " + s.name
+            deckName.setTextColor(FLOAT_TEXT)
+            deckStop.alpha = 1f
+        } else {
+            deckName.text = "—"
+            deckName.setTextColor(FLOAT_SUB)
+            deckStop.alpha = 0.35f
+        }
+        // LOOP 开关状态（绿描边+tint=开）
+        if (::deckLoop.isInitialized) {
+            val loopOn = st?.sfxLoop == true
+            deckLoop.setTextColor(if (loopOn) FLOAT_ACCENT else FLOAT_SUB)
+            deckLoop.background = GradientDrawable().apply {
+                setColor(if (loopOn) FLOAT_ACCENT_FILL else 0x00000000)
+                cornerRadius = dp(R2).toFloat(); setStroke(dp(1), if (loopOn) FLOAT_ACCENT else FLOAT_STROKE)
+            }
+        }
+        // 全局音量从 state 同步（用户拖动中不覆盖）
+        if (::deckVol.isInitialized && !volDragging) {
+            val g = Math.round((st?.sfxGain ?: 0.8f) * 100).coerceIn(0, 150)
+            if (deckVol.progress != g) deckVol.progress = g
+            if (::deckVolPct.isInitialized) deckVolPct.text = "$g%"
+        }
+        // 进度 ticker 生命周期——仅播放中且展开时走表；停止即复位并清基准
+        if (s != null && expanded) {
+            if (lastDeckId != s.id) { lastDeckId = s.id; sfxStartMs = SystemClock.uptimeMillis() }
+            startDeckTick()
+        } else {
+            stopDeckTick()
+            if (s == null) { lastDeckId = ""; sfxStartMs = 0L }
+        }
+    }
+
+    /** LOOP 切换——引擎在播放启动时读取 loop 标志，故正在播放时重放当前音效使其立即生效 */
+    private fun toggleLoop() {
+        val vm = vm() ?: return
+        val st = vm.state.value
+        vm.setSfxLoop(!st.sfxLoop)
+        val playing = st.sfxPlaying
+        if (playing != null) { vm.stopSound(); vm.playSound(playing) }
+        val cur = vm.state.value
+        paintSfx(cur); updateDeck(cur)
     }
 
     private fun paintRec(st: UiState?) {
@@ -741,6 +1200,8 @@ class LiveFloatService : Service() {
 
     private fun remove() {
         h.removeCallbacksAndMessages(null)
+        // 先置空搜索引用（窗口移除过程中触发的 focus listener 会安全 no-op），再移除窗口
+        searchEdit = null; searchClear = null; searchFocused = false
         root?.let { runCatching { wm.removeViewImmediate(it) } }
         root = null; running = false
         LiveService.refresh(applicationContext)
