@@ -2342,7 +2342,7 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
             Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 // test13：标题 → ⋯ → 弹性空白 → 延迟胶囊 → 总开关（各模块卡一致）
                 Text((if (open) "▾ " else "▸ ") + tr("高级（JamesDSP）"), Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                MoreMenu(listOf(tr("从文件导入预设（.tar）") to onImport, tr("恢复默认") to { vm.setJdsp(com.taocrypt.micmask.inject.JdspCfg(on = j.on)) }))
+                MoreMenu(listOf(tr("从文件导入预设") to onImport, tr("恢复默认") to { vm.setJdsp(com.taocrypt.micmask.inject.JdspCfg(on = j.on)) }))
                 Spacer(Modifier.weight(1f))
                 LatencyChip(if (j.on) tr("约 +0 ms") else tr("0 ms"))
                 Switch(checked = j.on, onCheckedChange = { vm.setJdsp(j.copy(on = it)); if (it) setOpen(true) })
@@ -2563,7 +2563,7 @@ private fun KxRackTab(vm: MainViewModel, st: UiState, pick: () -> Unit) {
     val has = st.kxCur.isNotEmpty()
     if (st.kxRacks.isNotEmpty()) KxRackList(vm, st)
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        TextButton(tr("导入 .kx / .kxrack"), onClick = pick)
+        TextButton(tr("导入机架"), onClick = pick)
     }
     if (has) Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
         val changed = st.kxItems.count { !it.imported }
@@ -2705,7 +2705,7 @@ private fun KxMixerRow(vm: MainViewModel, st: UiState) {
     val skinPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importSkin(u) }
     Text(tr("悬浮调音台跟随 kX 总开关：打开 kX 即显示，浮窗上「最小化」收成侧边方块，关掉 kX 一并关闭。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
     val curId = st.skinCur.ifEmpty { com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID }
-    ManagedList(tr("皮肤（.mkxs）"), "skin_layout",
+    ManagedList(tr("皮肤"), "skin_layout",
         st.skins.map { k -> MItem(k.id, if (k.builtin) tr("默认") else k.name, k.author.ifBlank { tr("未署名") }, fixed = k.builtin) }, curId, st.skinPins,
         onSelect = { vm.selectSkin(it) }, onMove = { a, b -> vm.moveSkin(a, b) }, onPin = { vm.pinSkin(it) },
         onRename = { id, n -> vm.renameSkin(id, n) }, onDelete = { vm.deleteSkins(it) }, onShare = { vm.shareSkins(it) },
@@ -2713,7 +2713,7 @@ private fun KxMixerRow(vm: MainViewModel, st: UiState) {
     // App 内制作皮肤：新建（复制内置默认）/ 复制当前皮肤再改 / 直接编辑自己导入或做的皮肤
     var editor by remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        TextButton(tr("导入 .mkxs"), onClick = { skinPicker.launch(com.taocrypt.micmask.skin.SkinStore.PICK_MIME) })
+        TextButton(tr("导入皮肤"), onClick = { skinPicker.launch(com.taocrypt.micmask.skin.SkinStore.PICK_MIME) })
         TextButton(tr("新建皮肤"), onClick = { editor = null to false })
         TextButton(tr("复制当前皮肤再改"), onClick = { editor = curId to false })
         if (st.skinCur.isNotEmpty()) TextButton(tr("编辑当前皮肤"), onClick = { editor = st.skinCur to true })

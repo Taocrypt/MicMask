@@ -65,7 +65,7 @@ files/liveprog/<脚本名>     Liveprog（EEL2）脚本
 
 - 预设栏「导入」→「从剪贴板导入」/「从文件导入（.mvscp）」（仍静默兼容旧 .mkx 与含分享码的 .txt）。
 - 系统「打开方式 / 分享」到 MicMask：`.mvscp`（及旧 `.mkx`）→ 导入预设；`.mkxs` → 皮肤；`.kx` / `.kxrack` → kX 机架。
-- kX 机架列表的多选「分享」导出 `.kxrack`，可在「导入 .kx / .kxrack」导回。
+- kX 机架列表的多选「分享」导出 `.kxrack`，可在「导入机架」导回（文件选择器按 .kx / .kxrack 过滤）。
 
 ---
 
@@ -132,4 +132,4 @@ files/liveprog/<script>    Liveprog (EEL2) script
 
 - Preset bar "Import" → "From clipboard" / "From file (.mvscp)" (still silently accepts legacy `.mkx` and `.txt` files containing a share code).
 - System "Open with / Share" to MicMask: `.mvscp` (and legacy `.mkx`) → preset; `.mkxs` → skin; `.kx` / `.kxrack` → kX rack.
-- Multi-select "Share" in the kX rack list exports `.kxrack` files, which "Import .kx / .kxrack" reads back.
+- Multi-select "Share" in the kX rack list exports `.kxrack` files, which "Import rack" reads back (the file picker still filters for .kx / .kxrack).
