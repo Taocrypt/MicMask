@@ -16,7 +16,11 @@ import com.taocrypt.micmask.inject.MicInjector
 class LiveService : Service() {
 
     companion object {
-        private var pending: Pair<Triple<String, Float, (String) -> Unit>, Int>? = null
+        private class Pending(
+            val target: String, val semis: Float, val source: Int,
+            val reportBench: (String) -> Unit, val status: (String) -> Unit,
+        )
+        private var pending: Pending? = null
         private const val CH = "micmask_live"
 
         /**
@@ -26,8 +30,8 @@ class LiveService : Service() {
         @Volatile private var starting = false
         @Volatile private var pendingStop = false
 
-        fun start(ctx: Context, target: String, semis: Float, source: Int, status: (String) -> Unit) {
-            pending = Triple(target, semis, status) to source
+        fun start(ctx: Context, target: String, semis: Float, source: Int, reportBench: (String) -> Unit, status: (String) -> Unit) {
+            pending = Pending(target, semis, source, reportBench, status)
             starting = true; pendingStop = false
             ctx.startForegroundService(Intent(ctx, LiveService::class.java))
         }
@@ -134,9 +138,7 @@ class LiveService : Service() {
 
         val p = pending ?: return START_NOT_STICKY
         pending = null
-        val (target, semis, status) = p.first
-        val source = p.second
-        startWork(target, semis, status, source)
+        startWork(p)
         return START_NOT_STICKY
     }
 
@@ -151,7 +153,8 @@ class LiveService : Service() {
         else startForeground(NID, n)
     }
 
-    private fun startWork(target: String, semis: Float, status: (String) -> Unit, source: Int) {
+    private fun startWork(pending: Pending) {
+        val status = pending.status
         Thread {
             val main = android.os.Handler(mainLooper)
             try {
@@ -161,9 +164,9 @@ class LiveService : Service() {
                 val err = MicInjector.sendLiveModels(applicationContext, names)
                 if (err != null) throw IllegalStateException(tr("传模型失败：{0}", err))
                 // 推理放在 shell 进程里跑：App 切到后台会被系统降频/冻结（日志里出现过 11~28 s 停顿），shell 进程不会
-                MicInjector.startLive(applicationContext, target, semis,
-                    source, external = true,
-                    primeMs = 380, rvcInShell = true) { msg ->
+                MicInjector.startLive(applicationContext, pending.target, pending.semis,
+                    pending.source, external = true,
+                    primeMs = 380, rvcInShell = true, reportBench = pending.reportBench) { msg ->
                     status(msg)
                     if (!MicInjector.liveOn) stopSelf()
                 }
