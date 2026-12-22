@@ -378,8 +378,8 @@ class KxMixerService : Service() {
         get() = query.isNotEmpty() || prefs.getBoolean("km_search_open", true)
         set(v) { prefs.edit().putBoolean("km_search_open", v).apply() }
     /** 排序：0 = 默认顺序（机架加载顺序），1 = 插件名正序，2 = 插件名倒序；按机架记在 km_sort_<机架 id> */
-    private fun sortMode(): Int = prefs.getInt("km_sort_" + rackId(), 0).coerceIn(0, 2)
-    private fun setSortMode(m: Int) { prefs.edit().putInt("km_sort_" + rackId(), m).apply() }
+    private fun sortMode(): Int = com.taocrypt.micmask.kx.KxSort.get(prefs, rackId())
+    private fun setSortMode(m: Int) = com.taocrypt.micmask.kx.KxSort.put(prefs, rackId(), m)
     private fun sortLabel(m: Int = sortMode()) = when (m) { com.taocrypt.micmask.kx.KxSort.ASC -> tr("名称正序"); com.taocrypt.micmask.kx.KxSort.DESC -> tr("名称倒序"); else -> tr("默认顺序") }
     private var searchShow: android.widget.TextView? = null
     private var searchClear: View? = null
@@ -629,10 +629,8 @@ class KxMixerService : Service() {
             val out = ArrayList<SkinView.Row>()
             val fs = foldSet()
             val q = query.trim()
-            val shown0 = r.slots.filter { q.isEmpty() || com.taocrypt.micmask.kx.KxSearch.matches(it, q) { t -> tr(t) } }
-            // test10：排序（默认 = 机架加载顺序；名称按当前语言的显示名，中文按 Collator 排）
-            val coll = java.text.Collator.getInstance(java.util.Locale.getDefault())
-            val shown = com.taocrypt.micmask.kx.KxSort.apply(shown0, sortMode(), { a, b -> coll.compare(a, b) }) { it.name }
+            // 搜索 + 排序（与声卡页「插件」页共用 KxSort.view / KxSearch.matches）
+            val shown = com.taocrypt.micmask.kx.KxSort.view(r.slots, q, sortMode(), com.taocrypt.micmask.kx.KxSort.collator(), { it.name }) { s, k -> com.taocrypt.micmask.kx.KxSearch.matches(s, k) { t -> tr(t) } }
             val pn = pins()
             if (pinTarget >= 0) {
                 val cur = com.taocrypt.micmask.kx.KxPins.resolve(r, pn).getOrNull(pinTarget)

@@ -1496,8 +1496,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun importPresetFromClipboard(): Int {
         val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
         val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+        return importPresetText(text, tr("剪贴板里没有预设分享码"))
+    }
+    /** test11：「从文件导入」——读含分享码的文本文件（.txt 等，≤ 1 MB）；zip 容器（.mkx）暂未支持，给出提示 */
+    fun importPresetFromUri(u: android.net.Uri) {
+        Thread {
+            val bytes = runCatching { ctx.contentResolver.openInputStream(u)!!.use { ins ->
+                val bo = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
+                while (bo.size() < (1 shl 20)) { val n = ins.read(buf); if (n < 0) break; bo.write(buf, 0, n) }
+                bo.toByteArray() } }.getOrNull()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                when {
+                    bytes == null -> _state.value = _state.value.copy(toast = tr("读取文件失败"))
+                    bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte() -> _state.value = _state.value.copy(toast = tr("暂不支持 .mkx 预设包，请用分享码文本"))
+                    else -> importPresetText(String(bytes, Charsets.UTF_8), tr("文件里没有预设分享码"))
+                }
+            }
+        }.start()
+    }
+    private fun importPresetText(text: String, none: String): Int {
         val p0 = UserPreset.fromShareCode(text)
-        if (p0 == null) { _state.value = _state.value.copy(toast = tr("剪贴板里没有预设分享码")); return -1 }
+        if (p0 == null) { _state.value = _state.value.copy(toast = none); return -1 }
         val p = p0.copy(name = uniquePresetName(p0.mode, p0.name))
         saveUserPresets(p.mode, _state.value.userPresets[p.mode].orEmpty() + p)
         applyUserPreset(p)

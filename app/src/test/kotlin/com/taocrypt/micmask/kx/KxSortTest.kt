@@ -23,3 +23,13 @@ class KxSortTest {
         assertFalse(KxSort.foldAllNext(listOf(1, 2), setOf(1, 2)))
     }
 }
+
+class KxRackListFoldTest {
+    private val ids = (0 until 10).map { "r$it" }
+    @Test fun fold() {
+        assertEquals((0 until 6).toList(), KxRackListFold.visible(ids, "r2", 6, false))
+        assertEquals(listOf(0, 1, 2, 3, 4, 9), KxRackListFold.visible(ids, "r9", 6, false))
+        assertEquals(ids.indices.toList(), KxRackListFold.visible(ids, "r9", 6, true))
+        assertEquals(listOf(0, 1), KxRackListFold.visible(ids.take(2), "", 6, false))
+    }
+}
