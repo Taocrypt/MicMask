@@ -511,7 +511,7 @@ class KxMixerService : Service() {
         if (root == null) return
         if (visibleNow()) {
             val st = vm()?.state?.value
-            if (st != null && (st.kxRev != lastRev || st.kxCur != lastCur || st.kxOn != lastOn)) { lastRev = st.kxRev; lastCur = st.kxCur; lastOn = st.kxOn }
+            if (st != null && (st.kxRev != lastRev || st.kxCur != lastCur || st.kxOn != lastOn)) { lastRev = st.kxRev; lastCur = st.kxCur; lastOn = st.kxOn; pinsRack = "\u0000" }   // 声卡页改了固定参数也会 +kxRev → 重读
             ph.post {
                 val m = runCatching { MicInjector.kxMeter() }.getOrNull()
                 if (m != null) { meterIn = m[0]; meterOut = m[1]; loadPct = m[2] } else { meterIn = 0f; meterOut = 0f; loadPct = 0f }

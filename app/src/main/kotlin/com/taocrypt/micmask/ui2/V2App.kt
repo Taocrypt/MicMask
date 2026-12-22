@@ -2289,70 +2289,225 @@ private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Bool
     }
 }
 
-/** feat/kx-rack：声卡「kX 机架」模块卡 —— 开关、导入 .kx、多套保存切换、逐插件 已支持 / 近似 / 跳过 清单 */
+/**
+ * feat/kx-rack：声卡「kX 机架」卡（test10 重排）。
+ * 顶部：总开关、当前机架名（跑马灯）+ 上一套 / 下一套、一行状态（负载 / 延迟，约 1 s 轮询注入进程）、合并的一条可关闭提示条；
+ * 下面分段标签：机架（列表 / 导入 / 改名 / 删除 / 恢复）、插件（逐插件状态与参数滑块、固定到首页）、外观（悬浮调音台与皮肤）。
+ */
 @Composable
 private fun KxRackCard(vm: MainViewModel, st: UiState) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importKx(u) }
+    val pick = { picker.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) }
     val has = st.kxCur.isNotEmpty()
-    ModCard("kX 机架", tr("0 ms"), st.kxOn && has, { if (it && !has) picker.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) else vm.setKxOn(it) },
-        autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_KX != 0) {
-        if (!com.taocrypt.micmask.kx.KxNative.available) Text(tr("本机加载 kX 解释器失败，此卡不生效。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
-        if (st.kxRacks.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            st.kxRacks.forEach { e ->
-                // 名字太长：按钮里跑马灯（宽度封顶 160 dp），点名字暂停 / 继续；点按钮其他处切换
-                val sel = e.id == st.kxCur
-                Box(Modifier.background(if (sel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp))
-                    .clickable { vm.selectKx(e.id) }.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    MarqueeText(e.name, Modifier.widthIn(max = 160.dp), fontSize = 14.sp, color = if (sel) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer, key = "kxr:" + e.id)
+    val on = st.kxOn && has
+    val autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_KX != 0
+    Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
+        Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("kX 机架"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Text(tr("0 ms"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(end = 10.dp))
+                Switch(checked = on, onCheckedChange = { if (it && !has) pick() else vm.setKxOn(it) })
+            }
+            // 当前机架名 + 上一套 / 下一套
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val many = st.kxRacks.size > 1
+                TextButton("‹", onClick = { vm.stepKx(-1) }, enabled = many)
+                val cur = st.kxRacks.firstOrNull { it.id == st.kxCur }
+                Box(Modifier.weight(1f).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+                    if (cur != null) MarqueeText(cur.name, Modifier.fillMaxWidth(), fontSize = 15.sp, key = "kxcur:" + cur.id)
+                    else Text(tr("还没有导入机架"), fontSize = 14.sp, color = Summary)
+                }
+                TextButton("›", onClick = { vm.stepKx(1) }, enabled = many)
+            }
+            KxStatusLine(vm, st, on)
+            KxHintStrip(st, has, autoOff)
+            var tab by rememberSaveable { mutableIntStateOf(0) }
+            KxTabs(listOf(tr("机架"), tr("插件"), tr("外观")), tab) { tab = it; vm.clearKxImport() }
+            when (tab) {
+                0 -> KxRackTab(vm, st, pick)
+                1 -> KxPluginTab(vm, st)
+                else -> KxMixerRow(vm, st)
+            }
+        }
+    }
+}
+
+/** 一行状态：运行中显示 1 s 平均负载与端到端延迟；没在跑时显示插件支持情况 */
+@Composable
+private fun KxStatusLine(vm: MainViewModel, st: UiState, on: Boolean) {
+    var meter by remember { mutableStateOf<FloatArray?>(null) }
+    LaunchedEffect(on, st.kxCur) {
+        meter = null
+        while (on) {
+            meter = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { vm.kxMeter() }.getOrNull() }
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+    val c = IntArray(3); st.kxItems.forEach { if (it.status in 0..2) c[it.status]++ }
+    val counts = tr("已支持 {0} · 近似 {1} · 跳过 {2}", c[0], c[1], c[2])
+    val m = meter
+    val text = when {
+        st.kxCur.isEmpty() -> tr("导入 kX 调音台「保存设置」导出的 .kx 后可用")
+        !on -> tr("已关闭") + " · " + counts
+        m == null -> tr("等待注入（开始实时变声或声卡模式后运行）") + " · " + counts
+        else -> {
+            val load = (m.getOrNull(3)?.takeIf { it >= 0f } ?: m.getOrNull(2) ?: 0f).toInt()
+            val parts = arrayListOf(tr("负载 {0}%", load))
+            if (m.size >= 11 && m[6] >= 0f) {
+                val total = m[6] + maxOf(0f, m[7]) + maxOf(0f, m[8]) + maxOf(0f, m[9]) + maxOf(0f, m[10])
+                parts += tr("延迟 {0}{1} ms", if (m[8] > 0f || m[10] > 0f) tr("约 ") else "", total.toInt())
+            }
+            if ((m.getOrNull(5) ?: 0f) >= 1f) parts += tr("已被超时旁路")
+            tr("运行中") + " · " + parts.joinToString(" · ")
+        }
+    }
+    Text(text, Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+}
+
+/** 原先分散的几条提示合成一条，可关闭；内容变了（换机架 / 新警告）会重新出现 */
+@Composable
+private fun KxHintStrip(st: UiState, has: Boolean, autoOff: Boolean) {
+    val msgs = ArrayList<String>()
+    if (!com.taocrypt.micmask.kx.KxNative.available) msgs += tr("本机加载 kX 解释器失败，此卡不生效。")
+    if (st.kxOn && has && autoOff) msgs += tr("已因超时自动关闭：本机处理不过来，为保证声音不断已跳过此模块。关掉再打开此卡可重试。")
+    if (st.kxJustImported) msgs += tr("已导入并设为当前机架。")
+    if (has && st.kxGainHigh) msgs += tr("这套机架总增益估计偏高（约 {0} dB），可能爆音；可在「插件」里调低输出 / 增益类参数。", (if (st.kxGainDb >= 0) "+" else "") + "%.1f".format(st.kxGainDb))
+    if (has) st.kxItems.filter { it.tail == com.taocrypt.micmask.kx.KxUi.TAIL_ECHO }.map { it.name }.distinct().takeIf { it.isNotEmpty() }?.let { echo ->
+        msgs += tr("这套里有回声插件 {0}（延迟 + 反馈）：只旁路混响仍会听到一串逐渐变小的重复尾巴，要去掉请一并旁路它。", echo.joinToString("、"))
+    }
+    if (msgs.isEmpty()) return
+    val sig = msgs.joinToString("\n")
+    var closed by rememberSaveable { mutableStateOf("") }
+    if (closed == sig) return
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp)).padding(start = 10.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.Top) {
+        Text("⚠ " + msgs.joinToString("\n• ", prefix = if (msgs.size > 1) "• " else ""), Modifier.weight(1f), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSecondaryContainer)
+        Text("✕", Modifier.clickable { closed = sig }.padding(horizontal = 10.dp, vertical = 2.dp), fontSize = 13.sp, color = MiuixTheme.colorScheme.onSecondaryContainer)
+    }
+}
+
+/** 分段标签 */
+@Composable
+private fun KxTabs(labels: List<String>, sel: Int, onSel: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp)).padding(3.dp)) {
+        labels.forEachIndexed { i, l ->
+            val s = i == sel
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (s) MiuixTheme.colorScheme.primary else Color.Transparent).clickable { onSel(i) }.padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center) {
+                Text(l, fontSize = 14.sp, color = if (s) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+            }
+        }
+    }
+}
+
+/** 「机架」页：已保存的几套、导入 / 改名 / 删除、整套恢复导入值、说明 */
+@Composable
+private fun KxRackTab(vm: MainViewModel, st: UiState, pick: () -> Unit) {
+    val has = st.kxCur.isNotEmpty()
+    if (st.kxRacks.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        st.kxRacks.forEach { e ->
+            val sel = e.id == st.kxCur
+            Box(Modifier.background(if (sel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp))
+                .clickable { vm.selectKx(e.id) }.padding(horizontal = 14.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+                MarqueeText(e.name, Modifier.widthIn(max = 160.dp), fontSize = 14.sp, color = if (sel) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer, key = "kxr:" + e.id)
+            }
+        }
+    }
+    var rename by remember { mutableStateOf(false) }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TextButton(tr("导入 .kx"), onClick = pick)
+        if (has) TextButton(tr("改名"), onClick = { rename = true })
+        if (has) TextButton(tr("删除这套"), onClick = { vm.deleteKx(st.kxCur) })
+    }
+    if (rename) {
+        val cur = st.kxRacks.firstOrNull { it.id == st.kxCur }?.name.orEmpty()
+        var text by remember { mutableStateOf(cur) }
+        WindowDialog(show = true, title = tr("机架名称"), onDismissRequest = { rename = false }) {
+            Column {
+                TextField(value = text, onValueChange = { text = it.take(48) }, label = tr("名称"), singleLine = true)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(tr("取消"), onClick = { rename = false }, modifier = Modifier.weight(1f))
+                    TextButton(tr("保存"), onClick = { vm.renameKx(st.kxCur, text); rename = false }, modifier = Modifier.weight(1f),
+                        enabled = text.isNotBlank(), colors = ButtonDefaults.textButtonColorsPrimary())
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            val c = IntArray(3); st.kxItems.forEach { if (it.status in 0..2) c[it.status]++ }
-            Text(if (has) tr("已支持 {0} · 近似 {1} · 跳过 {2}", c[0], c[1], c[2]) else tr("还没有导入机架"), Modifier.weight(1f), fontSize = 13.sp, color = Summary)
-            if (has) TextButton(tr("删除这套"), onClick = { vm.deleteKx(st.kxCur) })
-            TextButton(tr("导入 .kx"), onClick = { picker.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) })
-        }
-        if (st.kxJustImported) Text(tr("已导入并设为当前机架。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
-        // 「增益过高」：参考引擎离线跑测试信号估计的机架总增益 ≥ +12 dB 或明显削波
-        if (has && st.kxGainHigh) Text("⚠ " + tr("这套机架总增益估计偏高（约 {0} dB），可能爆音；可在悬浮调音台里调低输出 / 增益类参数。", (if (st.kxGainDb >= 0) "+" else "") + "%.1f".format(st.kxGainDb)),
-            Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
-        // 包里有回声（延迟 + 反馈）插件：旁路混响后仍听到一串重复的尾巴，多半来自它（按插件类型名显示）
-        if (has) st.kxItems.filter { it.tail == com.taocrypt.micmask.kx.KxUi.TAIL_ECHO }.map { it.name }.distinct().takeIf { it.isNotEmpty() }?.let { echo ->
-            Text(tr("这套里有回声插件 {0}（延迟 + 反馈）：只旁路混响仍会听到一串逐渐变小的重复尾巴，要去掉请在悬浮调音台里一并旁路它。", echo.joinToString("、")),
-                Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
-        }
-        KxMixerRow(vm, st)
-        if (has) {
-            var showAll by rememberSaveable(st.kxCur) { mutableStateOf(st.kxJustImported) }
-            val list = if (showAll) st.kxItems else st.kxItems.filter { it.status != com.taocrypt.micmask.kx.KxRack.OK || !it.imported }
-            Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val changed = st.kxItems.count { !it.imported }
-                    Text(if (changed > 0) tr("{0} 个插件的参数改过", changed) else tr("参数与导入时一致"), Modifier.weight(1f), fontSize = 12.sp, color = Summary)
-                    TextButton(tr("整套恢复导入值"), onClick = { vm.restoreKx(null, false) }, enabled = changed > 0)
+    }
+    if (has) Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        val changed = st.kxItems.count { !it.imported }
+        Text(if (changed > 0) tr("{0} 个插件的参数改过", changed) else tr("参数与导入时一致"), Modifier.weight(1f), fontSize = 12.sp, color = Summary)
+        TextButton(tr("整套恢复导入值"), onClick = { vm.restoreKx(null, false) }, enabled = changed > 0)
+    }
+    if (has && st.kxLegacyOrig) Text(tr("这套是旧版本保存的，没有导入时的参数副本：「恢复导入值」恢复到本版首次载入它时的参数。重新导入 .kx 可得到真正的导入值。"),
+        Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+    Text(tr("运行 kX 驱动的 FX8010 插件微码（逐样本处理，0 延迟），接在上面的声卡效果之后、JamesDSP 之前。导入 kX 调音台「保存设置」导出的 .kx；近似 = 能运行但部分参数按推断换算或硬件相关项不适用；跳过 = 找不到该插件的微码，按直通旁路。"),
+        Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+}
+
+/** 「插件」页：逐插件状态、展开后参数滑块（开关类用开关）、固定到首页、恢复导入值 / 插件默认值 */
+@Composable
+private fun KxPluginTab(vm: MainViewModel, st: UiState) {
+    if (st.kxCur.isEmpty()) { Text(tr("还没有导入机架"), Modifier.padding(horizontal = 18.dp), fontSize = 13.sp, color = Summary); return }
+    val rack = remember(st.kxCur, st.kxRev, st.kxItems) { vm.kxRack() }
+    var pinRev by remember { mutableIntStateOf(0) }
+    val pins = remember(st.kxCur, st.kxRev, pinRev) { vm.kxPins() }
+    var showAll by rememberSaveable(st.kxCur) { mutableStateOf(true) }
+    val list = if (showAll) st.kxItems else st.kxItems.filter { it.status != com.taocrypt.micmask.kx.KxRack.OK || !it.imported }
+    val pinned = pins.count { it != null }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(tr("首页旋钮已固定 {0} / {1}", pinned, com.taocrypt.micmask.kx.KxPins.N), Modifier.weight(1f), fontSize = 12.sp, color = Summary)
+        TextButton(if (showAll) tr("只看近似 / 跳过 / 改过的") else tr("显示全部插件"), onClick = { showAll = !showAll })
+    }
+    var open by rememberSaveable(st.kxCur) { mutableIntStateOf(-1) }
+    Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        list.forEach { it2 ->
+            val s = when (it2.status) { com.taocrypt.micmask.kx.KxRack.OK -> tr("已支持"); com.taocrypt.micmask.kx.KxRack.APPROX -> tr("近似"); else -> tr("跳过") }
+            val isOpen = open == it2.pgm && it2.hasParams
+            Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().clickable(enabled = it2.hasParams) { open = if (isOpen) -1 else it2.pgm }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text((if (!it2.hasParams) "  " else if (isOpen) "▾ " else "▸ ") + "$s · ", fontSize = 13.sp)
+                    MarqueeText(it2.name, Modifier.weight(1f), fontSize = 13.sp, key = "kxi:" + st.kxCur + ":" + it2.pgm)
+                    if (!it2.imported) Text(tr("已改"), fontSize = 11.sp, color = MiuixTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
                 }
-                if (st.kxLegacyOrig) Text(tr("这套是旧版本保存的，没有导入时的参数副本：「恢复导入值」恢复到本版首次载入它时的参数。重新导入 .kx 可得到真正的导入值。"), fontSize = 12.sp, color = Summary)
-                list.forEach { it2 ->
-                    val s = when (it2.status) { com.taocrypt.micmask.kx.KxRack.OK -> tr("已支持"); com.taocrypt.micmask.kx.KxRack.APPROX -> tr("近似"); else -> tr("跳过") }
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("$s · ", fontSize = 13.sp)
-                            MarqueeText(it2.name, Modifier.weight(1f), fontSize = 13.sp, key = "kxi:" + st.kxCur + ":" + it2.pgm)
-                            if (!it2.imported) Text(tr("已改"), fontSize = 11.sp, color = MiuixTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-                        }
-                        if (it2.note.isNotEmpty() && it2.status != com.taocrypt.micmask.kx.KxRack.OK) Text(tr(it2.note), fontSize = 12.sp, color = Summary)
-                        if (it2.hasParams) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton(tr("恢复导入值"), onClick = { vm.restoreKx(it2.pgm, false) }, enabled = !it2.imported)
-                            TextButton(if (it2.hasDefaults) tr("恢复插件默认值") else tr("无插件默认值"), onClick = { vm.restoreKx(it2.pgm, true) }, enabled = it2.hasDefaults && !it2.atDefault)
-                        }
+                if (it2.note.isNotEmpty() && it2.status != com.taocrypt.micmask.kx.KxRack.OK) Text(tr(it2.note), fontSize = 12.sp, color = Summary)
+                if (isOpen) {
+                    val slot = rack?.slot(it2.pgm)
+                    slot?.paramDefs?.forEachIndexed { i, p ->
+                        if (p.max <= p.min || p.name == "保留" || i !in slot.params.indices) return@forEachIndexed
+                        KxParamRow(vm, slot, i, p, pins) { pinRev++ }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(tr("恢复导入值"), onClick = { vm.restoreKx(it2.pgm, false) }, enabled = !it2.imported)
+                        TextButton(if (it2.hasDefaults) tr("恢复插件默认值") else tr("无插件默认值"), onClick = { vm.restoreKx(it2.pgm, true) }, enabled = it2.hasDefaults && !it2.atDefault)
                     }
                 }
-                TextButton(if (showAll) tr("只看近似 / 跳过 / 改过的") else tr("显示全部插件"), onClick = { showAll = !showAll; vm.clearKxImport() })
             }
         }
-        Text(tr("运行 kX 驱动的 FX8010 插件微码（逐样本处理，0 延迟），接在上面的声卡效果之后、JamesDSP 之前。导入 kX 调音台「保存设置」导出的 .kx；近似 = 能运行但部分参数按推断换算或硬件相关项不适用；跳过 = 找不到该插件的微码，按直通旁路。"),
-            Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+    }
+}
+
+/** 一个 kX 参数：名称 + 当前值 + 滑块（开关类为开关）+ 固定到首页 / 取消固定 */
+@Composable
+private fun KxParamRow(vm: MainViewModel, slot: com.taocrypt.micmask.kx.KxSlot, i: Int, p: com.taocrypt.micmask.kx.KxP, pins: Array<Pair<Int, Int>?>, onPin: () -> Unit) {
+    val ui = com.taocrypt.micmask.kx.KxUi
+    var v by remember(slot, i, slot.params[i]) { mutableIntStateOf(slot.params[i]) }
+    val sw = ui.isSwitch(p)
+    val at = com.taocrypt.micmask.kx.KxPins.indexOf(pins, slot.pgm, i)
+    val canPin = com.taocrypt.micmask.kx.KxPins.pinnable(slot, i)
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(ui.label(p.name) { t, a -> tr(t, *a) }, Modifier.weight(1f), fontSize = 13.sp)
+            Text(if (sw) (if (v != 0) tr("开") else tr("关")) else ui.value(p, v), fontSize = 12.sp, color = Summary)
+            if (canPin) Text(if (at >= 0) tr("已固定 {0}", at + 1) else tr("固定到首页"),
+                Modifier.clickable {
+                    if (!vm.setKxPin(slot.pgm, i, at < 0)) vm.toast(tr("首页 {0} 个旋钮都已固定，先取消一个", com.taocrypt.micmask.kx.KxPins.N))
+                    onPin()
+                }.padding(start = 10.dp, top = 2.dp, bottom = 2.dp), fontSize = 12.sp,
+                color = if (at >= 0) MiuixTheme.colorScheme.primary else Summary)
+            if (sw) Switch(checked = v != 0, onCheckedChange = { b -> v = if (b) 1 else 0; vm.setKxParam(slot.pgm, i, v) }, modifier = Modifier.padding(start = 8.dp))
+        }
+        if (!sw) Slider(value = ui.toPos(p, v), onValueChange = { f -> val nv = ui.fromPos(p, f); if (nv != v) { v = nv; vm.setKxParam(slot.pgm, i, nv) } })
     }
 }
 

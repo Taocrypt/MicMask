@@ -37,7 +37,7 @@ class KxSlot(
     }
 }
 
-class KxRack(val name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
+class KxRack(var name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
     /** 旧存档没有导入副本：「恢复导入值」恢复的是首次载入本版时的值（界面会说明） */
     var legacyOrig = false
     companion object {

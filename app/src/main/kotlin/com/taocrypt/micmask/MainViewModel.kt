@@ -1641,6 +1641,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteKx(id: String) {
         Thread { synchronized(kxLock) { if (kxEditId == id) { kxEdit = null; kxEditId = ""; kxLive = null; kxLoadedId = "" } }; kxStore.delete(id); kxRefresh(); runCatching { syncKx() } }.start()
     }
+    /** 机架改名（显示名存在该套 JSON 里；当前正在编辑的那套直接改内存副本再存） */
+    fun renameKx(id: String, name: String) {
+        val n = name.trim().take(48); if (n.isEmpty() || id.isEmpty()) return
+        Thread {
+            runCatching {
+                synchronized(kxLock) {
+                    val r = if (kxEditId == id && kxEdit != null) kxEdit!! else kxStore.load(id) ?: return@runCatching
+                    r.name = n; kxStore.save(id, r)
+                }
+                kxRefresh()
+            }.onFailure { L.e("kX 机架：改名失败", it) }
+        }.start()
+    }
+    /** 声卡页「固定到首页」：pin = true 固定到第一个空格（满了返回 false），false 取消固定；kxRev +1 让悬浮调音台重读 */
+    fun setKxPin(pgm: Int, idx: Int, pin: Boolean): Boolean {
+        val id = _state.value.kxCur; if (id.isEmpty()) return false
+        val p = com.taocrypt.micmask.kx.KxPins.get(prefs, id)
+        val at = com.taocrypt.micmask.kx.KxPins.indexOf(p, pgm, idx)
+        if (pin) {
+            if (at >= 0) return true
+            val free = com.taocrypt.micmask.kx.KxPins.firstFree(p); if (free < 0) return false
+            p[free] = pgm to idx
+        } else { if (at < 0) return true; p[at] = null }
+        com.taocrypt.micmask.kx.KxPins.put(prefs, id, p)
+        _state.value = _state.value.copy(kxRev = _state.value.kxRev + 1)
+        return true
+    }
+    fun kxPins(): Array<Pair<Int, Int>?> = com.taocrypt.micmask.kx.KxPins.get(prefs, _state.value.kxCur)
+    /** 声卡页状态行：注入进程的 kX 电平 / 负载 / 延迟（binder 调用，别在主线程） */
+    fun kxMeter(): FloatArray? = com.taocrypt.micmask.inject.MicInjector.kxMeter()
     fun clearKxImport() { _state.value = _state.value.copy(kxJustImported = false) }
     /** 导入 kX「保存设置」文件（.kx）：存成新的一套并设为当前，结果清单显示在 kX 机架卡里 */
     fun importKx(u: android.net.Uri) {
