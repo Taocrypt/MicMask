@@ -336,11 +336,22 @@ class KxMixerService : Service() {
             pn.addView(sv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             if (mode == RACK) {
                 // test10：搜索 / 排序工具条放进面板内部（盖在皮肤列表区域顶部，列表让出这条的高度），不再浮在面板外
-                val lb = android.graphics.RectF()
-                if (sv.listBounds(lb)) {
-                    val bh = dp(34f * scale)
-                    sv.listTopInset = bh.toFloat()
-                    pn.addView(searchBar(scale), FrameLayout.LayoutParams(lb.width().toInt(), bh).apply { leftMargin = lb.left.toInt(); topMargin = lb.top.toInt() })
+                // test13：按测量缩放算位置（此时 SkinView 还没布局，旧写法取到全 0 矩形 → 搜索行宽 0 看不见、列表却让出高度留下空白）；
+                // 之后 SkinView 每次布局变化再按实际矩形校正一次
+                val g = com.taocrypt.micmask.skin.SkinGeom.searchBar(lay, resources.displayMetrics.density, scale)
+                if (g != null && g[2] > 0f && g[3] > 0f) {
+                    val bar = searchBar(scale)
+                    sv.listTopInset = g[3]
+                    pn.addView(bar, FrameLayout.LayoutParams(g[2].toInt(), g[3].toInt()).apply { leftMargin = g[0].toInt(); topMargin = g[1].toInt() })
+                    sv.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                        val lb = android.graphics.RectF()
+                        if ((v as com.taocrypt.micmask.skin.SkinView).listBounds(lb) && lb.width() > 0f) {
+                            val p0 = bar.layoutParams as FrameLayout.LayoutParams
+                            if (p0.width != lb.width().toInt() || p0.leftMargin != lb.left.toInt() || p0.topMargin != lb.top.toInt()) {
+                                p0.width = lb.width().toInt(); p0.leftMargin = lb.left.toInt(); p0.topMargin = lb.top.toInt(); bar.post { bar.layoutParams = p0 }
+                            }
+                        }
+                    }
                 }
             }
             r.addView(pn, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -395,9 +406,7 @@ class KxMixerService : Service() {
      * 排序按 默认顺序 → 名称正序 → 名称倒序 循环，切换时 toast 当前排序。样式可由皮肤 styles.types.search 覆盖（color / stroke / radius / textColor / fontSize / iconColor）。
      */
     private fun searchBar(scale: Float): View {
-        val def = com.taocrypt.micmask.skin.SkinStyle(color = 0xF2202428.toInt(), radius = 8f, stroke = com.taocrypt.micmask.skin.SkinStroke(1f, 0x59FFFFFF),
-            textColor = 0xFFFFFFFF.toInt(), iconColor = 0xE6FFFFFF.toInt(), fontSize = 13f)
-        val sy = res?.loaded?.r?.styles?.types?.get("search")?.over(def) ?: def
+        val sy = com.taocrypt.micmask.skin.SkinGeom.searchStyle(res?.loaded?.r?.styles?.types)
         val ic = sy.iconColor ?: 0xE6FFFFFF.toInt()
         val tc = sy.textColor ?: 0xFFFFFFFF.toInt()
         val bar = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }

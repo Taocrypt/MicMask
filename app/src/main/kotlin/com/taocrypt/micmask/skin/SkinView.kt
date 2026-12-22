@@ -60,7 +60,8 @@ class SkinView(ctx: Context, private val res: SkinRes, private val layout: SkinL
     }
 
     private val dens = resources.displayMetrics.density
-    private val s get() = if (layout.w > 0) width / layout.w else 1f
+    /** 皮肤坐标 → px；还没布局（width = 0）时按测量尺寸（density × 用户缩放）算，免得布局前取的矩形全是 0 */
+    private val s get() = if (layout.w <= 0) 1f else if (width > 0) width / layout.w else dens * userScale
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG)
