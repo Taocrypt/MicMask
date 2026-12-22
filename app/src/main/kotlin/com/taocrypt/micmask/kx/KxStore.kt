@@ -75,6 +75,9 @@ class KxStore(private val ctx: Context) {
         }
     }
 
+    /** 保存的机架 JSON 原文（预设按结构签名匹配用） */
+    fun rackJson(id: String): String? = File(dir, "$id.json").takeIf { it.isFile && id.isNotEmpty() && !id.contains('/') }?.readText()
+
     fun save(id: String, rack: KxRack) { dir.mkdirs(); File(dir, "$id.json").writeText(rack.toJson()) }
 
     fun delete(id: String) {

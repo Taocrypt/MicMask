@@ -10,8 +10,8 @@ object SkinJson {
     const val MAX_DEPTH = 32
     const val MAX_CHARS = 512 * 1024
 
-    fun parse(s: String, maxDepth: Int = MAX_DEPTH): Any? {
-        if (s.length > MAX_CHARS) throw SkinJsonException("too long")
+    fun parse(s: String, maxDepth: Int = MAX_DEPTH, maxChars: Int = MAX_CHARS): Any? {
+        if (s.length > maxChars) throw SkinJsonException("too long")
         val p = P(s, maxDepth)
         p.ws(); val v = p.value(0); p.ws()
         if (p.i != s.length) throw SkinJsonException("trailing data at ${p.i}")

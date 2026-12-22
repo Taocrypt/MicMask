@@ -2855,5 +2855,21 @@
   "霓虹": "Neon",
   "暖橙": "Warm orange",
   "薄荷": "Mint",
-  "高对比": "High contrast"
+  "高对比": "High contrast",
+  "缺少外部文件 {0}，已关闭该模块": "Missing external file {0}; that module was turned off",
+  "导入预设包失败：{0}": "Couldn't import the preset package: {0}",
+  "预设包格式不对": "Invalid preset package",
+  "从文件导入（.mkx / 分享码 .txt）": "From file (.mkx / share-code .txt)",
+  "这个预设引用了外部文件：{0}": "This preset references external files: {0}",
+  "打包外部文件": "Bundle external files",
+  "生成 .mkx 预设包（含外部文件与校验），对方导入即可用": "Creates a .mkx package (with the files and checksums) that works as soon as it's imported",
+  "只发文本分享码；对方没有这些文件时，导入后对应模块会被关闭": "Sends only the text code; if the other device lacks these files, those modules are turned off after import",
+  "预设包过大（上限 {0} MB）": "Preset package is too large (limit {0} MB)",
+  "不是 .mkx 预设包": "Not a .mkx preset package",
+  "预设包条目过多": "Too many entries in the preset package",
+  "预设包里有不安全的路径：{0}": "Unsafe path in the preset package: {0}",
+  "预设包里的文件过大（上限 {0} MB）": "A file in the preset package is too large (limit {0} MB)",
+  "预设包里没有 preset.json": "The preset package has no preset.json",
+  "预设包版本较新（{0}），请先升级 App": "The preset package is from a newer version ({0}); please update the app",
+  "外部文件校验失败：{0}": "External file failed verification: {0}"
 }

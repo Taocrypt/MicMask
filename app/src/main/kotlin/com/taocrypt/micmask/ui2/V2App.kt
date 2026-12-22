@@ -1001,13 +1001,14 @@ private fun PresetBar(vm: MainViewModel, st: UiState, mode: Int, builtins: List<
     val mine = st.userPresets[mode].orEmpty()
     var saving by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<com.taocrypt.micmask.UserPreset?>(null) }
+    var shareAsk by remember { mutableStateOf<com.taocrypt.micmask.UserPreset?>(null) }
     // test11：「导入」分两种方式：剪贴板分享码 / 文件（含分享码的文本）
     var importing by remember { mutableStateOf(false) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importPresetFromUri(u) }
     if (importing) WindowDialog(show = true, title = tr("导入预设"), onDismissRequest = { importing = false }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(tr("从剪贴板导入"), onClick = { importing = false; vm.importPresetFromClipboard() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
-            TextButton(tr("从文件导入"), onClick = { importing = false; filePicker.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) }, modifier = Modifier.fillMaxWidth())
+            TextButton(tr("从文件导入（.mkx / 分享码 .txt）"), onClick = { importing = false; filePicker.launch(arrayOf("text/plain", "application/zip", "application/octet-stream", "*/*")) }, modifier = Modifier.fillMaxWidth())
             TextButton(tr("取消"), onClick = { importing = false }, modifier = Modifier.fillMaxWidth())
         }
     }
@@ -1042,6 +1043,26 @@ private fun PresetBar(vm: MainViewModel, st: UiState, mode: Int, builtins: List<
             }
         }
     }
+    // test12：引用了外部文件（kX 机架、Liveprog 脚本）的预设分享前问一句：打包成 .mkx，还是只发文本码
+    shareAsk?.let { p ->
+        var pack by remember(p) { mutableStateOf(true) }
+        val names = p.card?.files.orEmpty().joinToString("、") { it.name }
+        WindowDialog(show = true, title = tr("分享预设"), summary = tr("这个预设引用了外部文件：{0}", names), onDismissRequest = { shareAsk = null }) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(tr("打包外部文件"), fontSize = 15.sp)
+                        Text(if (pack) tr("生成 .mkx 预设包（含外部文件与校验），对方导入即可用") else tr("只发文本分享码；对方没有这些文件时，导入后对应模块会被关闭"), fontSize = 12.sp, color = Summary)
+                    }
+                    Switch(checked = pack, onCheckedChange = { pack = it })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(tr("取消"), onClick = { shareAsk = null }, modifier = Modifier.weight(1f))
+                    TextButton(tr("分享"), onClick = { vm.sharePreset(p, pack); shareAsk = null }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+                }
+            }
+        }
+    }
     menu?.let { p ->
         var text by remember(p) { mutableStateOf(p.name) }
         WindowDialog(show = true, title = p.name, onDismissRequest = { menu = null }) {
@@ -1050,7 +1071,7 @@ private fun PresetBar(vm: MainViewModel, st: UiState, mode: Int, builtins: List<
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(tr("删除"), onClick = { vm.deleteUserPreset(mode, p.name); menu = null }, modifier = Modifier.weight(1f))
-                    TextButton(tr("分享"), onClick = { vm.sharePreset(p); menu = null }, modifier = Modifier.weight(1f))
+                    TextButton(tr("分享"), onClick = { if (p.card?.hasExternal == true) shareAsk = p else vm.sharePreset(p); menu = null }, modifier = Modifier.weight(1f))
                     TextButton(tr("保存"), onClick = { vm.renameUserPreset(mode, p.name, text); menu = null }, modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.textButtonColorsPrimary())
                 }

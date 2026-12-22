@@ -1438,12 +1438,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
 
     // ---------------- 自定义预设：存 prefs JSON；分享为文本分享码 ----------------
-    private fun loadUserPresets(mode: Int): List<UserPreset> = runCatching {
-        val a = org.json.JSONArray(prefs.getString("user_presets_$mode", "[]"))
-        (0 until a.length()).map { UserPreset.fromJson(a.getJSONObject(it)) }
-    }.getOrDefault(emptyList())
+    private fun loadUserPresets(mode: Int): List<UserPreset> = UserPreset.listFromJson(prefs.getString("user_presets_$mode", "[]"))
     private fun saveUserPresets(mode: Int, l: List<UserPreset>) {
-        prefs.edit().putString("user_presets_$mode", org.json.JSONArray(l.map { it.toJson() }).toString()).apply()
+        prefs.edit().putString("user_presets_$mode", UserPreset.listToJson(l)).apply()
         _state.value = _state.value.copy(userPresets = _state.value.userPresets + (mode to l))
     }
     /** 同名时自动追加版本号：名字 → 名字 (2) → 名字 (3)…，不覆盖已有预设 */
@@ -1457,7 +1454,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun saveCurrentPreset(mode: Int, name: String) {
         val st = _state.value
-        val p = UserPreset(uniquePresetName(mode, name.trim().ifEmpty { tr("我的预设") }), mode, if (mode == 1) st.pitchSemis else 0f, if (mode == 2) st.fxCard else st.fx)
+        val p = UserPreset(uniquePresetName(mode, name.trim().ifEmpty { tr("我的预设") }), mode, if (mode == 1) st.pitchSemis else 0f, if (mode == 2) st.fxCard else st.fx,
+            if (mode == 2) runCatching { captureCard() }.onFailure { L.e("保存预设：记录声卡附加状态失败", it) }.getOrNull() else null)
         saveUserPresets(mode, st.userPresets[mode].orEmpty() + p)
         if (mode == 2) _state.value = _state.value.copy(fxCardPreset = p.name) else _state.value = _state.value.copy(fxPreset = p.name)
         _state.value = _state.value.copy(toast = tr("已保存「{0}」", p.name))
@@ -1468,15 +1466,144 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val nm = uniquePresetName(mode, new.trim(), except = old)
         saveUserPresets(mode, _state.value.userPresets[mode].orEmpty().map { if (it.name == old) it.copy(name = nm) else it })
     }
-    fun applyUserPreset(p: UserPreset) {
+    fun applyUserPreset(p: UserPreset) { applyUserPreset(p, null) }
+    /** [ext]：.mkx 里带来的外部文件（包内路径 → 内容）；null = 本机预设 / 文本码 */
+    private fun applyUserPreset(p: UserPreset, ext: Map<String, ByteArray>?) {
         if (p.mode == 1) setPitchSemis(p.semis)
+        if (p.mode == 2) {
+            // 先恢复模块卡备份，再写参数（fx 决定模块开关），然后 JamesDSP 与 kX（kX 在后台线程做，涉及读写机架文件）
+            val card = p.card ?: CardExtra.DEFAULT
+            prefs.edit().apply { prefs.all.keys.filter { it.startsWith("fxmod_") }.forEach { remove(it) }; card.modBak.forEach { (k, v) -> putString(k, v) } }.apply()
+            applyFxPreset(p.mode, p.name, p.fx.toFloatArray())
+            Thread {
+                val missing = ArrayList<String>()
+                runCatching { applyCardJdsp(card, ext, missing) }.onFailure { L.e("套用预设：JamesDSP 失败", it) }
+                runCatching { applyCardKx(card, ext, missing) }.onFailure { L.e("套用预设：kX 失败", it); kxMixerOff() }
+                if (missing.isNotEmpty()) _state.value = _state.value.copy(toast = tr("缺少外部文件 {0}，已关闭该模块", missing.joinToString("、")))
+            }.start()
+            return
+        }
         applyFxPreset(p.mode, p.name, p.fx.toFloatArray())
     }
-    fun sharePreset(p: UserPreset) {
-        val code = p.toShareCode()
-        val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(android.content.Intent.EXTRA_TEXT, tr("【{0}预设·{1}】复制整段后在 App 里点「导入」\n{2}", if (p.mode == 2) tr("声卡场景") else tr("声线"), p.name, code))
-        ctx.startActivity(android.content.Intent.createChooser(i, tr("分享预设")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    private fun kxMixerOff() { kxStore.on = false; _state.value = _state.value.copy(kxOn = false); runCatching { syncKx() }; android.os.Handler(android.os.Looper.getMainLooper()).post { kxMixerFollow(false, false) } }
+
+    // ———— test12：预设 v2（docs/preset-spec.md）————
+    private val presetExtDir get() = java.io.File(ctx.filesDir, "presets/ext").apply { mkdirs() }
+    private val liveprogDir get() = java.io.File(ctx.filesDir, "jdsp/liveprog").apply { mkdirs() }
+
+    /** 记下当前声卡的附加状态：模块备份、JamesDSP（含 Liveprog 正文）、kX 开关与当前机架（机架 JSON 按 sha256 存一份到私有目录，机架被删了也能套回） */
+    private fun captureCard(): CardExtra {
+        val st = _state.value
+        val bak = prefs.all.filter { (k, v) -> k.startsWith("fxmod_") && v is String }.mapValues { it.value as String }
+        val jdsp = st.jdsp.toJson()
+        val files = ArrayList<ExtFile>()
+        if (st.jdsp.liveOn && st.jdsp.live.isNotBlank()) {
+            val b = st.jdsp.live.toByteArray()
+            files += ExtFile(CardExtra.KIND_LIVE, "liveprog/" + PresetMkx.safeName(st.jdsp.liveName.ifBlank { "liveprog.eel" }), st.jdsp.liveName.ifBlank { "liveprog.eel" }, PresetMkx.sha256(b), b.size.toLong())
+        }
+        var ref: KxRef? = null
+        val cur = kxStore.current
+        val rj = if (cur.isEmpty()) null else synchronized(kxLock) { kxEditRack(cur)?.toJson() }
+        if (rj != null) {
+            val b = rj.toByteArray(); val sha = PresetMkx.sha256(b)
+            java.io.File(presetExtDir, "$sha.kxrack").takeIf { !it.isFile }?.writeBytes(b)
+            val name = st.kxRacks.firstOrNull { it.id == cur }?.name ?: "kX"
+            val path = "kx/" + PresetMkx.safeName(name) + com.taocrypt.micmask.kx.KxStore.RACK_EXT
+            ref = KxRef(name, KxRef.rackSig(rj), path, KxRef.stateOf(rj), com.taocrypt.micmask.kx.KxPins.format(com.taocrypt.micmask.kx.KxPins.get(prefs, cur)))
+            files += ExtFile(CardExtra.KIND_KX, path, name + com.taocrypt.micmask.kx.KxStore.RACK_EXT, sha, b.size.toLong())
+        }
+        return CardExtra(bak, jdsp, kxStore.on && cur.isNotEmpty(), ref, files)
+    }
+
+    /** JamesDSP：v1 预设（没有 jdsp）= 关闭 JamesDSP、其余参数不动；Liveprog 正文缺失时按 sha256 找本机副本，找不到关掉 Liveprog */
+    private fun applyCardJdsp(card: CardExtra, ext: Map<String, ByteArray>?, missing: MutableList<String>) {
+        var j = card.jdsp ?: run { setJdsp(_state.value.jdsp.copy(on = false)); return }
+        val lf = card.files.firstOrNull { it.kind == CardExtra.KIND_LIVE }
+        if (CardExtra.liveOn(j) && CardExtra.liveText(j).isBlank()) {
+            val text = lf?.let { f -> resolveLive(f, ext) }
+            j = if (text != null) CardExtra.patchLive(j, true, text, null) else { missing += (lf?.name ?: CardExtra.liveName(j).ifBlank { "Liveprog" }); CardExtra.patchLive(j, false, null, null) }
+        } else if (lf != null && ext?.get(lf.path) != null) saveLiveCopy(lf.name, ext.getValue(lf.path))
+        setJdsp(com.taocrypt.micmask.inject.JdspCfg.fromJson(j))
+    }
+    /** 找 Liveprog 正文：包里带的（解到私有目录 jdsp/liveprog/，同名追加 (2)）→ 当前 JamesDSP 里同 sha256 的 → 私有目录里同 sha256 的 */
+    private fun resolveLive(f: ExtFile, ext: Map<String, ByteArray>?): String? {
+        ext?.get(f.path)?.let { b -> saveLiveCopy(f.name, b); return String(b, Charsets.UTF_8) }
+        val curLive = _state.value.jdsp.live
+        if (curLive.isNotBlank() && PresetMkx.sha256(curLive.toByteArray()) == f.sha256) return curLive
+        liveprogDir.listFiles()?.firstOrNull { it.isFile && it.length() == f.size && PresetMkx.sha256(it.readBytes()) == f.sha256 }?.let { return it.readText() }
+        return null
+    }
+    private fun saveLiveCopy(name: String, b: ByteArray) {
+        val d = liveprogDir; val sha = PresetMkx.sha256(b)
+        if (d.listFiles()?.any { it.isFile && it.length() == b.size.toLong() && PresetMkx.sha256(it.readBytes()) == sha } == true) return
+        val base = PresetMkx.safeName(name.ifBlank { "liveprog.eel" })
+        val stem = base.substringBeforeLast('.'); val ext = base.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+        var n = base; var k = 2; while (java.io.File(d, n).exists()) n = "$stem ($k)$ext".also { k++ }
+        java.io.File(d, n).writeBytes(b)
+    }
+
+    /**
+     * kX：v1 预设 / 没有机架引用 = 关闭 kX。有引用时：本机有同结构（[KxRef.sig]）的机架就选它；否则用包里带的或本机按 sha256 存的副本导入成新的一套
+     * （同名追加 (2)）；都没有 = 缺少外部文件，关闭 kX。选好后把插件参数、旁路与固定到首页写回，再按预设开 / 关 kX（悬浮调音台跟随）。
+     */
+    private fun applyCardKx(card: CardExtra, ext: Map<String, ByteArray>?, missing: MutableList<String>) {
+        val ref = card.kx
+        if (ref == null) { if (kxStore.on) kxMixerOff(); return }
+        val f = card.files.firstOrNull { it.kind == CardExtra.KIND_KX && it.path == ref.file } ?: card.files.firstOrNull { it.kind == CardExtra.KIND_KX }
+        var id = kxStore.list().firstOrNull { e -> runCatching { kxStore.rackJson(e.id)?.let { KxRef.rackSig(it) } == ref.sig }.getOrDefault(false) }?.id
+        if (id == null) {
+            val bytes = f?.let { ff -> ext?.get(ff.path) ?: java.io.File(presetExtDir, ff.sha256 + ".kxrack").takeIf { it.isFile }?.readBytes()?.takeIf { PresetMkx.sha256(it) == ff.sha256 } }
+            if (bytes != null) {
+                id = kxStore.importJson(bytes, ref.name)
+                if (ext != null) java.io.File(presetExtDir, PresetMkx.sha256(bytes) + ".kxrack").takeIf { !it.isFile }?.writeBytes(bytes)
+            }
+        }
+        if (id == null) { missing += (f?.name ?: (ref.name + com.taocrypt.micmask.kx.KxStore.RACK_EXT)); kxMixerOff(); kxRefresh(); return }
+        synchronized(kxLock) {
+            kxStore.current = id
+            val r = kxEditRack(id)
+            if (r != null) {
+                for (s0 in ref.state) { val sl = r.slot(s0.pgm) ?: continue
+                    s0.params.copyInto(sl.params, 0, 0, minOf(s0.params.size, sl.params.size))
+                    if (sl.status != com.taocrypt.micmask.kx.KxRack.SKIP) sl.mode = s0.mode }
+                kxStore.save(id, r)
+                kxLive = null; kxLoadedId = ""
+            }
+            com.taocrypt.micmask.kx.KxPins.put(prefs, id, com.taocrypt.micmask.kx.KxPins.parse(ref.pins))
+        }
+        kxStore.on = card.kxOn
+        kxRefresh()
+        _state.value = _state.value.copy(kxRev = _state.value.kxRev + 1)
+        runCatching { syncKx() }
+        android.os.Handler(android.os.Looper.getMainLooper()).post { kxMixerFollow(card.kxOn, ask = card.kxOn) }
+    }
+
+    /** 分享预设：[pack] = false 文本码（系统分享文字）；true 打包 .mkx（preset.json + files/，FileProvider 分享） */
+    fun sharePreset(p: UserPreset, pack: Boolean = false) {
+        if (!pack || p.card?.hasExternal != true) {
+            val code = p.toShareCode()
+            val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(android.content.Intent.EXTRA_TEXT, tr("【{0}预设·{1}】复制整段后在 App 里点「导入」\n{2}", if (p.mode == 2) tr("声卡场景") else tr("声线"), p.name, code))
+            ctx.startActivity(android.content.Intent.createChooser(i, tr("分享预设")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        Thread {
+            runCatching {
+                val card = p.card
+                val files = LinkedHashMap<String, ByteArray>()
+                for (f in card.files) when (f.kind) {
+                    CardExtra.KIND_LIVE -> CardExtra.liveText(card.jdsp).takeIf { it.isNotEmpty() }?.toByteArray()?.let { files[f.path] = it }
+                    CardExtra.KIND_KX -> java.io.File(presetExtDir, f.sha256 + ".kxrack").takeIf { it.isFile }?.readBytes()?.let { files[f.path] = it }
+                }
+                val lost = card.files.filter { it.path !in files }
+                if (lost.isNotEmpty()) L.w("打包预设：本机找不到 ${lost.joinToString { it.name }}，按文本引用写入")
+                // 打包时 jdsp 里的 Liveprog 正文改由 files/ 携带
+                val bytes = PresetMkx.pack(p.copy(card = card.copy(jdsp = card.jdsp?.let { j -> if (files.keys.any { it.startsWith("liveprog/") }) CardExtra.stripLive(j) else j })), files)
+                val d = java.io.File(ctx.cacheDir, "presetshare").apply { deleteRecursively(); mkdirs() }
+                val out = java.io.File(d, PresetMkx.safeName(p.name) + PresetMkx.EXT).apply { writeBytes(bytes) }
+                shareFiles(listOf(out), PresetMkx.MIME)
+            }.onFailure { L.e("打包预设失败", it); _state.value = _state.value.copy(error = tr("分享失败：{0}", it.message)) }
+        }.start()
     }
     /** 分享模型仓库：系统分享面板，文字格式见 RepoShare */
     fun shareRepo(r: RepoEntry) {
@@ -1506,16 +1633,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Thread {
             val bytes = runCatching { ctx.contentResolver.openInputStream(u)!!.use { ins ->
                 val bo = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
-                while (bo.size() < (1 shl 20)) { val n = ins.read(buf); if (n < 0) break; bo.write(buf, 0, n) }
+                while (true) { val n = ins.read(buf); if (n < 0) break; bo.write(buf, 0, n); require(bo.size() <= PresetMkx.MAX_PACKAGE) { "too large" } }
                 bo.toByteArray() } }.getOrNull()
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 when {
                     bytes == null -> _state.value = _state.value.copy(toast = tr("读取文件失败"))
-                    bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte() -> _state.value = _state.value.copy(toast = tr("暂不支持 .mkx 预设包，请用分享码文本"))
+                    PresetMkx.isZip(bytes) -> importPresetMkx(bytes)
                     else -> importPresetText(String(bytes, Charsets.UTF_8), tr("文件里没有预设分享码"))
                 }
             }
         }.start()
+    }
+    /** .mkx：整包校验（大小 / zip slip / sha256，见 PresetMkx.unpack）后按预设导入，外部文件在套用时解到私有目录重新绑定 */
+    private fun importPresetMkx(bytes: ByteArray) {
+        val u = runCatching { PresetMkx.unpack(bytes) }.getOrElse { e ->
+            L.w("导入 .mkx 失败：${e.message}")
+            _state.value = _state.value.copy(toast = tr("导入预设包失败：{0}", (e as? PresetMkx.MkxError)?.let { tr(it.key, *it.args) } ?: tr("预设包格式不对")))
+            return
+        }
+        val p = u.preset.copy(name = uniquePresetName(u.preset.mode, u.preset.name))
+        // 本机保存的预设也要能再次套回：带来的机架副本按 sha256 存进私有目录；Liveprog 正文内联回 jdsp
+        var card = p.card
+        if (card != null) {
+            u.files.forEach { (path, b) -> card!!.files.firstOrNull { it.path == path && it.kind == CardExtra.KIND_KX }?.let { java.io.File(presetExtDir, it.sha256 + ".kxrack").takeIf { f -> !f.isFile }?.writeBytes(b) } }
+            card.files.firstOrNull { it.kind == CardExtra.KIND_LIVE }?.let { lf -> u.files[lf.path]?.let { b -> card = card!!.copy(jdsp = card!!.jdsp?.let { j -> CardExtra.patchLive(j, CardExtra.liveOn(j), String(b, Charsets.UTF_8), null) }) } }
+        }
+        val p2 = p.copy(card = card)
+        saveUserPresets(p2.mode, _state.value.userPresets[p2.mode].orEmpty() + p2)
+        applyUserPreset(p2, u.files)
+        _state.value = _state.value.copy(toast = tr("已导入「{0}」到{1}", p2.name, if (p2.mode == 2) tr("声卡") else tr("普通变声")))
     }
     private fun importPresetText(text: String, none: String): Int {
         val p0 = UserPreset.fromShareCode(text)
@@ -5450,12 +5596,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fun nameOf(u: Uri) = (runCatching { AudioIo.displayName(ctx, u) }.getOrNull() ?: u.lastPathSegment ?: "").lowercase()
         val names = uris.associateWith { nameOf(it) }
         fun ext(u: Uri) = names[u]!!.substringAfterLast('.', "").substringBefore('?')
-        val mim3 = uris.filter { ext(it) == "mim3" || SoundBoard.isMim3(ctx, it) }
-        val models = (uris - mim3.toSet()).filter { ext(it) in SHARE_MODEL_EXT }
-        val audio = (uris - mim3.toSet() - models.toSet()).filter { u ->
+        // test12：.mkx 预设包 → 导入预设；.mkxs → 皮肤；.kx / .kxrack → kX 机架
+        val mkx = uris.filter { ext(it) == "mkx" }
+        val skins = uris.filter { ext(it) == "mkxs" }
+        val racks = uris.filter { ext(it) == "kx" || ext(it) == "kxrack" }
+        val own = (mkx + skins + racks).toSet()
+        mkx.forEach { importPresetFromUri(it) }; skins.forEach { importSkin(it) }; racks.forEach { importKx(it) }
+        if (own.size == uris.size) return null
+        val mim3 = (uris - own).filter { ext(it) == "mim3" || SoundBoard.isMim3(ctx, it) }
+        val models = (uris - own - mim3.toSet()).filter { ext(it) in SHARE_MODEL_EXT }
+        val audio = (uris - own - mim3.toSet() - models.toSet()).filter { u ->
             ext(u) in SHARE_AUDIO_EXT || (ext(u) !in SHARE_KNOWN_OTHER && runCatching { ctx.contentResolver.getType(u) }.getOrNull()?.startsWith("audio/") == true)
         }
-        val unknown = uris - mim3.toSet() - models.toSet() - audio.toSet()
+        val unknown = uris - own - mim3.toSet() - models.toSet() - audio.toSet()
         L.i("分享导入：音效包 ${mim3.size} 个，模型 ${models.size} 个，音频 ${audio.size} 个，无法识别 ${unknown.size} 个（${names.values.joinToString().take(200)}）")
         if (unknown.isNotEmpty()) toast(tr("无法识别：{0}。支持 .mim3 音效包、模型文件（zip / pth / onnx / index）和常见音频（mp3 / wav / m4a / ogg / flac 等）",
             unknown.joinToString("、") { names[it]!!.ifEmpty { it.lastPathSegment ?: "?" } }.take(120)))

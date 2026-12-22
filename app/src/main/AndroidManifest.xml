@@ -107,6 +107,20 @@
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/zip" />
             </intent-filter>
+            <!-- test12：按后缀认 .mkx 预设包 / .mkxs 皮肤 / .kxrack 机架（文件管理器给的 MIME 常是 */* 或 octet-stream） -->
+            <intent-filter android:label="@string/share_label">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.mkx" />
+                <data android:pathPattern=".*\\..*\\.mkx" />
+                <data android:pathPattern=".*\\.mkxs" />
+                <data android:pathPattern=".*\\.kxrack" />
+            </intent-filter>
         </activity>
 
         <!-- 崩溃提示 / 导出日志 / 安全模式：独立轻量进程，不初始化引擎、注入、插件（主进程启动即崩也能打开） -->
