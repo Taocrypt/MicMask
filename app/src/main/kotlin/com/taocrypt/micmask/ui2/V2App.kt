@@ -1008,7 +1008,7 @@ private fun PresetBar(vm: MainViewModel, st: UiState, mode: Int, builtins: List<
     if (importing) WindowDialog(show = true, title = tr("导入预设"), onDismissRequest = { importing = false }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(tr("从剪贴板导入"), onClick = { importing = false; vm.importPresetFromClipboard() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
-            TextButton(tr("从文件导入（.mvscp / 分享码 .txt）"), onClick = { importing = false; filePicker.launch(arrayOf("text/plain", "application/zip", "application/octet-stream", "*/*")) }, modifier = Modifier.fillMaxWidth())
+            TextButton(tr("从文件导入（.mvscp）"), onClick = { importing = false; filePicker.launch(arrayOf("text/plain", "application/zip", "application/octet-stream", "*/*")) }, modifier = Modifier.fillMaxWidth())
             TextButton(tr("取消"), onClick = { importing = false }, modifier = Modifier.fillMaxWidth())
         }
     }

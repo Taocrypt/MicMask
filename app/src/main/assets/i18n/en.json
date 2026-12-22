@@ -2859,7 +2859,7 @@
   "缺少外部文件 {0}，已关闭该模块": "Missing external file {0}; that module was turned off",
   "导入预设包失败：{0}": "Couldn't import the preset package: {0}",
   "预设包格式不对": "Invalid preset package",
-  "从文件导入（.mvscp / 分享码 .txt）": "From file (.mvscp / share-code .txt)",
+  "从文件导入（.mvscp）": "From file (.mvscp)",
   "这个预设引用了外部文件：{0}": "This preset references external files: {0}",
   "打包外部文件": "Bundle external files",
   "生成 .mvscp 预设包（含外部文件与校验），对方导入即可用": "Creates a .mvscp package (with the files and checksums) that works as soon as it's imported",
