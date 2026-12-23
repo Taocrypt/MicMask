@@ -57,6 +57,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -1004,7 +1006,9 @@ private fun PresetBar(vm: MainViewModel, st: UiState, mode: Int, builtins: List<
     var shareAsk by remember { mutableStateOf<com.taocrypt.micmask.UserPreset?>(null) }
     // test11：「导入」分两种方式：剪贴板分享码 / 文件（含分享码的文本）
     var importing by remember { mutableStateOf(false) }
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importPresetFromUri(u) }
+    val miss = rememberImportMiss()
+    ImportMissDialog(miss)
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importPresetFromUri(u) else if (mode == 2) miss.value = tr("场景预设") }
     if (importing) WindowDialog(show = true, title = tr("导入预设"), onDismissRequest = { importing = false }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(tr("从剪贴板导入"), onClick = { importing = false; vm.importPresetFromClipboard() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
@@ -2389,9 +2393,9 @@ private fun JdspGroup(key: String, title: String, ons: List<Boolean>, onToggle: 
     var open by remember { mutableStateOf(if (pf.contains("jdsp_grp_$key")) pf.getBoolean("jdsp_grp_$key", false) else (ons.isNotEmpty() && anyOn)) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))) {
         Row(Modifier.fillMaxWidth().clickable { open = !open; pf.edit().putBoolean("jdsp_grp_$key", open).apply() }.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text((if (open) "▾ " else "▸ ") + title, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text((if (open) "▾ " else "▸ ") + title, Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             Text(if (ons.isEmpty()) tr("常开") else "${ons.count { it }}/${ons.size}", fontSize = 12.sp, color = Summary, modifier = Modifier.padding(horizontal = 8.dp))
-            if (onToggle != null) Switch(checked = ons.any { it }, onCheckedChange = { onToggle(it); if (it && !open) { open = true; pf.edit().putBoolean("jdsp_grp_$key", true).apply() } })
+            if (onToggle != null) Switch(checked = ons.any { it }, onCheckedChange = { onToggle(it); if (it && !open) { open = true; pf.edit().putBoolean("jdsp_grp_$key", true).apply() } }, modifier = Modifier.scale(0.85f))
         }
         if (open) Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
     }
@@ -2400,8 +2404,8 @@ private fun JdspGroup(key: String, title: String, ons: List<Boolean>, onToggle: 
 @Composable
 private fun JdspSwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        Switch(checked = on, onCheckedChange = onChange)
+        Text(label, Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        Switch(checked = on, onCheckedChange = onChange, modifier = Modifier.scale(0.78f))
     }
 }
 
@@ -2425,24 +2429,41 @@ private fun LatencyChip(text: String) {
     }
 }
 
-/** test11：标题栏「⋯」菜单（小号，高度与次级按钮一致）；点外面关闭 */
+/**
+ * 标题栏「⋯」菜单（小号）。test13：弹窗锚定在 ⋯ 按钮正下方（左对齐按钮，靠屏幕边缘时向内收），宽度按内容（最宽一项）而不是全宽 / 屏幕中间；点外面关闭。
+ */
 @Composable
 private fun MoreMenu(items: List<Pair<String, () -> Unit>>) {
     var show by remember { mutableStateOf(false) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
     Box {
         Box(Modifier.padding(end = 6.dp).clip(RoundedCornerShape(10.dp)).clickable { show = true }.padding(horizontal = 8.dp, vertical = 4.dp)) {
             Text("⋯", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
-        if (show) androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, 72),
-            onDismissRequest = { show = false }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
-            Card(Modifier.widthIn(min = 160.dp, max = 260.dp)) {
-                Column(Modifier.padding(vertical = 6.dp)) {
+        if (show) {
+            val gap = with(density) { 4.dp.roundToPx() }
+            val pos = remember(gap) { AnchorBelow(gap) }
+            androidx.compose.ui.window.Popup(popupPositionProvider = pos, onDismissRequest = { show = false },
+                properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                Column(Modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).widthIn(min = 120.dp, max = 260.dp)
+                    .shadow(6.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.surfaceContainer).padding(vertical = 4.dp)) {
                     items.forEach { (label, run) ->
-                        Text(label, Modifier.fillMaxWidth().clickable { show = false; run() }.padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 14.sp)
+                        Text(label, Modifier.fillMaxWidth().clickable { show = false; run() }.padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 14.sp, maxLines = 1)
                     }
                 }
             }
         }
+    }
+}
+
+/** 弹窗放在锚点正下方、与锚点左边对齐；超出窗口右边就向左收，下面放不下就放到锚点上方 */
+private class AnchorBelow(private val gap: Int) : androidx.compose.ui.window.PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
+                                   layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize): androidx.compose.ui.unit.IntOffset {
+        val x = anchorBounds.left.coerceAtMost(windowSize.width - popupContentSize.width - gap).coerceAtLeast(gap)
+        val below = anchorBounds.bottom + gap
+        val y = if (below + popupContentSize.height <= windowSize.height) below else (anchorBounds.top - gap - popupContentSize.height).coerceAtLeast(0)
+        return androidx.compose.ui.unit.IntOffset(x, y)
     }
 }
 
@@ -2453,7 +2474,9 @@ private fun MoreMenu(items: List<Pair<String, () -> Unit>>) {
  */
 @Composable
 private fun KxRackCard(vm: MainViewModel, st: UiState) {
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importKx(u) }
+    val miss = rememberImportMiss()
+    ImportMissDialog(miss)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importKx(u) else miss.value = tr("机架") }
     val pick = { picker.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) }
     val has = st.kxCur.isNotEmpty()
     val on = st.kxOn && has
@@ -2499,7 +2522,7 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
             var tab by rememberSaveable { mutableIntStateOf(0) }
             KxTabs(listOf(tr("机架"), tr("插件"), tr("外观")), tab) { tab = it; vm.clearKxImport() }
             when (tab) {
-                0 -> KxRackTab(vm, st, pick)
+                0 -> KxRackTab(vm, st, pick) { tab = 1 }
                 1 -> KxPluginTab(vm, st)
                 else -> KxMixerRow(vm, st)
             }
@@ -2564,29 +2587,28 @@ private fun KxHintStrip(st: UiState, has: Boolean, autoOff: Boolean) {
 /** 分段标签 */
 @Composable
 private fun KxTabs(labels: List<String>, sel: Int, onSel: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp)).padding(3.dp)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(11.dp)).padding(2.dp)) {
         labels.forEachIndexed { i, l ->
             val s = i == sel
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (s) MiuixTheme.colorScheme.primary else Color.Transparent).clickable { onSel(i) }.padding(vertical = 8.dp),
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).background(if (s) MiuixTheme.colorScheme.primary else Color.Transparent).clickable { onSel(i) }.padding(vertical = 5.dp),
                 contentAlignment = Alignment.Center) {
-                Text(l, fontSize = 14.sp, color = if (s) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+                Text(l, fontSize = 13.sp, color = if (s) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
             }
         }
     }
 }
 
-/** 「机架」页：已保存的几套、导入 / 改名 / 删除、整套恢复导入值、说明 */
+/**
+ * 「机架」页：已保存的几套（[ManagedList]）+ 说明。test13：「导入机架」移到列表标题栏右侧小号按钮；「整套恢复导入值」移进单项菜单，
+ * 参数改过（与导入值不同）的机架卡片打「已改」小标签；连点两下机架卡片 = 设为当前并切到「插件」页。
+ */
 @Composable
-private fun KxRackTab(vm: MainViewModel, st: UiState, pick: () -> Unit) {
+private fun KxRackTab(vm: MainViewModel, st: UiState, pick: () -> Unit, openPlugins: () -> Unit) {
     val has = st.kxCur.isNotEmpty()
-    if (st.kxRacks.isNotEmpty()) KxRackList(vm, st)
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        TextButton(tr("导入机架"), onClick = pick)
-    }
-    if (has) Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        val changed = st.kxItems.count { !it.imported }
-        Text(if (changed > 0) tr("{0} 个插件的参数改过", changed) else tr("参数与导入时一致"), Modifier.weight(1f), fontSize = 12.sp, color = Summary)
-        TextButton(tr("整套恢复导入值"), onClick = { vm.restoreKx(null, false) }, enabled = changed > 0)
+    if (st.kxRacks.isNotEmpty()) KxRackList(vm, st, pick, openPlugins)
+    else Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(tr("机架 (.kx/.kxrack)"), Modifier.weight(1f), fontSize = 13.sp, color = Summary)
+        MiniBtn(tr("导入机架"), primary = true, onClick = pick)
     }
     if (has && st.kxLegacyOrig) Text(tr("这套是旧版本保存的，没有导入时的参数副本：「恢复导入值」恢复到本版首次载入它时的参数。重新导入 .kx 可得到真正的导入值。"),
         Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
@@ -2596,17 +2618,26 @@ private fun KxRackTab(vm: MainViewModel, st: UiState, pick: () -> Unit) {
 
 /**
  * 机架列表（test12 起用共用的 [ManagedList]）：卡片 / 列表两种布局（Prefs kx_rack_layout）、多时折叠（当前项始终可见）、
- * 拖动排序与置顶（kx_rack_order / kx_rack_pins）、长按多选批量删除 / 导出分享（.kxrack）、单项菜单改名 / 删除。
+ * 拖动排序与置顶（kx_rack_order / kx_rack_pins）、长按多选批量删除 / 导出分享（.kxrack）、单项菜单 复制 / 整套恢复导入值 / 重命名 / 分享 / 删除。
  */
 @Composable
-private fun KxRackList(vm: MainViewModel, st: UiState) {
+private fun KxRackList(vm: MainViewModel, st: UiState, pick: () -> Unit, openPlugins: () -> Unit) {
     fun stat(e: com.taocrypt.micmask.kx.KxStore.Entry): String {
         val n = e.counts.sum()
         return tr("{0} 个插件", n) + (if (e.counts.getOrElse(1) { 0 } > 0) " · " + tr("近似 {0}", e.counts[1]) else "") + (if (e.counts.getOrElse(2) { 0 } > 0) " · " + tr("跳过 {0}", e.counts[2]) else "")
     }
-    ManagedList(tr("机架"), "kx_rack_layout", st.kxRacks.map { MItem(it.id, it.name, stat(it)) }, st.kxCur, st.kxRackPins,
+    // 当前那套以内存里的编辑副本为准（参数刚改、还没落盘时也能打标签）
+    fun changed(e: com.taocrypt.micmask.kx.KxStore.Entry) = if (e.id == st.kxCur) st.kxItems.any { !it.imported } else e.changed
+    ManagedList(tr("机架 (.kx/.kxrack)"), "kx_rack_layout", st.kxRacks.map { MItem(it.id, it.name, stat(it), tag = if (changed(it)) tr("已改") else null) }, st.kxCur, st.kxRackPins,
         onSelect = { vm.selectKx(it) }, onMove = { a, b -> vm.moveKxRack(a, b) }, onPin = { vm.pinKxRack(it) },
-        onRename = { id, n -> vm.renameKx(id, n) }, onDelete = { vm.deleteKxMany(it) }, onShare = { vm.shareKxRacks(it) })
+        onRename = { id, n -> vm.renameKx(id, n) }, onDelete = { vm.deleteKxMany(it) }, onShare = { vm.shareKxRacks(it) },
+        headerActions = listOf(tr("导入机架") to pick),
+        menuActs = { e ->
+            val entry = st.kxRacks.firstOrNull { it.id == e.id }
+            listOf(MAct(tr("复制")) { vm.copyKxRack(e.id) },
+                MAct(tr("整套恢复导入值"), entry != null && changed(entry)) { vm.restoreKxRack(e.id) })
+        },
+        onOpen = { e -> if (e.id != st.kxCur) vm.selectKx(e.id); openPlugins() })
 }
 
 /** 「插件」页：逐插件状态、展开后参数滑块（开关类用开关）、固定到首页、恢复导入值 / 插件默认值 */
@@ -2630,14 +2661,15 @@ private fun KxPluginTab(vm: MainViewModel, st: UiState) {
     val pinned = pins.count { it != null }
     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(tr("首页旋钮已固定 {0} / {1}", pinned, com.taocrypt.micmask.kx.KxPins.N), Modifier.weight(1f), fontSize = 12.sp, color = Summary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        TextButton(if (showAll) tr("只看近似 / 跳过 / 改过的") else tr("显示全部插件"), onClick = { showAll = !showAll })
+        // test13：筛选改成小号 chip（选中 = 只看近似 / 跳过 / 改过的）
+        TinyChip(tr("只看近似/跳过/改过"), !showAll) { showAll = !showAll }
     }
     val cycleSort = { sort = com.taocrypt.micmask.kx.KxSort.next(sort); com.taocrypt.micmask.kx.KxSort.put(pf, st.kxCur, sort) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.clip(RoundedCornerShape(8.dp)).clickable { searchOpen = !searchOpen; pf.edit().putBoolean("kx_tab_search_open", searchOpen).apply(); if (!searchOpen) q = "" }.padding(6.dp)) {
             Text(if (searchOpen) "▾" else "▸", fontSize = 14.sp)
         }
-        if (searchOpen) TextField(value = q, onValueChange = { q = it.take(40) }, label = tr("搜索插件（名称 / 类别 / 拼音首字母）"), singleLine = true, modifier = Modifier.weight(1f))
+        if (searchOpen) TextField(value = q, onValueChange = { q = it.take(40).replace("\n", "") }, label = tr("搜索名称/拼音"), singleLine = true, modifier = Modifier.weight(1f))
         else Text(tr("搜索插件") + " · " + tr("排序：{0}", sortName), Modifier.weight(1f).clickable { searchOpen = true; pf.edit().putBoolean("kx_tab_search_open", true).apply() }.padding(vertical = 6.dp),
             fontSize = 13.sp, color = Summary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         Box(Modifier.padding(start = 6.dp).clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.secondaryContainer).clickable { cycleSort() }.padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -2649,7 +2681,11 @@ private fun KxPluginTab(vm: MainViewModel, st: UiState) {
     val collapseNext = foldable.isNotEmpty() && foldable.all { it in open }
     if (foldable.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(if (q.isBlank()) tr("{0} 个插件", list.size) else tr("匹配 {0} 个", list.size), Modifier.weight(1f).padding(start = 4.dp), fontSize = 12.sp, color = Summary)
-        TextButton(if (collapseNext) tr("全部折叠") else tr("全部展开"), onClick = { open = if (collapseNext) emptySet() else foldable.toSet() })
+        // test13：「全部展开 / 全部折叠」改成小图标切换按钮
+        Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.secondaryContainer).clickable { open = if (collapseNext) emptySet() else foldable.toSet() },
+            contentAlignment = Alignment.Center) {
+            FoldGlyph(collapseNext, MiuixTheme.colorScheme.onSecondaryContainer, Modifier.size(14.dp))
+        }
     }
     if (list.isEmpty() && q.isNotBlank()) Text(tr("没有匹配「{0}」的插件", q), Modifier.padding(horizontal = 18.dp), fontSize = 13.sp, color = Summary)
     Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2680,9 +2716,9 @@ private fun KxPluginTab(vm: MainViewModel, st: UiState) {
                         if (p.max <= p.min || p.name == "保留" || i !in slot.params.indices) return@forEachIndexed
                         KxParamRow(vm, slot, i, p, pins) { pinRev++ }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(tr("恢复导入值"), onClick = { vm.restoreKx(it2.pgm, false) }, enabled = !it2.imported)
-                        TextButton(if (it2.hasDefaults) tr("恢复插件默认值") else tr("无插件默认值"), onClick = { vm.restoreKx(it2.pgm, true) }, enabled = it2.hasDefaults && !it2.atDefault)
+                    Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MiniBtn(tr("恢复导入值"), enabled = !it2.imported) { vm.restoreKx(it2.pgm, false) }
+                        MiniBtn(if (it2.hasDefaults) tr("恢复插件默认值") else tr("无插件默认值"), enabled = it2.hasDefaults && !it2.atDefault) { vm.restoreKx(it2.pgm, true) }
                     }
                 }
             }
@@ -2690,7 +2726,10 @@ private fun KxPluginTab(vm: MainViewModel, st: UiState) {
     }
 }
 
-/** 一个 kX 参数：名称 + 当前值 + 滑块（开关类为开关）+ 固定到首页 / 取消固定 */
+/**
+ * 一个 kX 参数：名称 + 当前值 + 细滑块（开关类为小号开关）+ 固定到首页 / 取消固定。
+ * test13：次级控件比插件行一级控件更小更轻——细滑块 [ThinSlider]、开关缩小、文字 12 / 11 sp；点数值弹数字键盘直接输入（按显示单位，限参数范围）。
+ */
 @Composable
 private fun KxParamRow(vm: MainViewModel, slot: com.taocrypt.micmask.kx.KxSlot, i: Int, p: com.taocrypt.micmask.kx.KxP, pins: Array<Pair<Int, Int>?>, onPin: () -> Unit) {
     val ui = com.taocrypt.micmask.kx.KxUi
@@ -2698,19 +2737,52 @@ private fun KxParamRow(vm: MainViewModel, slot: com.taocrypt.micmask.kx.KxSlot, 
     val sw = ui.isSwitch(p)
     val at = com.taocrypt.micmask.kx.KxPins.indexOf(pins, slot.pgm, i)
     val canPin = com.taocrypt.micmask.kx.KxPins.pinnable(slot, i)
+    var typing by remember { mutableStateOf(false) }
+    val label = ui.label(p.name) { t, a -> tr(t, *a) }
+    if (typing) {
+        val spec = ui.inputSpec(p)
+        NumberInputDialog(label, spec.unit.ifEmpty { tr("原始值") }, ui.toInput(p, v), spec.min, spec.max, spec.step, onDismiss = { typing = false }) { x ->
+            val nv = ui.fromInput(p, x); if (nv != v) { v = nv; vm.setKxParam(slot.pgm, i, nv) }
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(start = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(ui.label(p.name) { t, a -> tr(t, *a) }, Modifier.weight(1f), fontSize = 13.sp)
-            Text(if (sw) (if (v != 0) tr("开") else tr("关")) else ui.value(p, v), fontSize = 12.sp, color = Summary)
+            Text(label, Modifier.weight(1f), fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (sw) Text(if (v != 0) tr("开") else tr("关"), fontSize = 11.sp, color = Summary)
+            else Text(ui.value(p, v), Modifier.clip(RoundedCornerShape(6.dp)).background(MiuixTheme.colorScheme.secondaryContainer).clickable { typing = true }
+                .padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 11.sp, color = MiuixTheme.colorScheme.onSecondaryContainer, maxLines = 1)
             if (canPin) Text(if (at >= 0) tr("已固定 {0}", at + 1) else tr("固定到首页"),
                 Modifier.clickable {
                     if (!vm.setKxPin(slot.pgm, i, at < 0)) vm.toast(tr("首页 {0} 个旋钮都已固定，先取消一个", com.taocrypt.micmask.kx.KxPins.N))
                     onPin()
-                }.padding(start = 10.dp, top = 2.dp, bottom = 2.dp), fontSize = 12.sp,
+                }.padding(start = 8.dp, top = 2.dp, bottom = 2.dp), fontSize = 11.sp,
                 color = if (at >= 0) MiuixTheme.colorScheme.primary else Summary)
-            if (sw) Switch(checked = v != 0, onCheckedChange = { b -> v = if (b) 1 else 0; vm.setKxParam(slot.pgm, i, v) }, modifier = Modifier.padding(start = 8.dp))
+            if (sw) Switch(checked = v != 0, onCheckedChange = { b -> v = if (b) 1 else 0; vm.setKxParam(slot.pgm, i, v) },
+                modifier = Modifier.padding(start = 4.dp).scale(0.72f))
         }
-        if (!sw) Slider(value = ui.toPos(p, v), onValueChange = { f -> val nv = ui.fromPos(p, f); if (nv != v) { v = nv; vm.setKxParam(slot.pgm, i, nv) } })
+        if (!sw) ThinSlider(ui.toPos(p, v), { f -> val nv = ui.fromPos(p, f); if (nv != v) { v = nv; vm.setKxParam(slot.pgm, i, nv) } })
+    }
+}
+
+/** test13：小号筛选 chip（比二级按钮再小一号；选中主色底） */
+@Composable
+private fun TinyChip(t: String, on: Boolean, onClick: () -> Unit) {
+    val cs = MiuixTheme.colorScheme
+    Text(t, Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp)).background(if (on) cs.primary else cs.secondaryContainer).clickable(onClick = onClick)
+        .padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 11.sp, maxLines = 1, color = if (on) cs.onPrimary else cs.onSecondaryContainer)
+}
+
+/** 全部展开 / 全部折叠图标：[collapse] = true 画「收起」（两道上箭头），否则「展开」（两道下箭头） */
+@Composable
+private fun FoldGlyph(collapse: Boolean, tint: Color, modifier: Modifier) {
+    androidx.compose.foundation.Canvas(modifier) {
+        val w = size.width; val h = size.height; val sw = w * 0.13f
+        fun chev(y: Float) {
+            val dy = if (collapse) -h * 0.18f else h * 0.18f
+            drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.15f, y - dy / 2), androidx.compose.ui.geometry.Offset(w * 0.5f, y + dy / 2), strokeWidth = sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.85f, y - dy / 2), androidx.compose.ui.geometry.Offset(w * 0.5f, y + dy / 2), strokeWidth = sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+        chev(h * 0.32f); chev(h * 0.68f)
     }
 }
 
@@ -2720,28 +2792,28 @@ private fun KxParamRow(vm: MainViewModel, slot: com.taocrypt.micmask.kx.KxSlot, 
  */
 @Composable
 private fun KxMixerRow(vm: MainViewModel, st: UiState) {
-    val skinPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importSkin(u) }
+    val miss = rememberImportMiss()
+    ImportMissDialog(miss)
+    val skinPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importSkin(u) else miss.value = tr("皮肤") }
     val curId = st.skinCur.ifEmpty { com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID }
-    ManagedList(tr("皮肤"), "skin_layout",
+    // App 内制作皮肤（test13）：标题栏右侧「导入皮肤」「新建」；编辑 / 复制在单项菜单；连点两下卡片 = 编辑（内置默认 = 复制后编辑）
+    var editor by remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
+    ManagedList(tr("皮肤 (.mkxs)"), "skin_layout",
         st.skins.map { k -> MItem(k.id, if (k.builtin) tr("默认") else k.name, k.author.ifBlank { tr("未署名") }, fixed = k.builtin) }, curId, st.skinPins,
         onSelect = { vm.selectSkin(it) }, onMove = { a, b -> vm.moveSkin(a, b) }, onPin = { vm.pinSkin(it) },
         onRename = { id, n -> vm.renameSkin(id, n) }, onDelete = { vm.deleteSkins(it) }, onShare = { vm.shareSkins(it) },
-        thumb = { e, m -> SkinThumb(vm, e.id, st.skins.firstOrNull { it.id == e.id }?.let { it.name + "|" + it.author + "|" + st.skins.size }, m) })
-    // App 内制作皮肤：新建（复制内置默认）/ 复制当前皮肤再改 / 直接编辑自己导入或做的皮肤
-    var editor by remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        TextButton(tr("导入皮肤"), onClick = { skinPicker.launch(com.taocrypt.micmask.skin.SkinStore.PICK_MIME) })
-        TextButton(tr("新建皮肤"), onClick = { editor = null to false })
-        TextButton(tr("复制当前皮肤再改"), onClick = { editor = curId to false })
-        if (st.skinCur.isNotEmpty()) TextButton(tr("编辑当前皮肤"), onClick = { editor = st.skinCur to true })
-    }
+        thumb = { e, m -> SkinThumb(vm, e.id, st.skins.firstOrNull { it.id == e.id }?.let { it.name + "|" + it.author + "|" + st.skins.size }, m) },
+        headerActions = listOf(tr("导入皮肤") to { skinPicker.launch(com.taocrypt.micmask.skin.SkinStore.PICK_MIME) }, tr("新建") to { editor = null to false }),
+        menuActs = { e -> listOf(MAct(tr("编辑"), !e.fixed) { editor = e.id to true }, MAct(tr("复制")) { editor = e.id to false }) },
+        onOpen = { e -> editor = if (e.fixed) e.id to false else e.id to true },
+        fixedNote = tr("内置默认皮肤不能改名或删除"))
     editor?.let { (from, inPlace) -> SkinEditorDialog(vm, from, inPlace) { editor = null } }
     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(tr("低功耗：动态背景改静态首帧"), fontSize = 14.sp)
-            Text(tr("皮肤里的 GIF / 动态 WebP / APNG / MP4 背景只显示第一帧。"), fontSize = 12.sp, color = Summary)
+            Text(tr("低功耗：动态背景改静态首帧"), fontSize = 13.sp)
+            Text(tr("皮肤里的 GIF / 动态 WebP / APNG / MP4 背景只显示第一帧。"), fontSize = 11.sp, color = Summary)
         }
-        Switch(checked = st.skinLowPower, onCheckedChange = { vm.setSkinLowPower(it) })
+        Switch(checked = st.skinLowPower, onCheckedChange = { vm.setSkinLowPower(it) }, modifier = Modifier.scale(0.85f))
     }
 }
 

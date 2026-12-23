@@ -47,6 +47,42 @@ object KxUi {
 
     fun isSwitch(p: KxP) = p.min == 0 && p.max == 1
 
+    /**
+     * test13：参数数字点击直接输入——按 [KxP.unit] 把原始值换成显示单位（dB / ms / Hz / % …），返回 显示值、最小、最大、步长、单位文字。
+     * 对数 / 非线性单位（eqf）按换算后的端点给范围；[fromInput] 反算回原始值并按 step 取整、钳到 min..max。
+     */
+    class InputSpec(val min: Float, val max: Float, val step: Float, val unit: String)
+    private fun u32(v: Int) = (v.toLong() and 0xffffffffL).toDouble()
+    fun toInput(p: KxP, v: Int): Float = when (p.unit) {
+        "cB", "ddB" -> v / 10f
+        "lvl" -> (u32(v) * 100.0 / 0x7fffffff).toFloat()
+        "x4" -> (u32(v) * 4.0 / 0x7fffffff).toFloat()
+        "eqf" -> (24.0 * Math.pow(10.0, v / 16384.0)).toFloat()
+        "q" -> v / 100f
+        else -> v.toFloat()
+    }
+    fun inputSpec(p: KxP): InputSpec {
+        val a = toInput(p, p.min); val b = toInput(p, p.max)
+        val step = when (p.unit) { "cB", "ddB" -> 0.1f * maxOf(1, p.step); "lvl", "x4", "q" -> 0.01f; "eqf" -> 1f; else -> maxOf(1, p.step).toFloat() }
+        val unit = when (p.unit) { "cB", "ddB", "dB" -> "dB"; "lvl", "%" -> "%"; "x4" -> "×"; "eqf", "pos", "Hz" -> "Hz"; "ms" -> "ms"; "ct" -> "ct"; else -> "" }
+        return InputSpec(minOf(a, b), maxOf(a, b), step, unit)
+    }
+    fun fromInput(p: KxP, x: Float): Int {
+        val raw: Double = when (p.unit) {
+            "cB", "ddB" -> x * 10.0
+            "lvl" -> x / 100.0 * 0x7fffffff
+            "x4" -> x / 4.0 * 0x7fffffff
+            "eqf" -> if (x <= 0f) p.min.toDouble() else 16384.0 * log10(x / 24.0)
+            "q" -> x * 100.0
+            else -> x.toDouble()
+        }
+        val lo = p.min.toLong(); val hi = p.max.toLong()
+        var v = Math.round(raw).coerceIn(minOf(lo, hi), maxOf(lo, hi))
+        val step = maxOf(1, p.step).toLong()
+        if (step > 1) v = lo + Math.round((v - lo).toDouble() / step) * step
+        return v.coerceIn(minOf(lo, hi), maxOf(lo, hi)).toInt()
+    }
+
     private fun fmt1(x: Double) = if (abs(x) >= 100) x.toInt().toString() else String.format(java.util.Locale.ROOT, "%.1f", x)
     private fun fmtHz(x: Double) = if (x >= 1000) String.format(java.util.Locale.ROOT, "%.2f kHz", x / 1000) else "${x.toInt()} Hz"
 

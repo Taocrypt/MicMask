@@ -1982,6 +1982,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteKx(id: String) {
         Thread { synchronized(kxLock) { if (kxEditId == id) { kxEdit = null; kxEditId = ""; kxLive = null; kxLoadedId = "" } }; kxStore.delete(id); kxRefresh(); runCatching { syncKx() } }.start()
     }
+    /** test13：机架单项菜单「复制」：当前那套以内存编辑副本为准 */
+    fun copyKxRack(id: String) {
+        Thread {
+            runCatching {
+                val r = synchronized(kxLock) { if (kxEditId == id && kxEdit != null) kxEdit!! else kxStore.load(id) } ?: return@runCatching
+                kxStore.copy(r, tr("{0}（副本）", r.name).take(48))
+                kxRefresh()
+                _state.value = _state.value.copy(toast = tr("已复制"))
+            }.onFailure { L.e("kX 机架：复制失败", it) }
+        }.start()
+    }
+    /** test13：机架单项菜单「整套恢复导入值」：不是当前那套就先设为当前 */
+    fun restoreKxRack(id: String) {
+        if (id == _state.value.kxCur) { restoreKx(null, false); return }
+        Thread { kxStore.current = id; kxRefresh(); runCatching { syncKx() }; restoreKx(null, false) }.start()
+    }
     /** 机架改名（显示名存在该套 JSON 里；当前正在编辑的那套直接改内存副本再存） */
     fun renameKx(id: String, name: String) {
         val n = name.trim().take(48); if (n.isEmpty() || id.isEmpty()) return

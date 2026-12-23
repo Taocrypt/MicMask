@@ -8,7 +8,7 @@ import java.io.File
  * 当前选中的那套与总开关记在 Prefs（kx_cur / kx_on）。只在非音频线程用。
  */
 class KxStore(private val ctx: Context) {
-    class Entry(val id: String, val name: String, val counts: IntArray)
+    class Entry(val id: String, val name: String, val counts: IntArray, val changed: Boolean = false)
     /** 一个插件在 kX 卡里的一行；[pgm] 插件 id，[hasDefaults] 有插件默认值来源，[imported] / [atDefault] 当前是否等于导入值 / 默认值 */
     class Item(val name: String, val status: Int, val note: String, val tail: Int = KxUi.TAIL_NONE,
                val pgm: Int = -1, val hasDefaults: Boolean = false, val imported: Boolean = true, val atDefault: Boolean = false, val hasParams: Boolean = false)
@@ -27,7 +27,7 @@ class KxStore(private val ctx: Context) {
 
     fun list(): List<Entry> = (dir.listFiles { f -> f.name.endsWith(".json") } ?: emptyArray()).sortedBy { it.name }.mapNotNull { f ->
         val r = runCatching { KxRack.fromJson(f.readText(), lib) }.getOrNull() ?: return@mapNotNull null
-        Entry(f.name.removeSuffix(".json"), r.name, r.counts())
+        Entry(f.name.removeSuffix(".json"), r.name, r.counts(), r.slots.any { !it.isImported() })
     }
 
     fun load(id: String): KxRack? = if (id.isEmpty()) null else runCatching { KxRack.fromJson(File(dir, "$id.json").readText(), lib) }.getOrNull()
@@ -78,6 +78,15 @@ class KxStore(private val ctx: Context) {
     /** 保存的机架 JSON 原文（预设按结构签名匹配用） */
     fun rackJson(id: String): String? = File(dir, "$id.json").takeIf { it.isFile && id.isNotEmpty() && !id.contains('/') }?.readText()
 
+    /** test13：复制一套（参数、旁路、导入副本原样带上），名字加「（副本）」去重；不改当前机架。返回新 id */
+    fun copy(rack: KxRack, name: String): String {
+        val r = KxRack.fromJson(rack.toJson(), lib) ?: throw IllegalStateException("copy")
+        r.name = uniqueName(name)
+        dir.mkdirs()
+        val next = nextId()
+        File(dir, "$next.json").writeText(r.toJson())
+        return next
+    }
     fun save(id: String, rack: KxRack) { dir.mkdirs(); File(dir, "$id.json").writeText(rack.toJson()) }
 
     fun delete(id: String) {

@@ -46,4 +46,21 @@ class KxUiTest {
             assertTrue("增益参数调大后估计值应升高（${base.db} → ${up.db}）", up.db >= base.db - 0.01)
         }
     }
+
+    /** test13：参数数字输入按显示单位往返，越界钳到范围、按 step 取整 */
+    @Test fun numberInputRoundTrip() {
+        val cb = KxP("增益", -600, 120, 0, "cB")
+        assertEquals(-12.5f, KxUi.toInput(cb, -125), 1e-4f)
+        assertEquals(-125, KxUi.fromInput(cb, -12.5f))
+        assertEquals(120, KxUi.fromInput(cb, 99f))
+        val sp = KxUi.inputSpec(cb); assertEquals(-60f, sp.min, 1e-4f); assertEquals(12f, sp.max, 1e-4f); assertEquals("dB", sp.unit)
+        val ms = KxP("延迟", 0, 1000, 0, "ms", step = 10)
+        assertEquals(250, KxUi.fromInput(ms, 247f))
+        val lvl = KxP("电平", 0, 0x7fffffff, 0, "lvl")
+        assertEquals(0x7fffffff, KxUi.fromInput(lvl, 100f))
+        assertEquals(50f, KxUi.toInput(lvl, KxUi.fromInput(lvl, 50f)), 0.01f)
+        val eq = KxP("频率", 0, 32767, 0, "eqf")
+        val v = KxUi.fromInput(eq, 1000f)
+        assertEquals(1000f, KxUi.toInput(eq, v), 1f)
+    }
 }

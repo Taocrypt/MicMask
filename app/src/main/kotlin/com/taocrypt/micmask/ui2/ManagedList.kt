@@ -44,16 +44,21 @@ import top.yukonga.miuix.kmp.icon.extended.More
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 
-/** 一项：[fixed] = 内置项（不能改名 / 删除） */
-class MItem(val id: String, val title: String, val sub: String, val fixed: Boolean = false)
+/** 一项：[fixed] = 内置项（不能改名 / 删除）；[tag] = 卡片上的小标签（如机架「已改」） */
+class MItem(val id: String, val title: String, val sub: String, val fixed: Boolean = false, val tag: String? = null)
+
+/** 单项菜单里调用方追加的按钮（编辑 / 复制 / 整套恢复导入值…），排在重命名 / 分享 / 删除前面 */
+class MAct(val label: String, val enabled: Boolean = true, val run: () -> Unit)
 
 /**
  * test12：皮肤 / kX 机架共用的管理列表（交互参照音效包与本地音色）：
- * - 卡片网格 / 紧凑列表两种布局，右上角小图标切换，记在 Prefs [layoutKey]（0 = 卡片，1 = 列表）；
+ * - 卡片网格 / 紧凑列表两种布局，标题栏右侧小图标切换，记在 Prefs [layoutKey]（0 = 卡片，1 = 列表）；
+ * - 标题栏右侧小号按钮 [headerActions]（test13：「导入皮肤 / 新建」「导入机架」放这里，不再单占一行）；
  * - 多时自动折叠（[KxRackListFold]，当前使用项始终可见）+「展开全部 (N)」/「收起」；
- * - 拖动排序（列表布局下按住左侧 ≡ 拖动，置顶组 / 普通组内各自移动）、置顶；
- * - 长按进入多选：全选 / 全不选、批量分享、批量删除（需确认，内置项跳过）；
- * - 每项 ⋯ 菜单：置顶 / 取消置顶、重命名、分享、删除（需确认，内置项不可删）。
+ * - 拖动排序（列表布局下按住左侧 ≡ 拖动，置顶组 / 普通组内各自移动）；置顶 = 卡片 / 行上的图钉图标，单击切换；
+ * - 点名称 = 重命名（内置项除外）；连点两下卡片 = [onOpen]（皮肤进编辑页、机架进插件页）；
+ * - 长按进入多选：全选 / 全不选、批量分享、批量删除（需确认，内置项跳过），按钮小号；
+ * - 每项 ⋯ 菜单：多列小卡片按钮网格（[menuActs] + 重命名 / 分享 / 删除 / 取消；删除警示色、取消单独着色）。
  * 顺序与置顶由调用方持久化（[items] 已按置顶 + 手动顺序排好，[onMove] 给完整列表里的下标）。
  */
 @Composable
@@ -62,6 +67,10 @@ fun ManagedList(
     onSelect: (String) -> Unit, onMove: (Int, Int) -> Unit, onPin: (String) -> Unit,
     onRename: (String, String) -> Unit, onDelete: (List<String>) -> Unit, onShare: (List<String>) -> Unit,
     thumb: (@Composable (MItem, Modifier) -> Unit)? = null,
+    headerActions: List<Pair<String, () -> Unit>> = emptyList(),
+    menuActs: (MItem) -> List<MAct> = { emptyList() },
+    onOpen: ((MItem) -> Unit)? = null,
+    fixedNote: String = tr("内置项不能改名或删除"),
 ) {
     val ctx = LocalContext.current
     val pf = remember { com.taocrypt.micmask.Prefs.main(ctx) }
@@ -71,45 +80,65 @@ fun ManagedList(
     var menu by remember { mutableStateOf<MItem?>(null) }
     var askDel by remember { mutableStateOf<List<String>?>(null) }
     var rename by remember { mutableStateOf<MItem?>(null) }
+    val lastTap = remember { longArrayOf(0L) }
+    val lastId = remember { arrayOf("") }
     val Summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val primary = MiuixTheme.colorScheme.primary
     val limit = if (grid) com.taocrypt.micmask.kx.KxRackListFold.CARD_N else com.taocrypt.micmask.kx.KxRackListFold.LIST_N
     val shownIdx = com.taocrypt.micmask.kx.KxRackListFold.visible(items.map { it.id }, cur, limit, all || sel != null)
     val shown = shownIdx.map { items[it] }
 
-    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("$title（${items.size}）", Modifier.weight(1f), fontSize = 13.sp, color = Summary)
-        Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).clickable { grid = !grid; pf.edit().putInt(layoutKey, if (grid) 0 else 1).apply() },
+    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("$title · ${items.size}", Modifier.weight(1f), fontSize = 13.sp, color = Summary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            headerActions.forEach { (t, run) -> MiniBtn(t, onClick = run) }
+        }
+        Box(Modifier.padding(start = 2.dp).size(30.dp).clip(RoundedCornerShape(8.dp)).clickable { grid = !grid; pf.edit().putInt(layoutKey, if (grid) 0 else 1).apply() },
             contentAlignment = Alignment.Center) {
-            Icon(if (grid) MiuixIcons.ListView else MiuixIcons.GridView, if (grid) tr("列表布局") else tr("卡片布局"), Modifier.size(18.dp), tint = Summary)
+            Icon(if (grid) MiuixIcons.ListView else MiuixIcons.GridView, if (grid) tr("列表布局") else tr("卡片布局"), Modifier.size(17.dp), tint = Summary)
         }
     }
-    // 多选栏
+    // 多选栏（test13：一行小号按钮）
     sel?.let { s ->
         val deletable = items.filter { !it.fixed }.map { it.id }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer).padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(tr("已选 {0} 个", s.size), Modifier.padding(start = 6.dp), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val allIds = items.map { it.id }.toSet()
-                TextButton(if (s.containsAll(allIds)) tr("全不选") else tr("全选"), onClick = { sel = if (s.containsAll(allIds)) emptySet() else allIds }, modifier = Modifier.weight(1f))
-                TextButton(tr("分享 {0}", s.size), enabled = s.isNotEmpty(), onClick = { onShare(items.map { it.id }.filter { it in s }) }, modifier = Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(tr("完成"), onClick = { sel = null }, modifier = Modifier.weight(1f))
-                val n = s.count { it in deletable }
-                TextButton(tr("删除 {0}", n), enabled = n > 0, onClick = { askDel = s.filter { it in deletable } }, modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary())
-            }
+        val allIds = items.map { it.id }.toSet()
+        val n = s.count { it in deletable }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp).clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer).padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(tr("已选 {0} 个", s.size), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            MiniBtn(if (s.containsAll(allIds)) tr("全不选") else tr("全选")) { sel = if (s.containsAll(allIds)) emptySet() else allIds }
+            MiniBtn(tr("分享"), enabled = s.isNotEmpty()) { onShare(items.map { it.id }.filter { it in s }) }
+            MiniBtn(tr("删除"), enabled = n > 0, color = MiuixTheme.colorScheme.error) { askDel = s.filter { it in deletable } }
+            MiniBtn(tr("完成"), primary = true) { sel = null }
         }
     }
     @Composable fun moreBtn(e: MItem, tint: Color) {
-        if (sel == null) Box(Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).clickable { menu = e }, contentAlignment = Alignment.Center) {
-            Icon(MiuixIcons.More, tr("更多"), Modifier.size(18.dp), tint = tint)
+        if (sel == null) Box(Modifier.size(28.dp).clip(RoundedCornerShape(14.dp)).clickable { menu = e }, contentAlignment = Alignment.Center) {
+            Icon(MiuixIcons.More, tr("更多"), Modifier.size(17.dp), tint = tint)
         }
     }
-    fun tap(e: MItem) { val s = sel; if (s != null) sel = if (e.id in s) s - e.id else s + e.id else onSelect(e.id) }
+    @Composable fun pinBtn(e: MItem, onDark: Boolean = false) {
+        val on = e.id in pins
+        if (sel == null) Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp))
+            .background(if (onDark) Color(0x88000000) else Color.Transparent).clickable { onPin(e.id) }, contentAlignment = Alignment.Center) {
+            PinGlyph(on, if (on) primary else if (onDark) Color.White.copy(alpha = 0.8f) else Summary, Modifier.size(15.dp))
+        }
+    }
+    @Composable fun tagChip(e: MItem) {
+        e.tag?.let { Text(it, Modifier.padding(start = 4.dp).clip(RoundedCornerShape(6.dp)).background(primary.copy(alpha = 0.16f)).padding(horizontal = 5.dp, vertical = 1.dp),
+            fontSize = 10.sp, color = primary, maxLines = 1) }
+    }
+    fun tap(e: MItem) {
+        val s = sel
+        if (s != null) { sel = if (e.id in s) s - e.id else s + e.id; return }
+        val now = android.os.SystemClock.uptimeMillis()
+        if (onOpen != null && lastId[0] == e.id && now - lastTap[0] < 350L) { lastTap[0] = 0L; onOpen(e); return }
+        lastTap[0] = now; lastId[0] = e.id
+        onSelect(e.id)
+    }
     fun long(e: MItem) { val s = sel; sel = (s ?: emptySet()) + e.id }
+    // 点名称 = 重命名（多选时 / 内置项照常算点卡片）
+    fun nameMod(e: MItem): Modifier = if (sel == null && !e.fixed) Modifier.clickable { rename = e } else Modifier
 
     if (grid) Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         shown.chunked(2).forEach { pair ->
@@ -126,6 +155,7 @@ fun ManagedList(
                                 thumb(e, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
                                 if (using) Text(tr("使用中"), Modifier.align(Alignment.TopStart).padding(4.dp).clip(RoundedCornerShape(6.dp)).background(primary)
                                     .padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 10.sp, color = MiuixTheme.colorScheme.onPrimary)
+                                Box(Modifier.align(Alignment.TopEnd).padding(3.dp)) { pinBtn(e, onDark = true) }
                             }
                             Spacer(Modifier.height(6.dp))
                         }
@@ -133,11 +163,14 @@ fun ManagedList(
                             Column(Modifier.weight(1f).padding(start = 4.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (sel != null) Text(if (picked) "☑ " else "☐ ", fontSize = 13.sp, color = primary)
-                                    if (e.id in pins) Text("↑ ", fontSize = 12.sp, color = primary)
-                                    MarqueeText(e.title, Modifier.weight(1f), fontSize = 14.sp, color = if (using) primary else Color.Unspecified, key = "ml:$layoutKey:" + e.id)
+                                    Box(Modifier.weight(1f, fill = false).then(nameMod(e))) {
+                                        MarqueeText(e.title, Modifier, fontSize = 14.sp, color = if (using) primary else Color.Unspecified, key = "ml:$layoutKey:" + e.id)
+                                    }
+                                    tagChip(e)
                                 }
                                 Text((if (using && thumb == null) tr("使用中") + " · " else "") + e.sub, fontSize = 11.sp, color = Summary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                            if (thumb == null) pinBtn(e)
                             moreBtn(e, Summary)
                         }
                     }
@@ -145,7 +178,7 @@ fun ManagedList(
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
-    } else Column(Modifier.padding(horizontal = 14.dp)) {
+    } else Column(Modifier.padding(start = 14.dp, end = 8.dp)) {
         ReorderList(shown, key = { it.id }, onMove = { a, b ->
             val (f, t) = com.taocrypt.micmask.VoiceFold.fullMove(items, shown, a, b)
             if (f >= 0 && t >= 0) onMove(f, t)
@@ -155,31 +188,42 @@ fun ManagedList(
             Row(Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(8.dp))
                 .background(if (dragging) MiuixTheme.colorScheme.secondaryContainer else if (picked) primary.copy(alpha = 0.22f) else if (using) primary.copy(alpha = 0.14f) else Color.Transparent)
                 // test13：点按 / 长按 / 长按后移动拖动统一由 ReorderList 处理（行上不再单独挂 detectTapGestures，免得长按同时触发多选和拖动）
-                .padding(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(handle.size(32.dp), contentAlignment = Alignment.Center) { Text("≡", fontSize = 16.sp, color = Summary) }
+                .padding(start = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(handle.size(30.dp), contentAlignment = Alignment.Center) { Text("≡", fontSize = 16.sp, color = Summary) }
                 Text(if (sel != null) (if (picked) "☑" else "☐") else if (using) "●" else "○", fontSize = 12.sp, color = if (using || picked) primary else Summary, modifier = Modifier.padding(end = 6.dp))
-                if (e.id in pins) Text("↑", fontSize = 12.sp, color = primary, modifier = Modifier.padding(end = 4.dp))
-                MarqueeText(e.title, Modifier.weight(1f), fontSize = 14.sp, key = "mll:$layoutKey:" + e.id)
-                Text(e.sub, fontSize = 11.sp, color = Summary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp).weight(0.6f, fill = false))
+                Box(Modifier.weight(1f).then(nameMod(e))) { MarqueeText(e.title, Modifier.fillMaxWidth(), fontSize = 14.sp, key = "mll:$layoutKey:" + e.id) }
+                tagChip(e)
+                // test13：作者 / 说明靠右（右对齐、紧挨着图钉与 ⋯）
+                Text(e.sub, fontSize = 11.sp, color = Summary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    modifier = Modifier.padding(start = 6.dp).weight(0.55f, fill = false))
+                pinBtn(e)
                 moreBtn(e, Summary)
             }
         }
     }
     if (items.size > limit && sel == null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        TextButton(if (all) tr("收起") else tr("展开全部 ({0})", items.size), onClick = { all = !all })
+        MiniBtn(if (all) tr("收起") else tr("展开全部 ({0})", items.size)) { all = !all }
     }
-    if (sel == null && items.size > 1) Text(if (grid) tr("长按多选；切到列表布局可按住 ≡ 拖动排序") else tr("按住 ≡ 或长按后直接移动可拖动排序；长按不动为多选"),
+    if (sel == null && items.size > 1) Text(if (grid) tr("点名称改名，连点两下打开；长按多选；切到列表布局可按住 ≡ 拖动排序") else tr("按住 ≡ 或长按后直接移动可拖动排序；长按不动为多选"),
         Modifier.padding(horizontal = 18.dp), fontSize = 11.sp, color = Summary)
 
     menu?.let { e ->
-        WindowDialog(show = true, title = e.title, onDismissRequest = { menu = null }) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(if (e.id in pins) tr("取消置顶") else tr("置顶"), onClick = { onPin(e.id); menu = null }, modifier = Modifier.fillMaxWidth())
-                if (!e.fixed) TextButton(tr("重命名"), onClick = { rename = e; menu = null }, modifier = Modifier.fillMaxWidth())
-                TextButton(tr("分享"), onClick = { onShare(listOf(e.id)); menu = null }, modifier = Modifier.fillMaxWidth())
-                if (!e.fixed) TextButton(tr("删除"), onClick = { askDel = listOf(e.id); menu = null }, modifier = Modifier.fillMaxWidth())
-                else Text(tr("内置默认皮肤不能改名或删除"), Modifier.padding(horizontal = 8.dp), fontSize = 12.sp, color = Summary)
-                TextButton(tr("取消"), onClick = { menu = null }, modifier = Modifier.fillMaxWidth())
+        val close = { menu = null }
+        val acts = buildList {
+            addAll(menuActs(e))
+            add(MAct(tr("重命名"), !e.fixed) { rename = e })
+            add(MAct(tr("分享")) { onShare(listOf(e.id)) })
+        }
+        WindowDialog(show = true, title = e.title, summary = if (e.fixed) fixedNote else null, onDismissRequest = close) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val cells = acts.map { a -> Triple(a.label, a.enabled, 0) to a.run } +
+                    listOf(Triple(tr("删除"), !e.fixed, 1) to { askDel = listOf(e.id) }, Triple(tr("取消"), true, 2) to {})
+                cells.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { (c, run) -> MenuCell(c.first, c.second, c.third, Modifier.weight(1f)) { close(); run() } }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
             }
         }
     }
@@ -204,6 +248,49 @@ fun ManagedList(
                 TextButton(tr("删除"), onClick = { onDelete(ids); askDel = null; sel = null }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
+    }
+}
+
+/** 单项菜单的一格小卡片按钮：[kind] 0 普通、1 删除（警示色）、2 取消（单独着色） */
+@Composable
+internal fun MenuCell(t: String, enabled: Boolean, kind: Int, modifier: Modifier, onClick: () -> Unit) {
+    val cs = MiuixTheme.colorScheme
+    val (bg, fg) = when (kind) {
+        1 -> cs.error.copy(alpha = 0.14f) to cs.error
+        2 -> cs.primary.copy(alpha = 0.14f) to cs.primary
+        else -> cs.secondaryContainer to cs.onSecondaryContainer
+    }
+    Box(modifier.height(44.dp).clip(RoundedCornerShape(12.dp)).background(if (enabled) bg else cs.secondaryContainer.copy(alpha = 0.4f))
+        .clickable(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
+        Text(t, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (enabled) fg else cs.onSurfaceVariantSummary.copy(alpha = 0.5f),
+            fontWeight = if (kind == 0) FontWeight.Normal else FontWeight.SemiBold)
+    }
+}
+
+/** test13：小号按钮（列表标题栏、多选栏、二级页面用），比 [SmallBtn] 再小一号 */
+@Composable
+internal fun MiniBtn(t: String, enabled: Boolean = true, primary: Boolean = false, color: Color? = null, onClick: () -> Unit) {
+    val cs = MiuixTheme.colorScheme
+    val shape = RoundedCornerShape(12.dp)
+    val bg = when { primary -> cs.primary; color != null -> color.copy(alpha = 0.14f); else -> cs.secondaryContainer }
+    val fg = when { primary -> cs.onPrimary; color != null -> color; else -> cs.onSecondaryContainer }
+    Text(t, Modifier.clip(shape).background(if (enabled) bg else bg.copy(alpha = 0.4f)).clickable(enabled = enabled, onClick = onClick)
+        .padding(horizontal = 9.dp, vertical = 4.dp), fontSize = 12.sp, maxLines = 1, color = if (enabled) fg else fg.copy(alpha = 0.4f))
+}
+
+/** 图钉图标（实心 = 已置顶，描边 = 未置顶），Canvas 画，不依赖图标库 */
+@Composable
+internal fun PinGlyph(on: Boolean, tint: Color, modifier: Modifier) {
+    androidx.compose.foundation.Canvas(modifier) {
+        val w = size.width; val h = size.height
+        val head = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.30f, h * 0.08f); lineTo(w * 0.70f, h * 0.08f); lineTo(w * 0.64f, h * 0.20f)
+            lineTo(w * 0.70f, h * 0.48f); lineTo(w * 0.86f, h * 0.60f); lineTo(w * 0.14f, h * 0.60f)
+            lineTo(w * 0.30f, h * 0.48f); lineTo(w * 0.36f, h * 0.20f); close()
+        }
+        val sw = w * 0.10f
+        if (on) drawPath(head, tint) else drawPath(head, tint, style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+        drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.60f), androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.95f), strokeWidth = sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
     }
 }
 

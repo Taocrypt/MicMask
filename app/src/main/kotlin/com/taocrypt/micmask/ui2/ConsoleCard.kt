@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -135,7 +136,7 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
                 Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary)
             AccSection(vm, st, mt)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.End) {
-                TextButton(tr("恢复默认"), onClick = { vm.resetMix() })
+                MiniBtn(tr("恢复默认")) { vm.resetMix() }
             }
         }
     }
@@ -219,8 +220,8 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                 }
                 if (capMsg.isNotEmpty()) Text(capMsg, fontSize = 12.sp, color = summary)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("耳返也混入抓取的伴奏"), Modifier.weight(1f), fontSize = 14.sp)
-                    Switch(checked = m[ConsoleMix.P_CAP_MON] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_CAP_MON, if (it) 1f else 0f) })
+                    Text(tr("耳返也混入抓取的伴奏"), Modifier.weight(1f), fontSize = 13.sp)
+                    Switch(checked = m[ConsoleMix.P_CAP_MON] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_CAP_MON, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))
                 }
                 Text(tr("请佩戴耳机：外放的伴奏会被麦克风再录一次。"), fontSize = 12.sp, color = summary)
             }
@@ -264,8 +265,8 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                 Text((if (trim > 0) "+" else "") + "${trim.roundToInt()} ms", fontSize = 12.sp, color = summary, modifier = Modifier.width(64.dp), textAlign = TextAlign.End)
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(tr("伴奏送入 kX 机架（FX 总线）"), Modifier.weight(1f), fontSize = 14.sp)
-                Switch(checked = m[ConsoleMix.P_KX_ACC] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_KX_ACC, if (it) 1f else 0f) })
+                Text(tr("伴奏送入 kX 机架（FX 总线）"), Modifier.weight(1f), fontSize = 13.sp)
+                Switch(checked = m[ConsoleMix.P_KX_ACC] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_KX_ACC, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))
             }
             Text(if (mt != null) tr("发送里的伴奏延后 {0} ms（人声链路延迟 + 耳返出声 + 微调），与你的人声对齐；耳返里的伴奏不延后。", mt.delayMs)
                 else tr("发送里的伴奏按人声链路延迟自动延后，与你的人声对齐；耳返里的伴奏不延后。"), fontSize = 12.sp, color = summary)

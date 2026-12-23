@@ -2924,5 +2924,20 @@
   "抓取哪些 App 的播放": "Which apps' playback to capture",
   "不选 = 全部媒体 / 游戏声音（自动排除本 App 与目标聊天 App，避免回环）": "None selected = all media / game sound (this app and target chat apps are excluded automatically to avoid loops)",
   "全部媒体": "All media",
-  "按住 ≡ 或长按后直接移动可拖动排序；长按不动为多选": "Hold ≡, or long-press and move, to drag and reorder; long-press without moving to multi-select"
+  "按住 ≡ 或长按后直接移动可拖动排序；长按不动为多选": "Hold ≡, or long-press and move, to drag and reorder; long-press without moving to multi-select",
+  "没有想导入的{0}？": "Can't find the {0} you want to import?",
+  "官网资源页「虚拟声卡」类目里有网盘分享，下载后回到这里导入。": "The \"Virtual sound card\" section of the website's downloads page has cloud-drive shares; download them, then come back here to import.",
+  "去官网资源页": "Open downloads page",
+  "内置项不能改名或删除": "Built-in items can't be renamed or deleted",
+  "点名称改名，连点两下打开；长按多选；切到列表布局可按住 ≡ 拖动排序": "Tap the name to rename, double-tap to open; long-press to multi-select; switch to list layout and hold ≡ to reorder",
+  "放弃未保存的修改？": "Discard unsaved changes?",
+  "还没点「保存」，返回后这次的修改会丢失。": "You haven't tapped \"Save\"; going back will lose these changes.",
+  "继续编辑": "Keep editing",
+  "放弃并返回": "Discard and go back",
+  "机架 (.kx/.kxrack)": "Racks (.kx/.kxrack)",
+  "只看近似/跳过/改过": "Approx/skipped/changed only",
+  "搜索名称/拼音": "Search name/pinyin",
+  "原始值": "raw",
+  "皮肤 (.mkxs)": "Skins (.mkxs)",
+  "新建": "New"
 }
