@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -97,7 +99,11 @@ fun SkinEditorDialog(vm: MainViewModel, copyFrom: String?, editInPlace: Boolean,
     var busy by remember { mutableStateOf(false) }
     /** 属性面板重建计数：只在撤销 / 重做 / 拖动结束 / 增删控件时 +1（输入框里打字只刷新预览，不重建面板，免得丢焦点） */
     var panelGen by remember { mutableIntStateOf(0) }
-    val bump: () -> Unit = { rev++ }
+    /** test13：有未保存的改动（返回时先确认） */
+    var dirty by remember { mutableStateOf(false) }
+    var askLeave by remember { mutableStateOf(false) }
+    val bump: () -> Unit = { rev++; dirty = true }
+    val leave: () -> Unit = { if (dirty) askLeave = true else onClose() }
 
     LaunchedEffect(Unit) {
         doc = withContext(Dispatchers.IO) {
@@ -161,12 +167,20 @@ fun SkinEditorDialog(vm: MainViewModel, copyFrom: String?, editInPlace: Boolean,
     androidx.compose.runtime.DisposableEffect(Unit) { com.taocrypt.micmask.OverlayShy.push(); onDispose { com.taocrypt.micmask.OverlayShy.pop() } }
     var moreOpen by remember { mutableStateOf(false) }
     var paletteAsk by remember { mutableStateOf(false) }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
-        Column(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding()) {
+    // test13：编辑页沉浸（edge-to-edge）——Dialog 窗口铺满、不让系统留边，状态栏 / 导航栏透明，内容自己按 insets 留白；
+    // 状态栏 / 导航栏图标深浅随编辑页背景亮度（浅色背景 = 深色图标）
+    Dialog(onDismissRequest = leave, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false)) {
+        val bgColor = MiuixTheme.colorScheme.background
+        val topColor = MiuixTheme.colorScheme.surface
+        val view = androidx.compose.ui.platform.LocalView.current
+        androidx.compose.runtime.SideEffect {
+            (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { w -> EdgeToEdge.apply(w, view, topColor.luminance() > 0.5f, bgColor.luminance() > 0.5f) }
+        }
+        Column(Modifier.fillMaxSize().background(bgColor)) {
             val d = doc
-            // —— 顶栏：返回 + 单行标题（省略）｜撤销 / 重做图标、保存主按钮、⋯（分享）——
-            Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(MiuixIcons.Back, tr("返回")) }
+            // —— 顶栏（铺到状态栏下面，背景与状态栏一体）：返回 + 单行标题（省略）｜撤销 / 重做图标、保存主按钮、⋯（分享）——
+            Row(Modifier.fillMaxWidth().background(topColor).statusBarsPadding().height(52.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = leave) { Icon(MiuixIcons.Back, tr("返回")) }
                 Text(d?.name?.takeIf { it.isNotBlank() } ?: if (copyFrom == null) tr("新建皮肤") else tr("编辑皮肤"), Modifier.weight(1f).padding(horizontal = 4.dp),
                     fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconButton(onClick = { if (d?.undo() == true) { if (sel != null && d.control(lay, sel!!) == null) sel = null; panelGen++; bump() } },
@@ -180,7 +194,7 @@ fun SkinEditorDialog(vm: MainViewModel, copyFrom: String?, editInPlace: Boolean,
                         scope.launch {
                             val e = withContext(Dispatchers.IO) { runCatching { vm.saveEditedSkin(dd.build().first) }.getOrElse { x -> (x as? SkinError)?.let { tr(it.key, *it.args) } ?: x.message } }
                             busy = false
-                            if (e == null) { android.widget.Toast.makeText(ctx, tr("皮肤已保存并启用"), android.widget.Toast.LENGTH_SHORT).show() } else err = e
+                            if (e == null) { dirty = false; android.widget.Toast.makeText(ctx, tr("皮肤已保存并启用"), android.widget.Toast.LENGTH_SHORT).show() } else err = e
                         }
                     }.padding(horizontal = 14.dp, vertical = 6.dp), fontSize = 14.sp, color = MiuixTheme.colorScheme.onPrimary, maxLines = 1)
                 Box {
@@ -227,7 +241,7 @@ fun SkinEditorDialog(vm: MainViewModel, copyFrom: String?, editInPlace: Boolean,
             // —— 控件类别：可横向滚动的分段标签（选中下划线；两端渐隐提示还能滑）——
             CatTabs(sel ?: "background") { k -> sel = k; panelGen++ }
             // —— 属性面板 ——
-            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().weight(1f).navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 androidx.compose.runtime.key(panelGen, sel, lay) {
                     val cat = sel ?: "background"
                     if (cat == "background") {
@@ -238,6 +252,12 @@ fun SkinEditorDialog(vm: MainViewModel, copyFrom: String?, editInPlace: Boolean,
                         StylePanel({ k -> d.getType(cat, k) }, { k, v -> d.setType(cat, k, v); bump() }, cat, ::pickMedia)
                     }
                 }
+            }
+        }
+        if (askLeave) top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("放弃未保存的修改？"), summary = tr("还没点「保存」，返回后这次的修改会丢失。"), onDismissRequest = { askLeave = false }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(tr("继续编辑"), onClick = { askLeave = false }, modifier = Modifier.weight(1f))
+                TextButton(tr("放弃并返回"), onClick = { askLeave = false; onClose() }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
         if (paletteAsk) top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("预设配色"), summary = tr("一键应用到全部控件类别与背景颜色；图片、尺寸、字体不变，可撤销。"), onDismissRequest = { paletteAsk = false }) {
@@ -589,4 +609,21 @@ private fun BgPanel(d: SkinDoc, lay: String, bump: () -> Unit, pick: (String, (S
     Chips(tr("铺放"), listOf("cover" to tr("铺满裁切"), "contain" to tr("完整显示"), "stretch" to tr("拉伸")), bg["fit"] as? String, { d.setBg(lay, "fit", it); bump() }, allowNone = true)
     @Suppress("UNCHECKED_CAST") val st = bg["style"] as? Map<String, Any?>
     StylePanel({ k -> k.split('.').fold(st as Any?) { o, kk -> (o as? Map<*, *>)?.get(kk) } }, { k, v -> d.setBg(lay, "style.$k", v); bump() }, "background", pick)
+}
+
+
+/** test13：Dialog 窗口沉浸：铺满屏幕（含刘海区）、系统栏透明、图标深浅按背景亮度；内容由 Compose 按 WindowInsets 自己留白 */
+internal object EdgeToEdge {
+    @Suppress("DEPRECATION")
+    fun apply(w: android.view.Window, view: android.view.View, lightTop: Boolean, lightBottom: Boolean) {
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(w, false)
+        w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+        w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+        w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        w.statusBarColor = android.graphics.Color.TRANSPARENT
+        w.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (android.os.Build.VERSION.SDK_INT >= 29) { w.isStatusBarContrastEnforced = false; w.isNavigationBarContrastEnforced = false }
+        if (android.os.Build.VERSION.SDK_INT >= 28) w.attributes = w.attributes.also { it.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+        androidx.core.view.WindowCompat.getInsetsController(w, view).apply { isAppearanceLightStatusBars = lightTop; isAppearanceLightNavigationBars = lightBottom }
+    }
 }
