@@ -1087,6 +1087,8 @@ object MicInjector {
                 if (muteCarry && android.os.SystemClock.elapsedRealtime() - muteCarryAt > 5000) muteCarry = false
                 if (muteCarry) { muteCarry = false; setMicMute(true)?.let { L.w("麦克风临时静音：重启变声后沿用失败（$it）") } ?: L.i("麦克风临时静音：内部重启变声，沿用静音") }
                 var lastBench = ""
+                // 测速摘要回调在开始时取一次：benchReporter 按本次会话盖章（迟到的旧会话摘要不写），没设时退回全局 onBench
+                val reportBench = benchReporter?.invoke() ?: onBench
                 setPhase(Phase.LIVE, tr("实时变声中"))
                 while (liveOn && livePollOwner.get() === poll) {
                     val s = status()
@@ -1111,7 +1113,7 @@ object MicInjector {
                     benchNow = kv["bench"].orEmpty()
                     kv["recPath"]?.takeIf { it.isNotEmpty() }?.let { recPathNow = it }
                     kv["under"]?.toLongOrNull()?.let { underNow = it }
-                    kv["bench"]?.takeIf { it.isNotEmpty() && it != lastBench }?.let { b -> lastBench = b; onBench?.invoke(b) }
+                    kv["bench"]?.takeIf { it.isNotEmpty() && it != lastBench }?.let { b -> lastBench = b; reportBench?.invoke(b) }
                     perfOf(kv)
                     main.post { if (livePollOwner.get() === poll) status((modeLabel ?: if (external) tr("AI 变声") else tr("普通变声")) + (if (kv["sink"] == "shm") tr(" · 进程内供音") else "") + tr(" · 麦电平 {0} · 目标在录={1} · 缓冲 {2} ms · 断流 {3}", kv["live"], kv["recs"], (kv["outBuf"]?.toIntOrNull() ?: 0) / 48, kv["under"]) + (kv["eng"]?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: statusExtra?.invoke()?.let { " · $it" } ?: "") +
                         // shell 侧 micHint 原文（供 i18n_check）：tr("没有收到麦克风数据，正在重建录音") tr("麦克风被系统静音，采集到的是纯静音") tr("目标应用在录音，但采集到的一直是纯静音") tr("麦克风被系统静音") tr("通话占用了降噪录音，已自动改用原始麦克风") tr("麦克风只录到静音，正在换录音方式") tr("麦克风只录到静音：请检查系统的麦克风权限/隐私开关，或在设置里换录音方式")
@@ -1337,6 +1339,8 @@ object MicInjector {
     @Volatile var statusExtra: (() -> String)? = null
     /** 实时变声启动后引擎报出的测速摘要（每个音色记一次，供状态行展示） */
     @Volatile var onBench: ((String) -> Unit)? = null
+    /** 每次开始实时变声（含传音接收 linkRx）时调用一次，返回这次会话的测速摘要回调；优先于 [onBench] */
+    @Volatile var benchReporter: (() -> (String) -> Unit)? = null
     /** 注入服务最近一次状态里的引擎代数（-1=旧服务不报）、引擎状态、测速摘要；热切换音色时用来等新音色真正生效 */
     @Volatile var engGen = -1
     @Volatile var engState = ""

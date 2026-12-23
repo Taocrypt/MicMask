@@ -1761,6 +1761,7 @@
   "性能测试：试线程…": "Performance test: trying threads…",
   "线程寻优期间你手动改了线程，保留你的设置 {0}/{1}": "You changed the threads manually during the thread search; keeping your setting {0}/{1}",
   "线程寻优出错，线程保持 {0}/{1}": "Thread search failed; threads stay at {0}/{1}",
+  "线程寻优期间换了音色或开 / 停了变声，结果没有采用": "The voice was switched or live voice changing was started / stopped during the thread search, so the result was not applied",
   "线程寻优完成：{0}": "Thread search done: {0}",
   "正在结束后台线程寻优，测完当前这组后自动开始变声…": "Ending the background thread search; voice changing will start after the current setting finishes…",
   "正在后台试线程（性能测试），完成后再换音色": "Trying threads in the background (performance test); switch voices after it finishes",

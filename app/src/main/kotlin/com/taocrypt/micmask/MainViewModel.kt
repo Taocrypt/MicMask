@@ -357,6 +357,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val ctx: Context get() = getApplication()
 
+    /** 测速结果归属（#29）：换音色 / 开停变声后迟到的测速结果丢弃 */
+    private val bench = BenchOwnership()
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -401,14 +403,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.link.LinkHub.targetProvider = {
             liveTarget() to (if (_state.value.liveAec) android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION else android.media.MediaRecorder.AudioSource.MIC)
         }
-        // 开始实时变声时引擎会测速/读缓存，把结果记到当前音色上（自动降档的临时结果不记）
-        com.taocrypt.micmask.inject.MicInjector.onBench = { r ->
-            val v = _state.value.liveVoice
-            // 「声码器准备中」是热切换音色后的临时摘要（ORT 整图先出声），等 NEON/NPU 换上后的最终摘要再记
-            if (v.isNotEmpty() && !r.contains("自动") && !r.contains("准备中") && _state.value.voicePending.isEmpty()) {
-                ctx.getSharedPreferences("live", 0).edit().putString("bench_$v", r).apply()
-                _state.value = _state.value.copy(liveBench = r)
+        // 开始实时变声时引擎会测速/读缓存，把结果记到当前音色上（自动降档的临时结果不记）。
+        // 每次开始（含传音接收）取一个按会话盖章的回调：停止 / 重开后上一会话迟到的摘要不再写（#29）
+        com.taocrypt.micmask.inject.MicInjector.benchReporter = {
+            val stamp = bench.snapshot()
+            val report: (String) -> Unit = { r ->
+                bench.publishSession(stamp) {
+                    val v = _state.value.liveVoice
+                    // 「声码器准备中」是热切换音色后的临时摘要（ORT 整图先出声），等 NEON/NPU 换上后的最终摘要再记
+                    if (v.isNotEmpty() && !r.contains("自动") && !r.contains("准备中") && _state.value.voicePending.isEmpty()) {
+                        ctx.getSharedPreferences("live", 0).edit().putString("bench_$v", r).apply()
+                        _state.value = _state.value.copy(liveBench = r)
+                    }
+                }
             }
+            report
         }
         // round7 R1：注入进程报推理加载卡住 → 重启注入进程并重新开始 AI 变声（只自动重来一次，连续卡住就停下提示）
         com.taocrypt.micmask.inject.MicInjector.onEngineStuck = {
@@ -980,6 +989,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 无条件停止（悬浮窗/通知用）：不看状态，一律下发 DISARM */
     fun stopAll() {
+        bench.sessionChanged()
         statLiveEnd()
         stopSoundLocal(); stopPreview()
         // 用户停止：顺带清掉其他（孤儿）注入进程；没连上注入服务时（如 App 被清理后重开）结束所有注入进程
@@ -1305,6 +1315,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (inj.liveOn || _state.value.liveOn) {
+            bench.sessionChanged()
             statLiveEnd()
             stopSoundLocal()
             inj.stopLive(ctx)
@@ -1345,6 +1356,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.inject.MicInjector.modeLabel = listOf(tr("AI 变声"), tr("普通变声"), tr("虚拟声卡")).getOrNull(_state.value.liveMode)
         if (_state.value.liveMode == 0 && (aiVocoder() == 3 || aiHubNpu()) && npuArch() != null && !npuInstalled()) L.w("UI 开始实时变声：已选 NPU，但 NPU 组件不在（可能被清理软件删除），本次用 CPU；请在 AI 页「高级」重新下载")
         L.i("UI 开始实时变声：模式=${com.taocrypt.micmask.inject.MicInjector.modeLabel} 录音=${if (_state.value.liveAec) "通话(回声消除)" else "原始麦克风"} 半音=${_state.value.liveSemis} 目标=${if (scopeAuto()) "自动识别" else _state.value.qqInjectTarget}")
+        bench.sessionChanged()
         _state.value = _state.value.copy(liveOn = true, liveMsg = tr("启动中…"))
         val cb: (String) -> Unit = { msg ->
             val ended = msg.startsWith("已停止") || msg.contains("失败") || msg.startsWith("缺") || msg.startsWith("没找到") || msg.contains("Shizuku") ||
@@ -3383,6 +3395,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = st.copy(liveBenching = true, liveMsg = if (clear) tr("正在清除测速配置…") else if (CpuPin.mediaTek && aiSchedPr3()) tr("正在用内置人声测速，中断后 30 分钟内再点「性能测试」可接着测")
             else tr("正在用内置人声测速，中断后 30 分钟内再点「CPU／NEON 实验测速」可接着测"))
         syncTune()
+        val ticket = bench.begin()
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -3392,14 +3405,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             L.i("RVC-CAL UI voice=${st.liveVoice} clear=$clear $result")
             val summary = result.lineSequence().take(2).joinToString(" ")
-            val current = _state.value
-            if (current.liveVoice == st.liveVoice && !result.startsWith("失败")) {
-                val editor = ctx.getSharedPreferences("live", 0).edit()
-                if (clear) editor.remove("bench_${st.liveVoice}") else editor.putString("bench_${st.liveVoice}", summary)
-                editor.apply()
+            val fresh = bench.publish(ticket) {
+                val current = _state.value
+                if (current.liveVoice == st.liveVoice && !result.startsWith("失败")) {
+                    val editor = ctx.getSharedPreferences("live", 0).edit()
+                    if (clear) editor.remove("bench_${st.liveVoice}") else editor.putString("bench_${st.liveVoice}", summary)
+                    editor.apply()
+                }
+                _state.value = current.copy(liveBenching = false, liveMsg = summary, benchDialog = result,
+                    liveBench = if (current.liveVoice == st.liveVoice) summary else current.liveBench)
             }
-            _state.value = current.copy(liveBenching = false, liveMsg = summary, benchDialog = result,
-                liveBench = if (current.liveVoice == st.liveVoice) summary else current.liveBench)
+            if (!fresh) L.i("RVC-CAL UI 结果已过期（期间换了音色或开 / 停了变声），不写入")
+            if (bench.finish(ticket) && !fresh) _state.value = _state.value.copy(liveBenching = false)
         }
     }
 
@@ -3412,6 +3429,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (com.taocrypt.micmask.inject.MicInjector.liveOn || _state.value.liveBenching || threadTune.isActive) return
         if (!LiveRvc.modelPresent(ctx)) { _state.value = _state.value.copy(liveBench = tr("缺实时变声模型，先在模型页导入")); return }
         _state.value = _state.value.copy(liveBenching = true, liveMsg = tr("性能测试中，约 1–2 分钟…"))
+        val ticket = bench.begin()
         Thread {
             // 用「全自动」测：档位自动、声码器各方式都测，装了 NPU 组件就连 HuBERT 也试 NPU；测完把最快的配置存下来
             // 档位 / 声码器只对这次测速临时指定（liveBench 参数），不改全局 tune 参数
@@ -3420,21 +3438,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val r = raw.substringBefore('§')
             L.i("UI 性能测试结果：$raw")
             val voice = _state.value.liveVoice
-            if (!r.startsWith("失败")) ctx.getSharedPreferences("live", 0).edit().putString("bench_$voice", r).apply()
             val parts = raw.substringAfter('§', "").split(';').takeIf { it.size >= 2 && !r.startsWith("失败") }
-            if (parts == null) {
-                _state.value = _state.value.copy(liveBenching = false, liveBench = r, liveMsg = if (r.startsWith("失败")) r else tr("性能测试完成"),
-                    benchDialog = if (r.startsWith("失败")) r else listOf(tr("性能测试完成"), r).joinToString("\n\n"))
-                return@Thread
-            }
-            val kind = parts[0]; val hub = parts[1]
+            val kind = parts?.get(0) ?: ""; val hub = parts?.get(1) ?: ""
             // phone15：NPU/NEON 是「试跑出错」才落到 ORT 时，不把 ORT 钉成设置，留「自动」（每次开变声重新测速选最快，出错的那次不影响下次）
-            val trialFailed = parts.getOrNull(2) == "fail" && kind == "ORT"
-            val v = when (kind) { "NEON" -> 2; "NPU" -> 3; else -> if (trialFailed) 0 else 1 }
-            if (trialFailed) L.w("UI 性能测试：拆分声码器试跑出错，声码器保持「自动」而不是钉成 ORT 整图")
-            prefs.edit().putString("ai_vocoder", when (v) { 2 -> "neon16"; 3 -> "npu"; 0 -> "auto"; else -> "ort" }).putBoolean("ai_hubert_npu", hub == "1").apply()
-            setAiTune(tier = 0)
-            inj.tuneVoc = aiTuneVoc(); commitAiTune()
+            val trialFailed = parts?.getOrNull(2) == "fail" && kind == "ORT"
+            // #29：检查归属和写入在同一把锁里；期间换了音色 / 开停了变声就整份丢弃，不改新音色的设置
+            val fresh = bench.publish(ticket) {
+                if (!r.startsWith("失败")) ctx.getSharedPreferences("live", 0).edit().putString("bench_$voice", r).apply()
+                if (parts == null) {
+                    _state.value = _state.value.copy(liveBenching = false, liveBench = r, liveMsg = if (r.startsWith("失败")) r else tr("性能测试完成"),
+                        benchDialog = if (r.startsWith("失败")) r else listOf(tr("性能测试完成"), r).joinToString("\n\n"))
+                } else {
+                    val v = when (kind) { "NEON" -> 2; "NPU" -> 3; else -> if (trialFailed) 0 else 1 }
+                    if (trialFailed) L.w("UI 性能测试：拆分声码器试跑出错，声码器保持「自动」而不是钉成 ORT 整图")
+                    prefs.edit().putString("ai_vocoder", when (v) { 2 -> "neon16"; 3 -> "npu"; 0 -> "auto"; else -> "ort" }).putBoolean("ai_hubert_npu", hub == "1").apply()
+                    setAiTune(tier = 0)
+                    inj.tuneVoc = aiTuneVoc(); commitAiTune()
+                }
+            }
+            if (!fresh) { benchStale(ticket, "主测速"); return@Thread }
+            if (parts == null) { bench.finish(ticket); return@Thread }
             val vocLabel = if (trialFailed) tr("自动（NPU 试跑出错，未固定为 ORT）") else kind
             val hubLabel = if (hub == "1") "NPU" else "CPU"
             // 线程寻优：在已选声码器下试几组「特征/合成」线程，取两段较慢者最小、其次总和最小的一组
@@ -3455,6 +3478,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程 {2}/{3}", vocLabel, hubLabel, curF, curS)
                 L.i("UI 性能测试：$applied（无线程候选）")
                 _state.value = _state.value.copy(liveBenching = false, liveBench = r, liveMsg = applied, benchDialog = listOf(applied, r).joinToString("\n\n"))
+                bench.finish(ticket)
                 return@Thread
             }
             // 主测速完成：立刻弹结果，线程寻优在后台继续（以前要等最多 9 组线程都测完才弹，用户反馈「测完半天才弹」）
@@ -3487,16 +3511,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (RvcDefaultPin.benchBetter(cost, a + b, bestCost, pa + pb)) { best = Triple(f, s, a to b); bestCost = cost }
                 }
                 if (stopped || threadTune.shouldStop()) L.i("UI 性能测试：线程寻优被中断（开始变声或界面关闭），按已测的最快一组采用")
-                val nowF = _state.value.aiFeatTh; val nowS = _state.value.aiSynTh
-                if (BenchThreadTune.userChanged(curF, curS, nowF, nowS)) {
-                    // 寻优期间用户手动改了线程：尊重用户，不覆盖
-                    applied = tr("线程寻优期间你手动改了线程，保留你的设置 {0}/{1}", nowF, nowS)
-                } else {
-                    setAiTune(feat = best.first, syn = best.second)
-                    prefs.edit().putInt("ai_feat_th", best.first).putInt("ai_syn_th", best.second).apply()
-                    syncTune(); commitAiTune()
-                    applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程 {2}/{3}", vocLabel, hubLabel, best.first, best.second)
+                val fresh2 = bench.publish(ticket) {
+                    val nowF = _state.value.aiFeatTh; val nowS = _state.value.aiSynTh
+                    if (BenchThreadTune.userChanged(curF, curS, nowF, nowS)) {
+                        // 寻优期间用户手动改了线程：尊重用户，不覆盖
+                        applied = tr("线程寻优期间你手动改了线程，保留你的设置 {0}/{1}", nowF, nowS)
+                    } else {
+                        setAiTune(feat = best.first, syn = best.second)
+                        prefs.edit().putInt("ai_feat_th", best.first).putInt("ai_syn_th", best.second).apply()
+                        syncTune(); commitAiTune()
+                        applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程 {2}/{3}", vocLabel, hubLabel, best.first, best.second)
+                    }
                 }
+                if (!fresh2) applied = tr("线程寻优期间换了音色或开 / 停了变声，结果没有采用")
                 L.i("UI 性能测试：$applied")
             } catch (t: Throwable) {
                 L.w("UI 性能测试：线程寻优出错：${t.message}")
@@ -3512,11 +3539,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = cur.copy(benchTuning = false, liveMsg = if (pending) cur.liveMsg else applied,
                 benchDialog = if (dialogOpen) listOf(applied, r).joinToString("\n\n") else cur.benchDialog,
                 toast = if (dialogOpen) cur.toast else done)
+            bench.finish(ticket)
             if (pending) viewModelScope.launch(Dispatchers.Main) {
                 // 寻优中点过「开始」：现在补上（期间已经由别的入口开始了就不再切换，免得变成「停止」）
                 if (!_state.value.liveOn && !com.taocrypt.micmask.inject.MicInjector.liveOn) { L.i("UI 线程寻优已结束，补上刚才的「开始变声」"); toggleLive() }
             }
         }.start()
+    }
+
+    /** 测速结果过期（期间换了音色或开 / 停了变声）：丢弃，只清自己的忙态 */
+    private fun benchStale(ticket: BenchOwnership.Ticket, stage: String) {
+        L.i("UI 性能测试：$stage 结果已过期（期间换了音色或开 / 停了变声），丢弃")
+        if (bench.finish(ticket)) _state.value = _state.value.copy(liveBenching = false, benchTuning = false)
     }
 
     // ---------------------------------------------------------------- v2 模型仓库 / 音色管理
@@ -4032,9 +4066,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshVoices() {
         if (!voiceSwitching) vcfgEnsure()
         val v = ModelStore.currentVoice(ctx) ?: ""
-        _state.value = _state.value.copy(liveVoices = orderVoices(ModelStore.voices(ctx)), voicePins = voicePins(), packsOff = packsOff(), liveVoice = v,
-            voiceCfgs = if (vcfgEnabled()) prefs.all.keys.mapNotNull { VoiceCfg.voiceOfKey(it) }.toSet() else emptySet(), voiceCfgOn = vcfgEnabled(),
-            liveBench = ctx.getSharedPreferences("live", 0).getString("bench_$v", "") ?: "")
+        val cfgs = if (vcfgEnabled()) prefs.all.keys.mapNotNull { VoiceCfg.voiceOfKey(it) }.toSet() else emptySet()
+        bench.locked {
+            // 音色在别处被换掉（传音远程切换等）：和界面状态一起换代，迟到的测速结果不会记到新音色上
+            if (v != _state.value.liveVoice) bench.selectionChanged()
+            _state.value = _state.value.copy(liveVoices = orderVoices(ModelStore.voices(ctx)), voicePins = voicePins(), packsOff = packsOff(), liveVoice = v,
+                voiceCfgs = cfgs, voiceCfgOn = vcfgEnabled(),
+                liveBench = ctx.getSharedPreferences("live", 0).getString("bench_$v", "") ?: "")
+        }
         // 协议修订 2（E8）：音色变了推给允许远程切换的已连接设备（当前音色没变不重复推）
         com.taocrypt.micmask.link.LinkHub.onLocalVoiceChanged()
     }
@@ -4044,6 +4083,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.liveBenching || voiceSwitching) return
         if (v == _state.value.liveVoice) return
         if (threadTune.isActive) { _state.value = _state.value.copy(toast = tr("正在后台试线程（性能测试），完成后再换音色")); return }
+        bench.selectionChanged()   // 换音色：还没回来的测速 / 校准结果作废
         val inj = com.taocrypt.micmask.inject.MicInjector
         val hot = inj.liveOn && _state.value.liveAi
         val old = _state.value.liveVoice
@@ -5581,6 +5621,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         if (current === this) current = null
         stopVoicePreview()
+        bench.sessionChanged()
         threadTune.cancel()
         super.onCleared()
         recorder.release()
