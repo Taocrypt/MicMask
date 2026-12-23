@@ -7,6 +7,9 @@ object KxNative {
     @JvmStatic external fun nFree(h: Long)
     @JvmStatic external fun nProcess(h: Long, buf: FloatArray, n: Int)
     @JvmStatic external fun nPush(h: Long, cmds: IntArray): Int
+    /** test13：带伴奏（FX 总线）处理；旧 so 里没有这个符号时 [auxOk] = false，退回 [nProcess] */
+    @JvmStatic external fun nProcessAux(h: Long, buf: FloatArray, aux: FloatArray, n: Int)
+    val auxOk: Boolean by lazy { available && runCatching { nProcessAux(0L, FloatArray(1), FloatArray(1), 0); true }.getOrDefault(false) }
     @JvmStatic external fun nInstr(h: Long): Long
     @JvmStatic external fun nReg(h: Long, i: Int): Int
     /** test10：当前线程所在 CPU、亲和掩码（低 64 核位图，-1 = 读不到）、设亲和 */

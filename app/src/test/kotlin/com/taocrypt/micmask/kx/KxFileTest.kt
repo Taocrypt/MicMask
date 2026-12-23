@@ -104,4 +104,29 @@ class KxFileTest {
         assertTrue(KxRefEngine.ccTest(KxRefEngine.flags(0x7fffffff, true), 0x10))
         assertTrue(!KxRefEngine.ccTest(KxRefEngine.flags(5, false), 0x10))
     }
+
+    /** test13：conn 里的原始物理寄存器号按 device_0 芯片换算（dsp.h：10k2 FX 0x00–0x3f / 10k1 FX 0x00–0x0f、IN 0x10+） */
+    @Test fun rawPhysRegsMapByChip() {
+        fun doc(dev: String) = KxFile.parseText("""
+            [General]
+            device_0=$dev
+            [pgm_1]
+            guid=79B68B0B-CD7E-4856-BA97-31189A6AE8E9
+            name=a
+            conn_4000=-1 0x1
+            conn_4001=-1 0x12
+            conn_4002=-1 0x2201
+        """.trimIndent()).pgms[0].conns
+        val k2 = doc("SB0350 10k2 [c000]")
+        assertEquals(KxConst.KX_FX(1), k2[0x4000]!!.num)
+        assertEquals(KxConst.KX_FX(0x12), k2[0x4001]!!.num)
+        assertEquals(KxConst.KX_IN(1), k2[0x4002]!!.num)
+        val k1 = doc("SB0060 10k1 [b000]")
+        assertEquals(KxConst.KX_FX(1), k1[0x4000]!!.num)
+        assertEquals(KxConst.KX_IN(2), k1[0x4001]!!.num)
+        assertEquals(KxConst.KX_IN(1), k1[0x4002]!!.num)
+        assertTrue(!KxFile.is10k1("Test Device"))
+        assertEquals(KxConst.KX_OUT(1), KxFile.physReg(0x61, false))
+        assertEquals(KxConst.KX_OUT(1), KxFile.physReg(0x21, true))
+    }
 }

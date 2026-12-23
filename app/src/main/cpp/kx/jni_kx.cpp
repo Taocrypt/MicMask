@@ -32,6 +32,23 @@ JNIEXPORT void JNICALL Java_com_taocrypt_micmask_kx_KxNative_nProcess(JNIEnv* en
     env->ReleasePrimitiveArrayCritical(buf, p, 0);
 }
 
+// test13：带伴奏（送 FX 总线 KX_FX(0/1)）；两块数组都用 Critical 免拷贝。h = 0 时只做符号探测
+JNIEXPORT void JNICALL Java_com_taocrypt_micmask_kx_KxNative_nProcessAux(JNIEnv* env, jclass, jlong h, jfloatArray buf, jfloatArray aux, jint n) {
+    Rack* k = reinterpret_cast<Rack*>(h);
+    if (!k || !buf || !aux || n <= 0) return;
+    const jsize len = env->GetArrayLength(buf);
+    const jsize alen = env->GetArrayLength(aux);
+    if (n > len) n = len;
+    if (n > alen) n = alen;
+    float* p = static_cast<float*>(env->GetPrimitiveArrayCritical(buf, nullptr));
+    if (!p) return;
+    float* a = static_cast<float*>(env->GetPrimitiveArrayCritical(aux, nullptr));
+    if (!a) { env->ReleasePrimitiveArrayCritical(buf, p, 0); return; }
+    k->process(p, p, n, a);
+    env->ReleasePrimitiveArrayCritical(aux, a, JNI_ABORT);
+    env->ReleasePrimitiveArrayCritical(buf, p, 0);
+}
+
 // 命令四元组数组 [kind,a,b,c]*；返回实际放入的条数
 JNIEXPORT jint JNICALL Java_com_taocrypt_micmask_kx_KxNative_nPush(JNIEnv* env, jclass, jlong h, jintArray cmds) {
     Rack* k = reinterpret_cast<Rack*>(h);

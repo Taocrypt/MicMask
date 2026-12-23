@@ -68,6 +68,31 @@ object KxFile {
         }
         val mc = secs["microcode"].orEmpty()
         val order = mc.entries.filter { it.key.startsWith("mc_") }.sortedBy { it.key.substring(3).toIntOrNull() ?: 0 }.mapNotNull { num(it.value)?.toInt() }
-        return KxDoc(secs["general"]?.get("device_0").orEmpty(), pgms, order)
+        val device = secs["general"]?.get("device_0").orEmpty()
+        // test13：conn_xx=-1 0xN 里 N 是芯片原始物理寄存器号（不是 kX 的 0x2xxx 编号），按 [General] device_0 的芯片换算
+        val k1 = is10k1(device)
+        val fixed = pgms.map { pg ->
+            if (pg.conns.values.none { it.pgm < 0 && it.num in 0 until 0x2000 }) pg
+            else KxPgm(pg.id, pg.guid, pg.name, pg.flag, pg.params, pg.conns.mapValues { (_, c) -> if (c.pgm < 0) KxSrc(-1, physReg(c.num, k1)) else c })
+        }
+        return KxDoc(device, fixed, order)
+    }
+
+    /** device_0 形如「SB0350 10k2 [c000]」「SB0060 10k1 [b000]」；写明 10k1 才按 10k1，其余（含读不到）按 10k2 */
+    fun is10k1(device: String): Boolean = Regex("(?i)\\b10k1\\b").containsMatchIn(device)
+
+    /**
+     * 原始物理寄存器号 → kX 编号（按 kX dsp.h：KX_FX 10k2 0x00–0x3f / 10k1 0x00–0x0f；KX_IN 10k2 0x40+ / 10k1 0x10+；
+     * KX_OUT 10k2 0x60+ / 10k1 0x20+）。已是 kX 编号（≥ 0x2000）或不在这些范围内的原样返回。
+     */
+    fun physReg(n: Int, k1: Boolean): Int = when {
+        n >= 0x2000 || n < 0 -> n
+        k1 && n < 0x10 -> KxConst.KX_FX(n)
+        k1 && n < 0x20 -> KxConst.KX_IN(n - 0x10)
+        k1 && n < 0x30 -> KxConst.KX_OUT(n - 0x20)
+        !k1 && n < 0x40 -> KxConst.KX_FX(n)
+        !k1 && n < 0x60 -> KxConst.KX_IN(n - 0x40)
+        !k1 && n < 0x80 -> KxConst.KX_OUT(n - 0x60)
+        else -> n
     }
 }

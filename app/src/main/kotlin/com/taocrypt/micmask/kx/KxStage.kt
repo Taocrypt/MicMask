@@ -9,6 +9,8 @@ interface KxBackend {
     fun create(img: IntArray): Long
     fun free(h: Long)
     fun process(h: Long, buf: FloatArray, n: Int)
+    /** test13：带伴奏（送 FX 总线 KX_FX(0/1)，Image 头里的 aux 槽）；默认实现忽略伴奏 */
+    fun processAux(h: Long, buf: FloatArray, aux: FloatArray, n: Int) = process(h, buf, n)
     fun push(h: Long, cmds: IntArray): Int
     fun instr(h: Long): Long
     /** 当前线程所在 CPU（-1 = 不知道）、亲和位图（-1 = 读不到）、设亲和；默认实现给单测假后端用 */
@@ -22,6 +24,7 @@ object KxNativeBackend : KxBackend {
     override fun create(img: IntArray) = KxNative.nCreate(img)
     override fun free(h: Long) = KxNative.nFree(h)
     override fun process(h: Long, buf: FloatArray, n: Int) = KxNative.nProcess(h, buf, n)
+    override fun processAux(h: Long, buf: FloatArray, aux: FloatArray, n: Int) { if (KxNative.auxOk) KxNative.nProcessAux(h, buf, aux, n) else KxNative.nProcess(h, buf, n) }
     override fun push(h: Long, cmds: IntArray) = KxNative.nPush(h, cmds)
     override fun instr(h: Long) = KxNative.nInstr(h)
     override fun cpu() = runCatching { KxNative.nCpu() }.getOrDefault(-1)
@@ -109,7 +112,8 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
     fun setOn(v: Boolean) { val was = on; on = v && synchronized(lock) { latest != 0L }; if (on && !was) guard.rearm() }
     private fun freeRetired() { val r = retired; if (r != 0L) { retired = 0L; be.free(r) } }
 
-    fun process(x: FloatArray, n: Int) {
+    /** [aux]：伴奏（已按链路延迟延后，-1..1），送机架的 FX 总线输入；null = 没有伴奏（FX 总线接 0，与 test12 相同） */
+    fun process(x: FloatArray, n: Int, aux: FloatArray? = null) {
         val p = pending
         if (p != 0L) {
             pending = 0L
@@ -123,7 +127,7 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
         val t0 = System.nanoTime()
         var pi = 0f; for (i in 0 until n) { val a = abs(x[i]); if (a > pi) pi = a }
         val first = x[0]; val mid = x[n / 2]
-        be.process(h, x, n)
+        if (aux != null) be.processAux(h, x, aux, n) else be.process(h, x, n)
         var bad = false
         for (i in 0 until n) { val v = x[i]; if (v.isNaN() || v.isInfinite()) { x[i] = 0f; bad = true } else if (v > 1f) x[i] = 1f else if (v < -1f) x[i] = -1f }
         if (bad) { nanGuard++; wNan++ }
