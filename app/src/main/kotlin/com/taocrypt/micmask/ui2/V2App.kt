@@ -2827,6 +2827,7 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
                 }
             }
         }
+        ConsoleCard(vm, st)
         KxRackCard(vm, st)
         JdspCard(vm, st, onImport = { presetPicker.launch(arrayOf("application/x-tar", "application/octet-stream", "*/*")) }, onEel = { eelPicker.launch(arrayOf("*/*")) })
         Text(tr("未启用的模块默认收起，点标题展开。双击旋钮或推子复位。耳返开关在设置里，外放会啸叫，请戴耳机。"), Modifier.padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 12.sp, color = Summary)

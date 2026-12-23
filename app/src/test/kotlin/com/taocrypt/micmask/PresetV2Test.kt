@@ -111,4 +111,38 @@ class PresetV2Test {
         java.util.zip.ZipInputStream(z.inputStream()).use { s -> while (true) { val e = s.nextEntry ?: break; if (e.name == name) return s.readBytes() } }
         error("no $name")
     }
+
+    /** test13：调音台进预设 v2；没有 mix 的旧 v2 / v1 预设读出 null（套用时调音台不变）；长度不对 / 非数字补默认 */
+    @Test fun mixInPresetCompat() {
+        assertNull(v2().card!!.mix)
+        assertNull(UserPreset.fromJson(v2().toJson()).card!!.mix)
+        val mix = com.taocrypt.micmask.inject.ConsoleMix.defaults().also { it[0] = -6f; it[com.taocrypt.micmask.inject.ConsoleMix.P_ACC_TRIM] = 35f }.toList()
+        val p = v2().let { it.copy(card = it.card!!.copy(mix = mix)) }
+        val back = UserPreset.fromJson(p.toJson()).card!!
+        assertEquals(mix, back.mix)
+        assertEquals(mix, UserPreset.fromShareCode(p.toShareCode())!!.card!!.mix)
+        val short = UserPreset.fromJson("""{"v":2,"name":"x","mode":2,"semis":0,"fx":[],"card":{"mix":[-3,"a"]}}""").card!!.mix!!
+        assertEquals(com.taocrypt.micmask.inject.ConsoleMix.N, short.size)
+        assertEquals(-3f, short[0], 0f)
+        assertEquals(com.taocrypt.micmask.inject.ConsoleMix.defaults()[1], short[1], 0f)
+        // .mvscp 打包往返也带上
+        val u = PresetMkx.unpack(PresetMkx.pack(p, emptyMap()))
+        assertEquals(mix, u.preset.card!!.mix)
+    }
+
+    /** test13：伴奏重采样（44.1k → 48k、96k → 48k、48k 直通）：长度按比例、正弦幅度保持 */
+    @Test fun accResample() {
+        for (inR in intArrayOf(44100, 96000, 48000, 22050)) {
+            val rs = AccResample(inR)
+            val n = inR * 2
+            val x = FloatArray(n) { i -> (0.5 * Math.sin(2 * Math.PI * 440.0 * i / inR)).toFloat() }
+            val out = ArrayList<Float>()
+            var k = 0
+            while (k < n) { val m = minOf(1000, n - k); rs.push(x.copyOfRange(k, k + m), m) { a, c -> for (j in 0 until c) out += a[j] }; k += m }
+            rs.flush { a, c -> for (j in 0 until c) out += a[j] }
+            assertTrue("$inR → 48k 长度 ${out.size}", kotlin.math.abs(out.size - 96000) <= 4)
+            val pk = out.subList(4800, out.size - 4800).maxOf { kotlin.math.abs(it) }
+            assertTrue("$inR 幅度 $pk", pk in 0.47f..0.52f)
+        }
+    }
 }

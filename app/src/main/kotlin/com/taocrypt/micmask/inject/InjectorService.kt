@@ -93,17 +93,134 @@ class InjectorService : Binder {
         }
         muteG = g
     }
-    /** 语音包混音：在效果链之后叠加（音乐/音效不吃变声效果），软限幅防爆 */
-    private fun mixSfx(buf: FloatArray, n: Int) {
-        val a = sfx ?: return
+    /** 语音包 / TTS 通道：读出本块（已乘音量，-1..1）；返回 false = 没在放。混音（软限幅）由 [console] 做（音效不吃变声效果） */
+    private fun sfxRead(dst: FloatArray, n: Int): Boolean {
+        val a = sfx ?: return false
         var p = sfxPos
         val g = sfxGain / 32768f
-        for (i in 0 until n) {
+        var i = 0
+        while (i < n) {
             if (p >= a.size) { if (sfxLoop) p = 0 else { sfx = null; break } }
-            val y = buf[i] + a[p++] * g
-            buf[i] = if (y > 0.95f) 0.95f + (y - 0.95f) / (1f + (y - 0.95f) * 20f) else if (y < -0.95f) -0.95f + (y + 0.95f) / (1f - (y + 0.95f) * 20f) else y
+            dst[i++] = a[p++] * g
         }
+        while (i < n) dst[i++] = 0f
         sfxPos = p
+        return true
+    }
+
+    // ---- test13：调音台（人声 / 音效包·TTS / 伴奏三通道，发送 / 耳返两条总线）与伴奏 ----
+    private val console = ConsoleMix(SR)
+    private val accPlayer = AccPlayer(SR)
+    private val sfxF = FloatArray(SR / 100)
+    private val accIn = FloatArray(SR / 100)
+    private val monF = FloatArray(SR / 100)
+    /** 伴奏来源：0 关、1 抓取（AudioPolicy 回环）、2 导入文件 */
+    @Volatile private var accSrc = 0
+    @Volatile private var accCap: AccCapture? = null
+    /** 耳返 AudioTrack 里排队待播的样本（tap 写；伴奏对齐用），-1 = 耳返没开 */
+    @Volatile private var monQueuedS = -1
+    @Volatile private var accCtlThread: Thread? = null
+
+    /** 效果链 + 调音台：人声（[buf]）→ FxChain → kX（可带伴奏 FX 总线）→ JamesDSP → 与音效 / 伴奏混成发送（写回 [buf]）与耳返（tap） */
+    private fun chainAndMix(buf: FloatArray, n: Int) {
+        val src = accSrc
+        val accOn = when (src) { 2 -> accPlayer.read(accIn, n); 1 -> accCap?.read(accIn, n) == true; else -> false }
+        console.accPrepare(accIn, accOn, src == 1, n)
+        fx.process(buf, n)
+        kxs.process(buf, n, if (console.kxAcc && console.accSendLive) console.accSend else null)
+        jds.process(buf, n)
+        val sfxOn = sfxRead(sfxF, n)
+        console.mix(buf, sfxF, sfxOn, monF, n)
+        voiceTap(monF, n)
+    }
+
+    private fun mixTransact(data: Parcel, reply: Parcel?) {
+        val op = data.readInt()
+        reply?.writeNoException(); reply?.writeInt(MIX_MAGIC)
+        when (op) {
+            1 -> { val n = data.readInt().coerceIn(0, 64); val a = FloatArray(n) { data.readFloat() }; console.set(a) }
+            2 -> {
+                for (v in console.meters) reply?.writeFloat(v)
+                reply?.writeInt(console.appliedDelay * 1000 / SR); reply?.writeInt(accSrc)
+                reply?.writeInt(if (accPlayer.playing) 1 else 0); reply?.writeInt((accPlayer.position.toLong() * 1000 / SR).toInt()); reply?.writeInt((accPlayer.length.toLong() * 1000 / SR).toInt())
+                reply?.writeInt(if (accPlayer.looping) 1 else 0)
+                val c = accCap
+                reply?.writeInt(c?.status ?: AccCapture.ST_IDLE); reply?.writeInt(if (c?.renderKept != false) 1 else 0); reply?.writeString(c?.note.orEmpty())
+                reply?.writeInt(monQueuedS.let { if (it < 0) -1 else it * 1000 / SR })
+            }
+            3 -> {
+                val pfd = runCatching { data.readFileDescriptor() }.getOrNull()
+                if (pfd == null) { accPlayer.load(null); reply?.writeInt(0); slog('I', "伴奏：卸载"); return }
+                val n = runCatching {
+                    pfd.use { f ->
+                        FileInputStream(f.fileDescriptor).use { s ->
+                            val ch = s.channel; val size = ch.size().coerceAtMost(Int.MAX_VALUE.toLong() / 2 * 2)
+                            val mb = ch.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                            val sb = mb.asShortBuffer(); accPlayer.load(sb); sb.limit()
+                        }
+                    }
+                }.onFailure { slog('W', "伴奏：映射失败", it) }.getOrDefault(-1)
+                if (n >= 0) slog('I', "伴奏：载入 ${n.toLong() * 1000 / SR}ms")
+                reply?.writeInt(n)
+            }
+            4 -> {
+                val cmd = data.readInt(); val v = data.readFloat()
+                when (cmd) {
+                    0 -> accPlayer.load(null)
+                    1 -> accPlayer.play()
+                    2 -> accPlayer.pause()
+                    3 -> accPlayer.seek((v * SR / 1000f).toInt())
+                    4 -> accPlayer.looping = v > 0.5f
+                    5 -> accPlayer.vol = v.coerceIn(0f, 2f)
+                }
+                reply?.writeInt(if (accPlayer.playing) 1 else 0)
+            }
+            5 -> {
+                val src = data.readInt().coerceIn(0, 2)
+                val inc = if (src == 1) IntArray(data.readInt().coerceIn(0, 64)) { data.readInt() } else IntArray(0)
+                var err: String? = null
+                if (src == 1) {
+                    val c = shellCtx ?: ctx; val m = am
+                    if (c == null || m == null) err = "no context"
+                    else {
+                        val cap = accCap ?: AccCapture(SR) { lv, msg -> slog(lv, msg) }.also { accCap = it }
+                        val ex = (listOf(Process.myUid(), ShellAudioRecord.REC_UID, callerUid) + targetUids.toList()).filter { it >= 0 }.distinct().toIntArray()
+                        err = runCatching { cap.start(c, m, inc, ex) }.getOrElse { it.message ?: it.javaClass.simpleName }
+                        console.capMonForce = !cap.renderKept
+                    }
+                } else { accCap?.stop(); console.capMonForce = false }
+                if (src != accSrc) slog('I', "伴奏来源 → ${when (src) { 1 -> "抓取"; 2 -> "导入"; else -> "关" }}")
+                accSrc = if (src == 1 && err != null) 0 else src
+                accCtlEnsure()
+                reply?.writeInt(if (err == null) 1 else 0); reply?.writeString(err)
+            }
+        }
+    }
+
+    /**
+     * 伴奏对齐控制线程（有伴奏来源时运行，每 100 ms）：发送总线伴奏延后 = 人声链路延迟（[latencyParts] 各项：采集块 + 麦克风积压 + AI 块 + 输出缓冲 + 采集硬件）
+     * + 导入文件时耳返排队（用户从耳返听到伴奏的时刻）+ 手动微调。取近 1 s 平均，变化 ≥ 5 ms 才更新（避免输出缓冲锯齿来回跳）。
+     */
+    private fun accCtlEnsure() {
+        if (accSrc == 0 || accCtlThread?.isAlive == true) return
+        accCtlThread = Thread({
+            val win = IntArray(10); var wn = 0; var wi = 0
+            while (accSrc != 0) {
+                val parts = runCatching { latencyParts() }.getOrNull()
+                if (parts != null) {
+                    var ms = 0; for (v in parts) if (v > 0) ms += v
+                    var s = ms * SR / 1000
+                    val mq = monQueuedS
+                    if (accSrc == 2 && mq > 0) s += mq
+                    win[wi] = s; wi = (wi + 1) % win.size; if (wn < win.size) wn++
+                    var sum = 0L; for (k in 0 until wn) sum += win[k]
+                    val want = (sum / wn).toInt() + console.trimSamples()
+                    val t = maxOf(0, want)
+                    if (kotlin.math.abs(t - console.targetDelay) >= SR / 200) console.targetDelay = t
+                }
+                try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+            }
+        }, "micmask-acc-ctl").apply { isDaemon = true; start() }
     }
 
     companion object {
@@ -205,6 +322,13 @@ class InjectorService : Binder {
         /** feat/kx-rack：kX 机架。int op：1 载入 Image（int n + n 个 int；n=0 卸载）、2 参数命令（int n + n 个 int，四元组）、3 开关（int 0/1）、
          *  4 状态（回 on、上一块耗时 ns、上一块指令数、NaN 拦截次数）。旧注入进程不认这个码，App 侧忽略失败即可 */
         const val TX_KX = 35
+        /**
+         * test13 调音台 / 伴奏：op(int) 1 = 参数 n(int) n×float（ConsoleMix.P_*）；2 = 电平与状态；3 = 导入伴奏 fd（48k mono s16le，null = 卸载）→ 样本数；
+         * 4 = 播放控制 cmd(int)（0 卸载 1 播放 2 暂停 3 跳转 ms 4 循环 5 音量）+ value(float)；5 = 伴奏来源 src(int)（0 关 1 抓取 2 导入）+ 抓取时 n(int) n×uid（空 = 全部媒体）。
+         * 应答先写 [MIX_MAGIC]；旧注入进程不认识这个事务码 → 应答为空，App 据此提示「注入服务版本过旧」。
+         */
+        const val TX_MIX = 36
+        const val MIX_MAGIC = 0x4D495831
         const val USER_APPS_MAGIC = 0x55415031
         /** round10：状态行提示「这些目标没接入进程内供音」的前缀（App 侧 MicInjector 按前缀翻译） */
         const val ZYG_HINT_PREFIX = "供音未接入："
@@ -676,6 +800,7 @@ class InjectorService : Binder {
                             return true }
                     }
                 }
+                TX_MIX -> { mixTransact(data, reply); return true }
                 TX_LIVE_FX -> {
                     val n = data.readInt().coerceIn(0, 64)
                     val a = FloatArray(n) { data.readFloat() }
@@ -3076,6 +3201,7 @@ class InjectorService : Binder {
 
     /** 每 10 ms 一帧变声结果都过一遍这里：耳返 + 录制预览 */
     private fun tap(mono: ShortArray, n: Int) {
+        if (monTrack == null) monQueuedS = -1
         monTrack?.let { t ->
             if (t !== monSeen) {
                 monSeen = t
@@ -3087,6 +3213,7 @@ class InjectorService : Binder {
             // 以前排队常在 0~10 ms 徘徊，写端（注入写出单次 20~40 ms、偶尔读麦 80 ms）一抖就欠载，alpha.6 真机每 3 s 欠载 20~53 次
             val head = monHead(t)
             val queued = if (head >= 0) (aecAlign.written - head).coerceAtLeast(0L) else -1L
+            monQueuedS = if (queued >= 0) queued.coerceAtMost(SR.toLong()).toInt() else -1
             val ur = if (Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
             val underran = ur >= 0 && monUnderLast >= 0 && ur > monUnderLast
             if (ur >= 0) monUnderLast = ur
@@ -4681,7 +4808,7 @@ class InjectorService : Binder {
                     lastExt = fxBuf[hop - 1]
                     if (pk > VOICED_PEAK) lastVoicedNs = System.nanoTime()
                     applyMicMute(fxBuf, hop)
-                    fx.process(fxBuf, hop); kxs.process(fxBuf, hop); jds.process(fxBuf, hop); voiceTap(fxBuf, hop); mixSfx(fxBuf, hop)
+                    chainAndMix(fxBuf, hop)
                     for (i in 0 until hop) {
                         var v = (fxBuf[i] * 32767f).toInt().coerceIn(-32768, 32767)
                         if (v == 0) v = rnd.nextInt(5) - 2
@@ -4719,7 +4846,7 @@ class InjectorService : Binder {
                     fxBuf[i] = if (ratio == 1f) x else shifter.process(x, ratio)
                 }
                 applyMicMute(fxBuf, hop)
-                fx.process(fxBuf, hop); kxs.process(fxBuf, hop); jds.process(fxBuf, hop); voiceTap(fxBuf, hop); mixSfx(fxBuf, hop)
+                chainAndMix(fxBuf, hop)
                 for (i in 0 until hop) {
                     val y = fxBuf[i]
                     // 微弱抖动，避免出现整段纯 0（微信会判定录音异常）
@@ -5369,6 +5496,8 @@ class InjectorService : Binder {
         setMonitor(false)
         synchronized(capLock) { capturePreview?.finish("cancelled"); capturePreview = null; previewOrigin = null }
         sfx = null
+        // test13：停止变声时释放伴奏抓取（AudioPolicy）、暂停导入伴奏；App 下次开播重新下发
+        if (accSrc != 0 || accCap != null) { runCatching { accCap?.stop() }; accSrc = 0; accPlayer.pause() }
         if (micMuted) setMicMute(false, "停止变声自动复位")
         muteG = 1f
         slog('I', "DISARM ($why)")

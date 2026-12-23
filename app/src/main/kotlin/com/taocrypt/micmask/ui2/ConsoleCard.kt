@@ -1,0 +1,330 @@
+package com.taocrypt.micmask.ui2
+
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.taocrypt.micmask.MainViewModel
+import com.taocrypt.micmask.UiState
+import com.taocrypt.micmask.inject.ConsoleMix
+import com.taocrypt.micmask.inject.ConsoleMix.Companion.idx
+import com.taocrypt.micmask.inject.MixMeter
+import com.taocrypt.micmask.tr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
+import top.yukonga.miuix.kmp.basic.Slider
+import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.window.WindowDialog
+import androidx.compose.ui.state.ToggleableState
+import kotlin.math.log10
+import kotlin.math.roundToInt
+
+/** 推子位置 0..1 ↔ dB（-60 = 无声 … +12），0 dB 在 5/6 处 */
+internal object MixFader {
+    fun toPos(db: Float): Float = ((db.coerceIn(ConsoleMix.OFF_DB, ConsoleMix.MAX_DB) - ConsoleMix.OFF_DB) / (ConsoleMix.MAX_DB - ConsoleMix.OFF_DB))
+    fun fromPos(p: Float): Float { val d = ConsoleMix.OFF_DB + p.coerceIn(0f, 1f) * (ConsoleMix.MAX_DB - ConsoleMix.OFF_DB); return if (kotlin.math.abs(d) < 0.6f) 0f else (d * 2).roundToInt() / 2f }
+    fun label(db: Float): String = if (db <= ConsoleMix.OFF_DB) "-∞" else (if (db > 0) "+" else "") + if (db == db.roundToInt().toFloat()) "${db.roundToInt()}" else "%.1f".format(db)
+}
+
+private fun fmtMs(ms: Int): String { val s = (ms.coerceAtLeast(0) / 1000); return "%d:%02d".format(s / 60, s % 60) }
+
+/**
+ * test13：声卡页「调音台」卡（kX 机架卡之前）。三路通道条（人声 / 音效·TTS / 伴奏）+ 两条总线（发送 / 耳返），
+ * 「编辑」分段决定通道推子改的是通道推子、送发送电平还是送耳返电平；下面是伴奏来源（抓取 / 导入）与对齐。
+ */
+@Composable
+internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
+    val ctx = LocalContext.current
+    val pf = remember { com.taocrypt.micmask.Prefs.main(ctx) }
+    var open by remember { mutableStateOf(pf.getBoolean("mix_card_open", false)) }
+    val setOpen = { v: Boolean -> open = v; pf.edit().putBoolean("mix_card_open", v).apply() }
+    val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val m = st.mix
+    var meter by remember { mutableStateOf<MixMeter?>(null) }
+    LaunchedEffect(open, st.liveOn) {
+        meter = null
+        while (open && st.liveOn) {
+            meter = withContext(Dispatchers.IO) { runCatching { vm.mixMeter() }.getOrNull() }
+            delay(100)
+        }
+    }
+    val mt = meter
+    Card(Modifier.fillMaxWidth().padding(PaddingValues(horizontal = 12.dp)).padding(bottom = 10.dp).animateContentSize()) {
+        Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text((if (open) "▾ " else "▸ ") + tr("调音台"), Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.weight(1f))
+                if (st.accSrc != 0 && mt != null) Box(Modifier.background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text(tr("伴奏 +{0} ms", mt.delayMs), fontSize = 11.sp, color = summary, maxLines = 1)
+                }
+            }
+            val status = when {
+                !st.liveOn -> tr("开始变声后生效；设置会保存")
+                mt == null -> tr("注入服务版本过旧，调音台不可用")
+                else -> tr("人声 / 音效·TTS / 伴奏三路，发送（对方听到）与耳返（本机）两条总线")
+            }
+            Text(status, Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary, maxLines = 2)
+            if (!open) return@Column
+            var edit by remember { mutableIntStateOf(0) }
+            Segmented(listOf(tr("通道"), tr("送发送"), tr("送耳返")), edit) { edit = it }
+            val o = when (edit) { 1 -> ConsoleMix.O_SEND; 2 -> ConsoleMix.O_MON; else -> ConsoleMix.O_FADER }
+            val names = listOf(tr("人声"), tr("音效·TTS"), tr("伴奏"))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (ch in 0 until ConsoleMix.CHN) {
+                    val i = idx(ch, o)
+                    Strip(Modifier.weight(1f), names[ch], m[i], mt?.peaks?.getOrNull(ch) ?: 0f, muted = m[idx(ch, ConsoleMix.O_MUTE)] > 0.5f,
+                        onMute = { vm.setMix(idx(ch, ConsoleMix.O_MUTE), if (it) 1f else 0f) }) { vm.setMix(i, it) }
+                }
+                Box(Modifier.width(1.dp).height(196.dp).background(MiuixTheme.colorScheme.secondaryContainer))
+                Strip(Modifier.weight(1f), tr("发送"), m[ConsoleMix.P_SEND_MASTER], mt?.peaks?.getOrNull(3) ?: 0f, muted = null, onMute = {}) { vm.setMix(ConsoleMix.P_SEND_MASTER, it) }
+                Strip(Modifier.weight(1f), tr("耳返"), m[ConsoleMix.P_MON_MASTER], mt?.peaks?.getOrNull(4) ?: 0f, muted = null, onMute = {}) { vm.setMix(ConsoleMix.P_MON_MASTER, it) }
+            }
+            Text(when (edit) { 1 -> tr("正在调：各通道送进「发送」总线的电平（对方听到）"); 2 -> tr("正在调：各通道送进「耳返」总线的电平（本机耳机）"); else -> tr("正在调：通道推子（同时作用于两条总线）。M = 静音，双击推子复位") },
+                Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary)
+            AccSection(vm, st, mt)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.End) {
+                TextButton(tr("恢复默认"), onClick = { vm.resetMix() })
+            }
+        }
+    }
+}
+
+@Composable
+private fun Segmented(labels: List<String>, sel: Int, onSel: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer).padding(3.dp)) {
+        labels.forEachIndexed { i, t ->
+            val on = i == sel
+            Box(Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(10.dp)).background(if (on) MiuixTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
+                .clickable { onSel(i) }, contentAlignment = Alignment.Center) {
+                Text(t, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+            }
+        }
+    }
+}
+
+/** 竖排紧凑通道条：名称、推子 + 电平表、dB 值、静音（[muted] = null 不显示静音键）。宽度跟随权重，窄屏不溢出 */
+@Composable
+private fun Strip(mod: Modifier, name: String, db: Float, peak: Float, muted: Boolean?, onMute: (Boolean) -> Unit, onDb: (Float) -> Unit) {
+    val track = MiuixTheme.colorScheme.secondaryContainer
+    val accent = MiuixTheme.colorScheme.primary
+    val cap = MiuixTheme.colorScheme.onSurface
+    val pos = MixFader.toPos(db)
+    val cur by rememberUpdatedState(pos)
+    val hot = androidx.compose.ui.graphics.Color(0xFFE5533D)
+    val ok = androidx.compose.ui.graphics.Color(0xFF3DBF6E)
+    Column(mod, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        val hap = rememberHaptics()
+        Canvas(Modifier.fillMaxWidth().height(150.dp).pointerInput(Unit) {
+            detectVerticalDragGestures { ch, dy -> ch.consume(); val nv = (cur - dy / size.height).coerceIn(0f, 1f); hap.onValue(cur, nv, MixFader.toPos(0f)); onDb(MixFader.fromPos(nv)) }
+        }.pointerInput(Unit) { detectTapGestures(onDoubleTap = { hap.edge(); onDb(0f) }) }) {
+            val top = 10f; val bot = size.height - 10f
+            val cx = size.width / 2 - 6f
+            drawLine(track, Offset(cx, top), Offset(cx, bot), strokeWidth = 7f, cap = StrokeCap.Round)
+            val y = bot - (bot - top) * pos
+            drawLine(accent, Offset(cx, y), Offset(cx, bot), strokeWidth = 7f, cap = StrokeCap.Round)
+            val y0 = bot - (bot - top) * MixFader.toPos(0f)
+            drawLine(track, Offset(cx - 12f, y0), Offset(cx - 6f, y0), 2f)
+            val cw = minOf(30f, size.width * 0.5f)
+            drawRoundRect(cap, topLeft = Offset(cx - cw / 2, y - 8f), size = Size(cw, 16f), cornerRadius = CornerRadius(5f))
+            // 电平表（推子右侧细条，dBFS -60..0）
+            val mx = cx + cw / 2 + 8f
+            val pdb = if (peak <= 1e-6f) -100f else 20f * log10(peak)
+            val f = ((pdb + 60f) / 60f).coerceIn(0f, 1f)
+            drawLine(track, Offset(mx, top), Offset(mx, bot), strokeWidth = 5f)
+            if (f > 0f) drawLine(if (pdb > -3f) hot else ok, Offset(mx, bot), Offset(mx, bot - (bot - top) * f), strokeWidth = 5f)
+        }
+        Text(MixFader.label(db), fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1)
+        if (muted != null) Box(Modifier.padding(top = 2.dp).clip(RoundedCornerShape(8.dp)).background(if (muted) hot else track).clickable { onMute(!muted) }
+            .padding(horizontal = 10.dp, vertical = 2.dp)) { Text("M", fontSize = 12.sp, color = if (muted) androidx.compose.ui.graphics.Color.White else MiuixTheme.colorScheme.onSecondaryContainer) }
+        else Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
+    val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val m = st.mix
+    var askCap by remember { mutableStateOf(false) }
+    var pickApps by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importAcc(u) }
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(tr("伴奏"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+    Segmented(listOf(tr("关"), tr("抓取播放"), tr("导入文件")), st.accSrc) { i -> if (i == 1 && st.accSrc != 1) askCap = true else vm.setAccSrc(i) }
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        when (st.accSrc) {
+            1 -> {
+                val label = if (st.accCapPkgs.isEmpty()) tr("全部媒体（自动排除本 App 与目标聊天 App）") else st.accCapPkgs.joinToString("、") { appLabel(vm, it) }
+                SetRow(tr("抓取范围"), label) { SmallBtn(tr("选择"), outline = true) { pickApps = true } }
+                val capMsg = when {
+                    mt == null -> if (st.liveOn) "" else tr("开始变声后开始抓取")
+                    mt.capStatus == com.taocrypt.micmask.inject.AccCapture.ST_FAIL -> tr("抓取失败：{0}", mt.capNote)
+                    mt.capStatus == com.taocrypt.micmask.inject.AccCapture.ST_SILENT -> tr("有媒体在播放但抓不到声音：该 App 可能禁止被捕获（或有版权保护），也可能不在抓取范围")
+                    mt.capStatus == com.taocrypt.micmask.inject.AccCapture.ST_RUN -> if (mt.renderKept) tr("抓取中：本机照常播放原声") else tr("抓取中：本机原声已被接走，改由耳返播放")
+                    else -> ""
+                }
+                if (capMsg.isNotEmpty()) Text(capMsg, fontSize = 12.sp, color = summary)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("耳返也混入抓取的伴奏"), Modifier.weight(1f), fontSize = 14.sp)
+                    Switch(checked = m[ConsoleMix.P_CAP_MON] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_CAP_MON, if (it) 1f else 0f) })
+                }
+                Text(tr("请佩戴耳机：外放的伴奏会被麦克风再录一次。"), fontSize = 12.sp, color = summary)
+            }
+            2 -> {
+                SetRow(tr("伴奏文件"), st.accName.ifEmpty { tr("未选择") }) {
+                    SmallBtn(tr("选择"), outline = true) { picker.launch(arrayOf("audio/*")) }
+                    if (st.accName.isNotEmpty()) SmallBtn("×") { vm.clearAcc() }
+                }
+                if (st.accDecoding >= 0f) {
+                    Text(tr("正在解码… {0}%", (st.accDecoding * 100).roundToInt()), fontSize = 12.sp, color = summary)
+                    LinearProgressIndicator(progress = st.accDecoding)
+                }
+                if (st.accName.isNotEmpty()) {
+                    val playing = mt?.playing == true
+                    val len = (mt?.lenMs?.takeIf { it > 0 } ?: st.accLenMs).coerceAtLeast(1)
+                    var drag by remember { mutableFloatStateOf(-1f) }
+                    val posMs = if (drag >= 0f) (drag * len).toInt() else (mt?.posMs ?: 0)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SmallBtn(if (playing) tr("暂停") else tr("播放"), primary = !playing) { vm.accCtl(if (playing) 2 else 1) }
+                        SmallBtn(tr("循环"), primary = st.accLoop) { vm.accCtl(4, if (st.accLoop) 0f else 1f) }
+                        Spacer(Modifier.weight(1f))
+                        Text("${fmtMs(posMs)} / ${fmtMs(len)}", fontSize = 12.sp, color = summary, maxLines = 1)
+                    }
+                    Slider(value = (posMs.toFloat() / len).coerceIn(0f, 1f), onValueChange = { drag = it },
+                        onValueChangeFinished = { if (drag >= 0f) vm.accCtl(3, drag * len); drag = -1f }, enabled = st.liveOn)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("音量"), fontSize = 13.sp, modifier = Modifier.width(48.dp))
+                        Slider(value = st.accVol, onValueChange = { vm.accCtl(5, it) }, valueRange = 0f..1.5f, modifier = Modifier.weight(1f))
+                        Text("${(st.accVol * 100).roundToInt()}%", fontSize = 12.sp, color = summary, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
+                    }
+                    if (!st.liveMonitor) Text(tr("耳返没开：本机听不到伴奏。在设置里打开耳返（请戴耳机）。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+                    if (!st.liveOn) Text(tr("开始变声后可播放"), fontSize = 12.sp, color = summary)
+                }
+            }
+        }
+        if (st.accSrc != 0) {
+            val trim = m[ConsoleMix.P_ACC_TRIM]
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("对齐微调"), fontSize = 13.sp, modifier = Modifier.width(72.dp))
+                Slider(value = trim, onValueChange = { vm.setMix(ConsoleMix.P_ACC_TRIM, (it / 5f).roundToInt() * 5f) }, valueRange = -ConsoleMix.TRIM_MS.toFloat()..ConsoleMix.TRIM_MS.toFloat(), modifier = Modifier.weight(1f))
+                Text((if (trim > 0) "+" else "") + "${trim.roundToInt()} ms", fontSize = 12.sp, color = summary, modifier = Modifier.width(64.dp), textAlign = TextAlign.End)
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("伴奏送入 kX 机架（FX 总线）"), Modifier.weight(1f), fontSize = 14.sp)
+                Switch(checked = m[ConsoleMix.P_KX_ACC] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_KX_ACC, if (it) 1f else 0f) })
+            }
+            Text(if (mt != null) tr("发送里的伴奏延后 {0} ms（人声链路延迟 + 耳返出声 + 微调），与你的人声对齐；耳返里的伴奏不延后。", mt.delayMs)
+                else tr("发送里的伴奏按人声链路延迟自动延后，与你的人声对齐；耳返里的伴奏不延后。"), fontSize = 12.sp, color = summary)
+        }
+    }
+    if (askCap) WindowDialog(show = true, title = tr("抓取播放的伴奏"), summary = tr("请佩戴耳机：外放会被麦克风再录一次，对方会听到两遍伴奏。部分 App 禁止被捕获（或有版权保护），这种情况下抓不到声音。"),
+        onDismissRequest = { askCap = false }) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(tr("取消"), onClick = { askCap = false }, modifier = Modifier.weight(1f))
+            TextButton(tr("已戴耳机，开始"), onClick = { askCap = false; vm.setAccSrc(1) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+        }
+    }
+    if (pickApps) AccAppPicker(vm, st.accCapPkgs, { pickApps = false }) { vm.setAccCapPkgs(it); pickApps = false }
+}
+
+private fun appLabel(vm: MainViewModel, pkg: String): String = runCatching {
+    val pm = vm.getApplication<android.app.Application>().packageManager
+    pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString()
+}.getOrDefault(pkg)
+
+private class AccApp(val pkg: String, val label: String)
+
+@Composable
+private fun AccAppPicker(vm: MainViewModel, cur: List<String>, onDismiss: () -> Unit, onDone: (List<String>) -> Unit) {
+    val ctx = LocalContext.current
+    var all by remember { mutableStateOf<List<AccApp>?>(null) }
+    var sel by remember { mutableStateOf(cur.toSet()) }
+    var q by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        all = withContext(Dispatchers.IO) {
+            val pm = ctx.packageManager
+            val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            pm.queryIntentActivities(launch, PackageManager.MATCH_ALL).map { it.activityInfo.packageName }.distinct()
+                .filter { it != ctx.packageName }
+                .mapNotNull { p -> runCatching { AccApp(p, pm.getApplicationInfo(p, 0).loadLabel(pm).toString()) }.getOrNull() }
+                .sortedWith(compareBy(java.text.Collator.getInstance(java.util.Locale.CHINA)) { it.label })
+        }
+    }
+    WindowDialog(show = true, title = tr("抓取哪些 App 的播放"), summary = tr("不选 = 全部媒体 / 游戏声音（自动排除本 App 与目标聊天 App，避免回环）"), onDismissRequest = onDismiss) {
+        Column {
+            TextField(value = q, onValueChange = { q = it }, label = tr("搜索应用"), singleLine = true, modifier = Modifier.fillMaxWidth())
+            val list = all
+            if (list == null) Text(tr("正在读取应用列表…"), Modifier.padding(12.dp))
+            else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                items(list.filter { q.isBlank() || it.label.contains(q, true) || it.pkg.contains(q, true) }, key = { it.pkg }) { a ->
+                    val on = a.pkg in sel
+                    Row(Modifier.fillMaxWidth().clickable { sel = if (on) sel - a.pkg else sel + a.pkg }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(state = ToggleableState(on), onClick = { sel = if (on) sel - a.pkg else sel + a.pkg })
+                        Column(Modifier.padding(start = 8.dp)) {
+                            Text(a.label, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(a.pkg, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(tr("全部媒体"), onClick = { onDone(emptyList()) }, modifier = Modifier.weight(1f))
+                TextButton(tr("确定"), onClick = { onDone(sel.toList()) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+            }
+        }
+    }
+}

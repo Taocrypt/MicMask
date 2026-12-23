@@ -298,6 +298,15 @@ data class UiState(
     /** test12：机架 / 皮肤列表里置顶的 id（列表本身已按置顶 + 手动顺序排好） */
     val kxRackPins: Set<String> = emptySet(),
     val skinPins: Set<String> = emptySet(),
+    /** test13 调音台（ConsoleMix.P_*）与伴奏：来源 0 关 / 1 抓取 / 2 导入；导入文件显示名、时长；解码进度（-1 = 没在解码）；循环、音量；抓取目标包名（空 = 全部媒体） */
+    val mix: List<Float> = com.taocrypt.micmask.inject.ConsoleMix.defaults().toList(),
+    val accSrc: Int = 0,
+    val accName: String = "",
+    val accLenMs: Int = 0,
+    val accDecoding: Float = -1f,
+    val accLoop: Boolean = false,
+    val accVol: Float = 1f,
+    val accCapPkgs: List<String> = emptyList(),
     /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
     val aiPostFx: Int = 0,
     val aiPostFxLast: Int = 1,
@@ -1475,6 +1484,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val card = p.card ?: CardExtra.DEFAULT
             prefs.edit().apply { prefs.all.keys.filter { it.startsWith("fxmod_") }.forEach { remove(it) }; card.modBak.forEach { (k, v) -> putString(k, v) } }.apply()
             applyFxPreset(p.mode, p.name, p.fx.toFloatArray())
+            card.mix?.let { setMixAll(it) }   // test13：旧预设没有调音台 → 保持不变
             Thread {
                 val missing = ArrayList<String>()
                 runCatching { applyCardJdsp(card, ext, missing) }.onFailure { L.e("套用预设：JamesDSP 失败", it) }
@@ -1512,7 +1522,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ref = KxRef(name, KxRef.rackSig(rj), path, KxRef.stateOf(rj), com.taocrypt.micmask.kx.KxPins.format(com.taocrypt.micmask.kx.KxPins.get(prefs, cur)))
             files += ExtFile(CardExtra.KIND_KX, path, name + com.taocrypt.micmask.kx.KxStore.RACK_EXT, sha, b.size.toLong())
         }
-        return CardExtra(bak, jdsp, kxStore.on && cur.isNotEmpty(), ref, files)
+        return CardExtra(bak, jdsp, kxStore.on && cur.isNotEmpty(), ref, files, st.mix)
     }
 
     /** JamesDSP：v1 预设（没有 jdsp）= 关闭 JamesDSP、其余参数不动；Liveprog 正文缺失时按 sha256 找本机副本，找不到关掉 Liveprog */
@@ -1691,6 +1701,97 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.inject.MicInjector.setFx(activeFx(st), if (st.liveMode == 0) st.aiPostFx else -1,
             if (st.liveMode == 2 || (st.liveMode == 0 && st.aiPostFx == AiPostFx.CARD)) st.jdsp else null)
         syncKx(st)
+        syncMix(st)
+    }
+
+    // ------------------------------------------------------------------ test13：调音台 / 伴奏
+    private val accDir get() = java.io.File(ctx.filesDir, "acc").apply { mkdirs() }
+    private val accFile get() = java.io.File(accDir, "current.pcm")
+    private fun initMix() {
+        val raw = prefs.getString("mix_cfg", null)?.split(',')?.mapNotNull { it.toFloatOrNull() }?.toFloatArray()
+        _state.value = _state.value.copy(mix = com.taocrypt.micmask.inject.ConsoleMix.pad(raw).toList(), accSrc = prefs.getInt("acc_src", 0).coerceIn(0, 2),
+            accName = if (accFile.isFile) prefs.getString("acc_name", "").orEmpty() else "", accLenMs = if (accFile.isFile) prefs.getInt("acc_len_ms", 0) else 0,
+            accLoop = prefs.getBoolean("acc_loop", false), accVol = prefs.getFloat("acc_vol", 1f),
+            accCapPkgs = prefs.getString("acc_cap_pkgs", "").orEmpty().split(',').filter { it.isNotBlank() })
+    }
+    private val mixExec = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "mix-ui").apply { isDaemon = true } }
+    /** 抓取目标 uid（主空间） */
+    private fun accCapUids(pkgs: List<String>): IntArray = pkgs.mapNotNull { runCatching { ctx.packageManager.getApplicationInfo(it, 0).uid }.getOrNull() }.toIntArray()
+    /** 注入会话开始（sendFx）时整套下发一次：参数、导入的伴奏、来源；之后各项单独下发 */
+    private fun syncMix(st: UiState = _state.value) {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        if (!inj.liveOn || inj.mixSig != 0) return
+        inj.mixSig = 1
+        mixExec.execute {
+            runCatching {
+                if (!inj.mixSet(st.mix.toFloatArray())) { L.w("调音台：注入进程不支持（旧版本），跳过"); return@runCatching }
+                if (accFile.isFile) { inj.accLoad(accFile); inj.accCtl(4, if (st.accLoop) 1f else 0f); inj.accCtl(5, st.accVol) }
+                if (st.accSrc != 0) inj.accSource(st.accSrc, accCapUids(st.accCapPkgs))?.let { e -> L.w("伴奏来源下发失败：$e"); _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
+            }.onFailure { L.w("调音台下发失败：${it.message}") }
+        }
+    }
+    fun setMix(i: Int, v: Float) {
+        val m = _state.value.mix.toMutableList(); if (i !in m.indices || m[i] == v) return
+        m[i] = v; setMixAll(m)
+    }
+    fun setMixAll(m: List<Float>) {
+        val a = com.taocrypt.micmask.inject.ConsoleMix.pad(m.toFloatArray())
+        _state.value = _state.value.copy(mix = a.toList())
+        prefs.edit().putString("mix_cfg", a.joinToString(",")).apply()
+        mixExec.execute { runCatching { com.taocrypt.micmask.inject.MicInjector.mixSet(a) } }
+    }
+    fun resetMix() = setMixAll(com.taocrypt.micmask.inject.ConsoleMix.defaults().toList())
+    fun mixMeter(): com.taocrypt.micmask.inject.MixMeter? = com.taocrypt.micmask.inject.MicInjector.mixMeter()
+    fun setAccSrc(src: Int) {
+        _state.value = _state.value.copy(accSrc = src); prefs.edit().putInt("acc_src", src).apply()
+        L.i("UI 伴奏来源 → $src")
+        pushAccSrc()
+    }
+    private fun pushAccSrc() {
+        val st = _state.value
+        mixExec.execute {
+            val inj = com.taocrypt.micmask.inject.MicInjector
+            if (!inj.liveOn) return@execute
+            inj.accSource(st.accSrc, accCapUids(st.accCapPkgs))?.let { e -> _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
+        }
+    }
+    fun setAccCapPkgs(pkgs: List<String>) {
+        _state.value = _state.value.copy(accCapPkgs = pkgs); prefs.edit().putString("acc_cap_pkgs", pkgs.joinToString(",")).apply()
+        if (_state.value.accSrc == 1) pushAccSrc()
+    }
+    /** 导入伴奏：解码成 48k 单声道 s16le（只留当前一首），注入中就直接载入 */
+    fun importAcc(u: android.net.Uri) {
+        if (_state.value.accDecoding >= 0f) return
+        _state.value = _state.value.copy(accDecoding = 0f)
+        Thread {
+            runCatching {
+                val name = runCatching { AudioIo.displayName(ctx, u) }.getOrNull() ?: u.lastPathSegment.orEmpty()
+                var last = 0L
+                val tmp = java.io.File(accDir, "decoding.pcm")
+                val r = AccDecode.decode(ctx, u, tmp) { f -> val now = android.os.SystemClock.uptimeMillis(); if (now - last > 200) { last = now; _state.value = _state.value.copy(accDecoding = f) } }
+                val inj = com.taocrypt.micmask.inject.MicInjector
+                if (inj.liveOn) inj.accLoad(null)
+                accFile.delete(); if (!tmp.renameTo(accFile)) throw IllegalStateException("rename")
+                val ms = (r.samples * 1000 / AccDecode.SR).toInt()
+                prefs.edit().putString("acc_name", name).putInt("acc_len_ms", ms).apply()
+                _state.value = _state.value.copy(accName = name, accLenMs = ms, accDecoding = -1f, toast = tr("已导入伴奏「{0}」", name))
+                L.i("伴奏导入：$name ${ms}ms")
+                if (inj.liveOn) mixExec.execute { inj.accLoad(accFile); inj.accCtl(4, if (_state.value.accLoop) 1f else 0f); inj.accCtl(5, _state.value.accVol) }
+            }.onFailure { e -> L.w("伴奏导入失败：${e.message}"); _state.value = _state.value.copy(accDecoding = -1f, toast = tr("伴奏导入失败：{0}", e.message ?: e.javaClass.simpleName)) }
+        }.start()
+    }
+    fun clearAcc() {
+        mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accLoad(null) }
+        accFile.delete(); prefs.edit().remove("acc_name").remove("acc_len_ms").apply()
+        _state.value = _state.value.copy(accName = "", accLenMs = 0)
+    }
+    /** 播放控制：0 卸载 1 播放 2 暂停 3 跳转（ms）4 循环 5 音量 */
+    fun accCtl(cmd: Int, v: Float = 0f) {
+        when (cmd) {
+            4 -> { _state.value = _state.value.copy(accLoop = v > 0.5f); prefs.edit().putBoolean("acc_loop", v > 0.5f).apply() }
+            5 -> { _state.value = _state.value.copy(accVol = v); prefs.edit().putFloat("acc_vol", v).apply() }
+        }
+        mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accCtl(cmd, v) }
     }
 
     // ------------------------------------------------------------------ kX 机架（feat/kx-rack）
@@ -2119,6 +2220,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             aiTier = prefs.getInt("ai_tier", 0), aiGate = migrateGate(),
             aiFeatTh = prefs.getInt("ai_feat_th", 3), aiSynTh = prefs.getInt("ai_syn_th", 4), showLatNum = prefs.getBoolean(KEY_SHOW_LAT_NUM, true))
         initKx()
+        initMix()
         initSkins()
         syncTune()
         com.taocrypt.micmask.inject.MicInjector.monVol = monVolume()

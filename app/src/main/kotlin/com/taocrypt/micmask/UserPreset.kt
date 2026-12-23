@@ -60,6 +60,7 @@ data class UserPreset(val name: String, val mode: Int, val semis: Float, val fx:
  * - [modBak]：模块卡关闭时记下的参数（Prefs fxmod_<首参数下标>，逗号分隔）。模块开 / 关本身由 fx 决定（关 = 参数回中性），这里保证套用后再打开模块能回到预设里的值。
  * - [jdsp]：JamesDSP 整份设置（JdspCfg.toJson，键 on / rv / … / lo / ln / lp）；lp = Liveprog 脚本正文。
  * - [kxOn] / [kx]：kX 总开关与当前机架引用。
+ * - [mix]（test13）：调音台各通道 / 总线推子、静音、伴奏对齐微调（ConsoleMix.P_*）；旧预设没有 → null，套用时调音台保持不变。伴奏来源与文件不进预设。
  * - [files]：引用的外部文件（kX 机架 .kxrack、Liveprog 脚本），打包 .mvscp 时放进 files/，文本码里只留名字与 sha256。
  */
 data class CardExtra(
@@ -68,9 +69,10 @@ data class CardExtra(
     val kxOn: Boolean = false,
     val kx: KxRef? = null,
     val files: List<ExtFile> = emptyList(),
+    val mix: List<Float>? = null,
 ) {
     fun toMap(): LinkedHashMap<String, Any?> = linkedMapOf<String, Any?>("modBak" to LinkedHashMap(modBak), "jdsp" to jdsp?.let { SkinJson.parse(it, 8, BIG) },
-        "kxOn" to kxOn, "kx" to kx?.toMap(), "files" to files.map { it.toMap() })
+        "kxOn" to kxOn, "kx" to kx?.toMap(), "files" to files.map { it.toMap() }).also { m -> mix?.let { m["mix"] = it.map { v -> v.toDouble() } } }
 
     /** 文本码用：去掉 Liveprog 正文（只留名字，sha256 在 files 里） */
     fun forText(): CardExtra = copy(jdsp = jdsp?.let { stripLive(it) })
@@ -88,7 +90,13 @@ data class CardExtra(
             o["kxOn"] == true,
             com.taocrypt.micmask.skin.J.obj(o["kx"])?.let { KxRef.fromMap(it) },
             (o["files"] as? List<*>).orEmpty().mapNotNull { com.taocrypt.micmask.skin.J.obj(it)?.let { m -> ExtFile.fromMap(m) } },
+            (o["mix"] as? List<*>)?.let { l -> mixFrom(l) },
         )
+        /** 调音台参数：按 ConsoleMix.N 补齐 / 截断，非数字项取默认，数值钳到合法范围 */
+        fun mixFrom(l: List<*>): List<Float> {
+            val d = com.taocrypt.micmask.inject.ConsoleMix.defaults()
+            return d.indices.map { i -> ((l.getOrNull(i) as? Number)?.toFloat()?.takeIf { !it.isNaN() } ?: d[i]).coerceIn(-1000f, 1000f) }
+        }
         /** jdsp JSON 去掉 lp（脚本正文） */
         fun stripLive(j: String): String = runCatching {
             val m = SkinDoc.mutable(SkinJson.parse(j, 8, BIG)) as MutableMap<String, Any?>; m["lp"] = ""; Jc.str(m)
