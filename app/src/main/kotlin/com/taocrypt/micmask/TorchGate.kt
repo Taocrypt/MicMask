@@ -43,9 +43,9 @@ class TorchGate(
     private val steadyRun = IntArray(nBin)
     private var steadyInit = false
     private val steadyFrames = (STEADY_SEC * sr / hop).toInt()
-    private val rev = IntArray(nFft).also { r ->
+    private val rev = IntArray(nFft / 2).also { r ->
         val bits = Integer.numberOfTrailingZeros(nFft)
-        for (i in 0 until nFft) r[i] = Integer.reverse(i) ushr (32 - bits)
+        for (i in r.indices) r[i] = Integer.reverse(i) ushr (32 - bits)
     }
 
     /** torch: cat(linspace(0,1,n+1), linspace(1,0,n+2))[1:-1]，归一化前的一维三角核（外积再整体归一化 = 两个一维核各自归一化） */
@@ -57,10 +57,11 @@ class TorchGate(
         return k
     }
 
+    // The two samples half a transform apart land at adjacent bit-reversed
+    // indices. Callers perform the length-2 butterfly while loading this pair.
     private fun fft(re: DoubleArray, im: DoubleArray, inv: Boolean) {
         val n = nFft
-        for (i in 0 until n) { val j = rev[i]; if (j > i) { var t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t } }
-        var len = 2
+        var len = 4
         while (len <= n) {
             val half = len / 2; val step = n / len
             var i = 0
@@ -138,7 +139,14 @@ class TorchGate(
         val re = work.re; val im = work.im
         for (f in 0 until nFr) {
             val o = f * hop
-            for (i in 0 until nFft) { re[i] = (xp[o + i] * win[i]).toDouble(); im[i] = 0.0 }
+            for (i in 0 until pad) {
+                val a = (xp[o + i] * win[i]).toDouble()
+                val b = (xp[o + i + pad] * win[i + pad]).toDouble()
+                val j = rev[i]
+                re[j] = a + b
+                re[j + 1] = a - b
+            }
+            im.fill(0.0)
             fft(re, im, false)
             var powerSum = 0.0
             var logPowerSum = 0.0
@@ -219,9 +227,28 @@ class TorchGate(
                 val w = kT[j]
                 for (k in 0 until nBin) tmp[k] += row[k] * w
             }
-            for (k in 0 until nBin) { val m = tmp[k]; re[k] = (sRe[f][k] * m).toDouble(); im[k] = (sIm[f][k] * m).toDouble() }
-            for (k in 1 until nFft / 2) { re[nFft - k] = re[k]; im[nFft - k] = -im[k] }
-            im[0] = 0.0; im[nFft / 2] = 0.0
+            // Second member of (k, k + pad) is the conjugate of pad - k.
+            // DC and Nyquist are both real. Preserve Float rounding before adding.
+            val real = sRe[f]
+            val imag = sIm[f]
+            val dc = (real[0] * tmp[0]).toDouble()
+            val nyquist = (real[pad] * tmp[pad]).toDouble()
+            re[0] = dc + nyquist
+            re[1] = dc - nyquist
+            im[0] = 0.0
+            im[1] = 0.0
+            for (k in 1 until pad) {
+                val other = pad - k
+                val a = (real[k] * tmp[k]).toDouble()
+                val b = (real[other] * tmp[other]).toDouble()
+                val c = (imag[k] * tmp[k]).toDouble()
+                val d = (imag[other] * tmp[other]).toDouble()
+                val j = rev[k]
+                re[j] = a + b
+                re[j + 1] = a - b
+                im[j] = c - d
+                im[j + 1] = c + d
+            }
             fft(re, im, true)
             val o = f * hop
             for (i in 0 until nFft) out[o + i] += re[i] / nFft * win[i]
