@@ -277,7 +277,13 @@ object MtkVocoder {
         init { require(ins.size == 1 + (if (hasCond) 1 else 0) + sp.stages.size) { "LiteRT 输入个数 ${ins.size} 不对" } }
 
         /** 与 NeonVocoder.Dec.run 同样的接口：z[C*T] har[T*upp] cond[c0]? → 48k 波形 [T*480] */
-        @Synchronized fun run(z: FloatArray, tt: Int, har: FloatArray, cond: FloatArray?): FloatArray {
+        @Synchronized fun run(z: FloatArray, tt: Int, har: FloatArray, cond: FloatArray?): FloatArray =
+            render(z, tt, har, cond, checkRaw = false)
+
+        @Synchronized internal fun checkWave(z: FloatArray, har: FloatArray, cond: FloatArray?): FloatArray =
+            render(z, t, har, cond, checkRaw = true)
+
+        private fun render(z: FloatArray, tt: Int, har: FloatArray, cond: FloatArray?, checkRaw: Boolean): FloatArray {
             require(tt == t) { "块长 $tt 与 NPU 图 $t 不符" }
             val c = sp.cin
             for (ci in 0 until c) { val base = ci * t; for (k in 0 until t) zt[k * c + ci] = z[base + k] }
@@ -286,7 +292,10 @@ object MtkVocoder {
             if (hasCond) ins[k++].writeFloat(cond ?: zeroCond)
             for (i in sp.stages.indices) ins[k++].writeFloat(if (har.size == hl[i]) har else har.copyOf(hl[i]))
             infer { m.run(ins, outs) }
-            return QnnVocoder.tail48(sp, t, outs[0].readFloat())
+            val raw = outs[0].readFloat()
+            // 只校验：偏短（tail48 会补零掩盖截断）、多出一帧以上、出现非有限值时抛出；余量交给 tail48 照旧处理
+            if (checkRaw) fitVocoderWave(raw, vocoderSamples(t, sp.upp), sp.upp, "NPU 原始输出")
+            return QnnVocoder.tail48(sp, t, raw)
         }
 
         override fun close() {
@@ -451,15 +460,15 @@ object MtkVocoder {
         if (!samples.isNullOrEmpty() && ref != null && !meta.isFile && verdicts[base.path] == null) {
             val each = ArrayList<String>()
             val snr = runCatching {
-                var sig = 0.0; var err = 0.0
+                val energy = VocoderWaveEnergy()
+                val expected = vocoderSamples(t, sp.perFrame)
                 for ((z, har, cond) in samples) {
-                    val a = ref(z, t, har, cond); val b = dec.run(z, t, har, cond)
-                    var s1 = 0.0; var e1 = 0.0
-                    for (i in 0 until minOf(a.size, b.size)) { val d = (a[i] - b[i]).toDouble(); s1 += a[i].toDouble() * a[i]; e1 += d * d }
-                    each += "%.1f".format(10 * kotlin.math.log10(s1 / maxOf(e1, 1e-30)))
-                    sig += s1; err += e1
+                    val reference = ref(z, t, har, cond)
+                    val candidate = dec.checkWave(z, har, cond)
+                    each += "%.1f".format(energy.add(reference, candidate, expected, sp.perFrame))
                 }
-                10 * kotlin.math.log10(sig / maxOf(err, 1e-30))
+                energy.trimNote().takeIf { it.isNotEmpty() }?.let { L.i("天玑 NPU 声码器校验：$it") }
+                energy.snr()
             }.onFailure { L.e("天玑 NPU 声码器校验出错", it) }.getOrNull()
             if (snr == null || snr.isNaN()) { dec.close(); return null }
             val ok = QnnVocoder.verdict(snr, prevOk)
