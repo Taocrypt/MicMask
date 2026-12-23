@@ -1,8 +1,8 @@
 {
  "format": 1,
- "updated": 1797865931,
+ "updated": 1798005481,
  "count": 49,
- "total": 349.0,
+ "total": 354.0,
  "sponsors": [
   {
    "name": "爱发电用户_HmfE",
@@ -61,6 +61,14 @@
    "last": 1796290327,
    "expire": 1800891103,
    "remark": "老大，加油！"
+  },
+  {
+   "name": "爱发电用户_JcW4",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
+   "amount": 10.0,
+   "since": 1797834965,
+   "last": 1798003070,
+   "expire": 1803018965
   },
   {
    "name": "爱发电用户_b7beb",
@@ -405,14 +413,6 @@
    "since": 1797759626,
    "last": 1797759626,
    "expire": 1800351626
-  },
-  {
-   "name": "爱发电用户_JcW4",
-   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
-   "amount": 5.0,
-   "since": 1797834965,
-   "last": 1797834965,
-   "expire": 1800426965
   },
   {
    "name": "爱发电用户_18751",
