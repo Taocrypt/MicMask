@@ -149,12 +149,12 @@ fun ManagedList(
         ReorderList(shown, key = { it.id }, onMove = { a, b ->
             val (f, t) = com.taocrypt.micmask.VoiceFold.fullMove(items, shown, a, b)
             if (f >= 0 && t >= 0) onMove(f, t)
-        }) { e, handle, dragging ->
+        }, onTap = { tap(it) }, onLongPress = { long(it) }) { e, handle, dragging ->
             val using = e.id == cur
             val picked = sel?.contains(e.id) == true
             Row(Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(8.dp))
                 .background(if (dragging) MiuixTheme.colorScheme.secondaryContainer else if (picked) primary.copy(alpha = 0.22f) else if (using) primary.copy(alpha = 0.14f) else Color.Transparent)
-                .pointerInput(e.id, sel) { detectTapGestures(onTap = { tap(e) }, onLongPress = { long(e) }) }
+                // test13：点按 / 长按 / 长按后移动拖动统一由 ReorderList 处理（行上不再单独挂 detectTapGestures，免得长按同时触发多选和拖动）
                 .padding(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(handle.size(32.dp), contentAlignment = Alignment.Center) { Text("≡", fontSize = 16.sp, color = Summary) }
                 Text(if (sel != null) (if (picked) "☑" else "☐") else if (using) "●" else "○", fontSize = 12.sp, color = if (using || picked) primary else Summary, modifier = Modifier.padding(end = 6.dp))
@@ -168,7 +168,7 @@ fun ManagedList(
     if (items.size > limit && sel == null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         TextButton(if (all) tr("收起") else tr("展开全部 ({0})", items.size), onClick = { all = !all })
     }
-    if (sel == null && items.size > 1) Text(if (grid) tr("长按多选；切到列表布局可按住 ≡ 拖动排序") else tr("按住 ≡ 拖动排序；长按多选"),
+    if (sel == null && items.size > 1) Text(if (grid) tr("长按多选；切到列表布局可按住 ≡ 拖动排序") else tr("按住 ≡ 或长按后直接移动可拖动排序；长按不动为多选"),
         Modifier.padding(horizontal = 18.dp), fontSize = 11.sp, color = Summary)
 
     menu?.let { e ->
