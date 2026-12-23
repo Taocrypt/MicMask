@@ -3166,6 +3166,8 @@ class InjectorService : Binder {
         val c = shellCtx
         var rec: android.media.AudioRecord? = null
         var watchdog: Thread? = null
+        // Recovery can keep running=true while tearing down this session.
+        val watchdogStop = java.util.concurrent.atomic.AtomicBoolean()
         try {
             resetLiveWrite()
             avoidVoip = false; ownLoopReq = 0; ownLoopTries = 0; ownLoopLastNs = 0L; micShareTried.clear(); micShareGaveUp = false; shareRetakeNs = 0L; p1cDone.clear()
@@ -3334,13 +3336,16 @@ class InjectorService : Binder {
                 var micChk = 0
                 var tgtPrev = -1
                 var btIdleSince = 0L
-                while (running) {
+                while (running && !watchdogStop.get()) {
                     runCatching { Thread.sleep(200) }
+                    if (!running || watchdogStop.get()) break
                     // 指定 App：录音中出现目标的分身 uid（规则里还没有）→ 补进规则，放在数录音前，这一轮就按目标算
                     runCatching { cloneCheck() }.onFailure { slog('W', "分身检查出错：${describe(it)}") }
                     // 目标开麦检测（只 AI 外部模式用）：放在看门狗线程（每 200 ms 一次），不在读麦/写出的主循环里做 binder 调用。
                     // 第一次只记基线：开始变声时目标已在录不算开麦
+                    if (watchdogStop.get()) break
                     val rc = recCount()
+                    if (watchdogStop.get()) break
                     tgtRecNow = rc
                     if (rc > 0) tgtRecSeenNs = System.nanoTime()
                     // alpha.8：告诉引擎目标录音状态（积压处理在目标没在录 / 刚开麦 2 s 内不丢说话段）；传音发送不管
@@ -4711,10 +4716,11 @@ class InjectorService : Binder {
                 slog('E', "liveLoop", t)
             }
         } finally {
+            watchdogStop.set(true)
+            watchdog?.interrupt()
             curRec = null
             a11yThread?.interrupt(); a11yThread = null
             if (a11yOn) a11yBoost(false)
-            watchdog?.interrupt()
             runCatching { rec?.stop() }
             runCatching { aec?.release() }; runCatching { ns?.release() }; aec = null; ns = null; sysAecOn = false
             if (softAec?.ready == true) runCatching { aecReport("停止时") }
