@@ -1,8 +1,8 @@
 {
  "format": 1,
- "updated": 1798005481,
- "count": 49,
- "total": 354.0,
+ "updated": 1798033476,
+ "count": 50,
+ "total": 359.0,
  "sponsors": [
   {
    "name": "爱发电用户_HmfE",
@@ -421,6 +421,14 @@
    "since": 1797847132,
    "last": 1797847132,
    "expire": 1800439132
+  },
+  {
+   "name": "爱发电用户_f69d4",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "amount": 5.0,
+   "since": 1798024017,
+   "last": 1798024017,
+   "expire": 1800616017
   }
  ]
 }
