@@ -5,7 +5,7 @@
 由 .github/workflows/sponsors.yml 在 UTC 00:05（北京 08:05，CF 额度 UTC 0 点重置后）跑。
 
 环境变量：BEACON_URL、BEACON_APP_ID、BEACON_KEY（与 build.yml 打包用的是同一组 Secrets，只放 GitHub Actions Secrets，绝不进仓库）
-         OUT（默认 sponsors/wall.json）、KEEP_QQ（1=保留 qq 字段，默认 0 不写进仓库）、ALLOW_EMPTY（1=允许后台返回空名单覆盖旧快照）
+         OUT（默认 sponsors/wall.json）、ALLOW_EMPTY（1=允许后台返回空名单覆盖旧快照）
 退出码：0 = 成功（内容变了就写文件，没变不动文件）；1 = 拉取失败或内容不合格（不动旧快照）。
 只用标准库。自测：python3 tools/beacon_wall_snapshot.py --selftest
 """
@@ -18,11 +18,20 @@ CONTRIB_KEYS = ("login", "name", "avatar_url", "html_url", "contributions", "rem
 PLAN_KEYS = ("id", "title", "price", "desc")
 # 留言里的设备 ID（赞助者用来隐藏推荐位）不公开（同 tools/afdian_sponsors.py）
 DEVICE_ID = re.compile(r"(设备\s*ID[:：]?\s*)?[A-Za-z0-9_-]{22,64}")
+# 隐私信息一律不进公开快照（用户 12-24）：qq 字段不写；留言里的邮箱、手机号、QQ/微信号、6 位以上数字串去掉
+PRIVATE = [
+    re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+"),
+    re.compile(r"(?i)(qq|q群|群号?|微信|vx|wx|v信|电话|手机|tel)\s*[:：号]?\s*[A-Za-z0-9_-]{5,}"),
+    re.compile(r"\d{6,}"),
+]
 STAMP_KEYS = ("generated", "generated_at")
 
 
 def clean_remark(s):
-    s = DEVICE_ID.sub("", str(s or "")).strip(" ,，;；:：\n")
+    s = DEVICE_ID.sub("", str(s or ""))
+    for rx in PRIVATE:
+        s = rx.sub("", s)
+    s = s.strip(" ,，;；:：\n")
     return s[:60]
 
 
@@ -30,7 +39,7 @@ def pick(o, keys):
     return {k: o[k] for k in keys if k in o and o[k] is not None}
 
 
-def sanitize(raw, keep_qq=False):
+def sanitize(raw):
     """后台 /v1/<app>/sponsors 的返回 → 快照数据（不含生成时间）。格式不对抛 ValueError。"""
     if not isinstance(raw, dict):
         raise ValueError("不是 JSON 对象")
@@ -41,7 +50,7 @@ def sanitize(raw, keep_qq=False):
     for o in sp:
         if not isinstance(o, dict) or not str(o.get("name") or "").strip():
             continue
-        r = pick(o, SPONSOR_KEYS + (("qq",) if keep_qq else ()))
+        r = pick(o, SPONSOR_KEYS)
         if "remark" in r:
             r["remark"] = clean_remark(r["remark"])
             if not r["remark"]:
@@ -108,7 +117,7 @@ def main():
         print("没有配置 BEACON_URL / BEACON_APP_ID，跳过（不动旧快照）")
         return 1
     try:
-        new = sanitize(fetch(url, app, key), keep_qq=os.environ.get("KEEP_QQ") == "1")
+        new = sanitize(fetch(url, app, key))
     except Exception as e:
         print(f"::warning::赞赏墙快照：{e}，保留旧快照")
         return 1
@@ -142,7 +151,9 @@ def selftest():
     assert "remark" not in d["sponsors"][1]
     assert d["contributors"] == [{"login": "bob", "name": "", "avatar_url": "https://b", "html_url": "https://gh/bob", "contributions": 3}]
     assert d["plans"] == [{"id": "p1", "title": "1 月", "price": "5", "desc": ""}]
-    assert sanitize(raw, keep_qq=True)["sponsors"][0]["qq"] == "12345678"
+    for rm in ("加油 qq:12345678", "加油 a@b.com", "加油 13800138000", "加油 微信 abc_123"):
+        r2 = dict(raw, sponsors=[dict(raw["sponsors"][0], remark=rm)])
+        assert sanitize(r2)["sponsors"][0]["remark"] == "加油", (rm, sanitize(r2)["sponsors"][0])
     for bad in ([], {"sponsors": None}, {"x": 1}):
         try:
             sanitize(bad); raise AssertionError("应当拒绝 %r" % (bad,))
