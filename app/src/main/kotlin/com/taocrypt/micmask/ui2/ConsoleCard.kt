@@ -406,26 +406,52 @@ private fun DuckSection(vm: MainViewModel, st: UiState) {
 }
 
 /**
- * test19：回荡（人声回音，见 [com.taocrypt.micmask.ConsoleEcho]）：开关 + 回荡程度 0–100 %（默认 50 %，存 Prefs cm_echo_amt），同说话闪避的样式。
- * 作用于当前变声模式那一页效果的回声（湿声 / 反馈 / 120–250 ms 延迟），不动混响。
+ * test19：回荡（人声回音，见 [com.taocrypt.micmask.ConsoleEcho]）：开关 + 回荡程度 0–100 %（默认 50 %），同说话闪避的样式。
+ * test20：回荡是注入进程里独立的回声单元（不再改效果页的回声）；程度下面选作用位置（效果链后 / kX 后 / JamesDSP 后（默认）/ 混音后），
+ * 混音后时多一个「耳返也加回荡」（默认开）。都存在调音台参数里（ConsoleMix.P_ECHO_*）。关掉 / 换位置时已有的回声尾巴自然放完。
  */
 @Composable
 private fun EchoSection(vm: MainViewModel, st: UiState) {
     val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
-    val on = com.taocrypt.micmask.ConsoleQuick.echoOn(st)
-    var a by remember { mutableFloatStateOf(com.taocrypt.micmask.ConsoleQuick.echoAmt(vm)) }
-    val set = { v: Float -> a = com.taocrypt.micmask.ConsoleEcho.amt(v); com.taocrypt.micmask.ConsoleQuick.setEchoAmt(vm, a) }
+    val Q = com.taocrypt.micmask.ConsoleQuick
+    val on = Q.echoOn(st)
+    val a = Q.echoAmt(vm)
+    val set = { v: Float -> Q.setEchoAmt(vm, v) }
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(tr("回荡"), Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Switch(checked = on, onCheckedChange = { com.taocrypt.micmask.ConsoleQuick.setEcho(vm, it) }, modifier = Modifier.scale(0.85f))
+            Switch(checked = on, onCheckedChange = { Q.setEcho(vm, it) }, modifier = Modifier.scale(0.85f))
         }
-        Text(tr("给人声加回音（延迟回声），不是混响"), fontSize = 12.sp, color = summary)
+        Text(tr("给人声加回音（延迟回声），不是混响；和效果页里的回声互不影响"), fontSize = 12.sp, color = summary)
         if (on) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
-                .padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)) {
+                .padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ParamRow(tr("回荡程度"), "${com.taocrypt.micmask.ConsoleEcho.pct(a)}%", a, onStep = { k -> set(com.taocrypt.micmask.ConsoleEcho.step(a, k)) },
                     onTapValue = { set(com.taocrypt.micmask.ConsoleEcho.DEFAULT) }, onValue = { set(it) })
+                Text(tr("作用位置"), fontSize = 12.sp, color = summary)
+                MiniSeg(Q.echoPosLabels(), Q.echoPos(st)) { Q.setEchoPos(vm, it) }
+                if (Q.echoPos(st) == com.taocrypt.micmask.inject.EchoRack.POS_BUS) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("耳返也加回荡"), Modifier.weight(1f), fontSize = 13.sp)
+                        Switch(checked = Q.echoMon(st), onCheckedChange = { Q.setEchoMon(vm, it) }, modifier = Modifier.scale(0.8f))
+                    }
+                    Text(tr("混音后：伴奏和音效也带回荡"), fontSize = 11.sp, color = summary)
+                }
+            }
+        }
+    }
+}
+
+/** test20：紧凑分段（回荡位置用），不带外边距 */
+@Composable
+private fun MiniSeg(labels: List<String>, sel: Int, onSel: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MiuixTheme.colorScheme.secondaryContainer).padding(2.dp)) {
+        labels.forEachIndexed { i, t ->
+            val on = i == sel
+            Box(Modifier.weight(1f).height(28.dp).clip(RoundedCornerShape(8.dp)).background(if (on) MiuixTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
+                .clickable { onSel(i) }, contentAlignment = Alignment.Center) {
+                Text(t, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
             }
         }
     }

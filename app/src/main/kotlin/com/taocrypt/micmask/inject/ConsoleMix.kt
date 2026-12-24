@@ -32,13 +32,22 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
         const val P_KX_ACC = 16        // 伴奏送入 kX 机架 FX 总线（0/1）
         const val P_DUCK = 17          // test17：说话闪避（0/1，默认 0）：说话时压低伴奏（发送与耳返两条总线里的伴奏）
         const val P_DUCK_DB = 18       // test17：闪避压低量 dB（Ducker.DEPTH_MIN..DEPTH_MAX，默认 -12）
-        const val N = 19
+        // test20：回荡（独立回声单元 EchoRack，见 EchoUnit.kt）：开关、程度 0..1、位置（EchoRack.POS_*）、混音后位置时耳返也加（0/1，默认 1）
+        const val P_ECHO_ON = 19
+        const val P_ECHO_AMT = 20
+        const val P_ECHO_POS = 21
+        const val P_ECHO_MON = 22
+        val ECHO_KEYS = intArrayOf(P_ECHO_ON, P_ECHO_AMT, P_ECHO_POS, P_ECHO_MON)
+        const val N = 23
         /** 推子下限：≤ 这个值 = 无声 */
         const val OFF_DB = -60f
         const val MAX_DB = 12f
         const val TRIM_MS = 200
 
-        fun defaults(): FloatArray = FloatArray(N).also { it[idx(CH_SFX, O_MON)] = OFF_DB; it[P_DUCK_DB] = Ducker.DEPTH_DEFAULT }
+        fun defaults(): FloatArray = FloatArray(N).also { it[idx(CH_SFX, O_MON)] = OFF_DB; it[P_DUCK_DB] = Ducker.DEPTH_DEFAULT
+            it[P_ECHO_AMT] = com.taocrypt.micmask.ConsoleEcho.DEFAULT; it[P_ECHO_POS] = EchoRack.POS_DEFAULT.toFloat(); it[P_ECHO_MON] = 1f }
+        /** test20：回荡四项是调音台自己的设置：套用预设 / 恢复默认时保留当前值（[next] 里这四项换成 [cur] 的） */
+        fun keepEcho(next: FloatArray, cur: FloatArray): FloatArray { val q = pad(next); val c = pad(cur); for (i in ECHO_KEYS) q[i] = c[i]; return q }
         fun pad(a: FloatArray?): FloatArray { val d = defaults(); if (a != null) System.arraycopy(a, 0, d, 0, minOf(a.size, N)); return d }
         fun isDefault(a: FloatArray): Boolean { val d = defaults(); val q = pad(a); for (i in 0 until N) if (abs(q[i] - d[i]) > 1e-4f) return false; return true }
         fun gain(db: Float): Float = if (db <= OFF_DB) 0f else if (db == 0f) 1f else 10f.pow(db.coerceAtMost(MAX_DB) / 20f)
@@ -86,7 +95,13 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
     /** 当前闪避增益（线性，1 = 未压低；诊断 / 测试用） */
     val duckGain: Float get() = duck.gain
 
-    private fun pollParams() { if (box.poll(pIn)) System.arraycopy(pIn, 0, p, 0, N) }
+    private fun pollParams() { if (box.poll(pIn)) System.arraycopy(pIn, 0, p, 0, N); syncEcho() }
+
+    /** test20：回荡单元（四个位置）；参数跟调音台参数走 */
+    val echo = EchoRack(sr, maxBlock)
+    private fun syncEcho() = echo.set(p[P_ECHO_ON] > 0.5f, p[P_ECHO_AMT], EchoRack.pos(p[P_ECHO_POS]), p[P_ECHO_MON] > 0.5f)
+    /** 人声链上的回荡位置（EchoRack.POS_FX / POS_KX / POS_JDSP）：音频线程在对应处理之后调 */
+    fun echoStage(pos: Int, buf: FloatArray, n: Int) { pollParams(); echo.stage(pos, buf, n) }
 
     /** 本块 [accSend] 有效（伴奏在放或延迟线尾巴没放完） */
     val accSendLive: Boolean get() = accLive
@@ -202,6 +217,8 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
             }
         }
         for (c in 0 until CHN) { gS[c] = tS[c]; gM[c] = tM[c] }
+        // test20：回荡在「混音之后」：发送总线（含伴奏 / 音效）与耳返总线（耳返也加回荡开着才加），电平算在回荡之后
+        echo.bus(voice, mon, n)
         var pso = 0f; for (i in 0 until n) { val a = abs(voice[i]); if (a > pso) pso = a }
         meter(3, pso)
         var pmo = 0f; for (i in 0 until n) { val a = abs(mon[i]); if (a > pmo) pmo = a }
@@ -211,7 +228,7 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
     private fun meter(i: Int, v: Float) { val m = meters[i] * decay; meters[i] = if (v > m) v else m }
 
     /** 清空延迟线（换伴奏源 / 重新开始时，Binder 侧在音频线程停着时调用；音频线程跑着时不调） */
-    fun reset() { java.util.Arrays.fill(dl, 0f); dw = 0; tail = 0; accLive = false; accMonLive = false; meters.fill(0f); duck.reset() }
+    fun reset() { java.util.Arrays.fill(dl, 0f); dw = 0; tail = 0; accLive = false; accMonLive = false; meters.fill(0f); duck.reset(); echo.reset() }
 }
 
 /** 调音台电平与伴奏状态（TX_MIX op 2 的应答）：peaks = 人声 / 音效 / 伴奏 / 发送 / 耳返（线性峰值），delayMs = 发送伴奏当前延后 */

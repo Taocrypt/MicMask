@@ -1499,7 +1499,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val card = p.card ?: CardExtra.DEFAULT
             prefs.edit().apply { prefs.all.keys.filter { it.startsWith("fxmod_") }.forEach { remove(it) }; card.modBak.forEach { (k, v) -> putString(k, v) } }.apply()
             applyFxPreset(p.mode, p.name, p.fx.toFloatArray())
-            card.mix?.let { setMixAll(it) }   // test13：旧预设没有调音台 → 保持不变
+            // test13：旧预设没有调音台 → 保持不变；test20：回荡是调音台自己的设置，不随预设变
+            card.mix?.let { setMixAll(com.taocrypt.micmask.inject.ConsoleMix.keepEcho(it.toFloatArray(), _state.value.mix.toFloatArray()).toList()) }
             Thread {
                 val missing = ArrayList<String>()
                 runCatching { applyCardJdsp(card, ext, missing) }.onFailure { L.e("套用预设：JamesDSP 失败", it) }
@@ -1750,12 +1751,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val items = AccList.decode(prefs.getString("acc_list", null)).filter { accFileOf(it.id).isFile }
         val cur = prefs.getString("acc_cur", "").orEmpty().takeIf { c -> items.any { it.id == c } } ?: items.firstOrNull()?.id.orEmpty()
         val mode = AccLoop.clamp(prefs.getInt("acc_loop_mode", AccLoop.ONE))
-        _state.value = _state.value.copy(mix = com.taocrypt.micmask.inject.ConsoleMix.pad(raw).toList(), accSrc = prefs.getInt("acc_src", 0).coerceIn(0, 2),
+        _state.value = _state.value.copy(mix = migrateEcho(raw).toList(), accSrc = prefs.getInt("acc_src", 0).coerceIn(0, 2),
             accVol = prefs.getFloat("acc_vol", 1f),
             accCapPkgs = prefs.getString("acc_cap_pkgs", "").orEmpty().split(',').filter { it.isNotBlank() })
         setAccList(items, cur, mode, persist = false)
         _state.value = _state.value.copy(consoleFloat = ConsoleFloatService.running || (prefs.getBoolean("cm_float", false) && canFloat()))
         if (prefs.getBoolean("cm_float", false) && canFloat() && !ConsoleFloatService.running && !CrashGuard.safeMode) ConsoleFloatService.toggle(ctx, true)
+    }
+    /**
+     * test20：回荡从 FxChain 回声改成独立单元，旧设置迁移一次：test19 回荡开着（某页的回声 = test19 按程度写的值）→ 新单元开、程度不变，
+     * 那一页的 FxChain 回声还原（test19 没留开启前的记录 → 湿声 / 反馈置 0）；程度从 cm_echo_amt 搬进调音台参数。用户自己调的回声不动。
+     */
+    private fun migrateEcho(raw: FloatArray?): FloatArray {
+        val CM = com.taocrypt.micmask.inject.ConsoleMix
+        val m = CM.pad(raw)
+        if (prefs.getBoolean(ConsoleEcho.MIG_KEY, false)) return m
+        val st = _state.value
+        val g = ConsoleEcho.migrate(prefs.getFloat(ConsoleEcho.AMT_KEY, ConsoleEcho.DEFAULT), st.fx, st.fxCard)
+        m[CM.P_ECHO_AMT] = g.amt; m[CM.P_ECHO_ON] = if (g.echoOn) 1f else 0f
+        val e = prefs.edit().putString("mix_cfg", m.joinToString(",")).putBoolean(ConsoleEcho.MIG_KEY, true)
+        g.fx?.let { e.putString("fx", it.joinToString(",")); _state.value = _state.value.copy(fx = it) }
+        g.fxCard?.let { e.putString("fx_card", it.joinToString(",")); _state.value = _state.value.copy(fxCard = it) }
+        e.apply()
+        L.i("回荡迁移（test20）：${if (g.echoOn) "原回荡开着 → 新回荡单元开，程度 ${ConsoleEcho.pct(g.amt)}%" else "原回荡未开"}" +
+            (if (g.fx != null) "；还原普通页回声" else "") + (if (g.fxCard != null) "；还原声卡页回声" else ""))
+        if (g.fx != null) pushIfActive(1)
+        if (g.fxCard != null) pushIfActive(2)
+        return m
     }
     /** 更新列表状态（并推出 accName / accLenMs / accLoop）；[persist] 写 Prefs */
     private fun setAccList(items: List<AccItem>, cur: String, mode: Int, persist: Boolean = true) {
@@ -1796,7 +1818,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("mix_cfg", a.joinToString(",")).apply()
         mixExec.execute { runCatching { com.taocrypt.micmask.inject.MicInjector.mixSet(a) } }
     }
-    fun resetMix() = setMixAll(com.taocrypt.micmask.inject.ConsoleMix.defaults().toList())
+    /** 调音台「恢复默认」：回荡（开关 / 程度 / 位置 / 耳返也加）保持不变（test20，judgment） */
+    fun resetMix() = setMixAll(com.taocrypt.micmask.inject.ConsoleMix.keepEcho(com.taocrypt.micmask.inject.ConsoleMix.defaults(), _state.value.mix.toFloatArray()).toList())
     fun mixMeter(): com.taocrypt.micmask.inject.MixMeter? = com.taocrypt.micmask.inject.MicInjector.mixMeter()
     fun setAccSrc(src: Int) {
         _state.value = _state.value.copy(accSrc = src); prefs.edit().putInt("acc_src", src).apply()

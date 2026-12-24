@@ -144,15 +144,21 @@ class InjectorService : Binder {
         return ms
     }
 
-    /** 效果链 + 调音台：人声（[buf]）→ FxChain → kX（可带伴奏 FX 总线）→ JamesDSP → 与音效 / 伴奏混成发送（写回 [buf]）与耳返（tap） */
+    /**
+     * 效果链 + 调音台：人声（[buf]）→ FxChain → kX（可带伴奏 FX 总线）→ JamesDSP → 与音效 / 伴奏混成发送（写回 [buf]）与耳返（tap）。
+     * test20：回荡单元可插在 FxChain 后 / kX 后 / JamesDSP 后（默认）/ 混音后（console.mix 里，发送 + 可选耳返），见 EchoRack。
+     */
     private fun chainAndMix(buf: FloatArray, n: Int) {
         val src = accSrc
         val accOn = when (src) { 2 -> accPlayer.read(accIn, n); 1 -> accCap?.read(accIn, n) == true; else -> false }
         lastAccOn = accOn
         console.accPrepare(accIn, accOn, src == 1, n)
         fx.process(buf, n)
+        console.echoStage(EchoRack.POS_FX, buf, n)
         kxs.process(buf, n, if (console.kxAcc && console.accSendLive) console.accSend else null)
+        console.echoStage(EchoRack.POS_KX, buf, n)
         jds.process(buf, n)
+        console.echoStage(EchoRack.POS_JDSP, buf, n)
         val sfxOn = sfxRead(sfxF, n)
         console.mix(buf, sfxF, sfxOn, monF, n)
         voiceTap(monF, n)

@@ -3009,7 +3009,6 @@
   "点一下送进麦克风，再点停止；长按只外放": "Tap to send to the mic, tap again to stop; long-press to play on the speaker only",
   "▦ 卡片": "▦ Cards",
   "打开开关即显示调音台侧边方块：单击展开、拖动贴边、长按关闭；面板上「主控 / 伴奏 / 音效」切换三页。": "Turn on to show the mixer side tab: tap to expand, drag to snap to an edge, long-press to close. Switch between the Main, Backing and Sounds pages on the panel.",
-  "给人声加回音（延迟回声），不是混响": "Adds an echo (delayed repeats) to your voice, not reverb",
   "还没有音效：在「音效包」页添加 mp3 音效或导入 .mim3 音效包": "No sounds yet: add mp3 sounds or import a .mim3 pack on the \"Sound Pack\" page",
   "点一下送进麦克风，再点停止；长按本机试听": "Tap to send to the mic, tap again to stop; long-press to preview on this phone",
   "不是有效的调音台皮肤（.mmcs）": "Not a valid mixer skin (.mmcs)",
@@ -3038,5 +3037,14 @@
   "防止伴奏被打断": "Keep backing track from being interrupted",
   "开麦的 App 不再抢音频焦点，避免音乐 App 自动暂停；若音乐 App 因检测录音而暂停则无效": "Apps that open the mic no longer take audio focus, so music apps don't auto-pause; has no effect if the music app pauses because it detects recording",
   "关闭对方录音的系统降噪/回声消除（实验）": "Turn off system noise suppression / echo cancellation on the other app's recording (experimental)",
-  "尝试关掉系统给开麦 App 挂的降噪/回声消除；App 自带的处理关不掉": "Tries to turn off the noise suppression / echo cancellation the system attaches to the app using the mic; the app's own processing can't be turned off"
+  "尝试关掉系统给开麦 App 挂的降噪/回声消除；App 自带的处理关不掉": "Tries to turn off the noise suppression / echo cancellation the system attaches to the app using the mic; the app's own processing can't be turned off",
+  "效果链后": "After FX chain",
+  "kX 后": "After kX",
+  "JamesDSP 后": "After JamesDSP",
+  "混音后": "After mix",
+  "作用位置": "Position",
+  "耳返也加回荡": "Echo in monitor too",
+  "耳返也加": "Monitor too",
+  "混音后：伴奏和音效也带回荡": "After mix: backing track and sound effects get the echo too",
+  "给人声加回音（延迟回声），不是混响；和效果页里的回声互不影响": "Adds an echo (delay) to your voice, not reverb; independent of the echo on the effects page"
 }

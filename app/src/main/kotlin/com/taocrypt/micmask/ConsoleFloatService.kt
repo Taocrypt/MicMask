@@ -462,7 +462,7 @@ class ConsoleFloatService : Service() {
         col.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(quick) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6f) })
         refreshers += { val s = st(); if (s != null) for (it in ConsoleQuick.items(s)) qs[it.id]?.let { v -> setChipOn(v, it.on) } }
-        // test19：回荡开着时显示「回荡程度」（0–100 %，同 App 卡；− / + 每次 5 %，点数值回默认 50 %）
+        // test19：回荡开着时显示「回荡程度」（0–100 %，同 App 卡；− / + 每次 5 %，点数值回默认 50 %）；test20：下面一行选作用位置
         val echoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8f), 0, dp(6f), 0)
             background = GradientDrawable().apply { cornerRadius = dp(10f).toFloat(); setColor((TRACK and 0xFFFFFF) or (((TRACK ushr 24) / 2) shl 24)) } }
         val echoV = tv("", 11f, TXT).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
@@ -477,12 +477,27 @@ class ConsoleFloatService : Service() {
         echoRow.addView(echoBar, LinearLayout.LayoutParams(0, dp(26f), 1f).apply { leftMargin = dp(2f); rightMargin = dp(2f) })
         echoRow.addView(echoStep("+", 1), LinearLayout.LayoutParams(dp(20f), dp(20f)))
         echoRow.addView(echoV, LinearLayout.LayoutParams(dp(40f), ViewGroup.LayoutParams.WRAP_CONTENT))
-        col.addView(echoRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6f) })
+        col.addView(echoRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4f) })
+        // test20：回荡作用位置（紧凑分段：效果链后 / kX 后 / JamesDSP 后 / 混音后）+ 混音后时「耳返也加」
+        val posRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val posChips = ConsoleQuick.echoPosLabels().mapIndexed { i, t ->
+            chip(t) { val v = vm(); if (v == null) needApp() else { ConsoleQuick.setEchoPos(v, i); h.postDelayed({ refreshNow() }, 60) } }.also { c ->
+                c.textSize = 10f; c.setPadding(dp(4f), dp(3f), dp(4f), dp(3f))
+                posRow.addView(c, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(3f) })
+            }
+        }
+        val monChip = chip(tr("耳返也加")) { val v = vm(); val s = st(); if (v == null || s == null) needApp() else { ConsoleQuick.setEchoMon(v, !ConsoleQuick.echoMon(s)); h.postDelayed({ refreshNow() }, 60) } }
+            .apply { textSize = 10f; setPadding(dp(5f), dp(3f), dp(5f), dp(3f)) }
+        posRow.addView(monChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(4f) })
+        col.addView(posRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6f) })
         refreshers += {
             val s = st(); val v = vm()
             val on = s != null && v != null && ConsoleQuick.echoOn(s)
             echoRow.visibility = if (on) View.VISIBLE else View.GONE
+            posRow.visibility = echoRow.visibility
             if (on && !echoBar.dragging) { val a = ConsoleQuick.echoAmt(v!!); echoBar.value = ConsoleEcho.pct(a); echoV.text = "${ConsoleEcho.pct(a)}%" }
+            if (on) { val p = ConsoleQuick.echoPos(s!!); posChips.forEachIndexed { i, c -> setChipOn(c, i == p) }
+                monChip.visibility = if (p == com.taocrypt.micmask.inject.EchoRack.POS_BUS) View.VISIBLE else View.GONE; setChipOn(monChip, ConsoleQuick.echoMon(s)) }
         }
         val seg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val segs = listOf(tr("通道"), tr("送发送"), tr("送耳返")).mapIndexed { i, t -> chip(t) { edit = i; refreshNow() }.also { seg.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(4f) }) } }
