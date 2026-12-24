@@ -75,6 +75,10 @@
   - 包内新增 audio-state.txt（有 Shizuku / root 时）：导出时刻的录屏 / 音频相关进程、录屏前台服务、dumpsys audio 录音段、dumpsys media.audio_policy、dumpsys media.audio_flinger（每段有长度上限，MAC 地址打码）。录屏卡住时先别重启、直接导出，能看到谁还占着录音输入、注入规则是否还在。
 - fb-0054（2.1.4-alpha.18 起）：
   - 「开始录音被系统拒绝（读系统设置时包名与 uid 不符，HyperOS 企业管控检查）：…；预置系统设置读取通道（Secure,Global,System 已预置 / 跳过：…）后重试」「开始录音：重试成功」：HyperOS（Android 15）的 AudioRecord.startRecording() 会读企业管控设置，Shizuku / ROOT 注入进程（app_process，包名 android、uid 2000）按普通方式读会被系统拒绝，报「Given calling package android does not match caller's uid 2000」。只在出现这个异常时才换通道读设置并重试，其他机型不走这条路。重试仍抛同样的异常 = 补救无效，带日志反馈。
+- 悬浮窗音效区重做（2.1.4-alpha.18 起）：
+  - 「语音包 控制：跳到 Nms / 音量=x / 循环=true|false」（注入进程）与「音效跳转：素材 → Nms / 总长ms（送麦|外放）」（App）：拖动进度、播放中改音量或循环，立即生效、不重播。
+  - 「常用素材 设为|取消 N 个，现有 M 个」：语音页多选设为常用。
+  - 播放结束改为按实际播放位置判断（每 250 ms 查一次）；注入服务太旧时退回按时长估算。
 - round8（2.1.1-alpha.20）新日志：
   - 「断流#N：…（重建录音后 1.5 s 内，不计入自动降档）」：换录音源 / 重建录音造成的断流，不算算力不够，不会触发降档。
   - 「重建录音（原因）（换源，不计入失效上限；本分钟换源第 N 次）」：换源类重建不占「麦克风反复失效」每分钟 9 次的上限（另有每分钟 30 次保险，超了提示「录音方式反复切换」并停止）；「第 N 次」才是麦克风失效类重建。

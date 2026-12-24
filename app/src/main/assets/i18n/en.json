@@ -66,7 +66,6 @@
   "{0}（%.0f dBFS，测试音占比 %.0f%%，设备 {1}，{2}）": "{0} (%.0f dBFS, test tone %.0f%%, device {1}, {2})",
   "↓ 回到最新": "↓ Back to latest",
   "■ 停止": "■ Stop",
-  "■ 停止音效": "■ Stop sound",
   "▦ 网格": "▦ Grid",
   "☰ 列表": "☰ List",
   "⚠️ 外放能收到但偏弱（+{0} dB），需调大音量": "⚠️ Speaker is audible but weak (+{0} dB), turn up the volume",
@@ -2345,5 +2344,15 @@
   "正式版与当前安装包的签名不同，需要先卸载当前版本再安装，卸载会清空 App 内的数据。": "The official version is signed differently from this one, so uninstall this version before installing it. Uninstalling clears the app's data.",
   "打开官网": "Open website",
   "官方频道": "Official channel",
-  "我知道风险，继续使用": "I understand the risk, continue"
+  "我知道风险，继续使用": "I understand the risk, continue",
+  "循环": "Loop",
+  "常用": "Favorites",
+  "已收起 {0} 个": "{0} hidden",
+  "未在播放": "Not playing",
+  "外放中：{0}": "Speaker only: {0}",
+  "送麦中：{0}": "To mic: {0}",
+  "已取消常用 {0} 个": "Removed {0} from favorites",
+  "已设为常用 {0} 个（悬浮窗音效区最上面）": "Added {0} to favorites (top of the floating window sounds)",
+  "取消常用": "Remove from favorites",
+  "设为常用（悬浮窗置顶）": "Add to favorites (top of floating window)"
 }

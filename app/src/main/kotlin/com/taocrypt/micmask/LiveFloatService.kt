@@ -27,6 +27,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import com.taocrypt.micmask.inject.MicInjector
 import com.taocrypt.micmask.ui2.cardPresets
@@ -143,7 +144,8 @@ class LiveFloatService : Service() {
         dockRight = p.getBoolean("lf_right", false); homeY = lp.y
         ballDp = p.getInt("lf_ball_dp", 45).coerceIn(32, 80); ballAlpha = p.getFloat("lf_ball_alpha", 0.9f).coerceIn(0.2f, 1f)
         ps = p.getFloat("lf_panel_scale", 0.85f).coerceIn(0.7f, 1.5f); panelAlpha = p.getFloat("lf_panel_alpha", 1f).coerceIn(0.3f, 1f)
-        lastSfxKey = ""; lastPresetKey = ""; lastModeKey = ""; 
+        lastSfxKey = ""; lastPresetKey = ""; lastModeKey = ""; sfxFold.clear(); sfxFold += p.getStringSet("lf_sfx_fold", emptySet()).orEmpty()
+        
         p.unregisterOnSharedPreferenceChangeListener(prefL); p.registerOnSharedPreferenceChangeListener(prefL)
         // 悬浮球 = App 图标 + 状态色环（灰=未开启，蓝=变声中，橙=AI 还在输出）
         ring = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x00000000); setStroke(dp(3), RING_OFF) }
@@ -559,7 +561,7 @@ class LiveFloatService : Service() {
         fitDefaultWidth()
         // 语音包。round5：播放 / 停止只改按钮文字和颜色，不再整栏重建——以前每次开始 / 结束播放都 removeAllViews 重建，
         // 各分组的横向滚动和面板的纵向滚动都被重置回开头（用户看到的「播放后悬浮窗位置重置」）。素材 / 分组变化需要重建时也先记下滚动位置再恢复。
-        val sk = "${st?.sounds?.joinToString(",") { it.id }}|${st?.packsOff}|${vm != null}"
+        val sk = "${st?.sounds?.joinToString(",") { it.id }}|${st?.packsOff}|${vm != null}|${st?.sfxFav?.sorted()}|${sfxFold.sorted()}"
         if (force || sk != lastSfxKey) {
             if (sk != lastSfxKey || sfxChips.isEmpty()) {
                 lastSfxKey = sk
@@ -623,48 +625,196 @@ class LiveFloatService : Service() {
         }.start()
     }
 
-    /** 音效包按钮：id → 按钮（播放状态变化时就地改字改色） */
-    private val sfxChips = LinkedHashMap<String, Pair<TextView, String>>()
-    private var sfxStop: View? = null
-    /** 各分组横向滚动位置（按分组名记，重建 / 重新挂窗后恢复） */
-    private val sfxScrollX = HashMap<String, Int>()
-    private val sfxScrolls = HashMap<String, HorizontalScrollView>()
+    /**
+     * 音效区（2.1.4-alpha.18 重做）：
+     *  - 每组自动换行排列（以前一组一行横向滑动，素材多了要滑很久）；点组名收起 / 展开，记住
+     *  - 「常用」组排最前（App 里多选素材设为常用）
+     *  - 播放状态只改底色 / 描边、不改文字（以前名字前加符号，按钮变宽、同行按钮跟着挪）：送麦中 = 实底，只外放 = 描边
+     *  - 底部常驻播放条（以前「停止」在顶部忽隐忽现，下面整块跟着跳）：状态、循环、停止、可拖动的进度、音量
+     */
+    private val sfxChips = LinkedHashMap<String, MutableList<TextView>>()
+    /** 各按钮当前画的状态（0 空闲 / 1 送麦中 / 2 外放中），没变就不重设背景 */
+    private val sfxPainted = HashMap<TextView, Int>()
+    /** 收起的分组（按分组 key 记，prefs lf_sfx_fold） */
+    private val sfxFold = HashSet<String>()
+    private var sfxDeck: LinearLayout? = null
+    private lateinit var deckStatus: TextView
+    private lateinit var deckLoop: TextView
+    private lateinit var deckStop: TextView
+    private lateinit var deckSeek: SeekBar
+    private lateinit var deckTime: TextView
+    private lateinit var deckVolBtn: TextView
+    private lateinit var deckVol: SeekBar
+    private var seekDragging = false
+    private var volDragging = false
+    private var deckTickOn = false
+    private val deckTick = object : Runnable { override fun run() {
+        deckTickOn = false
+        val st = vm()?.state?.value
+        if (!expanded || st?.sfxPlaying == null || sfxDeck == null) return
+        if (!seekDragging) {
+            val r = vm()?.sfxProgress()
+            if (r != null) {
+                deckSeek.max = maxOf(1, r[1]); deckSeek.progress = r[0].coerceIn(0, r[1])
+                deckTime.text = "${mmss(r[0])} / ${mmss(r[1])}"
+            }
+        }
+        deckTickOn = true; h.postDelayed(this, 250)
+    } }
+    private fun mmss(samples: Int): String { val sec = samples / SoundBoard.SR; return "%d:%02d".format(sec / 60, sec % 60) }
+
+    /** 自动换行的行容器（按钮按文字宽度排，排不下就换行） */
+    private class FlowRow(ctx: Context, private val gapH: Int, private val gapV: Int) : ViewGroup(ctx) {
+        override fun onMeasure(wSpec: Int, hSpec: Int) {
+            val maxW = View.MeasureSpec.getSize(wSpec) - paddingLeft - paddingRight
+            var x = 0; var y = 0; var lineH = 0
+            for (i in 0 until childCount) {
+                val c = getChildAt(i); if (c.visibility == View.GONE) continue
+                c.measure(View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                if (x > 0 && x + c.measuredWidth > maxW) { x = 0; y += lineH + gapV; lineH = 0 }
+                x += c.measuredWidth + gapH; lineH = maxOf(lineH, c.measuredHeight)
+            }
+            setMeasuredDimension(View.MeasureSpec.getSize(wSpec), y + lineH + paddingTop + paddingBottom)
+        }
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val maxW = r - l - paddingLeft - paddingRight
+            var x = 0; var y = 0; var lineH = 0
+            for (i in 0 until childCount) {
+                val c = getChildAt(i); if (c.visibility == View.GONE) continue
+                if (x > 0 && x + c.measuredWidth > maxW) { x = 0; y += lineH + gapV; lineH = 0 }
+                c.layout(paddingLeft + x, paddingTop + y, paddingLeft + x + c.measuredWidth, paddingTop + y + c.measuredHeight)
+                x += c.measuredWidth + gapH; lineH = maxOf(lineH, c.measuredHeight)
+            }
+        }
+    }
+
+    /** 素材按钮：最小高 40 dp 方便盲点，长名字最多两行省略；点按送麦、长按只外放 */
+    private fun sfxChip(so: SoundBoard.Sound) = TextView(this).apply {
+        text = so.name; setTextColor(Color.WHITE); textSize = 13f * ps; gravity = Gravity.CENTER
+        maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+        maxWidth = (panelW() * 0.62f).toInt(); minHeight = dp(40)
+        background = round(0x33FFFFFF, R2); setPadding(sdp(12), sdp(6), sdp(12), sdp(6))
+        setOnClickListener { cancelHide(); vm()?.playSound(so.id); h.postDelayed({ refresh(true) }, 150) }
+        setOnLongClickListener { cancelHide(); vm()?.playSoundSpeaker(so.id); h.postDelayed({ refresh(true) }, 150); true }
+    }
+
+    private fun deckBtn(text: String, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text; setTextColor(Color.WHITE); textSize = 13f * ps; gravity = Gravity.CENTER; minHeight = dp(40)
+        background = round(0x33FFFFFF, R2); setPadding(sdp(14), sdp(6), sdp(14), sdp(6))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sdp(6) }
+        setOnClickListener { cancelHide(); onClick(); h.postDelayed({ refresh(true) }, 150) }
+    }
+
+    private fun buildDeck(): LinearLayout {
+        deckStatus = TextView(this).apply { setTextColor(0xFF999999.toInt()); textSize = 12f * ps; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        deckLoop = deckBtn(tr("循环")) { vm()?.let { it.setSfxLoop(!it.state.value.sfxLoop) } }
+        deckStop = deckBtn(tr("停止")) { vm()?.stopSound() }
+        deckSeek = SeekBar(this).apply {
+            max = 1000; progress = 0
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, v: Int, fromUser: Boolean) { if (fromUser) deckTime.text = "${mmss(v)} / ${mmss(sb.max)}" }
+                override fun onStartTrackingTouch(sb: SeekBar) { seekDragging = true; cancelHide() }
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    seekDragging = false
+                    if (sb.max > 1) vm()?.sfxSeekTo(sb.progress.toFloat() / sb.max)
+                    scheduleHide()
+                }
+            })
+        }
+        deckTime = TextView(this).apply { setTextColor(0xFFAAAAAA.toInt()); textSize = 11f * ps; typeface = Typeface.MONOSPACE; text = "—" }
+        deckVol = SeekBar(this).apply {
+            max = 150; visibility = View.GONE
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, v: Int, fromUser: Boolean) { if (fromUser) deckVolBtn.text = tr("音量") + " $v%" }
+                override fun onStartTrackingTouch(sb: SeekBar) { volDragging = true; cancelHide() }
+                override fun onStopTrackingTouch(sb: SeekBar) { volDragging = false; vm()?.setSfxGain(sb.progress / 100f); scheduleHide() }
+            })
+        }
+        deckVolBtn = TextView(this).apply {
+            setTextColor(0xFFBBBBBB.toInt()); textSize = 12f * ps; minHeight = dp(40); gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, sdp(8), 0)
+            setOnClickListener { cancelHide(); deckVol.visibility = if (deckVol.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        }
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(0, sdp(6), 0, 0)
+            addView(LinearLayout(this@LiveFloatService).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(deckStatus, LinearLayout.LayoutParams(0, wrap, 1f)); addView(deckLoop); addView(deckStop)
+            })
+            addView(LinearLayout(this@LiveFloatService).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(deckSeek, LinearLayout.LayoutParams(0, wrap, 1f)); addView(deckTime)
+            })
+            addView(LinearLayout(this@LiveFloatService).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(deckVolBtn); addView(deckVol, LinearLayout.LayoutParams(0, wrap, 1f))
+            })
+        }
+    }
 
     private fun rebuildSfx(vm: MainViewModel?, st: UiState?) {
-        sfxScrolls.forEach { (k, v) -> sfxScrollX[k] = v.scrollX }
         val y = bodyScroll?.scrollY ?: 0
-        sfxRow.removeAllViews(); sfxChips.clear(); sfxScrolls.clear(); sfxStop = null
+        sfxRow.removeAllViews(); sfxChips.clear(); sfxPainted.clear(); sfxDeck = null
         sfxHead.forEach { it.visibility = View.VISIBLE }; sfxRow.visibility = View.VISIBLE
         if (vm == null || st == null) return
         if (st.sounds.isEmpty()) sfxRow.addView(chip(tr("去 App 导入素材"), 0x33FFFFFF) { openApp() })
-        val stopWrap = LinearLayout(this).apply { setPadding(0, sdp(2), 0, sdp(2)); visibility = View.GONE
-            addView(chip(tr("■ 停止音效"), 0xFFE5484D.toInt()) { vm()?.stopSound() }) }
-        sfxStop = stopWrap; sfxRow.addView(stopWrap)
-        // 按分组展示：每组一个小标题 + 一行横向滚动
-        st.sounds.filter { it.pack !in st.packsOff }.groupBy { it.pack }.forEach { (pack, list) ->
-            val title = when (pack) { SoundBoard.PACK_FX -> tr("预设音效"); SoundBoard.PACK_LOCAL -> tr("本地音频"); else -> pack }
-            sfxRow.addView(TextView(this).apply { text = "▍$title"; setTextColor(0xFFBBBBBB.toInt()); textSize = 10.5f * ps; setPadding(0, sdp(4), 0, sdp(3)) })
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            list.forEach { so ->
-                val c = chip(so.name, 0x33FFFFFF, onLong = { vm()?.playSoundSpeaker(so.id) }) { vm()?.playSound(so.id) }
-                sfxChips[so.id] = c to so.name; row.addView(c)
-            }
-            val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
-            sfxScrolls[pack] = hs
-            sfxRow.addView(hs)
-            sfxScrollX[pack]?.let { x -> hs.post { hs.scrollTo(x, 0) } }
+        val shown = st.sounds.filter { it.pack !in st.packsOff }
+        val groups = ArrayList<Triple<String, String, List<SoundBoard.Sound>>>()
+        shown.filter { it.id in st.sfxFav }.takeIf { it.isNotEmpty() }?.let { groups += Triple("__fav", tr("常用"), it) }
+        shown.groupBy { it.pack }.forEach { (pack, list) ->
+            groups += Triple(pack, when (pack) { SoundBoard.PACK_FX -> tr("预设音效"); SoundBoard.PACK_LOCAL -> tr("本地音频"); else -> pack }, list)
         }
+        groups.forEach { (key, title, list) ->
+            val folded = key in sfxFold
+            sfxRow.addView(TextView(this).apply {
+                text = "▍$title" + if (folded) "  " + tr("已收起 {0} 个", list.size) else ""
+                setTextColor(0xFFBBBBBB.toInt()); textSize = 10.5f * ps; setPadding(0, sdp(6), 0, sdp(4)); minHeight = dp(32); gravity = Gravity.CENTER_VERTICAL
+                setOnClickListener {
+                    cancelHide()
+                    if (!sfxFold.add(key)) sfxFold.remove(key)
+                    Prefs.main(applicationContext).edit().putStringSet("lf_sfx_fold", HashSet(sfxFold)).apply()
+                    refresh(true)
+                }
+            })
+            if (folded) return@forEach
+            val row = FlowRow(this, sdp(6), sdp(6))
+            list.forEach { so -> val c = sfxChip(so); sfxChips.getOrPut(so.id) { ArrayList() } += c; row.addView(c) }
+            sfxRow.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        if (st.sounds.isNotEmpty()) buildDeck().also { sfxDeck = it; sfxRow.addView(it) }
         bodyScroll?.let { b -> b.post { b.scrollTo(0, y) } }
     }
 
     private fun paintSfx(st: UiState?) {
         val playing = st?.sfxPlaying
-        sfxChips.forEach { (id, p) ->
-            val (c, name) = p; val on = id == playing
-            val t = (if (on) "▶ " else "") + name
-            if (c.text.toString() != t) { c.text = t; c.background = round(if (on) ACCENT else 0x33FFFFFF, R2) }
+        val viaSpk = st?.sfxViaSpeaker == true
+        sfxChips.forEach { (id, list) ->
+            val want = if (id != playing) 0 else if (viaSpk) 2 else 1
+            list.forEach { c ->
+                if (sfxPainted[c] != want) {
+                    sfxPainted[c] = want
+                    c.background = when (want) {
+                        1 -> round(ACCENT, R2)
+                        2 -> GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = dp(R2).toFloat(); setStroke(dp(2), ACCENT) }
+                        else -> round(0x33FFFFFF, R2)
+                    }
+                }
+            }
         }
-        sfxStop?.visibility = if (playing != null) View.VISIBLE else View.GONE
+        if (sfxDeck != null && st != null) {
+            val s = st.sounds.firstOrNull { it.id == playing }
+            deckStatus.text = when { s == null -> tr("未在播放"); viaSpk -> tr("外放中：{0}", s.name); else -> tr("送麦中：{0}", s.name) }
+            deckStatus.setTextColor(if (s == null) 0xFF999999.toInt() else Color.WHITE)
+            deckLoop.background = round(if (st.sfxLoop) ACCENT else 0x33FFFFFF, R2)
+            deckStop.background = round(if (s != null) MUTE_RED else 0x33FFFFFF, R2)
+            deckStop.alpha = if (s != null) 1f else 0.4f; deckStop.isEnabled = s != null
+            deckSeek.isEnabled = s != null
+            if (s == null) { if (!seekDragging) { deckSeek.progress = 0; deckTime.text = "—" } }
+            else if (!deckTickOn) { deckTickOn = true; h.post(deckTick) }
+            val pct = Math.round(st.sfxGain * 100)
+            if (!volDragging) { deckVolBtn.text = tr("音量") + " $pct%"; deckVol.progress = pct }
+        }
         if (st != null) {
             // 音效包全部关闭：整栏（小标题 + 间隔 + 内容）隐藏；开任一包或正在放音效时恢复显示
             val hide = st.sounds.isNotEmpty() && st.sounds.none { it.pack !in st.packsOff } && playing == null
@@ -759,7 +909,7 @@ class LiveFloatService : Service() {
     }
 
     private fun remove() {
-        h.removeCallbacksAndMessages(null)
+        h.removeCallbacksAndMessages(null); deckTickOn = false
         root?.let { runCatching { wm.removeViewImmediate(it) } }
         root = null; running = false
         LiveService.refresh(applicationContext)
