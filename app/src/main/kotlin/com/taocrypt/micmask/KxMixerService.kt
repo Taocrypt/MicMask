@@ -112,6 +112,8 @@ class KxMixerService : Service() {
         mode = p.getInt("km_mode", COMPACT).coerceIn(BALL, RACK)
         val r = FrameLayout(this)
         root = r
+        // test14：面板内输入时（WATCH_OUTSIDE_TOUCH）点面板外 → 收起输入法、恢复不可获焦
+        r.setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_OUTSIDE && imeOn && KxSearchInput.shown == 0) { endEdit(); true } else false }
         ball = makeBall()
         r.addView(ball)
         wm.addView(r, lp)
@@ -362,14 +364,25 @@ class KxMixerService : Service() {
     }
 
     /**
-     * test11：面板窗口始终 FLAG_NOT_FOCUSABLE，不再临时改 flags（test10 的去 NOT_FOCUSABLE + showSoftInput 重试在 vivo OriginOS 真机无效）。
-     * 点面板里的搜索框 → [KxSearchInput] 另开可聚焦的输入界面（首选透明 Activity，700 ms 内没起来改用独立可聚焦浮窗），
-     * 文字逐字回传到这里过滤。[setFocusable] 只剩「确保面板 flags 为原样」一个用途（旧调用点保留），并顺带关掉输入界面。
+     * test14（用户 12-24）：搜索改为直接在面板搜索框里输入——点搜索框时临时去掉面板窗口的 FLAG_NOT_FOCUSABLE
+     * （加 NOT_TOUCH_MODAL + WATCH_OUTSIDE_TOUCH，面板外的触摸照常交给下面的 App），等窗口真正拿到焦点再 showSoftInput；
+     * 输入法「搜索」键、返回键、点面板外、折叠搜索行 / 换模式 / 重建面板时 [endEdit] 恢复不可获焦。
+     * test10 在 vivo OriginOS 上出现过「去掉 NOT_FOCUSABLE 也拿不到输入法焦点」，所以 [EDIT_FOCUS_TIMEOUT_MS] 内窗口没拿到焦点时
+     * 自动退回 test11 的独立输入界面（[KxSearchInput]：透明 Activity / 可聚焦小浮窗），文字照样逐字回传。
      */
     private var imeOn = false
+    private var editWaiting: Runnable? = null
+    private val EDIT_FOCUS_TIMEOUT_MS = 900L
+    private fun imm() = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
     private fun setFocusable(on: Boolean) {
         if (on) { openInput(); return }
+        endEdit()
+    }
+    /** 恢复面板窗口原样（NOT_FOCUSABLE，去掉 ALT_FOCUSABLE_IM / NOT_TOUCH_MODAL / WATCH_OUTSIDE_TOUCH），收起输入法与兜底输入界面 */
+    private fun endEdit() {
+        editWaiting?.let { h.removeCallbacks(it) }; editWaiting = null
         if (KxSearchInput.shown != 0 || KxSearchInput.sink != null) KxSearchInput.close()
+        (searchShow as? android.widget.EditText)?.let { e -> runCatching { imm()?.hideSoftInputFromWindow(e.windowToken, 0) }; e.clearFocus(); e.isActivated = false; e.isFocusableInTouchMode = false; e.isFocusable = false }
         imeOn = false
         val r = root ?: return
         val F = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE; val A = WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
@@ -382,8 +395,32 @@ class KxMixerService : Service() {
         override fun onClosed() { h.post { imeOn = false; searchShow?.isActivated = false } }
     }
     private fun openInput() {
-        if (root == null) return
-        setFocusable(false)   // 先确保面板 flags 原样
+        val r = root ?: return
+        val e = searchShow as? android.widget.EditText
+        if (e == null) { fallbackInput("no field"); return }
+        if (imeOn && e.hasFocus()) { runCatching { imm()?.showSoftInput(e, 0) }; return }
+        imeOn = true; e.isActivated = true
+        val F = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE; val A = WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+        val M = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL; val O = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        lp.flags = (lp.flags and (F or A).inv()) or M or O
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+        runCatching { wm.updateViewLayout(r, lp) }
+        e.isFocusableInTouchMode = true; e.isFocusable = true
+        e.requestFocus(); e.setSelection(e.text?.length ?: 0)
+        val t0 = android.os.SystemClock.uptimeMillis()
+        val tryShow = object : Runnable { override fun run() {
+            if (!imeOn || searchShow !== e) return
+            if (e.hasWindowFocus()) { editWaiting = null; e.requestFocus(); runCatching { imm()?.showSoftInput(e, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }; return }
+            if (android.os.SystemClock.uptimeMillis() - t0 >= EDIT_FOCUS_TIMEOUT_MS) { editWaiting = null; fallbackInput("window focus timeout"); return }
+            h.postDelayed(this, 60L)
+        } }
+        editWaiting = tryShow
+        h.postDelayed(tryShow, 30L)
+    }
+    /** 面板窗口拿不到焦点：恢复不可获焦，改用独立输入界面（test11 路径） */
+    private fun fallbackInput(why: String) {
+        L.i("悬浮调音台搜索：面板内输入不可用（$why），改用独立输入界面")
+        endEdit()
         imeOn = true; searchShow?.isActivated = true
         KxSearchInput.open(this, query, inputSink)
     }
@@ -414,17 +451,29 @@ class KxMixerService : Service() {
         val btn = dp(30f * scale)
         val fieldBg = GradientDrawable().apply { cornerRadius = dp((sy.radius ?: 8f) * scale).toFloat(); setColor(sy.color ?: 0xF2202428.toInt())
             sy.stroke?.let { setStroke(dp(it.width).coerceAtLeast(1), it.color) } }
-        // 显示用的「输入框」：不可聚焦（面板窗口保持 NOT_FOCUSABLE），点按另开输入界面；文字随输入实时更新
-        val show = android.widget.TextView(this).apply {
-            text = query; hint = tr("搜索插件（名称 / 类别 / 拼音首字母）")
+        // test14：真正的输入框——点按时面板临时可获焦、直接弹输入法在这里输入（见 [openInput]），用完恢复不可获焦
+        val show = android.widget.EditText(this).apply {
+            setText(query); hint = tr("搜索插件（名称 / 类别 / 拼音首字母）")
             textSize = (sy.fontSize ?: 13f) * scale; setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(tc); setHintTextColor((tc and 0xFFFFFF) or 0xB3000000.toInt())
             background = fieldBg; setPadding(dp(8f * scale), 0, dp(28f * scale), 0); gravity = Gravity.CENTER_VERTICAL
-            isFocusable = false; isClickable = true
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isFocusable = false; isFocusableInTouchMode = false; isClickable = true; isLongClickable = false
             setOnClickListener { openInput() }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    val t = s?.toString().orEmpty().replace("\n", "").take(40)
+                    if (t != query) { query = t; restoreOpen = -1; searchClear?.invalidate(); skinView?.invalidate() }
+                }
+            })
+            setOnEditorActionListener { _, _, _ -> endEdit(); true }
+            setOnKeyListener { _, code, ev -> if (code == android.view.KeyEvent.KEYCODE_BACK && ev.action == android.view.KeyEvent.ACTION_UP && imeOn) { endEdit(); true } else false }
         }
         searchShow = show
-        val clear = IconView("@clear", ic).apply { setOnClickListener { if (query.isNotEmpty()) { query = ""; show.text = ""; restoreOpen = -1; invalidate(); skinView?.invalidate(); if (KxSearchInput.shown != 0) KxSearchInput.close() } } }
+        val clear = IconView("@clear", ic).apply { setOnClickListener { if (query.isNotEmpty()) { query = ""; show.setText(""); restoreOpen = -1; invalidate(); skinView?.invalidate(); if (KxSearchInput.shown != 0) KxSearchInput.close() } } }
         searchClear = clear
         val field = FrameLayout(this)
         field.addView(show, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -436,7 +485,8 @@ class KxMixerService : Service() {
             isClickable = true
         }
         val toggle = IconView("@chev", ic).apply { contentDescription = tr("搜索") }
-        val sort = IconView("@sort", ic).apply { contentDescription = tr("排序") }
+        // test14：排序按钮图标固定白色（不随皮肤 iconColor）
+        val sort = IconView("@sort", 0xFFFFFFFF.toInt()).apply { contentDescription = tr("排序") }
         fun apply() {
             val open = searchOpen
             field.visibility = if (open) View.VISIBLE else View.GONE
@@ -447,7 +497,7 @@ class KxMixerService : Service() {
         }
         val flip = View.OnClickListener {
             val open = !searchOpen
-            if (!open) { setFocusable(false); if (query.isNotEmpty()) { query = ""; show.text = ""; skinView?.invalidate() } }
+            if (!open) { setFocusable(false); if (query.isNotEmpty()) { query = ""; show.setText(""); skinView?.invalidate() } }
             searchOpen = open
             apply()
         }
