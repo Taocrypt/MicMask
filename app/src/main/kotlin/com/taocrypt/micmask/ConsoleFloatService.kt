@@ -93,7 +93,7 @@ class ConsoleFloatService : Service() {
     @Volatile private var meter: MixMeter? = null
     private val prefs get() = Prefs.main(applicationContext)
     private val screenRx = object : BroadcastReceiver() {
-        override fun onReceive(c: Context?, i: Intent?) { screenOn = i?.action != Intent.ACTION_SCREEN_OFF }
+        override fun onReceive(c: Context?, i: Intent?) { screenOn = i?.action != Intent.ACTION_SCREEN_OFF; h.post { applyBgPlaying() } }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -142,7 +142,7 @@ class ConsoleFloatService : Service() {
         h.removeCallbacksAndMessages(null); ph.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(screenRx) }
         root?.let { runCatching { wm.removeView(it) } }
-        root = null; ball = null; panel = null
+        root = null; ball = null; panel = null; bgVideo = null; bgLayer = null; releaseBg()
     }
 
     // ———— 侧边方块 ————
@@ -241,8 +241,10 @@ class ConsoleFloatService : Service() {
             val p = buildPanel(); panel = p
             r.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             lp.x = prefs.getInt("cm_x", dp(12f)); lp.y = prefs.getInt("cm_y", dp(200f)); update()
+            applyBgPlaying()
             r.post { val (sw, sh) = screen(); val nx = lp.x.coerceIn(0, maxOf(0, sw - r.width)); val ny = lp.y.coerceIn(0, maxOf(0, sh - r.height)); if (nx != lp.x || ny != lp.y) { lp.x = nx; lp.y = ny; update() } }
         } else {
+            bgVideo = null; bgLayer = null; bgImg?.setPlaying(false)
             ball?.visibility = View.VISIBLE
             placeBall(); update()
         }
@@ -259,7 +261,78 @@ class ConsoleFloatService : Service() {
     }
     private fun setChipOn(v: TextView, on: Boolean) { (v.background as? GradientDrawable)?.setColor(if (on) ACCENT else TRACK); v.setTextColor(if (on) ON_ACCENT else TXT) }
 
+    // ———— test19：面板背景（纯色 / 图片 / 动图 / MP4） ————
+    /** 当前皮肤背景图解码结果（按皮肤 id 缓存，展开 / 收起不重解）；视频背景每次建面板新建 [SkinVideo] */
+    private var bgImg: com.taocrypt.micmask.skin.SkinImage? = null
+    private var bgImgKey = ""
+    private var bgVideo: com.taocrypt.micmask.skin.SkinVideo? = null
+    private var bgLayer: View? = null
+    private fun bgKey() = if (sk.hasBg) "${sk.id}|${sk.bgName}|${sk.bgData!!.size}" else ""
+    private fun lowPower() = prefs.getBoolean("skin_lowpower", false)
+    private fun isMp4() = sk.bgName?.lowercase()?.endsWith(".mp4") == true
+    /** 动态背景只在面板展开且亮屏时播放，收起 / 灭屏暂停（省电） */
+    private fun applyBgPlaying() {
+        val on = expanded && screenOn && panel != null
+        bgVideo?.setPlaying(on); bgImg?.setPlaying(on)
+    }
+    private fun releaseBg() { bgImg?.release(); bgImg = null; bgImgKey = "" }
+    private fun ensureBgImage() {
+        val key = bgKey()
+        if (!sk.hasBg || isMp4()) { if (bgImgKey != "") releaseBg(); return }
+        if (key == bgImgKey) return
+        releaseBg(); bgImgKey = key
+        val data = sk.bgData!!; val name = sk.bgName!!; val lp0 = lowPower()
+        ph.post {
+            val img = com.taocrypt.micmask.skin.SkinImage.decode(data, "img/$name", 30, lp0)
+            h.post {
+                if (bgImgKey != key) { img?.release(); return@post }
+                bgImg = img; img?.onFrame = { bgLayer?.invalidate() }
+                bgLayer?.invalidate(); applyBgPlaying()
+            }
+        }
+    }
+    /** 背景层：图片按 cover 裁切 + 不透明度，最后盖暗化（视频时只画暗化，视频在下面一层）；不参与面板测量 */
+    private inner class ConsoleBgLayer : com.taocrypt.micmask.skin.SkinBgFrame.BgLayer(this@ConsoleFloatService) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val dst = RectF()
+        override fun onDraw(c: Canvas) {
+            val img = bgImg
+            if (img != null && !isMp4() && img.w > 0 && img.h > 0) {
+                val r = com.taocrypt.micmask.skin.SkinGeom.fit(width.toFloat(), height.toFloat(), img.w.toFloat(), img.h.toFloat(), "cover")
+                dst.set(r[0], r[1], r[2], r[3]); p.alpha = (sk.bgOpacity.coerceIn(0f, 1f) * 255).toInt()
+                c.save(); c.clipRect(0f, 0f, width.toFloat(), height.toFloat()); img.draw(c, dst, p); c.restore()
+            }
+            if (sk.bgDim > 0.001f) c.drawColor(((sk.bgDim.coerceIn(0f, 1f) * 255).toInt() shl 24))
+        }
+    }
+
+    /** 面板 = [SkinBgFrame]（底色 + 背景层 + 内容）；面板大小只由内容决定，背景（含 MP4）不会撑高面板 */
     private fun buildPanel(): View {
+        val content = buildContent()
+        val pn = com.taocrypt.micmask.skin.SkinBgFrame(this)
+        val rad = dp(sk.radius).toFloat()
+        bgVideo = null; bgLayer = null
+        if (sk.hasBg) {
+            pn.background = GradientDrawable().apply { cornerRadius = rad; setColor(PANEL_BG) }
+            pn.outlineProvider = object : android.view.ViewOutlineProvider() { override fun getOutline(v: View, o: android.graphics.Outline) { o.setRoundRect(0, 0, v.width, v.height, rad) } }
+            pn.clipToOutline = true
+            if (isMp4()) runCatching {
+                val f = java.io.File(java.io.File(cacheDir, "console_bg").apply { mkdirs() }, sk.id.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".mp4")
+                if (!f.isFile || f.length() != sk.bgData!!.size.toLong()) f.writeBytes(sk.bgData!!)
+                val v = com.taocrypt.micmask.skin.SkinVideo(this, f, 30, lowPower(), "cover")
+                v.alpha = sk.bgOpacity.coerceIn(0f, 1f)
+                bgVideo = v; pn.addBg(v)
+            }.onFailure { L.w("调音台视频背景失败：${it.message}") }
+            val layer = ConsoleBgLayer(); bgLayer = layer; pn.addBg(layer)
+            ensureBgImage()
+            // 有背景时内容层只画描边（底色在最下面，图片在中间）
+            content.background = GradientDrawable().apply { cornerRadius = rad; setColor(0); setStroke(dp(1f), sk.stroke) }
+        } else releaseBg()
+        pn.addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        return pn
+    }
+
+    private fun buildContent(): View {
         refreshers.clear()
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -330,7 +403,8 @@ class ConsoleFloatService : Service() {
         sk = ConsoleSkins.store(applicationContext).load(prefs.getString("cm_skin", "").orEmpty())
         ball?.let { it.invalidate(); if (!expanded) update() }
         val r = root ?: return
-        if (expanded) { panel?.let { r.removeView(it) }; val p = buildPanel(); panel = p; r.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)); refreshNow() }
+        if (expanded) { panel?.let { r.removeView(it) }; val p = buildPanel(); panel = p; r.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)); refreshNow(); applyBgPlaying() }
+        else if (!sk.hasBg) releaseBg()
     }
 
     /** test17：标题栏小图标键（锁头复用 kX 皮肤的矢量图标 @lock；@skin = 自绘调色板） */

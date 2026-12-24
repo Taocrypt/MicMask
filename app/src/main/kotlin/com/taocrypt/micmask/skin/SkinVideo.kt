@@ -17,8 +17,12 @@ import java.io.File
  * 皮肤 MP4 背景：MediaExtractor 只选视频轨（音轨不读、不解码、不出声），MediaCodec 直接解到 TextureView，无声循环。
  * 帧率上限按 manifest.maxFps（超出的帧不渲染直接丢）；[setPlaying] false 时停在当前帧；低功耗时只解首帧。
  * 播放前再按规范上限核对一次分辨率与时长（≤1080p、≤30 s），不合格就不播。
+ *
+ * test19 修「视频背景把悬浮窗撑高」（用户实测平铺 / 裁剪都一样）：TextureView 用默认 onMeasure 时，在按内容 WRAP 的面板里
+ * MATCH_PARENT 会先量到父级给的最大尺寸（整屏高）→ 面板被撑大。现在 [onMeasure] 只在父级给 EXACTLY 时取该尺寸，否则量成 0，
+ * 不参与面板测量；FrameLayout 量完内容后再按面板实际大小 EXACTLY 重量一次。铺放按 [fit]（cover / contain / stretch）用 [SkinGeom.videoScale] 做 setTransform。
  */
-class SkinVideo(ctx: Context, private val file: File, maxFps: Int, private val firstFrameOnly: Boolean) : TextureView(ctx), TextureView.SurfaceTextureListener {
+class SkinVideo(ctx: Context, private val file: File, maxFps: Int, private val firstFrameOnly: Boolean, private val fit: String? = "cover") : TextureView(ctx), TextureView.SurfaceTextureListener {
     private val minGapUs = 1_000_000L / maxFps.coerceIn(1, 60)
     private var thread: HandlerThread? = null
     private var h: Handler? = null
@@ -33,6 +37,18 @@ class SkinVideo(ctx: Context, private val file: File, maxFps: Int, private val f
     var onSize: ((Int, Int) -> Unit)? = null
 
     init { surfaceTextureListener = this; isOpaque = false }
+    private var vidW = 0; private var vidH = 0
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        fun dim(spec: Int) = if (MeasureSpec.getMode(spec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(spec) else 0
+        setMeasuredDimension(dim(widthMeasureSpec), dim(heightMeasureSpec))
+    }
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { super.onSizeChanged(w, h, ow, oh); applyFit() }
+    private fun applyFit() {
+        if (width <= 0 || height <= 0 || vidW <= 0 || vidH <= 0) return
+        val k = SkinGeom.videoScale(width.toFloat(), height.toFloat(), vidW.toFloat(), vidH.toFloat(), fit)
+        setTransform(android.graphics.Matrix().apply { setScale(k[0], k[1], width / 2f, height / 2f) })
+    }
 
     fun setPlaying(on: Boolean) { want = on; h?.post { resume() } }
 
@@ -62,7 +78,7 @@ class SkinVideo(ctx: Context, private val file: File, maxFps: Int, private val f
         val dur = if (f.containsKey(MediaFormat.KEY_DURATION)) f.getLong(MediaFormat.KEY_DURATION) else 0L
         require(maxOf(w, hgt) <= SkinPackage.MAX_VIDEO_LONG && minOf(w, hgt) <= SkinPackage.MAX_VIDEO_SHORT) { "video too large ${w}x$hgt" }
         require(dur <= (SkinPackage.MAX_VIDEO_MS + 500) * 1000) { "video too long" }
-        post { onSize?.invoke(w, hgt) }
+        post { vidW = w; vidH = hgt; applyFit(); onSize?.invoke(w, hgt) }
         val c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!)
         c.configure(f, surface, null, 0); c.start(); codec = c
         playing = true; firstShown = false

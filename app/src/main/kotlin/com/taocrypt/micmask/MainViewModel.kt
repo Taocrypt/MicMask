@@ -52,6 +52,8 @@ data class UiState(
 
     val error: String? = null,
     val toast: String? = null,
+    /** test19：从文件导入失败（选了文件但无效）→ 弹窗（标题, 原因），与 kX 导入同一处理；null = 不显示 */
+    val importFail: Pair<String, String>? = null,
 
     // ---------------------------------------------------------------- 录音
     val recording: Boolean = false,
@@ -1030,6 +1032,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toast(msg: String) { _state.value = _state.value.copy(toast = msg) }
+    /** test19：导入失败弹窗（各「从文件导入」入口统一用：机架、皮肤、预设、JamesDSP 预设、脚本、伴奏、音效） */
+    fun importFailed(title: String, reason: String) { _state.value = _state.value.copy(importFail = title to reason) }
+    fun dismissImportFail() { _state.value = _state.value.copy(importFail = null) }
 
     /** 无条件停止（悬浮窗/通知用）：不看状态，一律下发 DISARM */
     fun stopAll() {
@@ -1653,9 +1658,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 bo.toByteArray() } }.getOrNull()
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 when {
-                    bytes == null -> _state.value = _state.value.copy(toast = tr("读取文件失败"))
+                    bytes == null -> importFailed(tr("导入预设失败"), tr("读取文件失败"))
                     PresetMkx.isZip(bytes) -> importPresetMkx(bytes)
-                    else -> importPresetText(String(bytes, Charsets.UTF_8), tr("文件里没有预设分享码"))
+                    else -> importPresetText(String(bytes, Charsets.UTF_8), tr("文件里没有预设分享码"), asDialog = true)
                 }
             }
         }.start()
@@ -1664,7 +1669,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun importPresetMkx(bytes: ByteArray) {
         val u = runCatching { PresetMkx.unpack(bytes) }.getOrElse { e ->
             L.w("导入预设包失败：${e.message}")
-            _state.value = _state.value.copy(toast = tr("导入预设包失败：{0}", (e as? PresetMkx.MkxError)?.let { tr(it.key, *it.args) } ?: tr("预设包格式不对")))
+            importFailed(tr("导入预设失败"), tr("导入预设包失败：{0}", (e as? PresetMkx.MkxError)?.let { tr(it.key, *it.args) } ?: tr("预设包格式不对")))
             return
         }
         val p = u.preset.copy(name = uniquePresetName(u.preset.mode, u.preset.name))
@@ -1679,9 +1684,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         applyUserPreset(p2, u.files)
         _state.value = _state.value.copy(toast = tr("已导入「{0}」到{1}", p2.name, if (p2.mode == 2) tr("声卡") else tr("普通变声")))
     }
-    private fun importPresetText(text: String, none: String): Int {
+    private fun importPresetText(text: String, none: String, asDialog: Boolean = false): Int {
         val p0 = UserPreset.fromShareCode(text)
-        if (p0 == null) { _state.value = _state.value.copy(toast = none); return -1 }
+        if (p0 == null) { if (asDialog) importFailed(tr("导入预设失败"), none) else _state.value = _state.value.copy(toast = none); return -1 }
         val p = p0.copy(name = uniquePresetName(p0.mode, p0.name))
         saveUserPresets(p.mode, _state.value.userPresets[p.mode].orEmpty() + p)
         applyUserPreset(p)
@@ -1838,12 +1843,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }.onFailure { e -> failed += name; L.w("伴奏导入失败（$name）：${e.message}") }
             }
             val st = _state.value
+            val allFail = failed.isNotEmpty() && added.isEmpty()
             _state.value = st.copy(accDecoding = -1f, toast = when {
-                failed.isNotEmpty() && added.isEmpty() -> tr("伴奏导入失败：{0}", failed.joinToString("、"))
+                allFail -> null
                 failed.isNotEmpty() -> tr("已导入 {0} 首，{1} 首失败", added.size, failed.size)
                 added.size == 1 -> tr("已导入伴奏「{0}」", added[0].name)
                 else -> tr("已导入 {0} 首伴奏", added.size)
             })
+            // test19：全部失败 = 选的文件无效 → 弹窗（同其他「从文件导入」）
+            if (allFail) importFailed(tr("导入伴奏失败"), tr("伴奏导入失败：{0}", failed.joinToString("、")))
             // 原来没有当前首（列表空）→ 刚选中的第一首载入注入进程
             if (added.isNotEmpty() && added.any { it.id == st.accCur } && st.accItems.size == added.size) accLoadCur(play = false)
         }.start()
@@ -2199,7 +2207,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { syncKx() }
             }.onFailure { e ->
                 L.e("导入 kX 机架失败", e)
-                _state.value = _state.value.copy(toast = tr("不是可识别的 kX 设置文件（需要 kX 调音台「保存设置」导出的 .kx）"))
+                importFailed(tr("导入机架失败"), tr("不是可识别的 kX 设置文件（需要 kX 调音台「保存设置」导出的 .kx）"))
             }
         }.start()
     }
@@ -2246,7 +2254,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }.onFailure { e ->
                 L.w("导入皮肤失败：${e.message}")
                 val msg = (e as? com.taocrypt.micmask.skin.SkinError)?.let { tr(it.key, *it.args) } ?: tr("不是有效的 .mkxs 皮肤包")
-                _state.value = _state.value.copy(toast = tr("导入皮肤失败：{0}", msg))
+                importFailed(tr("导入皮肤失败"), msg)
             }
         }.start()
     }
@@ -2312,7 +2320,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { pushIfActive(2) }
             }.onFailure { e ->
                 L.e("导入 JamesDSP 预设失败", e)
-                _state.value = _state.value.copy(toast = tr("不是可识别的 JamesDSP 预设（需要 RootlessJamesDSP 导出的 .tar）"))
+                importFailed(tr("导入预设失败"), tr("不是可识别的 JamesDSP 预设（需要 RootlessJamesDSP 导出的 .tar）"))
             }
         }.start()
     }
@@ -2324,7 +2332,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val txt = ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() }.also { require(it.size < 1 shl 20) }.toString(Charsets.UTF_8)
                 val name = u.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
                 setJdsp(_state.value.jdsp.copy(on = true, liveOn = true, live = txt, liveName = name))
-            }.onFailure { _state.value = _state.value.copy(toast = tr("读取脚本失败")) }
+            }.onFailure { importFailed(tr("导入脚本失败"), tr("读取脚本失败")) }
         }.start()
     }
     /** after-211：AI 后期效果。src 见 AiPostFx；变声中即时生效（只 setFx，不重载模型） */
@@ -3775,7 +3783,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (uris.isEmpty() || _state.value.sfxBusy.isNotEmpty()) return
         val ok0 = if (fx) uris.filter { SoundBoard.isMim3(ctx, it) } else uris
         val skipped = uris.size - ok0.size
-        if (ok0.isEmpty()) { _state.value = _state.value.copy(toast = tr("音效包只支持 .mim3 文件")); return }
+        if (ok0.isEmpty()) { importFailed(tr("导入音效包失败"), tr("音效包只支持 .mim3 文件")); return }
         viewModelScope.launch {
             var ok = 0; var fail = ""
             ok0.forEachIndexed { i, u ->
@@ -3783,6 +3791,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { if (fx) SoundBoard.importMim3Uri(ctx, u).size else { SoundBoard.importUri(ctx, u, SoundBoard.PACK_LOCAL); 1 } } }
                     .onSuccess { ok += it }.onFailure { L.e("素材导入失败", it); fail = it.message ?: tr("未知错误") }
             }
+            if (ok == 0 && fail.isNotEmpty()) { _state.value = _state.value.copy(sfxBusy = "", sounds = SoundBoard.list(ctx)); importFailed(if (fx) tr("导入音效包失败") else tr("导入本地音频失败"), tr("失败：{0}", fail)); return@launch }
             _state.value = _state.value.copy(sfxBusy = "", sounds = SoundBoard.list(ctx),
                 toast = tr("已导入 {0} 个", ok) + (if (skipped > 0) tr("，跳过 {0} 个非 .mim3", skipped) else "") + if (fail.isNotEmpty()) tr("，失败：{0}", fail) else "")
         }
@@ -5880,8 +5889,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val mkx = uris.filter { PresetMkx.isPackageExt(ext(it)) }
         val skins = uris.filter { ext(it) == "mkxs" }
         val racks = uris.filter { ext(it) == "kx" || ext(it) == "kxrack" }
-        val own = (mkx + skins + racks).toSet()
+        // test19：.mmcs = 调音台皮肤（.mkxs 仍是 kX 皮肤）
+        val cskins = uris.filter { ext(it) == "mmcs" }
+        val own = (mkx + skins + racks + cskins).toSet()
         mkx.forEach { importPresetFromUri(it) }; skins.forEach { importSkin(it) }; racks.forEach { importKx(it) }
+        cskins.forEach { u -> ConsoleSkins.import(ctx, u, names[u]) { err -> _state.value = _state.value.copy(toast = if (err == null) tr("皮肤已导入并启用") else tr("导入皮肤失败：{0}", err)) } }
         if (own.size == uris.size) return null
         val mim3 = (uris - own).filter { ext(it) == "mim3" || SoundBoard.isMim3(ctx, it) }
         val models = (uris - own - mim3.toSet()).filter { ext(it) in SHARE_MODEL_EXT }

@@ -26,4 +26,25 @@ object SkinGeom {
         return SkinStyle(color = vis(sy.color, SEARCH_DEF.color), radius = sy.radius, stroke = sy.stroke,
             textColor = vis(sy.textColor, SEARCH_DEF.textColor), iconColor = vis(sy.iconColor, SEARCH_DEF.iconColor), fontSize = (sy.fontSize ?: 13f).coerceIn(8f, 24f))
     }
+
+    /**
+     * test19：背景（图片 / 视频）铺放：在 [vw]×[vh] 的面板里放 [sw]×[sh] 的内容，返回目标矩形 [左, 上, 右, 下]（px，相对面板，可超出面板 = 被裁掉）。
+     * cover = 等比放大到铺满、居中裁掉多余；contain = 等比完整显示、居中留边；stretch（及未知值）= 拉伸到面板大小。
+     * 面板尺寸只由内容决定，背景永远按面板算，不反过来改面板大小。
+     */
+    fun fit(vw: Float, vh: Float, sw: Float, sh: Float, mode: String?): FloatArray {
+        if (vw <= 0f || vh <= 0f || sw <= 0f || sh <= 0f || (mode != "cover" && mode != "contain")) return floatArrayOf(0f, 0f, vw, vh)
+        val k = if (mode == "cover") maxOf(vw / sw, vh / sh) else minOf(vw / sw, vh / sh)
+        val w = sw * k; val h = sh * k
+        return floatArrayOf((vw - w) / 2f, (vh - h) / 2f, (vw + w) / 2f, (vh + h) / 2f)
+    }
+
+    /**
+     * TextureView 默认把视频拉伸到视图大小；要做到 [fit] 的效果，setTransform 用以视图中心为支点的缩放 [sx, sy]（= 目标宽 / 视图宽、目标高 / 视图高）。
+     */
+    fun videoScale(vw: Float, vh: Float, sw: Float, sh: Float, mode: String?): FloatArray {
+        val r = fit(vw, vh, sw, sh, mode)
+        if (vw <= 0f || vh <= 0f) return floatArrayOf(1f, 1f)
+        return floatArrayOf((r[2] - r[0]) / vw, (r[3] - r[1]) / vh)
+    }
 }

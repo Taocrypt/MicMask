@@ -107,7 +107,7 @@
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/zip" />
             </intent-filter>
-            <!-- test12：按后缀认 .mvscp 预设包（test13 改名，旧 .mkx 照认）/ .mkxs 皮肤 / .kxrack 机架（文件管理器给的 MIME 常是 */* 或 octet-stream） -->
+            <!-- test12：按后缀认 .mvscp 预设包（test13 改名，旧 .mkx 照认）/ .mkxs 皮肤 / .mmcs 调音台皮肤（test19）/ .kxrack 机架（文件管理器给的 MIME 常是 */* 或 octet-stream） -->
             <intent-filter android:label="@string/share_label">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -121,6 +121,8 @@
                 <data android:pathPattern=".*\\.mkx" />
                 <data android:pathPattern=".*\\..*\\.mkx" />
                 <data android:pathPattern=".*\\.mkxs" />
+                <data android:pathPattern=".*\\.mmcs" />
+                <data android:pathPattern=".*\\..*\\.mmcs" />
                 <data android:pathPattern=".*\\.kxrack" />
             </intent-filter>
         </activity>

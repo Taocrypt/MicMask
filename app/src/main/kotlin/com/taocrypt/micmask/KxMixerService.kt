@@ -324,15 +324,16 @@ class KxMixerService : Service() {
             val scale = prefs.getFloat("km_scale", 1f).coerceIn(0.7f, 1.6f)
             val sv = SkinView(this, useRes, lay, host, scale)
             sv.marqueePaused = mqPaused
-            val pn = FrameLayout(this)
+            // test19：SkinBgFrame：视频背景不参与测量，面板高度只由皮肤内容决定（修视频背景撑高面板）
+            val pn = com.taocrypt.micmask.skin.SkinBgFrame(this)
             val rad = (lay.bg?.style?.over(useRes.fallback("background"))?.radius ?: 14f) * resources.displayMetrics.density * scale
             pn.outlineProvider = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, rad) } }
             pn.clipToOutline = true
             lay.bg?.video?.let { path ->
                 useRes.loaded.file(path)?.let { f ->
-                    val v = SkinVideo(this, f, useRes.maxFps, SkinStore(applicationContext).lowPower)
+                    val v = SkinVideo(this, f, useRes.maxFps, SkinStore(applicationContext).lowPower, lay.bg?.fit)
                     video = v
-                    pn.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    pn.addBg(v)
                 }
             }
             pn.addView(sv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))

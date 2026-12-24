@@ -444,6 +444,8 @@ fun V2App(vm: MainViewModel) {
             }
         }
         if (mv2ConsentAsk) Mv2EncoderDialog(vm, vm.mvxEncoderReady(), onDismiss = { mv2ConsentAsk = false }, onImport = { mv2Picker.launch(arrayOf("*/*")) })
+        // test19：各「从文件导入」入口选了无效文件 → 统一弹窗说明原因（机架 / 皮肤 / 预设 / JamesDSP 预设 / 脚本 / 伴奏 / 音效）
+        st.importFail?.let { (t, r) -> ImportFailDialog(t, r) { vm.dismissImportFail() } }
         if (st.monSpeakerAsk) {
             WindowDialog(show = true, title = tr("外放时打开耳返？"), onDismissRequest = { vm.monSpeakerDone(false) }) {
                 Text(tr("现在没有戴耳机。耳返会从扬声器放出变声后的声音，再被麦克风收进去，容易啸叫或产生回音，对方也会听到。建议先戴耳机。"), fontSize = 14.sp)
@@ -1008,7 +1010,7 @@ private fun PresetBar(vm: MainViewModel, st: UiState, mode: Int, builtins: List<
     var importing by remember { mutableStateOf(false) }
     val miss = rememberImportMiss()
     ImportMissDialog(miss)
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importPresetFromUri(u) else if (mode == 2) miss.value = tr("场景预设") }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importPresetFromUri(u) else miss.value = if (mode == 2) tr("场景预设") else tr("预设") }
     if (importing) WindowDialog(show = true, title = tr("导入预设"), onDismissRequest = { importing = false }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(tr("从剪贴板导入"), onClick = { importing = false; vm.importPresetFromClipboard() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
@@ -2413,7 +2415,9 @@ private fun JdspSlider(label: String, v: Float, min: Float, max: Float, text: St
             Text(label, Modifier.weight(1f), fontSize = 13.sp, color = if (enabled) MiuixTheme.colorScheme.onSurface else Summary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             Text(text, fontSize = 12.sp, color = Summary, maxLines = 1)
         }
-        Slider(value = v.coerceIn(min, max), onValueChange = onChange, valueRange = min..max, enabled = enabled)
+        // test19：改用调音台（伴奏音量 / 闪避压低）同一个小号拖动条 ThinSlider（24 dp 高、3 dp 轨道、6 dp 拇指），数值范围与连续拖动不变
+        val span = (max - min).takeIf { it > 0f } ?: 1f
+        ThinSlider(value = (v.coerceIn(min, max) - min) / span, onValueChange = { onChange((min + it * span).coerceIn(min, max)) }, enabled = enabled)
     }
 }
 
@@ -2869,8 +2873,11 @@ private fun fmtDb(v: Float) = "${if (v > 0) "+" else ""}${"%.1f".format(v)}dB"
 @Composable
 private fun SoundCardRack(vm: MainViewModel, st: UiState) {
     val p = st.fxCard; val j = st.jdsp
-    val presetPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importJdspPreset(u) }
-    val eelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.loadLiveprog(u) }
+    // test19：「高级」从文件导入预设 / 选脚本：没选文件也弹 kX 同款「没有想导入的…？」（无效文件由 ViewModel 弹 importFail）
+    val jmiss = rememberImportMiss()
+    ImportMissDialog(jmiss)
+    val presetPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importJdspPreset(u) else jmiss.value = tr("预设") }
+    val eelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.loadLiveprog(u) else jmiss.value = tr("脚本") }
     Column {
         SectionHead(tr("场景预设"), vm, st)
         PresetBar(vm, st, 2, cardPresets.map { it.first }) { i -> vm.applyFxPreset(2, cardPresets[i].first, cardPresets[i].second) }
@@ -3063,9 +3070,12 @@ private fun SfxHeader(vm: MainViewModel, st: UiState, open: (String) -> Unit) {
     var fxNoPick by remember { mutableStateOf(false) }
     val fxPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) vm.importSounds(uris, fx = true) else fxNoPick = true }
     if (fxNoPick) NoPickDialog(tr("没有想导入的音效包？"), com.taocrypt.micmask.repo.ResourcePage.SOUNDPACK) { fxNoPick = false }
-    val localPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) vm.importSounds(uris, fx = false) }
+    // test19：本地音频 / 添加音效没选文件也弹 kX 同款提示
+    val smiss = rememberImportMiss()
+    ImportMissDialog(smiss)
+    val localPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) vm.importSounds(uris, fx = false) else smiss.value = tr("本地音频") }
     var pendingAdd by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
-    val addPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) pendingAdd = uris }
+    val addPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) pendingAdd = uris else smiss.value = tr("音效") }
     if (pendingAdd.isNotEmpty()) {
         val groups = remember { vm.fxGroups() }
         var g by remember { mutableStateOf(groups.firstOrNull { it != com.taocrypt.micmask.SoundBoard.PACK_FX } ?: tr("我的音效")) }

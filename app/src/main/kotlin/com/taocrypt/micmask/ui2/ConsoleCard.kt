@@ -245,7 +245,10 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
     var askCap by remember { mutableStateOf(false) }
     var pickApps by remember { mutableStateOf(false) }
     // test14：一次可选多个文件
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { us -> if (us.isNotEmpty()) vm.importAccs(us) }
+    // test19：没选文件弹 kX 同款「没有想导入的伴奏？」
+    val miss = rememberImportMiss()
+    ImportMissDialog(miss)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { us -> if (us.isNotEmpty()) vm.importAccs(us) else miss.value = tr("伴奏") }
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(tr("伴奏"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
