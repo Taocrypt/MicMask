@@ -11,8 +11,7 @@ import com.taocrypt.micmask.inject.MixMeter
  *  - 虚拟声卡 = 声卡模式（liveMode 2）在运行；点 = [MainViewModel.startMode] (2)（在跑就停，其他模式在跑就切过来）。
  *  - 耳返 = [UiState.liveMonitor]；点 = [MainViewModel.requestLiveMonitor]（外放时 App 内弹确认、悬浮窗 4 秒内再点确认，同变声悬浮窗）。
  *  - 降噪 = [UiState.liveAec]（通话录音源回声消除 + 降噪，同变声悬浮窗「降噪」；变声中切换会重启一次）。
- *  - 音效包：test19 起不再映射「音效」通道静音（test17 的推断有误）。点 = 跳到调音台的「音效包」页（悬浮窗第三页签「音效」、
- *    App 卡里的「音效包」区块，见 [ConsoleSfx]）；有音效正在送麦时高亮。
+ *  - （test20 起快捷行不再有「音效包」跳转键；音效页签 / 区块本身保留，见 [ConsoleSfx]）
  *  - 回荡 = 人声回音（延迟回声，复用效果链现有的回声 FxChain.P_ECHO / P_ECHO_FB / P_ECHO_MS，见 [ConsoleEcho]）；test19 起不再改混响
  *    （test17 当成混响是理解错了）。开 = 按「回荡程度」（Prefs cm_echo_amt，默认 50 %）写湿声与反馈、延迟限 120–250 ms；关 = 回声湿声置 0。
  *    作用于当前变声模式那一页的效果（普通变声改普通页，其余改声卡页）。调音台卡 / 悬浮窗里开着时可调程度（同说话闪避）。
@@ -24,7 +23,7 @@ object ConsoleQuick {
     const val Q_VSC = 0
     const val Q_MON = 1
     const val Q_NR = 2
-    const val Q_SFX = 3
+    // 3 = 原「音效包」（test20 移除），编号不复用
     const val Q_REV = 4
     const val Q_DUCK = 5
 
@@ -39,19 +38,16 @@ object ConsoleQuick {
         Item(Q_VSC, tr("虚拟声卡"), st.liveOn && st.liveMode == 2),
         Item(Q_MON, tr("耳返"), st.liveMonitor),
         Item(Q_NR, tr("降噪"), st.liveAec),
-        Item(Q_SFX, tr("音效包"), ConsoleSfx.quickOn(st.sounds, st.sfxPlaying)),
         Item(Q_REV, tr("回荡"), echoOn(st)),
         Item(Q_DUCK, tr("闪避"), (st.mix.getOrNull(ConsoleMix.P_DUCK) ?: 0f) > 0.5f),
     )
 
-    /** [openSfx]：「音效包」键 = 打开调音台的音效包页（悬浮窗切页签 / App 卡展开区块），由调用方给 */
-    fun toggle(vm: MainViewModel, id: Int, fromFloat: Boolean, openSfx: () -> Unit = {}) {
+    fun toggle(vm: MainViewModel, id: Int, fromFloat: Boolean) {
         val st = vm.state.value
         when (id) {
             Q_VSC -> vm.startMode(2)
             Q_MON -> vm.requestLiveMonitor(!st.liveMonitor, fromFloat = fromFloat)
             Q_NR -> vm.toggleLiveAecAnywhere()
-            Q_SFX -> openSfx()
             Q_REV -> setEcho(vm, !echoOn(st))
             Q_DUCK -> vm.setMix(ConsoleMix.P_DUCK, if ((st.mix.getOrNull(ConsoleMix.P_DUCK) ?: 0f) > 0.5f) 0f else 1f)
         }

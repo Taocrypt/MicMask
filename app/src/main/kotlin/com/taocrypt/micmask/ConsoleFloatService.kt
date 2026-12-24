@@ -450,11 +450,11 @@ class ConsoleFloatService : Service() {
     /** 第一页：通道条 */
     private fun mainPage(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        // test17：快捷开关（虚拟声卡 / 耳返 / 降噪 / 音效包 / 回荡 / 闪避），与 App 内调音台卡同一套（ConsoleQuick）
+        // test17：快捷开关（虚拟声卡 / 耳返 / 降噪 / 回荡 / 闪避；test20 去掉「音效包」跳转键），与 App 内调音台卡同一套（ConsoleQuick）
         val quick = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val qs = HashMap<Int, TextView>()
         for (it in ConsoleQuick.items(st() ?: UiState())) {
-            val c = chip(it.label) { val v = vm(); if (v == null) needApp() else { ConsoleQuick.toggle(v, it.id, fromFloat = true) { setPage(ConsoleSfx.PAGE_SFX) }; h.postDelayed({ refreshNow() }, 60) } }
+            val c = chip(it.label) { val v = vm(); if (v == null) needApp() else { ConsoleQuick.toggle(v, it.id, fromFloat = true); h.postDelayed({ refreshNow() }, 60) } }
             c.textSize = 11f; c.setPadding(dp(7f), dp(4f), dp(7f), dp(4f))
             qs[it.id] = c
             quick.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (quick.childCount > 0) leftMargin = dp(4f) })

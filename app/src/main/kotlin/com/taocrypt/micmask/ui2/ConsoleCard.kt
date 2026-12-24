@@ -8,8 +8,6 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -148,13 +146,8 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             Text(status, Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary, maxLines = 2)
             if (!open) return@Column
             // test17：快捷开关 + 基本信息（模式 · 链路延迟 · 伴奏延后），与调音台悬浮窗同一套
-            // test19：「音效包」键 = 展开下面的「音效包」区块并滚到它
-            var sfxOpen by remember { mutableStateOf(pf.getBoolean(com.taocrypt.micmask.ConsoleSfx.OPEN_KEY, false)) }
-            val setSfxOpen = { v: Boolean -> sfxOpen = v; pf.edit().putBoolean(com.taocrypt.micmask.ConsoleSfx.OPEN_KEY, v).apply() }
-            val sfxBring = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
-            var sfxJump by remember { mutableIntStateOf(0) }
-            LaunchedEffect(sfxJump) { if (sfxJump > 0) { delay(120); runCatching { sfxBring.bringIntoView() } } }
-            QuickRow(vm, st) { setSfxOpen(true); sfxJump++ }
+            // test20：快捷行不再有「音效包」跳转键，App 卡里的「音效包」区块也整个移除（音效包只在调音台悬浮窗「音效」页签）
+            QuickRow(vm, st)
             Text(com.taocrypt.micmask.ConsoleQuick.infoLine(st, lat, mt), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
             var edit by remember { mutableIntStateOf(0) }
@@ -176,7 +169,6 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             DuckSection(vm, st)
             EchoSection(vm, st)
             AccSection(vm, st, mt)
-            Box(Modifier.bringIntoViewRequester(sfxBring)) { SfxSection(vm, st, sfxOpen, setSfxOpen) }
             ConsoleSkinSection(vm)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.End) {
                 MiniBtn(tr("恢复默认")) { vm.resetMix() }
@@ -373,14 +365,14 @@ private fun StepKey(t: String, onClick: () -> Unit) {
     }
 }
 
-/** test17：快捷开关一行（横向可滑）：虚拟声卡 / 耳返 / 降噪 / 音效包 / 回荡 / 闪避（见 ConsoleQuick） */
+/** test17：快捷开关一行（横向可滑）：虚拟声卡 / 耳返 / 降噪 / 回荡 / 闪避（见 ConsoleQuick；test20 去掉「音效包」跳转键） */
 @Composable
-private fun QuickRow(vm: MainViewModel, st: UiState, openSfx: () -> Unit) {
+private fun QuickRow(vm: MainViewModel, st: UiState) {
     val cs = MiuixTheme.colorScheme
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (q in com.taocrypt.micmask.ConsoleQuick.items(st)) {
             Box(Modifier.clip(RoundedCornerShape(14.dp)).background(if (q.on) cs.primary else cs.secondaryContainer)
-                .clickable { com.taocrypt.micmask.ConsoleQuick.toggle(vm, q.id, fromFloat = false, openSfx) }.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                .clickable { com.taocrypt.micmask.ConsoleQuick.toggle(vm, q.id, fromFloat = false) }.padding(horizontal = 12.dp, vertical = 6.dp)) {
                 Text(q.label, fontSize = 13.sp, maxLines = 1, color = if (q.on) cs.onPrimary else cs.onSecondaryContainer, fontWeight = if (q.on) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
@@ -436,67 +428,6 @@ private fun EchoSection(vm: MainViewModel, st: UiState) {
                     onTapValue = { set(com.taocrypt.micmask.ConsoleEcho.DEFAULT) }, onValue = { set(it) })
             }
         }
-    }
-}
-
-/**
- * test19：「音效包」区块：音效包里导入的音效（[UiState.sounds] 的音效包那一栏，App 卡里不看悬浮窗显示开关，全部列出），
- * 卡片 / 列表切换（cm_sfx_view，与调音台悬浮窗共用），点一项送麦（[MainViewModel.playSound]，再点停止，正在送的高亮），
- * 长按本机试听（[MainViewModel.previewSound]，同 App 音效包页点卡片）；没有音效时引导去音效包页导入。
- */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-private fun SfxSection(vm: MainViewModel, st: UiState, open: Boolean, setOpen: (Boolean) -> Unit) {
-    val ctx = LocalContext.current
-    val pf = remember { com.taocrypt.micmask.Prefs.main(ctx) }
-    val cs = MiuixTheme.colorScheme
-    val summary = cs.onSurfaceVariantSummary
-    var view by remember { mutableIntStateOf(com.taocrypt.micmask.ConsoleSfx.view(pf.getInt(com.taocrypt.micmask.ConsoleSfx.VIEW_KEY, 0))) }
-    val secs = com.taocrypt.micmask.ConsoleSfx.sections(st.sounds, st.sfxPlaying, st.packsOff, hideOff = false)
-    val n = secs.sumOf { it.entries.size }
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }, verticalAlignment = Alignment.CenterVertically) {
-            Text((if (open) "▾ " else "▸ ") + tr("音效包"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(tr(" {0} 个", n), Modifier.weight(1f), fontSize = 12.sp, color = summary)
-            if (open && st.sfxPlaying != null) { MiniBtn(tr("■ 停止"), color = androidx.compose.ui.graphics.Color(0xFFE5484D)) { vm.stopSound() }; Spacer(Modifier.width(6.dp)) }
-            if (open && n > 0) MiniBtn(if (view == com.taocrypt.micmask.ConsoleSfx.VIEW_GRID) tr("▦ 卡片") else tr("☰ 列表")) {
-                view = com.taocrypt.micmask.ConsoleSfx.nextView(view); pf.edit().putInt(com.taocrypt.micmask.ConsoleSfx.VIEW_KEY, view).apply()
-            }
-        }
-        if (!open) return@Column
-        if (com.taocrypt.micmask.ConsoleSfx.empty(st.sounds, st.packsOff, hideOff = false) != com.taocrypt.micmask.ConsoleSfx.Empty.NONE) {
-            Text(tr("还没有音效：在「音效包」页添加 mp3 音效或导入 .mim3 音效包"), fontSize = 12.sp, color = summary)
-            MiniBtn(tr("去导入音效"), primary = true) { vm.setSfxTab(0); PageJump.go(2) }
-            return@Column
-        }
-        val grid = view == com.taocrypt.micmask.ConsoleSfx.VIEW_GRID
-        Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (sec in secs) {
-                Text("▍" + (if (sec.preset) tr("预设音效") else sec.pack) + tr(" {0} 个", sec.entries.size), fontSize = 12.sp, color = summary, modifier = Modifier.padding(top = 2.dp))
-                @Composable fun cell(e: com.taocrypt.micmask.ConsoleSfx.Entry, m: Modifier) {
-                    val prev = st.sfxPreview == e.id
-                    Box(m.clip(RoundedCornerShape(10.dp)).background(if (e.playing) cs.primary else cs.secondaryContainer)
-                        .combinedClickable(onClick = { vm.playSound(e.id) }, onLongClick = { vm.previewSound(e.id) })
-                        .padding(horizontal = 8.dp, vertical = if (grid) 8.dp else 6.dp), contentAlignment = if (grid) Alignment.Center else Alignment.CenterStart) {
-                        val fg = if (e.playing) cs.onPrimary else cs.onSecondaryContainer
-                        if (grid) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text((if (prev) "▶ " else "") + e.name, fontSize = 13.sp, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (e.playing) tr("送麦中") else e.dur, fontSize = 10.sp, color = fg.copy(alpha = 0.75f), maxLines = 1)
-                        } else Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text((if (prev) "▶ " else "") + e.name, Modifier.weight(1f), fontSize = 13.sp, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (e.playing) tr("送麦中") else e.dur, fontSize = 11.sp, color = fg.copy(alpha = 0.75f), maxLines = 1)
-                        }
-                    }
-                }
-                if (grid) sec.entries.chunked(com.taocrypt.micmask.ConsoleSfx.GRID_COLS).forEach { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        row.forEach { e -> cell(e, Modifier.weight(1f)) }
-                        repeat(com.taocrypt.micmask.ConsoleSfx.GRID_COLS - row.size) { Spacer(Modifier.weight(1f)) }
-                    }
-                } else sec.entries.forEach { e -> cell(e, Modifier.fillMaxWidth()) }
-            }
-        }
-        Text(tr("点一下送进麦克风，再点停止；长按本机试听"), fontSize = 11.sp, color = summary)
     }
 }
 

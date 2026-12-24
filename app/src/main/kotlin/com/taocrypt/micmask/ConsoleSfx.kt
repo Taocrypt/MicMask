@@ -1,7 +1,7 @@
 package com.taocrypt.micmask
 
 /**
- * test19：调音台「音效」页（调音台悬浮窗第三个页签 + App 内调音台卡里的「音效包」区块）的纯规则
+ * test19：调音台「音效」页（调音台悬浮窗第三个页签；test20 起 App 内调音台卡不再有「音效包」区块）的纯规则
  * （不碰 Android API、不调 tr()，JVM 单测 ConsoleSfxTest）。
  *
  * 数据源不另造：就是音效包功能里的 [UiState.sounds]（[SoundBoard.list]，files/sounds/<分组>/），只取「音效包」那一栏
@@ -17,6 +17,7 @@ object ConsoleSfx {
     const val PAGE_SFX = 2
     const val PAGE_KEY = "cm_page"
     const val VIEW_KEY = "cm_sfx_view"
+    /** test19 App 卡「音效包」区块展开状态；test20 区块移除后不再使用 */
     const val OPEN_KEY = "cm_sfx_open"
     const val VIEW_GRID = 0
     const val VIEW_LIST = 1
@@ -61,6 +62,6 @@ object ConsoleSfx {
     fun signature(sounds: List<SoundBoard.Sound>, packsOff: Set<String>, view: Int): String =
         sounds.filter(::isSfx).joinToString(",") { it.id } + "|" + packsOff.sorted().joinToString(",") + "|" + view(view)
 
-    /** 快捷行「音效包」键高亮：有音效正在送麦（点它跳到音效页） */
+    /** 有音效正在送麦（test19 用于快捷行「音效包」键高亮；test20 起快捷行去掉该键，判定保留） */
     fun quickOn(sounds: List<SoundBoard.Sound>, playing: String?): Boolean = playing != null && sounds.any { it.id == playing && isSfx(it) }
 }
