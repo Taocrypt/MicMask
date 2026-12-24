@@ -334,7 +334,17 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                 else tr("发送里的伴奏按人声链路延迟自动延后，与你的人声对齐；耳返里的伴奏不延后。"), fontSize = 12.sp, color = summary)
         }
     }
-    if (askCap) WindowDialog(show = true, title = tr("抓取播放的伴奏"), summary = tr("请佩戴耳机：外放会被麦克风再录一次，对方会听到两遍伴奏。部分 App 禁止被捕获（或有版权保护），这种情况下抓不到声音。"),
+    // test20：第一次切到「抓取」先弹伴奏抓取使用须知（「我已了解」后记住；取消不切换），之后照旧弹佩戴耳机提示
+    val ctx = LocalContext.current
+    var noticeOk by remember { mutableStateOf(com.taocrypt.micmask.AccCapNotice.acked(ctx)) }
+    if (askCap && !noticeOk) WindowDialog(show = true, title = com.taocrypt.micmask.AccCapNotice.title(), summary = com.taocrypt.micmask.AccCapNotice.text(),
+        onDismissRequest = { askCap = false }) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(tr("取消"), onClick = { askCap = false }, modifier = Modifier.weight(1f))
+            TextButton(tr("我已了解"), onClick = { com.taocrypt.micmask.AccCapNotice.ack(ctx); noticeOk = true }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+        }
+    }
+    else if (askCap) WindowDialog(show = true, title = tr("抓取播放的伴奏"), summary = tr("请佩戴耳机：外放会被麦克风再录一次，对方会听到两遍伴奏。部分 App 禁止被捕获（或有版权保护），这种情况下抓不到声音。"),
         onDismissRequest = { askCap = false }) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(tr("取消"), onClick = { askCap = false }, modifier = Modifier.weight(1f))

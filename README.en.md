@@ -170,6 +170,7 @@ Upstream and third-party notices are in [NOTICE.md](NOTICE.md).
 
 - This project is for learning and entertainment only. Using it to impersonate others, defraud, harass, or for any illegal purpose is prohibited; users bear full responsibility.
 - Obtain the rights holder's permission before using someone else's voice model; using the voice of a real person or character may affect other people's rights. Label synthetic content where the law requires it.
+- Backing track capture is intended only for lawful personal use, such as adding music to your own voice in calls, livestreams, or in-game voice chat. Do not use it to record, save, or distribute copyrighted music, video, or other audio from other apps, or to circumvent any copyright protection measures. You alone are responsible for any infringement and all other legal consequences arising from such use; this software and its developers bear no liability.
 - The above is a usage reminder, not legal advice.
 
 ## License

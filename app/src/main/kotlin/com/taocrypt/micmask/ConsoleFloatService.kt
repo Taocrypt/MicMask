@@ -116,6 +116,18 @@ class ConsoleFloatService : Service() {
     private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()
     private fun vm(): MainViewModel? = MainViewModel.current
     private fun st(): UiState? = vm()?.state?.value
+    /** test20：伴奏抓取使用须知（悬浮层对话框）：「我已了解」→ 记住并 [onOk]；取消 / 返回 = 不切换 */
+    private fun capNotice(onOk: () -> Unit) {
+        runCatching {
+            val d = android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(AccCapNotice.title()).setMessage(AccCapNotice.text())
+                .setNegativeButton(tr("取消"), null)
+                .setPositiveButton(tr("我已了解")) { _, _ -> AccCapNotice.ack(this); onOk() }
+                .create()
+            d.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+            d.show()
+        }.onFailure { L.w("伴奏抓取使用须知对话框打不开：${it.message}"); android.widget.Toast.makeText(this, tr("请先在 App 调音台里切换到「抓取播放」并确认使用须知"), android.widget.Toast.LENGTH_LONG).show() }
+    }
     private fun needApp(): Boolean { if (vm() != null) return false; android.widget.Toast.makeText(this, tr("请先打开 MicMask"), android.widget.Toast.LENGTH_SHORT).show(); return true }
 
     private fun add() {
@@ -542,7 +554,11 @@ class ConsoleFloatService : Service() {
         sv.addView(col)
         val srcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val srcs = listOf(tr("关"), tr("抓取播放"), tr("导入文件")).mapIndexed { i, t ->
-            chip(t) { if (!needApp()) { if (i == 1 && st()?.accSrc != 1) android.widget.Toast.makeText(this, tr("请佩戴耳机：外放的伴奏会被麦克风再录一次。"), android.widget.Toast.LENGTH_SHORT).show(); vm()?.setAccSrc(i); refreshNow() } }
+            chip(t) { if (!needApp()) {
+                val go = { if (i == 1 && st()?.accSrc != 1) android.widget.Toast.makeText(this, tr("请佩戴耳机：外放的伴奏会被麦克风再录一次。"), android.widget.Toast.LENGTH_SHORT).show(); vm()?.setAccSrc(i); refreshNow() }
+                // test20：第一次切到「抓取」先确认伴奏抓取使用须知（悬浮窗上的系统对话框；取消不切换）
+                if (i == 1 && st()?.accSrc != 1 && !AccCapNotice.acked(this)) capNotice { go() } else go()
+            } }
                 .also { srcRow.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(4f) }) }
         }
         col.addView(srcRow)
