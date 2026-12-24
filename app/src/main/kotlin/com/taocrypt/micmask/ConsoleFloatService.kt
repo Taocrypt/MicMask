@@ -579,14 +579,17 @@ class ConsoleFloatService : Service() {
         val posRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val posChips = ConsoleQuick.echoPosLabels().mapIndexed { i, t ->
             chip(t) { val v = vm(); if (v == null) needApp() else { ConsoleQuick.setEchoPos(v, i); h.postDelayed({ refreshNow() }, 60) } }.also { c ->
-                c.textSize = 10f; c.setPadding(dp(4f), dp(3f), dp(4f), dp(3f))
-                posRow.addView(c, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(3f) })
+                // test21：按文字长度自适应宽度（wrap_content + 内边距），不等宽
+                c.textSize = 10f; c.setPadding(dp(7f), dp(3f), dp(7f), dp(3f))
+                posRow.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (i > 0) leftMargin = dp(3f) })
             }
         }
         val monChip = chip(tr("耳返也加")) { val v = vm(); val s = st(); if (v == null || s == null) needApp() else { ConsoleQuick.setEchoMon(v, !ConsoleQuick.echoMon(s)); h.postDelayed({ refreshNow() }, 60) } }
             .apply { textSize = 10f; setPadding(dp(5f), dp(3f), dp(5f), dp(3f)) }
         posRow.addView(monChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(4f) })
-        echoSec.addView(posRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // 选项不等宽后总宽可能超出浮层：放进横向滚动（窄屏 / 英文时可左右滑）
+        echoSec.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(posRow) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         echoSec.addView(tv(tr("再次长按按键或点浮层外关闭"), 10f, SUB).apply { setPadding(dp(2f), dp(5f), 0, 0) })
         addPopSec(ConsoleQuick.Q_REV, tr("回荡"), echoSec)
         // test21：说话闪避的压低量（-3 … -30 dB，默认 -12，同 App 卡；滑块往右 = 压得更多，− / + 每次 1 dB，点数值回默认），放进长按闪避键弹出的浮层

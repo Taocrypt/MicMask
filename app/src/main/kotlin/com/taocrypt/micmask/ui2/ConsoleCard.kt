@@ -452,15 +452,15 @@ private fun EchoSection(vm: MainViewModel, st: UiState) {
     }
 }
 
-/** test20：紧凑分段（回荡位置用），不带外边距 */
+/** test20：紧凑分段（回荡位置用），不带外边距；test21：每段按文字长度自适应宽度（内容宽 + 左右内边距，不等宽），放不下时横向滑动 */
 @Composable
 private fun MiniSeg(labels: List<String>, sel: Int, onSel: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MiuixTheme.colorScheme.secondaryContainer).padding(2.dp)) {
+    Row(Modifier.clip(RoundedCornerShape(10.dp)).background(MiuixTheme.colorScheme.secondaryContainer).horizontalScroll(rememberScrollState()).padding(2.dp)) {
         labels.forEachIndexed { i, t ->
             val on = i == sel
-            Box(Modifier.weight(1f).height(28.dp).clip(RoundedCornerShape(8.dp)).background(if (on) MiuixTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
-                .clickable { onSel(i) }, contentAlignment = Alignment.Center) {
-                Text(t, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+            Box(Modifier.height(28.dp).clip(RoundedCornerShape(8.dp)).background(if (on) MiuixTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
+                .clickable { onSel(i) }.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                Text(t, fontSize = 11.sp, maxLines = 1, softWrap = false, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
             }
         }
