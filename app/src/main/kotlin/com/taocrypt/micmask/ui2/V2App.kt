@@ -3296,11 +3296,15 @@ private fun WhitelistPage(vm: MainViewModel, zyg: Boolean = false, restart: List
                 items(list, key = { it.key }) { a ->
                     val on = isOn(a)
                     val denied = zyg && com.taocrypt.micmask.inject.ZygDeny.isCritical(a.pkg)
+                    // 模块构建 6：字节系应用（自带 ShadowHook）用兼容方式加载
+                    val byteApp = zyg && com.taocrypt.micmask.inject.ByteFamily.isByteFamily(a.pkg)
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (a.icon != null) Image(a.icon, null, Modifier.size(40.dp)) else Spacer(Modifier.size(40.dp))
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(appRowLabel(a) + (if (a.system) tr(" · 系统") else "") + (if (zyg && a.game) tr(" · 游戏（反作弊风险）") else ""), fontWeight = FontWeight.Medium)
+                            Text(appRowLabel(a) + (if (a.system) tr(" · 系统") else "") + (if (zyg && a.game) tr(" · 游戏（反作弊风险）") else "") +
+                                (if (byteApp) tr(" · 字节系（兼容加载）") else ""), fontWeight = FontWeight.Medium)
                             if (denied) Text(tr("系统关键应用，模块不会加载，请取消勾选"), fontSize = 11.sp, color = Color(0xFFE53935))
+                            if (byteApp && !denied) Text(tr("模块用兼容方式加载，若仍卡在开屏，请取消勾选"), fontSize = 11.sp, color = Summary)
                             Text("${a.pkg} · ${fmt.format(java.util.Date(a.installed))}", fontSize = 11.sp, color = Summary, maxLines = 1)
                         }
                         Checkbox(state = ToggleableState(on), onClick = cb@{
@@ -3310,7 +3314,8 @@ private fun WhitelistPage(vm: MainViewModel, zyg: Boolean = false, restart: List
                             if (zyg) {
                                 vm.setZygTargets(sel)
                                 // 游戏：进程内供音会把代码加载进它的进程，反作弊可能检测到
-                                if (!on && a.game) android.widget.Toast.makeText(ctx, tr("{0} 是游戏：进程内供音会把代码加载进游戏进程，可能被反作弊检测，请自行斟酌", a.label), android.widget.Toast.LENGTH_LONG).show()
+                                if (!on && byteApp) android.widget.Toast.makeText(ctx, tr("{0} 是字节系应用：模块会用兼容方式加载（启动时不挂钩，等它自带的同类组件就绪后再接入）。若仍卡在开屏，请取消勾选、强行停止它，并关掉进程内供音改用默认注入", a.label), android.widget.Toast.LENGTH_LONG).show()
+                                else if (!on && a.game) android.widget.Toast.makeText(ctx, tr("{0} 是游戏：进程内供音会把代码加载进游戏进程，可能被反作弊检测，请自行斟酌", a.label), android.widget.Toast.LENGTH_LONG).show()
                                 else if (!on) vm.toast(tr("已加入；若该应用正在运行，需重启它才生效"))
                             } else vm.setWhitelist(sel)
                         })
