@@ -309,6 +309,8 @@ data class UiState(
     val accItems: List<AccItem> = emptyList(),
     val accCur: String = "",
     val accLoopMode: Int = AccLoop.ONE,
+    /** test14：调音台悬浮窗开着 */
+    val consoleFloat: Boolean = false,
     val accVol: Float = 1f,
     val accCapPkgs: List<String> = emptyList(),
     /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
@@ -1729,6 +1731,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             accVol = prefs.getFloat("acc_vol", 1f),
             accCapPkgs = prefs.getString("acc_cap_pkgs", "").orEmpty().split(',').filter { it.isNotBlank() })
         setAccList(items, cur, mode, persist = false)
+        _state.value = _state.value.copy(consoleFloat = ConsoleFloatService.running || (prefs.getBoolean("cm_float", false) && canFloat()))
+        if (prefs.getBoolean("cm_float", false) && canFloat() && !ConsoleFloatService.running && !CrashGuard.safeMode) ConsoleFloatService.toggle(ctx, true)
     }
     /** 更新列表状态（并推出 accName / accLenMs / accLoop）；[persist] 写 Prefs */
     private fun setAccList(items: List<AccItem>, cur: String, mode: Int, persist: Boolean = true) {
@@ -2158,6 +2162,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val skinStore by lazy { com.taocrypt.micmask.skin.SkinStore(ctx) }
     /** test12 起悬浮调音台跟随 kX 总开关（旧的独立开关 km_on 只在首次启动时清掉，之后忽略）；保留给浮窗长按小球 = 关 kX */
     fun setKxMixer(on: Boolean) = setKxOn(on)
+    /** test14：调音台单独的悬浮窗（ConsoleFloatService），记在 cm_float；没有悬浮窗权限时推出授权页，授权回来自动打开 */
+    @Volatile private var cmWaitPerm = false
+    fun setConsoleFloat(on: Boolean) {
+        prefs.edit().putBoolean("cm_float", on).apply()
+        if (!on) { cmWaitPerm = false; if (ConsoleFloatService.running) ConsoleFloatService.toggle(ctx, false); _state.value = _state.value.copy(consoleFloat = false); return }
+        if (CrashGuard.safeMode) return
+        if (canFloat()) { cmWaitPerm = false; if (!ConsoleFloatService.running) ConsoleFloatService.toggle(ctx, true); _state.value = _state.value.copy(consoleFloat = true) }
+        else { cmWaitPerm = true; _state.value = _state.value.copy(toast = tr("悬浮调音台需要「显示在其他应用上层」权限，授权后自动打开")); requestFloatPermission() }
+    }
     private fun restoreKxMixer() {
         if (CrashGuard.safeMode) return
         if (prefs.contains("km_on")) prefs.edit().remove("km_on").apply()
@@ -4012,6 +4025,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshLiveFloat() {
         // test12：kX 总开关打开时缺悬浮窗权限 → 从授权页回来就自动打开悬浮调音台
         if (kmWaitPerm && kxStore.on && canFloat()) kxMixerFollow(true, ask = false)
+        if (cmWaitPerm && canFloat()) setConsoleFloat(true)
         _state.value = _state.value.copy(liveFloat = LiveFloatService.running, kxMixer = KxMixerService.running)
     }
 

@@ -110,6 +110,11 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text((if (open) "▾ " else "▸ ") + tr("调音台"), Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.weight(1f))
+                // test14：调音台悬浮窗开关
+                Box(Modifier.padding(end = 6.dp).clip(RoundedCornerShape(10.dp)).background(if (st.consoleFloat) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
+                    .clickable { vm.setConsoleFloat(!st.consoleFloat) }.padding(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text(tr("悬浮窗"), fontSize = 11.sp, color = if (st.consoleFloat) MiuixTheme.colorScheme.onPrimary else summary, maxLines = 1)
+                }
                 if (st.accSrc != 0 && mt != null) Box(Modifier.background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
                     Text(tr("伴奏 +{0} ms", mt.delayMs), fontSize = 11.sp, color = summary, maxLines = 1)
                 }

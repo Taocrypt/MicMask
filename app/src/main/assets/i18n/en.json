@@ -2958,5 +2958,10 @@
   "播完停止": "Stop after track",
   "{0} 首": "{0} tracks",
   "清空伴奏列表？": "Clear the backing track list?",
-  "会删除已导入的 {0} 首伴奏（原文件不受影响）。": "This deletes the {0} imported backing tracks (your original files are not affected)."
+  "会删除已导入的 {0} 首伴奏（原文件不受影响）。": "This deletes the {0} imported backing tracks (your original files are not affected).",
+  "请先打开 MicMask": "Please open MicMask first",
+  "主控": "Main",
+  "还没有导入伴奏：在 App 声卡页调音台「伴奏 → 导入文件」里添加": "No backing tracks imported yet: add them in the app's Sound Card page, Mixer → Accompaniment → Import file",
+  "伴奏关闭": "Accompaniment off",
+  "悬浮窗": "Floating"
 }

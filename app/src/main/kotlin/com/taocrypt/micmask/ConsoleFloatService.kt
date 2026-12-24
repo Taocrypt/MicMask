@@ -1,0 +1,486 @@
+package com.taocrypt.micmask
+
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import com.taocrypt.micmask.inject.AccCapMode
+import com.taocrypt.micmask.inject.AccCapPath
+import com.taocrypt.micmask.inject.AccCapture
+import com.taocrypt.micmask.inject.ConsoleMix
+import com.taocrypt.micmask.inject.MixMeter
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.roundToInt
+
+/**
+ * test14（用户 12-24）：调音台单独的悬浮窗（与 kX 悬浮面板 [KxMixerService] 互不影响，可同时开）。
+ * 收起时是贴边的侧边方块（做法同 kX：只朝屏幕内侧两角圆、拖动后吸附左右边、上下避开系统栏），
+ * 与 kX 区分：青绿底色 + 自绘「三根竖推子」图标（kX 是深灰底 + 横线），默认贴右边、位置分开记（cm_ball_side / cm_ball_y）。
+ * 单击方块展开、长按方块关闭；展开面板：标题栏可拖动（cm_x / cm_y），两页——
+ *  1. 主控：人声 / 音效·TTS / 伴奏三路通道条 + 发送 / 耳返总线（推子、电平、M 静音，双击推子复位），上方分段选「通道 / 送发送 / 送耳返」；
+ *  2. 伴奏：来源（关 / 抓取 / 导入）、抓取状态与方式、导入列表（点一首切换）、⏮ 播放/暂停 ⏭、循环方式、进度、音量、对齐微调。
+ * 操作都经 [MainViewModel.current]（与 kX 悬浮面板一致；App 进程不在时提示打开 App）。面板显示且亮屏时每 100 ms 轮询一次电平。
+ * 纯 View 实现（不用 Compose，浮窗里不需要生命周期宿主）。
+ */
+class ConsoleFloatService : Service() {
+    companion object {
+        @Volatile var running = false; private set
+        fun toggle(ctx: Context, on: Boolean) {
+            runCatching { ctx.startService(Intent(ctx, ConsoleFloatService::class.java).setAction(if (on) "show" else "hide")) }.onFailure { L.w("ConsoleFloatService：${it.message}") }
+        }
+        /** 方块底色（青绿，区别于 kX 的深灰）与强调色 */
+        private const val BALL_COLOR = 0xE6127A70.toInt()
+        private const val ACCENT = 0xFF2EC4B6.toInt()
+        private const val PANEL_BG = 0xF21B1F22.toInt()
+        private const val TRACK = 0x33FFFFFF
+        private const val TXT = 0xFFFFFFFF.toInt()
+        private const val SUB = 0xB3FFFFFF.toInt()
+        private const val HOT = 0xFFE5533D.toInt()
+        private const val OK = 0xFF3DBF6E.toInt()
+    }
+
+    private val h = Handler(Looper.getMainLooper())
+    private val poll = HandlerThread("console-float-poll").apply { start() }
+    private val ph = Handler(poll.looper)
+    private lateinit var wm: WindowManager
+    private lateinit var lp: WindowManager.LayoutParams
+    private var root: FrameLayout? = null
+    private var ball: BallView? = null
+    private var panel: View? = null
+    private var expanded = false
+    private var page = 0
+    /** 主控页通道条改的是：0 通道推子、1 送发送、2 送耳返 */
+    private var edit = 0
+    private var ballSide = 1
+    private var screenOn = true
+    @Volatile private var meter: MixMeter? = null
+    private val prefs get() = Prefs.main(applicationContext)
+    private val screenRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) { screenOn = i?.action != Intent.ACTION_SCREEN_OFF }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null) { stopSelf(); return START_NOT_STICKY }
+        I18n.init(applicationContext)
+        if (intent.action == "hide") { remove(); stopSelf(); return START_NOT_STICKY }
+        if (root == null) {
+            if (!FloatingPlayService.canDraw(this, "悬浮调音台")) { stopSelf(); return START_NOT_STICKY }
+            add()
+        }
+        running = true
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() { remove(); running = false; poll.quitSafely(); super.onDestroy() }
+
+    private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()
+    private fun vm(): MainViewModel? = MainViewModel.current
+    private fun st(): UiState? = vm()?.state?.value
+    private fun needApp(): Boolean { if (vm() != null) return false; android.widget.Toast.makeText(this, tr("请先打开 MicMask"), android.widget.Toast.LENGTH_SHORT).show(); return true }
+
+    private fun add() {
+        wm = getSystemService(WindowManager::class.java)
+        lp = WindowManager.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
+            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
+        page = prefs.getInt("cm_page", 0).coerceIn(0, 1)
+        val r = FrameLayout(this); root = r
+        val b = BallView(); ball = b
+        r.addView(b, FrameLayout.LayoutParams(dp(26f), dp(56f)))
+        placeBall()
+        wm.addView(r, lp)
+        OverlayShy.listen(shyL); OverlayShy.apply(wm, r, lp)
+        runCatching { registerReceiver(screenRx, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON) }) }
+        h.post(tick)
+    }
+    private val shyL: () -> Unit = { if (root != null) OverlayShy.apply(wm, root, lp) }
+
+    private fun remove() {
+        OverlayShy.unlisten(shyL)
+        h.removeCallbacksAndMessages(null); ph.removeCallbacksAndMessages(null)
+        runCatching { unregisterReceiver(screenRx) }
+        root?.let { runCatching { wm.removeView(it) } }
+        root = null; ball = null; panel = null
+    }
+
+    // ———— 侧边方块 ————
+    private inner class BallView : View(this@ConsoleFloatService) {
+        var pressedNow = false
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+        private val path = android.graphics.Path(); private val rf = RectF()
+        init {
+            var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false; var longFired = false
+            val longRun = Runnable { longFired = true; runCatching { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }; vm()?.setConsoleFloat(false) ?: toggle(applicationContext, false) }
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { ballAnim?.cancel(); sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false; longFired = false; pressedNow = true; invalidate()
+                        h.postDelayed(longRun, android.view.ViewConfiguration.getLongPressTimeout().toLong()) }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!moved && abs(e.rawX - sx) + abs(e.rawY - sy) > dp(6f)) { moved = true; h.removeCallbacks(longRun) }
+                        if (moved) { lp.x = ox + (e.rawX - sx).toInt(); lp.y = clampBallY(oy + (e.rawY - sy).toInt()); update() }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        h.removeCallbacks(longRun); pressedNow = false; invalidate()
+                        if (!longFired && !moved && e.actionMasked == MotionEvent.ACTION_UP) expand(true)
+                        else if (moved) snapBall(true)
+                    }
+                }
+                true
+            }
+        }
+        override fun onDraw(c: Canvas) {
+            val d = resources.displayMetrics.density
+            rf.set(0f, 0f, width.toFloat(), height.toFloat())
+            val rad = 12f * d
+            val rr = if (ballSide == 0) floatArrayOf(0f, 0f, rad, rad, rad, rad, 0f, 0f) else floatArrayOf(rad, rad, 0f, 0f, 0f, 0f, rad, rad)
+            path.reset(); path.addRoundRect(rf, rr, android.graphics.Path.Direction.CW)
+            fill.color = BALL_COLOR; c.drawPath(path, fill)
+            if (pressedNow) { fill.color = 0x33FFFFFF; c.drawPath(path, fill) }
+            line.strokeWidth = 1f * d; line.color = 0x55FFFFFF; c.drawPath(path, line)
+            // 自绘图标：三根竖推子（竖线 + 不同高度的小横块），区别于 kX 方块的三道横线
+            val cx = rf.centerX() + (if (ballSide == 0) 1f else -1f) * d
+            line.strokeWidth = 1.6f * d; line.color = TXT
+            val top = rf.centerY() - 9f * d; val bot = rf.centerY() + 9f * d
+            val knob = floatArrayOf(0.3f, 0.7f, 0.45f)
+            for (k in 0..2) {
+                val x = cx + (k - 1) * 5f * d
+                c.drawLine(x, top, x, bot, line)
+                val y = top + (bot - top) * knob[k]
+                fill.color = TXT; c.drawRoundRect(x - 2.2f * d, y - 1.5f * d, x + 2.2f * d, y + 1.5f * d, 1f * d, 1f * d, fill)
+            }
+        }
+    }
+    private var ballAnim: android.animation.ValueAnimator? = null
+    private fun update() { root?.let { r -> runCatching { wm.updateViewLayout(r, lp) } } }
+    private fun screen(): Pair<Int, Int> = if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds.let { it.width() to it.height() } else resources.displayMetrics.let { it.widthPixels to it.heightPixels }
+    private fun barInsets(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= 30) runCatching {
+            val i = wm.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+            return i.top to i.bottom
+        }
+        return dp(24f) to dp(48f)
+    }
+    private fun clampBallY(y: Int): Int { val (_, sh) = screen(); val (t, b) = barInsets(); return y.coerceIn(t, maxOf(t, sh - b - dp(56f))) }
+    private fun placeBall() {
+        ballSide = prefs.getInt("cm_ball_side", 1).coerceIn(0, 1)
+        val (sw, _) = screen()
+        lp.x = if (ballSide == 0) 0 else sw - dp(26f)
+        lp.y = clampBallY(prefs.getInt("cm_ball_y", dp(360f)))
+        ball?.invalidate()
+    }
+    private fun snapBall(anim: Boolean) {
+        val (sw, _) = screen(); val w = dp(26f)
+        val side = if (lp.x + w / 2 < sw / 2) 0 else 1
+        val tx = if (side == 0) 0 else sw - w
+        val ty = clampBallY(lp.y)
+        if (side != ballSide) { ballSide = side; ball?.invalidate() }
+        val save = { prefs.edit().putInt("cm_ball_side", ballSide).putInt("cm_ball_y", lp.y).apply() }
+        ballAnim?.cancel()
+        if (!anim || tx == lp.x) { lp.x = tx; lp.y = ty; update(); save(); return }
+        val x0 = lp.x; val y0 = lp.y
+        ballAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 180; interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener { va -> val f = va.animatedValue as Float; lp.x = (x0 + (tx - x0) * f).toInt(); lp.y = (y0 + (ty - y0) * f).toInt(); update() }
+            addListener(object : android.animation.AnimatorListenerAdapter() { override fun onAnimationEnd(a: android.animation.Animator) { save() } })
+            start()
+        }
+    }
+
+    // ———— 面板 ————
+    private fun expand(on: Boolean) {
+        val r = root ?: return
+        if (on == expanded) return
+        expanded = on
+        panel?.let { r.removeView(it) }; panel = null
+        if (on) {
+            ball?.visibility = View.GONE
+            val p = buildPanel(); panel = p
+            r.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            lp.x = prefs.getInt("cm_x", dp(12f)); lp.y = prefs.getInt("cm_y", dp(200f)); update()
+            r.post { val (sw, sh) = screen(); val nx = lp.x.coerceIn(0, maxOf(0, sw - r.width)); val ny = lp.y.coerceIn(0, maxOf(0, sh - r.height)); if (nx != lp.x || ny != lp.y) { lp.x = nx; lp.y = ny; update() } }
+        } else {
+            ball?.visibility = View.VISIBLE
+            placeBall(); update()
+        }
+    }
+
+    private val refreshers = ArrayList<() -> Unit>()
+    private fun tv(text: String, size: Float = 12f, color: Int = TXT, bold: Boolean = false) = TextView(this).apply {
+        this.text = text; textSize = size; setTextColor(color); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+        if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    private fun chip(text: String, onClick: () -> Unit) = tv(text, 12f).apply {
+        gravity = Gravity.CENTER; setPadding(dp(9f), dp(4f), dp(9f), dp(4f)); setOnClickListener { onClick() }
+        background = GradientDrawable().apply { cornerRadius = dp(8f).toFloat(); setColor(TRACK) }
+    }
+    private fun setChipOn(v: TextView, on: Boolean) { (v.background as? GradientDrawable)?.setColor(if (on) ACCENT else TRACK); v.setTextColor(if (on) 0xFF0B1A19.toInt() else TXT) }
+
+    private fun buildPanel(): View {
+        refreshers.clear()
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply { cornerRadius = dp(14f).toFloat(); setColor(PANEL_BG); setStroke(dp(1f), (ACCENT and 0xFFFFFF) or 0x66000000) }
+            setPadding(dp(10f), dp(8f), dp(10f), dp(10f))
+        }
+        // 标题栏：拖动移动面板；两页分段；收起
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val title = tv(tr("调音台"), 14f, TXT, bold = true)
+        val pMain = chip(tr("主控")) { setPage(0) }
+        val pAcc = chip(tr("伴奏")) { setPage(1) }
+        val min = chip("—") { expand(false) }
+        head.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(pMain, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6f) })
+        head.addView(pAcc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(4f) })
+        head.addView(min, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8f) })
+        dragBy(head)
+        col.addView(head)
+        val status = tv("", 11f, SUB).apply { setPadding(0, dp(4f), 0, dp(4f)) }
+        col.addView(status)
+        val body = FrameLayout(this)
+        val main = mainPage(); val acc = accPage()
+        body.addView(main); body.addView(acc)
+        col.addView(body, LinearLayout.LayoutParams(dp(292f), ViewGroup.LayoutParams.WRAP_CONTENT))
+        val showPage = {
+            main.visibility = if (page == 0) View.VISIBLE else View.GONE
+            acc.visibility = if (page == 1) View.VISIBLE else View.GONE
+            setChipOn(pMain, page == 0); setChipOn(pAcc, page == 1)
+        }
+        pageApply = showPage; showPage()
+        refreshers += {
+            val s = st(); val mt = meter
+            status.text = when {
+                s == null -> tr("请先打开 MicMask")
+                !s.liveOn -> tr("开始变声后生效；设置会保存")
+                mt == null -> tr("注入服务版本过旧，调音台不可用")
+                else -> if (s.accSrc != 0) tr("伴奏 +{0} ms", mt.delayMs) else tr("人声 / 音效·TTS / 伴奏三路，发送（对方听到）与耳返（本机）两条总线")
+            }
+        }
+        return col
+    }
+    private var pageApply: () -> Unit = {}
+    private fun setPage(p: Int) { page = p; prefs.edit().putInt("cm_page", p).apply(); pageApply(); refreshNow() }
+
+    private fun dragBy(v: View) {
+        var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
+        v.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!moved && abs(e.rawX - sx) + abs(e.rawY - sy) > dp(6f)) moved = true
+                    if (moved) { val (sw, sh) = screen(); lp.x = (ox + (e.rawX - sx).toInt()).coerceIn(-dp(200f), sw - dp(60f)); lp.y = (oy + (e.rawY - sy).toInt()).coerceIn(0, sh - dp(60f)); update() }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (moved) prefs.edit().putInt("cm_x", lp.x).putInt("cm_y", lp.y).apply()
+            }
+            true
+        }
+    }
+
+    /** 第一页：通道条 */
+    private fun mainPage(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val seg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val segs = listOf(tr("通道"), tr("送发送"), tr("送耳返")).mapIndexed { i, t -> chip(t) { edit = i; refreshNow() }.also { seg.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(4f) }) } }
+        col.addView(seg)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6f), 0, 0) }
+        val names = listOf(tr("人声"), tr("音效·TTS"), tr("伴奏"), tr("发送"), tr("耳返"))
+        for (k in 0 until 5) {
+            val strip = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+            val name = tv(names[k], 11f).apply { gravity = Gravity.CENTER }
+            val fader = FaderView()
+            val value = tv("", 10f, SUB).apply { gravity = Gravity.CENTER }
+            val mute = if (k < 3) chip("M") { val s = st() ?: return@chip; val i = ConsoleMix.idx(k, ConsoleMix.O_MUTE); vm()?.setMix(i, if (s.mix[i] > 0.5f) 0f else 1f); refreshNow() } else null
+            fun param(): Int = if (k < 3) ConsoleMix.idx(k, when (edit) { 1 -> ConsoleMix.O_SEND; 2 -> ConsoleMix.O_MON; else -> ConsoleMix.O_FADER }) else if (k == 3) ConsoleMix.P_SEND_MASTER else ConsoleMix.P_MON_MASTER
+            fader.onDb = { db -> if (!needApp()) { vm()?.setMix(param(), db); value.text = dbLabel(db) } }
+            strip.addView(name, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            strip.addView(fader, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(128f)))
+            strip.addView(value, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            if (mute != null) strip.addView(mute, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2f) })
+            else strip.addView(View(this), LinearLayout.LayoutParams(1, dp(24f)))
+            row.addView(strip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (k == 3) leftMargin = dp(6f) })
+            refreshers += {
+                val s = st()
+                if (s != null && !fader.dragging) { val db = s.mix.getOrElse(param()) { 0f }; fader.db = db; value.text = dbLabel(db) }
+                fader.peak = meter?.peaks?.getOrNull(k) ?: 0f; fader.invalidate()
+                if (mute != null && s != null) { val on = s.mix.getOrElse(ConsoleMix.idx(k, ConsoleMix.O_MUTE)) { 0f } > 0.5f; (mute.background as? GradientDrawable)?.setColor(if (on) HOT else TRACK) }
+            }
+        }
+        col.addView(row)
+        val hint = tv("", 10f, SUB).apply { setPadding(0, dp(4f), 0, 0); setSingleLine(false); maxLines = 2 }
+        col.addView(hint)
+        refreshers += {
+            segs.forEachIndexed { i, v -> setChipOn(v, i == edit) }
+            hint.text = when (edit) { 1 -> tr("正在调：各通道送进「发送」总线的电平（对方听到）"); 2 -> tr("正在调：各通道送进「耳返」总线的电平（本机耳机）"); else -> tr("正在调：通道推子（同时作用于两条总线）。M = 静音，双击推子复位") }
+        }
+        return col
+    }
+
+    /** 第二页：伴奏 */
+    private fun accPage(): View {
+        val sv = ScrollView(this)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sv.addView(col)
+        val srcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val srcs = listOf(tr("关"), tr("抓取播放"), tr("导入文件")).mapIndexed { i, t ->
+            chip(t) { if (!needApp()) { if (i == 1 && st()?.accSrc != 1) android.widget.Toast.makeText(this, tr("请佩戴耳机：外放的伴奏会被麦克风再录一次。"), android.widget.Toast.LENGTH_SHORT).show(); vm()?.setAccSrc(i); refreshNow() } }
+                .also { srcRow.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(4f) }) }
+        }
+        col.addView(srcRow)
+        val info = tv("", 11f, SUB).apply { setSingleLine(false); maxLines = 3; setPadding(0, dp(6f), 0, dp(4f)) }
+        col.addView(info)
+        // 导入：列表 + 控制
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(list)
+        val ctl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6f), 0, 0) }
+        val prev = chip("⏮") { vm()?.stepAcc(-1); refreshNow() }
+        val play = chip(tr("播放")) { val mt = meter; vm()?.accCtl(if (mt?.playing == true) 2 else 1); refreshNow() }
+        val next = chip("⏭") { vm()?.stepAcc(1); refreshNow() }
+        val loop = chip("") { val s = st() ?: return@chip; vm()?.setAccLoopMode(AccLoop.next(s.accLoopMode)); refreshNow() }
+        val pos = tv("", 11f, SUB).apply { gravity = Gravity.END }
+        for (v in listOf(prev, play, next, loop)) ctl.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(4f) })
+        ctl.addView(pos, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        col.addView(ctl)
+        fun seekRow(label: String, max: Int, onSet: (Int) -> Unit): Pair<SeekBar, TextView> {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val l = tv(label, 11f); val v = tv("", 10f, SUB).apply { gravity = Gravity.END }
+            val sb = SeekBar(this).apply { this.max = max
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) onSet(p) }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                }) }
+            r.addView(l, LinearLayout.LayoutParams(dp(56f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            r.addView(sb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            r.addView(v, LinearLayout.LayoutParams(dp(52f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            col.addView(r)
+            return sb to v
+        }
+        val (vol, volT) = seekRow(tr("音量"), 150) { p -> vm()?.accCtl(5, p / 100f) }
+        val (trim, trimT) = seekRow(tr("对齐微调"), ConsoleMix.TRIM_MS * 2 / 5) { p -> vm()?.setMix(ConsoleMix.P_ACC_TRIM, p * 5f - ConsoleMix.TRIM_MS) }
+        var listSig = ""
+        refreshers += {
+            val s = st(); val mt = meter
+            srcs.forEachIndexed { i, v -> setChipOn(v, s?.accSrc == i) }
+            val src = s?.accSrc ?: 0
+            info.text = when {
+                s == null -> ""
+                src == 1 -> {
+                    val way = if (mt?.capPath == AccCapPath.QUVE) tr("Quve 方式") else if (mt?.capPath == AccCapPath.SCRCPY) tr("scrcpy 方式") else ""
+                    val st0 = when {
+                        mt == null -> if (s.liveOn) "" else tr("开始变声后开始抓取")
+                        mt.capStatus == AccCapture.ST_FAIL -> tr("抓取失败：{0}", mt.capNote)
+                        mt.capStatus == AccCapture.ST_SILENT -> tr("有媒体在播放但抓不到声音：该 App 可能禁止被捕获（或有版权保护），也可能不在抓取范围")
+                        mt.capStatus == AccCapture.ST_RUN -> if (mt.renderKept) tr("抓取中：本机照常播放原声") else tr("抓取中：本机原声已被接走，改由耳返播放")
+                        else -> ""
+                    }
+                    listOf(st0, if (way.isEmpty()) "" else if (mt?.capMode == AccCapMode.AUTO) tr("抓取方式：自动（当前 {0}）", way) else tr("抓取方式：{0}", way)).filter { it.isNotEmpty() }.joinToString("\n")
+                }
+                src == 2 -> if (s.accItems.isEmpty()) tr("还没有导入伴奏：在 App 声卡页调音台「伴奏 → 导入文件」里添加") else if (!s.liveOn) tr("开始变声后可播放") else ""
+                else -> tr("伴奏关闭")
+            }
+            val imp = src == 2 && s != null && s.accItems.isNotEmpty()
+            list.visibility = if (imp) View.VISIBLE else View.GONE; ctl.visibility = list.visibility
+            vol.parent.let { (it as View).visibility = list.visibility }
+            trim.parent.let { (it as View).visibility = if (src != 0) View.VISIBLE else View.GONE }
+            if (imp && s != null) {
+                val sig = s.accItems.joinToString(",") { it.id } + "|" + s.accCur
+                if (sig != listSig) {
+                    listSig = sig; list.removeAllViews()
+                    s.accItems.take(30).forEachIndexed { i, item ->
+                        val cur = item.id == s.accCur
+                        val row = tv((if (cur) "▶ " else "${i + 1}. ") + item.name, 12f, if (cur) ACCENT else TXT).apply {
+                            setPadding(dp(6f), dp(4f), dp(6f), dp(4f)); setOnClickListener { if (!cur) { vm()?.selectAcc(item.id); refreshNow() } }
+                            if (cur) background = GradientDrawable().apply { cornerRadius = dp(6f).toFloat(); setColor((ACCENT and 0xFFFFFF) or 0x26000000) }
+                        }
+                        list.addView(row)
+                    }
+                }
+                prev.visibility = if (s.accItems.size > 1) View.VISIBLE else View.GONE; next.visibility = prev.visibility
+                val playing = mt?.playing == true
+                play.text = if (playing) tr("暂停") else tr("播放"); setChipOn(play, !playing)
+                loop.text = com.taocrypt.micmask.ui2.accLoopLabel(s.accLoopMode); setChipOn(loop, s.accLoopMode != AccLoop.ONE)
+                val len = (mt?.lenMs?.takeIf { it > 0 } ?: s.accLenMs)
+                pos.text = "${fmt(mt?.posMs ?: 0)} / ${fmt(len)}"
+                if (!vol.isPressed) vol.progress = (s.accVol * 100).roundToInt(); volT.text = "${(s.accVol * 100).roundToInt()}%"
+            }
+            if (s != null) { val tr0 = s.mix.getOrElse(ConsoleMix.P_ACC_TRIM) { 0f }; if (!trim.isPressed) trim.progress = ((tr0 + ConsoleMix.TRIM_MS) / 5f).roundToInt(); trimT.text = (if (tr0 > 0) "+" else "") + "${tr0.roundToInt()} ms" }
+        }
+        return sv.apply { layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240f)) }
+    }
+
+    private fun fmt(ms: Int): String { val s = ms.coerceAtLeast(0) / 1000; return "%d:%02d".format(s / 60, s % 60) }
+    private fun dbLabel(db: Float): String = if (db <= ConsoleMix.OFF_DB) "-∞" else (if (db > 0) "+" else "") + if (db == db.roundToInt().toFloat()) "${db.roundToInt()}" else "%.1f".format(db)
+
+    /** 竖推子 + 右侧电平条；拖动改 dB，双击复位 0 dB（换算同声卡页 MixFader） */
+    private inner class FaderView : View(this@ConsoleFloatService) {
+        var db = 0f; var peak = 0f; var dragging = false
+        var onDb: (Float) -> Unit = {}
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+        private var lastTap = 0L
+        private fun pos(d: Float) = ((d.coerceIn(ConsoleMix.OFF_DB, ConsoleMix.MAX_DB) - ConsoleMix.OFF_DB) / (ConsoleMix.MAX_DB - ConsoleMix.OFF_DB))
+        private fun fromPos(x: Float): Float { val d = ConsoleMix.OFF_DB + x.coerceIn(0f, 1f) * (ConsoleMix.MAX_DB - ConsoleMix.OFF_DB); return if (abs(d) < 0.6f) 0f else (d * 2).roundToInt() / 2f }
+        private var sy = 0f; private var sp = 0f
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            val top = dp(8f).toFloat(); val bot = height - dp(8f).toFloat()
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (now - lastTap < 300L) { lastTap = 0L; db = 0f; onDb(0f); invalidate(); return true }
+                    lastTap = now; sy = e.y; sp = pos(db); dragging = true; parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> { val nv = (sp - (e.y - sy) / (bot - top)).coerceIn(0f, 1f); val nd = fromPos(nv); if (nd != db) { db = nd; onDb(nd); invalidate() } }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
+            }
+            return true
+        }
+        override fun onDraw(c: Canvas) {
+            val d = resources.displayMetrics.density
+            val top = 8f * d; val bot = height - 8f * d
+            val cx = width / 2f - 4f * d
+            p.strokeWidth = 4f * d; p.color = TRACK; c.drawLine(cx, top, cx, bot, p)
+            val y = bot - (bot - top) * pos(db)
+            p.color = ACCENT; c.drawLine(cx, y, cx, bot, p)
+            val y0 = bot - (bot - top) * pos(0f)
+            p.strokeWidth = 1f * d; p.color = SUB; c.drawLine(cx - 8f * d, y0, cx - 5f * d, y0, p)
+            p.color = TXT; c.drawRoundRect(cx - 9f * d, y - 4f * d, cx + 9f * d, y + 4f * d, 3f * d, 3f * d, p)
+            val mx = cx + 14f * d
+            val pdb = if (peak <= 1e-6f) -100f else 20f * log10(peak)
+            val f = ((pdb + 60f) / 60f).coerceIn(0f, 1f)
+            p.strokeWidth = 3f * d; p.color = TRACK; c.drawLine(mx, top, mx, bot, p)
+            if (f > 0f) { p.color = if (pdb > -3f) HOT else OK; c.drawLine(mx, bot, mx, bot - (bot - top) * f, p) }
+        }
+    }
+
+    private fun refreshNow() { for (r in refreshers) r() }
+    private val tick = object : Runnable { override fun run() {
+        if (root == null) return
+        if (expanded && screenOn && panel != null) {
+            ph.post { meter = runCatching { if (vm() != null) com.taocrypt.micmask.inject.MicInjector.mixMeter() else null }.getOrNull(); h.post { if (expanded) refreshNow() } }
+            h.postDelayed(this, 100L)
+        } else h.postDelayed(this, 500L)
+    } }
+}
