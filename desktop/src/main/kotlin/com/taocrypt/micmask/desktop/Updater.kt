@@ -77,6 +77,27 @@ object Updater {
     private fun <T : Any> firstOf(blocks: List<() -> T>, timeoutMs: Long = 15000): T? =
         if (blocks.isEmpty()) null else runCatching { pool.invokeAny(blocks.map { b -> java.util.concurrent.Callable { b() } }, timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
 
+    /**
+     * 12-24（赞赏墙快照）：读 GitHub 上的文本文件（raw.githubusercontent.com），取最新的一份。与检查更新同一套镜像：
+     * 用户镜像与直连依次试，直连合格就直接用（用户镜像合格的也直接在其中取）；都不行且是自动模式时并发问候选镜像，
+     * 最多等 [waitMs]，在合格（[valid]）的结果里按生成时间取最新（镜像可能给缓存的旧文件，见 [SponsorSnap.newest]）。全失败返回 null。
+     */
+    fun fetchGhNewest(url: String, valid: (String) -> Boolean, waitMs: Long = 12000): String? {
+        val mine = mutableListOf<String>()
+        for (m in userMirrors + listOf<String?>(null)) {
+            val t = runCatching { getText(mirrorUrl(m, url), 8000) }.getOrNull() ?: continue
+            if (!runCatching { valid(t) }.getOrDefault(false)) continue
+            if (m == null) return t
+            mine += t
+        }
+        if (mine.isNotEmpty() || mode == 1) return SponsorSnap.newest(mine, valid)
+        val futures = mirrorCandidates().map { m -> pool.submit(java.util.concurrent.Callable { runCatching { getText(mirrorUrl(m, url), 10000) }.getOrNull() }) }
+        val deadline = System.currentTimeMillis() + waitMs
+        val got = futures.map { f -> runCatching { f.get((deadline - System.currentTimeMillis()).coerceAtLeast(1), java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull() }
+        futures.forEach { it.cancel(true) }
+        return SponsorSnap.newest(got, valid)
+    }
+
     /** 候选镜像：git.mxg.pub 列表（成功缓存到 upd_mirror_cache）+ 内置，最多 10 个 */
     fun mirrorCandidates(): List<String> {
         val fetched = runCatching {

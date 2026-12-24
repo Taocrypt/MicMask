@@ -95,6 +95,13 @@ private fun tierColor(amount: Double): Color = Color(when {
 
 private fun yuan(v: Double) = "¥" + DecimalFormat("#,##0.##").format(v)
 
+/** 名单不是实时数据时的小字说明，如「数据更新于 2026-12-24 08:05」 */
+@Composable
+private fun AsOf(sec: Long) {
+    if (sec <= 0) return
+    Text(tr("数据更新于 {0}", day(sec, "yyyy-MM-dd HH:mm")), fontSize = S12, color = sub())
+}
+
 /** 预览用示例名单（同手机 demoDoc，只在本机显示，不联网） */
 internal fun demoWall(): DeskBeacon.Wall {
     val now = System.currentTimeMillis() / 1000
@@ -112,9 +119,9 @@ internal fun demoWall(): DeskBeacon.Wall {
     return DeskBeacon.Wall(list.size, list.sumOf { it.amount }, list, cons)
 }
 
-/** 赞赏墙 + 贡献墙。[w] 为 null 时由调用方显示加载 / 失败提示 */
+/** 赞赏墙 + 贡献墙。[w] 为 null 时由调用方显示加载 / 失败提示；[asOf]（Unix 秒）> 0 时（名单来自 GitHub 快照或本地缓存）显示「数据更新于 …」 */
 @Composable
-internal fun SponsorWallView(w: DeskBeacon.Wall?, emptyText: String) {
+internal fun SponsorWallView(w: DeskBeacon.Wall?, emptyText: String, asOf: Long = 0L) {
     var demo by remember { mutableStateOf(false) }
     var tab by remember { mutableStateOf(0) }       // 0 赞助者 1 贡献者
     var open by remember { mutableStateOf(false) }   // 完整名单
@@ -139,6 +146,7 @@ internal fun SponsorWallView(w: DeskBeacon.Wall?, emptyText: String) {
         }
         if (tab == 1 && contrib.isNotEmpty()) {
             Text(tr("{0} 位贡献者，谢谢你们！", contrib.size), fontSize = S13, color = sub(), modifier = Modifier.padding(top = 6.dp))
+            if (!demo) AsOf(asOf)
             Danmaku(contrib)
             Fold(tr("全部贡献者 {0} 位", contrib.size), open) { open = !open }
             if (open) contrib.forEach { WallRow(99, it) }
@@ -147,6 +155,7 @@ internal fun SponsorWallView(w: DeskBeacon.Wall?, emptyText: String) {
         if (sp.isEmpty()) { Hint(tr("还没有赞助者，成为第一位吧")); return@Column }
         Text(tr("{0} 位赞助者 · 累计 {1}，谢谢你们！", d.count.coerceAtLeast(sp.size), yuan(if (d.total > 0) d.total else sp.sumOf { it.amount })),
             fontSize = S13, color = sub(), modifier = Modifier.padding(top = 6.dp))
+        if (!demo) AsOf(asOf)
         // 完整名单：在期的在上，过期的进「历史赞助」，各自按金额从高到低；弹幕只放在期的，最近赞助的在前
         val cur = sp.filter { it.active }.sortedByDescending { it.amount }
         val past = sp.filterNot { it.active }.sortedByDescending { it.amount }

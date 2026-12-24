@@ -94,6 +94,7 @@
  "同意并开启": "Agree and turn on",
  "名单加载中…": "Loading list…",
  "名单暂时无法加载，稍后再看": "Can't load the list right now, check back later",
+ "数据更新于 {0}": "Data updated {0}",
  "名字": "Name",
  "启动时恢复接收": "Restore Receive on startup",
  "启用": "Enable",

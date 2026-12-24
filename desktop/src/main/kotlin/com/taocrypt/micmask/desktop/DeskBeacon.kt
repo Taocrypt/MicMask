@@ -268,51 +268,59 @@ object DeskBeacon {
     data class Plan(val id: String, val title: String, val price: String)
     data class Wall(val count: Int, val total: Double, val sponsors: List<Entry>, val contributors: List<Entry>, val plans: List<Plan> = emptyList())
 
-    /** 12-19（同手机 SponsorWall.loadSponsors）：GitHub Action 定时生成的名单，后台拉不到时按顺序试 */
-    private val GITHUB_SPONSORS = listOf(
-        "https://raw.githubusercontent.com/Taocrypt/MicMask/main/sponsors/sponsors.json",
-        "https://cdn.jsdelivr.net/gh/Taocrypt/MicMask@main/sponsors/sponsors.json",
-    )
     private val wallCacheFile get() = File(Settings.dir, "sponsors_cache.json")
+    /** 本机缓存名单对应的时间（Unix 秒）：实时拿到的记拉取时间，快照记快照生成时间 */
+    private const val WALL_AT = "sponsors_cache_at"
     /** 最近一次 [sponsors] 用的是本地缓存（联网都失败了） */
     @Volatile var wallFromCache = false
+    /** 最近一次 [sponsors] 的来源与名单对应的时间（Unix 秒）；不是 LIVE 时界面显示「数据更新于 …」 */
+    @Volatile var wallSrc = WallSrc.LIVE
+    @Volatile var wallAsOf = 0L
 
-    /**
-     * 拉赞赏墙（12-19 起同手机）：后台接口优先（需构建时配了密钥）→ GitHub 上的 sponsors.json → 本地缓存；
-     * 联网拿到的都写缓存（GitHub 名单没有档位时沿用缓存里的档位）。全都没有才抛异常（界面显示「暂时无法加载」）。
-     * 后台返回空表就是空表 —— 不编造任何名字。
-     */
-    fun sponsors(): Wall {
-        val cached = runCatching { JSONObject(wallCacheFile.readText()) }.getOrNull()
-        fun keep(j: JSONObject): Wall {
-            if ((j.optJSONArray("plans")?.length() ?: 0) == 0) cached?.optJSONArray("plans")?.let { j.put("plans", it) }
-            val w = parseWall(j)
-            runCatching { wallCacheFile.writeText(j.toString()) }
-            wallFromCache = false
-            return w
-        }
-        if (enabled) runCatching {
-            val r = req("$base/sponsors")
-            if (r.code == 200) return keep(JSONObject(r.body))
-            DeskLog.w("赞赏", "名单接口 HTTP ${r.code}，改用 GitHub 名单")
-        }.onFailure { DeskLog.w("赞赏", "名单接口失败：${it.message}，改用 GitHub 名单") }
-        for (u in GITHUB_SPONSORS) runCatching {
+    /** 能当名单用的 JSON：对象且带 sponsors 数组 */
+    private fun wallOk(t: String) = runCatching { JSONObject(t).optJSONArray("sponsors") != null }.getOrDefault(false)
+
+    /** GitHub 上的名单：raw 走 [Updater.fetchGhNewest]（直连 / 用户镜像 / 候选镜像），jsDelivr 直接取 */
+    private fun ghWall(u: String): String? =
+        if (u.startsWith("https://raw.githubusercontent.com/")) Updater.fetchGhNewest(u, ::wallOk)
+        else {
             val c = URL(u).openConnection() as HttpURLConnection
             try {
                 c.connectTimeout = 8000; c.readTimeout = 8000; c.useCaches = false
                 c.setRequestProperty("User-Agent", "MicMask-Desktop/${BuildInfo.VERSION}")
-                if (c.responseCode == 200) {
-                    val b = c.inputStream.use { it.readBytes() }
-                    if (b.size <= (2 shl 20)) return keep(JSONObject(String(b, Charsets.UTF_8)))
-                }
+                if (c.responseCode == 200) c.inputStream.use { it.readBytes() }.takeIf { it.size <= (2 shl 20) }?.let { String(it, Charsets.UTF_8) } else null
             } finally { c.disconnect() }
         }
-        if (cached != null) {
-            DeskLog.w("赞赏", "名单联网都失败，用本地缓存")
-            wallFromCache = true
-            return parseWall(cached)
+
+    /**
+     * 拉赞赏墙（12-24 起同手机 SponsorSnap）：后台接口（实时，需构建时配了密钥）→ GitHub 快照 wall.json → 旧的爱发电名单 sponsors.json → 本地缓存；
+     * 快照比本地缓存旧时用本地缓存。联网拿到的都写缓存并记下时间（GitHub 名单没有档位时沿用缓存里的档位）。
+     * 全都没有才抛异常（界面显示「暂时无法加载」）。后台返回空表就是空表 —— 不编造任何名字。
+     */
+    fun sponsors(): Wall {
+        val cachedText = runCatching { wallCacheFile.readText() }.getOrNull()
+        val cached = cachedText?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val p = SponsorSnap.load(
+            live = {
+                if (!enabled) null
+                else runCatching { req("$base/sponsors") }.onFailure { DeskLog.w("赞赏", "名单接口失败：${it.message}，改用 GitHub 名单") }.getOrNull()?.let { r ->
+                    if (r.code == 200) r.body else { DeskLog.w("赞赏", "名单接口 HTTP ${r.code}，改用 GitHub 名单"); null }
+                }
+            },
+            snapshots = SponsorSnap.SNAPSHOT_URLS.map { u -> { ghWall(u) } },
+            cache = { cachedText?.let { it to (Settings.get(WALL_AT).toLongOrNull() ?: 0L) } },
+            valid = ::wallOk,
+            now = System.currentTimeMillis() / 1000,
+        ) ?: throw IllegalStateException("名单联网失败且没有本地缓存")
+        val j = JSONObject(p.text)
+        if (SponsorSnap.shouldStore(p)) {
+            if ((j.optJSONArray("plans")?.length() ?: 0) == 0) cached?.optJSONArray("plans")?.let { j.put("plans", it) }
+            runCatching { wallCacheFile.writeText(j.toString()); Settings.set(WALL_AT, p.asOf.toString()) }
         }
-        throw IllegalStateException("名单联网失败且没有本地缓存")
+        if (p.src != WallSrc.LIVE) DeskLog.w("赞赏", "名单用${if (p.src == WallSrc.SNAPSHOT) "GitHub 快照" else "本地缓存"}（时间 ${p.asOf}）")
+        wallFromCache = p.src == WallSrc.CACHE
+        wallSrc = p.src; wallAsOf = p.asOf
+        return parseWall(j)
     }
 
     /** 头像：avatar 优先；没有时填了 QQ 号就用 QQ 官方头像接口（同手机 SponsorWall.avatarOf） */

@@ -608,6 +608,7 @@ object SelfTest {
             require(DeskBeacon.pick(ab, 0.0)?.id == 2L && DeskBeacon.pick(ab, 0.99)?.id == 3L) { "优先级/权重挑选不对" }
             "ok（平台过滤、优先级 + 权重）"
         }
+        check("sponsor-cache") { SponsorSnap.selfTest() }
         check("msi-error-text") { require(Updater.msiError(1638).contains("另一版本")); "ok" }
         check("audio-enum") {
             val ins = AudioIO.inputs(); val outs = AudioIO.outputs()

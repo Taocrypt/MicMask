@@ -1508,6 +1508,7 @@ private fun SlotCard(position: String) {
 private fun AboutPage() {
     var wall by remember { mutableStateOf<DeskBeacon.Wall?>(null) }
     var wallState by remember { mutableStateOf(0) }   // 0 加载中 1 成功 2 失败
+    var wallAsOf by remember { mutableStateOf(0L) }  // 12-24：名单来自 GitHub 快照 / 本地缓存时对应的时间（秒），0 = 实时
     LaunchedEffect(Unit) {
         // 打开关于页：开着自动检查且 10 分钟内没查过时补查一次（按自动检查处理：失败不提示、跳过的版本不弹窗）
         if (Settings.getBool("upd_auto", true) && !AutoUpdate.checking && System.currentTimeMillis() - AutoUpdate.lastCheckAt > 10 * 60_000L)
@@ -1519,6 +1520,7 @@ private fun AboutPage() {
         // 12-19：名单不依赖后台密钥（GitHub 名单 / 本地缓存兜底，同手机）
         val r = withContext(Dispatchers.IO) { runCatching { DeskBeacon.sponsors() } }
         wall = r.getOrNull(); wallState = if (r.isSuccess && wall != null) 1 else 2
+        wallAsOf = if (r.isSuccess && DeskBeacon.wallSrc != WallSrc.LIVE) DeskBeacon.wallAsOf else 0L
     }
     val rev = DeskBeacon.configRev
     val notices = remember(rev) { DeskBeacon.notices() }
@@ -1591,7 +1593,7 @@ private fun AboutPage() {
                 SponsorWallView(if (wallState == 1) wall else null, when {
                     wallState == 0 -> tr("名单加载中…")
                     else -> tr("名单暂时无法加载，稍后再看")
-                })
+                }, asOf = wallAsOf)
                 if (DeskBeacon.enabled) SponsorBox(wall?.plans.orEmpty()) else Link(tr("赞赏作者（爱发电）")) { openUrl(DeskBeacon.donateUrl()) }
             }
         }
