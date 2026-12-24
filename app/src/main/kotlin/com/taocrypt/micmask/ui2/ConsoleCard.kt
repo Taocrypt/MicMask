@@ -122,14 +122,14 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             val status = when {
                 !st.liveOn -> tr("开始变声后生效；设置会保存")
                 mt == null -> tr("注入服务版本过旧，调音台不可用")
-                else -> tr("人声 / 音效·TTS / 伴奏三路，发送（对方听到）与耳返（本机）两条总线")
+                else -> tr("人声 / 音效 / 伴奏三路，发送（对方听到）与耳返（本机）两条总线")
             }
             Text(status, Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary, maxLines = 2)
             if (!open) return@Column
             var edit by remember { mutableIntStateOf(0) }
             Segmented(listOf(tr("通道"), tr("送发送"), tr("送耳返")), edit) { edit = it }
             val o = when (edit) { 1 -> ConsoleMix.O_SEND; 2 -> ConsoleMix.O_MON; else -> ConsoleMix.O_FADER }
-            val names = listOf(tr("人声"), tr("音效·TTS"), tr("伴奏"))
+            val names = listOf(tr("人声"), tr("音效"), tr("伴奏"))
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (ch in 0 until ConsoleMix.CHN) {
                     val i = idx(ch, o)

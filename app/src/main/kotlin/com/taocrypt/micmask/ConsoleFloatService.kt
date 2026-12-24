@@ -277,7 +277,7 @@ class ConsoleFloatService : Service() {
                 s == null -> tr("请先打开 MicMask")
                 !s.liveOn -> tr("开始变声后生效；设置会保存")
                 mt == null -> tr("注入服务版本过旧，调音台不可用")
-                else -> if (s.accSrc != 0) tr("伴奏 +{0} ms", mt.delayMs) else tr("人声 / 音效·TTS / 伴奏三路，发送（对方听到）与耳返（本机）两条总线")
+                else -> if (s.accSrc != 0) tr("伴奏 +{0} ms", mt.delayMs) else tr("人声 / 音效 / 伴奏三路，发送（对方听到）与耳返（本机）两条总线")
             }
         }
         return col
@@ -307,7 +307,7 @@ class ConsoleFloatService : Service() {
         val segs = listOf(tr("通道"), tr("送发送"), tr("送耳返")).mapIndexed { i, t -> chip(t) { edit = i; refreshNow() }.also { seg.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(4f) }) } }
         col.addView(seg)
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6f), 0, 0) }
-        val names = listOf(tr("人声"), tr("音效·TTS"), tr("伴奏"), tr("发送"), tr("耳返"))
+        val names = listOf(tr("人声"), tr("音效"), tr("伴奏"), tr("发送"), tr("耳返"))
         for (k in 0 until 5) {
             val strip = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
             val name = tv(names[k], 11f).apply { gravity = Gravity.CENTER }
