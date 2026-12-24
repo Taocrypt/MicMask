@@ -485,8 +485,10 @@ class KxMixerService : Service() {
             isClickable = true
         }
         val toggle = IconView("@chev", ic).apply { contentDescription = tr("搜索") }
-        // test14：排序按钮图标固定白色（不随皮肤 iconColor）
-        val sort = IconView("@sort", 0xFFFFFFFF.toInt()).apply { contentDescription = tr("排序") }
+        // test15 修：test14 只把排序图标从默认 0xE6FFFFFF（90% 白）改成 0xFFFFFFFF，几乎看不出差别，而且线条细（1.8/24）显灰。
+        // 现在：皮肤 styles.types.search 显式写了 iconColor 才用皮肤色，否则纯白；线条加粗到 2.4/24，任何皮肤底色上都清楚
+        val skinIc = res?.loaded?.r?.styles?.types?.get("search")?.iconColor?.takeIf { (it ushr 24) >= 0x30 }
+        val sort = IconView("@sort", skinIc ?: 0xFFFFFFFF.toInt(), stroke = 2.4f).apply { contentDescription = tr("排序") }
         fun apply() {
             val open = searchOpen
             field.visibility = if (open) View.VISIBLE else View.GONE
@@ -514,7 +516,7 @@ class KxMixerService : Service() {
         return bar
     }
     /** 小图标按钮（SkinIcons 自绘；@clear 画成 ×；@sort 按当前排序画三态：默认 = 三道等长线、正序 = 由短到长 + ↓、倒序 = 由长到短 + ↑）。[active] 时画浅色圆底（@chev 不画底：active = 折叠，画 ▸，否则 ▾） */
-    private inner class IconView(val name: String, val color: Int = 0xE6FFFFFF.toInt()) : View(this@KxMixerService) {
+    private inner class IconView(val name: String, val color: Int = 0xE6FFFFFF.toInt(), val stroke: Float = 1.8f) : View(this@KxMixerService) {
         var active = false
         private val pnt = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { style = android.graphics.Paint.Style.STROKE; strokeCap = android.graphics.Paint.Cap.ROUND; this.color = color }
         private val bg = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = 0x33FFFFFF }
@@ -527,7 +529,7 @@ class KxMixerService : Service() {
                 "@clear" -> { if (query.isEmpty()) return; val d = minOf(width, height) * 0.18f; pnt.strokeWidth = d / 2.5f
                     c.drawLine(r.centerX() - d, r.centerY() - d, r.centerX() + d, r.centerY() + d, pnt); c.drawLine(r.centerX() - d, r.centerY() + d, r.centerX() + d, r.centerY() - d, pnt) }
                 "@sort" -> {
-                    val m = sortMode(); val u = minOf(width, height) / 24f; pnt.strokeWidth = 1.8f * u
+                    val m = sortMode(); val u = minOf(width, height) / 24f; pnt.strokeWidth = stroke * u; pnt.color = color
                     val x0 = r.centerX() - 8f * u
                     val lens = when (m) { 1 -> floatArrayOf(5f, 8f, 11f); 2 -> floatArrayOf(11f, 8f, 5f); else -> floatArrayOf(10f, 10f, 10f) }
                     for (k in 0..2) { val yy = r.centerY() + (k - 1) * 5f * u; c.drawLine(x0, yy, x0 + lens[k] * u, yy, pnt) }
