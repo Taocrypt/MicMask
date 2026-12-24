@@ -290,6 +290,8 @@ data class UiState(
     val sfxPlaying: String? = null,
     val sfxGain: Float = 0.8f,
     val sfxLoop: Boolean = false,
+    /** 正在播放的这个是只外放（悬浮窗长按 / 外放模式），不是送进麦克风 */
+    val sfxViaSpeaker: Boolean = false,
     /** 送音时同时外放（本机扬声器 / 当前输出）：音效包、本地音频各一个开关，默认关 */
     val sfxMonFx: Boolean = false,
     val sfxMonLocal: Boolean = false,
@@ -3148,6 +3150,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun renameSound(s: SoundBoard.Sound, n: String) { if (!SoundBoard.rename(s, n)) _state.value = _state.value.copy(toast = tr("重名或无法改名")); refreshSounds() }
     fun setSfxGain(v: Float) { _state.value = _state.value.copy(sfxGain = v); prefs.edit().putFloat("sfx_gain", v).apply() }
     fun setSfxLoop(v: Boolean) { _state.value = _state.value.copy(sfxLoop = v); prefs.edit().putBoolean("sfx_loop", v).apply() }
+    /** 正在放的这一份的进度：[位置, 总长]（采样，16 kHz）；查不到返回 null */
+    fun sfxProgress(): IntArray? {
+        if (_state.value.sfxPlaying == null) return null
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        val r = if (!_state.value.sfxViaSpeaker && inj.liveOn) inj.sfxCtl(0) else SpeakerSfx.state()
+        return r?.takeIf { it[1] > 0 }
+    }
+    /** 拖动进度：跳到 [frac]（0..1）。送麦的那一份和「送音时同时外放」的那一份一起跳 */
+    fun sfxSeekTo(frac: Float) {
+        val id = _state.value.sfxPlaying ?: return
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        val via = _state.value.sfxViaSpeaker
+        viewModelScope.launch(Dispatchers.IO) {
+            val loc = SpeakerSfx.state()
+            val len = if (!via && inj.liveOn) inj.sfxCtl(0)?.get(1) ?: 0 else loc[1]
+            if (len <= 0) return@launch
+            val pos = (frac.coerceIn(0f, 1f) * (len - 1)).toInt()
+            if (!via && inj.liveOn) inj.sfxCtl(1, pos)
+            if (loc[1] > 0) SpeakerSfx.seek(pos)
+            L.i("音效跳转：$id → ${pos * 1000L / SoundBoard.SR}ms / ${len * 1000L / SoundBoard.SR}ms（${if (via) "外放" else "送麦"}）")
+        }
+    }
+    /**
+     * 等这次播放放完再清掉「正在播放」：按实际播放位置查（拖动进度后也对得上）；
+     * 注入服务太旧（不支持查询）时退回以前的按时长估算。
+     */
+    private suspend fun awaitSfxEnd(id: String, viaInj: Boolean, n: Int) {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        val q: suspend () -> IntArray? = { kotlinx.coroutines.withContext(Dispatchers.IO) { if (viaInj) inj.sfxCtl(0) else SpeakerSfx.state() } }
+        if (viaInj && q() == null) {
+            if (!_state.value.sfxLoop) { kotlinx.coroutines.delay(n * 1000L / SoundBoard.SR + 100); if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null) }
+            return
+        }
+        if (_state.value.sfxLoop) return
+        kotlinx.coroutines.delay(300)
+        while (_state.value.sfxPlaying == id) {
+            val r = q()
+            if (r == null || r[1] <= 0) { if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null); return }
+            kotlinx.coroutines.delay(250)
+        }
+    }
     /** 送音时同时外放：[fx]=true 音效包页，false 本地音频页 */
     fun setSfxMonitor(fx: Boolean, v: Boolean) {
         _state.value = if (fx) _state.value.copy(sfxMonFx = v) else _state.value.copy(sfxMonLocal = v)
@@ -3163,11 +3206,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.sfxPlaying == id) { stopSound(); return }
         val s = _state.value.sounds.firstOrNull { it.id == id } ?: SoundBoard.find(ctx, id) ?: return
         sfxJob?.cancel()
-        _state.value = _state.value.copy(sfxPlaying = id, toast = tr("外放：{0}", s.name))
+        _state.value = _state.value.copy(sfxPlaying = id, sfxViaSpeaker = true, toast = tr("外放：{0}", s.name))
         sfxJob = viewModelScope.launch {
             val n = kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
             if (n <= 0) { _state.value = _state.value.copy(sfxPlaying = null, toast = tr("播放失败")); return@launch }
-            if (!_state.value.sfxLoop) { kotlinx.coroutines.delay(n * 1000L / SoundBoard.SR + 100); if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null) }
+            awaitSfxEnd(id, false, n)
         }
     }
 
@@ -3175,14 +3218,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.sfxPlaying == id) { stopSound(); return }
         val s = _state.value.sounds.firstOrNull { it.id == id } ?: SoundBoard.find(ctx, id) ?: return
         sfxJob?.cancel()
-        _state.value = _state.value.copy(sfxPlaying = id)
+        _state.value = _state.value.copy(sfxPlaying = id, sfxViaSpeaker = !com.taocrypt.micmask.inject.MicInjector.liveOn && speakerMode())
         sfxJob = viewModelScope.launch {
             val inj = com.taocrypt.micmask.inject.MicInjector
             if (!inj.liveOn && speakerMode()) {
                 // 外放模式：直接从扬声器放
                 val n = kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
                 if (n <= 0) { _state.value = _state.value.copy(sfxPlaying = null, toast = tr("播放失败")); return@launch }
-                if (!_state.value.sfxLoop) { kotlinx.coroutines.delay(n * 1000L / SoundBoard.SR + 100); if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null) }
+                awaitSfxEnd(id, false, n)
                 return@launch
             }
             if (!inj.liveOn) {
@@ -3202,10 +3245,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (SfxMonitorRule.playLocal(mon, earMon, injLive))
                 kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
             L.i("送麦 ${s.name}：送麦时外放=${if (mon) "开" else "关"} 耳返=${if (earMon) "开" else "关"}（耳返不含音效）→ 本机听音效：${SfxMonitorRule.localPath(mon, earMon, injLive)}")
-            if (!_state.value.sfxLoop) {
-                kotlinx.coroutines.delay(n * 1000L / SoundBoard.SR + 100)
-                if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null)
-            }
+            awaitSfxEnd(id, true, n)
         }
     }
 

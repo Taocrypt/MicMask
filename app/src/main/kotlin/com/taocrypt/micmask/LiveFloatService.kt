@@ -27,6 +27,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import com.taocrypt.micmask.inject.MicInjector
 import com.taocrypt.micmask.ui2.cardPresets
@@ -639,12 +640,13 @@ class LiveFloatService : Service() {
     private fun rebuildSfx(vm: MainViewModel?, st: UiState?) {
         sfxScrolls.forEach { (k, v) -> sfxScrollX[k] = v.scrollX }
         val y = bodyScroll?.scrollY ?: 0
-        sfxRow.removeAllViews(); sfxChips.clear(); sfxScrolls.clear(); sfxStop = null
+        sfxRow.removeAllViews(); sfxChips.clear(); sfxScrolls.clear(); sfxStop = null; seekRow = null
         sfxHead.forEach { it.visibility = View.VISIBLE }; sfxRow.visibility = View.VISIBLE
         if (vm == null || st == null) return
         if (st.sounds.isEmpty()) sfxRow.addView(chip(tr("去 App 导入素材"), 0x33FFFFFF) { openApp() })
-        val stopWrap = LinearLayout(this).apply { setPadding(0, sdp(2), 0, sdp(2)); visibility = View.GONE
-            addView(chip(tr("■ 停止音效"), 0xFFE5484D.toInt()) { vm()?.stopSound() }) }
+        val stopWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, sdp(2), 0, sdp(2)); visibility = View.GONE
+            addView(LinearLayout(this@LiveFloatService).apply { addView(chip(tr("■ 停止音效"), 0xFFE5484D.toInt()) { vm()?.stopSound() }) })
+            addView(buildSeekRow()) }
         sfxStop = stopWrap; sfxRow.addView(stopWrap)
         // 按分组展示：每组一个小标题 + 一行横向滚动
         st.sounds.filter { it.pack !in st.packsOff }.groupBy { it.pack }.forEach { (pack, list) ->
@@ -663,6 +665,49 @@ class LiveFloatService : Service() {
         bodyScroll?.let { b -> b.post { b.scrollTo(0, y) } }
     }
 
+    /**
+     * 2.1.4-alpha.18：本地音频播放进度条，只在放本地音频时出现在「停止音效」下面，可以拖动跳转。
+     * 进度每 250 ms 按实际播放位置刷新（拖动中不刷）。
+     */
+    private var seekRow: LinearLayout? = null
+    private lateinit var seekBar: SeekBar
+    private lateinit var seekTime: TextView
+    private var seekDragging = false
+    private var seekTickOn = false
+    private val seekTick = object : Runnable { override fun run() {
+        seekTickOn = false
+        val st = vm()?.state?.value
+        if (!expanded || seekRow?.visibility != View.VISIBLE || st?.sfxPlaying == null) return
+        if (!seekDragging) vm()?.sfxProgress()?.let { r ->
+            seekBar.max = maxOf(1, r[1]); seekBar.progress = r[0].coerceIn(0, r[1])
+            seekTime.text = "${mmss(r[0])} / ${mmss(r[1])}"
+        }
+        seekTickOn = true; h.postDelayed(this, 250)
+    } }
+    private fun mmss(samples: Int): String { val sec = samples / SoundBoard.SR; return "%d:%02d".format(sec / 60, sec % 60) }
+    private fun buildSeekRow(): LinearLayout {
+        seekTime = TextView(this).apply { setTextColor(0xFFAAAAAA.toInt()); textSize = 10f * ps; typeface = Typeface.MONOSPACE; text = "0:00 / 0:00" }
+        seekBar = SeekBar(this).apply {
+            max = 1000
+            progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+            thumbTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x55FFFFFF)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, v: Int, fromUser: Boolean) { if (fromUser) seekTime.text = "${mmss(v)} / ${mmss(sb.max)}" }
+                override fun onStartTrackingTouch(sb: SeekBar) { seekDragging = true; cancelHide() }
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    seekDragging = false
+                    if (sb.max > 1) vm()?.sfxSeekTo(sb.progress.toFloat() / sb.max)
+                    scheduleHide()
+                }
+            })
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE; setPadding(0, sdp(4), 0, 0)
+            addView(seekBar, LinearLayout.LayoutParams(0, dp(32), 1f)); addView(seekTime)
+        }.also { seekRow = it }
+    }
+
     private fun paintSfx(st: UiState?) {
         val playing = st?.sfxPlaying
         sfxChips.forEach { (id, p) ->
@@ -671,6 +716,15 @@ class LiveFloatService : Service() {
             if (c.text.toString() != t) { c.text = t; c.background = round(if (on) ACCENT else 0x33FFFFFF, R2) }
         }
         sfxStop?.visibility = if (playing != null) View.VISIBLE else View.GONE
+        // 本地音频才显示进度条（预设音效都很短）
+        val local = playing != null && st?.sounds?.firstOrNull { it.id == playing }?.pack == SoundBoard.PACK_LOCAL
+        seekRow?.let { r ->
+            if ((r.visibility == View.VISIBLE) != local) {
+                r.visibility = if (local) View.VISIBLE else View.GONE
+                if (local) { seekBar.progress = 0; seekTime.text = "0:00 / 0:00" }
+            }
+            if (local && !seekTickOn) { seekTickOn = true; h.post(seekTick) }
+        }
         if (st != null) {
             // 音效包全部关闭：整栏（小标题 + 间隔 + 内容）隐藏；开任一包或正在放音效时恢复显示
             val hide = st.sounds.isNotEmpty() && st.sounds.none { it.pack !in st.packsOff } && playing == null
@@ -765,7 +819,7 @@ class LiveFloatService : Service() {
     }
 
     private fun remove() {
-        h.removeCallbacksAndMessages(null)
+        h.removeCallbacksAndMessages(null); seekTickOn = false
         root?.let { runCatching { wm.removeViewImmediate(it) } }
         root = null; running = false
         LiveService.refresh(applicationContext)

@@ -63,6 +63,8 @@ class InjectorService : Binder {
     private val fxBuf = FloatArray(SR / 100)
     @Volatile private var sfx: ShortArray? = null
     @Volatile private var sfxPos = 0
+    /** 待执行的跳转（混音线程在下一块开头取走；直接改 sfxPos 会被正在混的这一块写回覆盖） */
+    @Volatile private var sfxSeek = -1
     @Volatile private var sfxGain = 1f
     @Volatile private var sfxLoop = false
     /** round5：麦克风临时静音（悬浮窗开关）；muteG = 当前人声增益（渐变到 0 / 1，避免爆音） */
@@ -92,6 +94,7 @@ class InjectorService : Binder {
     private fun mixSfx(buf: FloatArray, n: Int) {
         val a = sfx ?: return
         var p = sfxPos
+        sfxSeek.let { k -> if (k >= 0) { sfxSeek = -1; p = k } }
         val g = sfxGain / 32768f
         for (i in 0 until n) {
             if (p >= a.size) { if (sfxLoop) p = 0 else { sfx = null; break } }
@@ -197,6 +200,9 @@ class InjectorService : Binder {
         const val TX_USER_APPS = 33
         /** 耳返音量（2.1.4-alpha.15）：float 0..1，只调耳返 AudioTrack 的播放音量（不改 PCM、不改 AEC 参考）；不影响耳返开关 */
         const val TX_LIVE_MONVOL = 34
+        /** 音效播放控制（2.1.4-alpha.18）：op 0 查询 / 1 跳到 arg 采样 / 2 音量 arg/1000 / 3 循环 arg；回 SFX_CTL_MAGIC、当前位置、总长（0 = 没在放）、循环 */
+        const val TX_SFX_CTL = 35
+        const val SFX_CTL_MAGIC = 0x53464331
         const val USER_APPS_MAGIC = 0x55415031
         /** round10：状态行提示「这些目标没接入进程内供音」的前缀（App 侧 MicInjector 按前缀翻译） */
         const val ZYG_HINT_PREFIX = "供音未接入："
@@ -727,10 +733,26 @@ class InjectorService : Binder {
                     val bytes = pfd?.let { readAll(it) } ?: ByteArray(0)
                     val n = bytes.size / 2
                     val a = ShortArray(n) { i -> ((bytes[2 * i].toInt() and 0xff) or (bytes[2 * i + 1].toInt() shl 8)).toShort() }
-                    sfxPos = 0; sfxGain = gain; sfxLoop = loop; sfx = if (n > 0) a else null
+                    sfxSeek = -1; sfxPos = 0; sfxGain = gain; sfxLoop = loop; sfx = if (n > 0) a else null
                     slog('I', "语音包 播放 ${n * 1000L / SR}ms 音量=$gain 循环=$loop 注入中=$running")
                     reply?.writeNoException()
                     reply?.writeInt(n)
+                    return true
+                }
+                TX_SFX_CTL -> {
+                    val op = data.readInt(); val arg = data.readInt()
+                    when (op) {
+                        1 -> sfx?.let { a -> sfxSeek = arg.coerceIn(0, maxOf(0, a.size - 1)) }
+                        2 -> sfxGain = (arg / 1000f).coerceIn(0f, 2f)
+                        3 -> sfxLoop = arg == 1
+                    }
+                    if (op != 0) slog('I', "语音包 控制：" + when (op) { 1 -> "跳到 ${arg * 1000L / SR}ms"; 2 -> "音量=${arg / 1000f}"; else -> "循环=${arg == 1}" })
+                    reply?.writeNoException()
+                    reply?.writeInt(SFX_CTL_MAGIC)
+                    val a = sfx
+                    reply?.writeInt(if (a == null) 0 else sfxPos)
+                    reply?.writeInt(a?.size ?: 0)
+                    reply?.writeInt(if (sfxLoop) 1 else 0)
                     return true
                 }
                 TX_SFX_STOP -> {
