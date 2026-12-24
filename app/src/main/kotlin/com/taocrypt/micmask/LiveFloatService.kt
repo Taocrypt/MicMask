@@ -87,6 +87,8 @@ class LiveFloatService : Service() {
     /** 「音效包」小标题和上下间隔：音效包全部关闭（且没在放音效）时连同 sfxRow 一起隐藏，不留空白（2.1.1-alpha.27） */
     private val sfxHead = ArrayList<View>()
     private var lastSfxKey = ""
+    /** 模式行上次重建时的状态（#28：以前每秒 tick 都 removeAllViews 重建一遍） */
+    private var lastModeKey = ""
     private var lastPresetKey = ""
     private var lastStatT = 0L
 
@@ -141,7 +143,7 @@ class LiveFloatService : Service() {
         dockRight = p.getBoolean("lf_right", false); homeY = lp.y
         ballDp = p.getInt("lf_ball_dp", 45).coerceIn(32, 80); ballAlpha = p.getFloat("lf_ball_alpha", 0.9f).coerceIn(0.2f, 1f)
         ps = p.getFloat("lf_panel_scale", 0.85f).coerceIn(0.7f, 1.5f); panelAlpha = p.getFloat("lf_panel_alpha", 1f).coerceIn(0.3f, 1f)
-        lastSfxKey = ""; lastPresetKey = ""; 
+        lastSfxKey = ""; lastPresetKey = ""; lastModeKey = ""; 
         p.unregisterOnSharedPreferenceChangeListener(prefL); p.registerOnSharedPreferenceChangeListener(prefL)
         // 悬浮球 = App 图标 + 状态色环（灰=未开启，蓝=变声中，橙=AI 还在输出）
         ring = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x00000000); setStroke(dp(3), RING_OFF) }
@@ -241,6 +243,23 @@ class LiveFloatService : Service() {
     private var bodyScroll: android.widget.ScrollView? = null
     /** 控制窗宽高（px）：宽默认 268dp，高 0 = 随内容 */
     private fun panelW() = Prefs.main(applicationContext).getInt("lf_panel_w", 268).let { minOf(dp(it), screen().first - dp(8)) }
+    /**
+     * #28 / @mnrval：没手动调过高度（随内容）时，内容高过屏幕 78% 就封顶，超出部分在面板里滚动，
+     * 不再整块伸出屏幕外、下面的按钮点不到。展开时和旋转后各检查一次。
+     */
+    private fun capAutoHeight() {
+        if (!::panel.isInitialized || Prefs.main(applicationContext).getInt("lf_panel_h", 0) > 0) return
+        val l = panel.layoutParams as? LinearLayout.LayoutParams ?: return
+        // 先放回随内容，量完再决定要不要封顶：内容变少、横屏转回竖屏后不会一直卡在上次封顶的高度
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        if (l.height != wrap) { l.height = wrap; panel.layoutParams = l; bodyScroll?.layoutParams = scrollLp(wrap) }
+        panel.post {
+            val maxH = (screen().second * 0.78f).toInt()
+            if (maxH > 0 && panel.height > maxH) { l.height = maxH; panel.layoutParams = l; bodyScroll?.layoutParams = scrollLp(maxH) }
+            place(false)
+        }
+    }
+
     private fun panelH() = Prefs.main(applicationContext).getInt("lf_panel_h", 0).let { if (it <= 0) ViewGroup.LayoutParams.WRAP_CONTENT else minOf(dp(it), screen().second - dp(80)) }
     private fun scrollLp(ph: Int) = if (ph == ViewGroup.LayoutParams.WRAP_CONTENT) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(-1, 0, 1f)
 
@@ -427,7 +446,7 @@ class LiveFloatService : Service() {
         panel.visibility = if (on) View.VISIBLE else View.GONE
         panel.alpha = 0f; if (on) panel.animate().alpha(1f).setDuration(160).start()
         refresh(true)
-        root?.post { place(false) }
+        root?.post { if (on) capAutoHeight(); place(false) }
         scheduleHide()
     }
 
@@ -458,7 +477,7 @@ class LiveFloatService : Service() {
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
-        super.onConfigurationChanged(newConfig); root?.post { place(false) }
+        super.onConfigurationChanged(newConfig); root?.post { capAutoHeight(); place(false) }
     }
 
     // AI 变声时快速轮询输出状态，给色环上色
@@ -502,39 +521,45 @@ class LiveFloatService : Service() {
         // 性能：每秒一次
         val now = System.currentTimeMillis()
         if (force || now - lastStatT >= 900) { lastStatT = now; stat.text = statText() }
-        // 模式按钮
-        modeRow.removeAllViews()
+        // 模式按钮：只在相关状态变了才重建（#28 / @mnrval：以前每秒性能刷新都 removeAllViews 重建一遍，扰动面板布局）
         recRow.visibility = if (speaker) View.VISIBLE else View.GONE
-        if (speaker) {
-            MODES.take(2).forEachIndexed { i, n ->
-                modeRow.addView(chip(n, if (mode == i) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.pickMode(i) })
+        if (speaker) paintRec(st)
+        val modeKey = "$mode|$on|$speaker|${System.identityHashCode(vm)}|${st != null}|${st?.liveMonitor}|${st?.liveAec}|" +
+            "${on && MicInjector.liveOn}|${on && MicInjector.liveOn && MicInjector.micMuted}|${st?.aiPostFx}|" +
+            "${runCatching { com.taocrypt.micmask.inject.MicInjector.shizukuGranted() }.getOrDefault(false)}|${tr("耳返")}"
+        if (force || modeKey != lastModeKey) {
+            lastModeKey = modeKey
+            modeRow.removeAllViews()
+            if (speaker) {
+                MODES.take(2).forEachIndexed { i, n ->
+                    modeRow.addView(chip(n, if (mode == i) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.pickMode(i) })
+                }
+            } else MODES.forEachIndexed { i, n ->
+                // 声卡依赖 Shizuku 注入：未授权（外放模式）时不显示
+                if (i == 2 && !runCatching { com.taocrypt.micmask.inject.MicInjector.shizukuGranted() }.getOrDefault(false)) return@forEachIndexed
+                val sel = st != null && mode == i
+                modeRow.addView(chip(if (on && sel) "■ $n" else n, if (on && sel) ACCENT else if (sel) 0x553482FF else 0x33FFFFFF, R1) {
+                    if (vm == null) openApp() else vm.startMode(i)
+                })
             }
-            paintRec(st)
-        } else MODES.forEachIndexed { i, n ->
-            // 声卡依赖 Shizuku 注入：未授权（外放模式）时不显示
-            if (i == 2 && !runCatching { com.taocrypt.micmask.inject.MicInjector.shizukuGranted() }.getOrDefault(false)) return@forEachIndexed
-            val sel = st != null && mode == i
-            modeRow.addView(chip(if (on && sel) "■ $n" else n, if (on && sel) ACCENT else if (sel) 0x553482FF else 0x33FFFFFF, R1) {
-                if (vm == null) openApp() else vm.startMode(i)
-            })
-        }
-        if (!speaker) {
-            // 耳返（放在声卡后面）：只写「耳返」，颜色标识开关；戴耳机用，外放会啸叫
-            val mon = st?.liveMonitor == true
-            modeRow.addView(chip(tr("耳返"), if (mon) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.requestLiveMonitor(!mon, fromFloat = true) })
-            // 降噪（通话录音源，带回声消除/降噪）：变声中切换会自动重启一次
-            val aec = st?.liveAec == true
-            modeRow.addView(chip(tr("降噪"), if (aec) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.toggleLiveAecAnywhere() })
-            // round5：麦克风临时静音（只在注入变声中显示）：人声置零，音效包 / 本地音频照常送出；停止变声自动复位
-            if (on && MicInjector.liveOn) {
-                val muted = MicInjector.micMuted
-                modeRow.addView(chip(if (muted) tr("已静音") else tr("静音"), if (muted) MUTE_RED else 0x33FFFFFF, R1) { toggleMute() })
-            }
-            // after-211：AI 模式下「后期」按钮，点一下在 后期（无）→ 普通 → 声卡 之间循环，变声中即时生效
-            if (mode == 0) {
-                val pf = st?.aiPostFx ?: 0
-                val name = if (pf == com.taocrypt.micmask.AiPostFx.CARD) tr("声卡") else if (pf == com.taocrypt.micmask.AiPostFx.NORMAL) tr("普通") else tr("后期")
-                modeRow.addView(chip(name, if (pf != 0) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.toggleAiPostFx() })
+            if (!speaker) {
+                // 耳返（放在声卡后面）：只写「耳返」，颜色标识开关；戴耳机用，外放会啸叫
+                val mon = st?.liveMonitor == true
+                modeRow.addView(chip(tr("耳返"), if (mon) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.requestLiveMonitor(!mon, fromFloat = true) })
+                // 降噪（通话录音源，带回声消除/降噪）：变声中切换会自动重启一次
+                val aec = st?.liveAec == true
+                modeRow.addView(chip(tr("降噪"), if (aec) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.toggleLiveAecAnywhere() })
+                // round5：麦克风临时静音（只在注入变声中显示）：人声置零，音效包 / 本地音频照常送出；停止变声自动复位
+                if (on && MicInjector.liveOn) {
+                    val muted = MicInjector.micMuted
+                    modeRow.addView(chip(if (muted) tr("已静音") else tr("静音"), if (muted) MUTE_RED else 0x33FFFFFF, R1) { toggleMute() })
+                }
+                // after-211：AI 模式下「后期」按钮，点一下在 后期（无）→ 普通 → 声卡 之间循环，变声中即时生效
+                if (mode == 0) {
+                    val pf = st?.aiPostFx ?: 0
+                    val name = if (pf == com.taocrypt.micmask.AiPostFx.CARD) tr("声卡") else if (pf == com.taocrypt.micmask.AiPostFx.NORMAL) tr("普通") else tr("后期")
+                    modeRow.addView(chip(name, if (pf != 0) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.toggleAiPostFx() })
+                }
             }
         }
         fitDefaultWidth()
