@@ -2524,7 +2524,7 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
     var mixerTip by remember { mutableStateOf(false) }
     if (mixerTip) {
         var never by remember { mutableStateOf(false) }
-        WindowDialog(show = true, title = tr("kX机架调音台"), summary = tr("打开 kX 即显示 kX机架调音台；「最小化」收成侧边方块，关掉 kX 一并关闭。"), onDismissRequest = { mixerTip = false }) {
+        WindowDialog(show = true, title = tr("kX机架悬浮窗"), summary = tr("打开 kX 即显示 kX机架悬浮窗；「最小化」收成侧边方块，关掉 kX 一并关闭。"), onDismissRequest = { mixerTip = false }) {
             Column {
                 Row(Modifier.fillMaxWidth().clickable { never = !never }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(state = ToggleableState(never), onClick = { never = !never })
