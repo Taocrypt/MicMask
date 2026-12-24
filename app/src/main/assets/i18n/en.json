@@ -66,7 +66,6 @@
   "{0}（%.0f dBFS，测试音占比 %.0f%%，设备 {1}，{2}）": "{0} (%.0f dBFS, test tone %.0f%%, device {1}, {2})",
   "↓ 回到最新": "↓ Back to latest",
   "■ 停止": "■ Stop",
-  "■ 停止音效": "■ Stop sound",
   "▦ 网格": "▦ Grid",
   "☰ 列表": "☰ List",
   "⚠️ 外放能收到但偏弱（+{0} dB），需调大音量": "⚠️ Speaker is audible but weak (+{0} dB), turn up the volume",
@@ -138,6 +137,7 @@
   "全损": "Lo-fi",
   "全选": "Select all",
   "全部": "All",
+  "无匹配素材": "No matching sounds",
   "全部仓库": "All repositories",
   "全部停止": "Stop all",
   "全部旋钮推子": "all knobs and faders",
@@ -425,6 +425,7 @@
   "搜索内容或线程": "Search text or thread",
   "搜索应用": "Search apps",
   "搜索模型": "Search models",
+  "搜索音效": "Search sounds",
   "播放失败": "Playback failed",
   "播放失败，看日志确认原因": "Playback failed, check the logs for the cause",
   "播放失败：{0}": "Playback failed: {0}",
@@ -2345,5 +2346,12 @@
   "正式版与当前安装包的签名不同，需要先卸载当前版本再安装，卸载会清空 App 内的数据。": "The official version is signed differently from this one, so uninstall this version before installing it. Uninstalling clears the app's data.",
   "打开官网": "Open website",
   "官方频道": "Official channel",
-  "我知道风险，继续使用": "I understand the risk, continue"
+  "我知道风险，继续使用": "I understand the risk, continue",
+  "固定": "Pin",
+  "固定位置（不自动贴边半隐藏）": "Pin position (no auto half-hide at edge)",
+  "循环": "Loop",
+  "本地": "Local",
+  "顶": "Pin",
+  "取消音效置顶": "Unpin sound",
+  "音效置顶": "Pin sound"
 }

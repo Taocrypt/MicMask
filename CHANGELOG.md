@@ -10,6 +10,7 @@
 - 导出日志：有 Shizuku 或 ROOT 时多带一份系统音频状态和录屏相关的系统日志；变声时其他应用（如手机自带录屏）开始或结束录音也会记进日志，方便排查「录屏结束后卡住、视频没保存」这类问题。
 - 部分小米 / 红米手机（HyperOS，Android 15）用 Shizuku 时，一开始变声就报「SecurityException: Given calling package android does not match caller's uid 2000」、变声启动失败：注入进程读系统设置的方式改了，并在开始录音被拒时自动重试一次。
 - 部分小米 / 红米手机（HyperOS，Android 15）用 Shizuku 时，一开始变声就报「SecurityException: Given calling package android does not match caller's uid 2000」、变声启动失败：开始录音被拒时改用另一种方式读系统设置并自动重试一次，其他机型不受影响。
+- 悬浮窗音效包改成网格：可搜索、筛选、置顶音效，下方播放条可停止、开关循环、调音量；播放时不再跳回顶部，性能信息每秒刷新也不再重排按钮（感谢 @mnrval，#28）。
 
 ## [2.1.4-alpha.17] - 2026-12-24
 
