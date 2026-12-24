@@ -340,12 +340,16 @@ class ConsoleFloatService : Service() {
             // 有背景时内容层只画描边（底色在最下面，图片在中间）
             content.background = GradientDrawable().apply { cornerRadius = rad; setColor(0); setStroke(dp(1f), sk.stroke) }
         } else releaseBg()
-        pn.addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // test21：内容外包一层 PopHost，长按回荡 / 闪避键弹出的小浮层叠在内容上（同一面板、同一 Window）
+        val host = PopHost(); host.addView(content)
+        popLayer?.let { host.addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)) }
+        pn.addView(host, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         return pn
     }
 
     private fun buildContent(): View {
         refreshers.clear()
+        buildPop()
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply { cornerRadius = dp(sk.radius).toFloat(); setColor(PANEL_BG); setStroke(dp(1f), sk.stroke) }
@@ -442,7 +446,7 @@ class ConsoleFloatService : Service() {
             } else com.taocrypt.micmask.skin.SkinIcons.draw(c, name, rf, fg, on, 0.62f)
         }
     }
-    private fun setPage(p: Int) { page = ConsoleSfx.page(p); prefs.edit().putInt(ConsoleSfx.PAGE_KEY, page).apply(); pageApply(); refreshNow() }
+    private fun setPage(p: Int) { hidePop(); page = ConsoleSfx.page(p); prefs.edit().putInt(ConsoleSfx.PAGE_KEY, page).apply(); pageApply(); refreshNow() }
 
     private fun dragBy(v: View) {
         var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
@@ -459,6 +463,79 @@ class ConsoleFloatService : Service() {
         }
     }
 
+    // ———— test21：快捷键长按弹出的小浮层（回荡 / 说话闪避的调节项） ————
+    /** 只按内容量大小；浮层（第 2 个起的子视图）按内容大小 EXACTLY 重量，不撑大面板 */
+    private inner class PopHost : FrameLayout(this@ConsoleFloatService) {
+        override fun onMeasure(ws: Int, hs: Int) {
+            val c = getChildAt(0) ?: return super.onMeasure(ws, hs)
+            measureChild(c, ws, hs)
+            val w = View.resolveSize(c.measuredWidth, ws); val hh = View.resolveSize(c.measuredHeight, hs)
+            setMeasuredDimension(w, hh)
+            for (i in 1 until childCount) { val v = getChildAt(i); if (v.visibility != View.GONE)
+                v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(hh, MeasureSpec.EXACTLY)) }
+        }
+    }
+    /** 浮层：半透明遮罩（点它 = 关闭）+ 卡片（皮肤配色）；[popSecs] 每种一块，按 [popKind] 只显示一块 */
+    private var popLayer: FrameLayout? = null
+    private var popCard: LinearLayout? = null
+    private var popTitle: TextView? = null
+    private val popSecs = HashMap<Int, View>()
+    private val popTitles = HashMap<Int, String>()
+    /** 长按能开 / 关浮层的快捷键：落在它们上面的触摸穿过遮罩交给按键本身（再次长按关闭、点按照常开关） */
+    private val popAnchors = ArrayList<View>()
+    private var popKind = -1
+    private var popAnchorOf: (Int) -> View? = { null }
+    private fun buildPop() {
+        popSecs.clear(); popTitles.clear(); popAnchors.clear(); popKind = -1
+        val layer = FrameLayout(this).apply {
+            visibility = View.GONE
+            background = GradientDrawable().apply { cornerRadius = dp(sk.radius).toFloat(); setColor(0x40000000) }
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; isClickable = true
+            background = GradientDrawable().apply { cornerRadius = dp(12f).toFloat(); setColor(PANEL_BG or 0xFF000000.toInt()); setStroke(dp(1f), ACCENT) }
+            setPadding(dp(8f), dp(6f), dp(8f), dp(8f)); elevation = dp(6f).toFloat()
+        }
+        val title = tv("", 12f, ACCENT, bold = true).apply { setPadding(dp(2f), 0, 0, dp(4f)) }
+        card.addView(title)
+        layer.addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply { leftMargin = dp(8f); rightMargin = dp(8f) })
+        val loc = IntArray(2)
+        fun inside(v: View, e: MotionEvent): Boolean { v.getLocationOnScreen(loc); return e.rawX >= loc[0] && e.rawX < loc[0] + v.width && e.rawY >= loc[1] && e.rawY < loc[1] + v.height }
+        layer.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                if (popAnchors.any { it.isShown && inside(it, e) }) return@setOnTouchListener false
+                hidePop()
+            }
+            true
+        }
+        popLayer = layer; popCard = card; popTitle = title
+    }
+    /** 往浮层里加一块（[kind] 与快捷键 id 对应） */
+    private fun addPopSec(kind: Int, title: String, sec: View) {
+        sec.visibility = View.GONE; popSecs[kind] = sec; popTitles[kind] = title
+        popCard?.addView(sec, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+    /** 长按快捷键：同一个再长按 = 关，另一个 = 换成它那块 */
+    private fun togglePop(kind: Int) { if (popKind == kind) hidePop() else showPop(kind) }
+    private fun showPop(kind: Int) {
+        val layer = popLayer ?: return; val card = popCard ?: return
+        popKind = kind
+        popSecs.forEach { (k, v) -> v.visibility = if (k == kind) View.VISIBLE else View.GONE }
+        popTitle?.text = popTitles[kind].orEmpty()
+        // 卡片放在触发键下方（放不下就贴面板底）
+        val a = popAnchorOf(kind)
+        val host = layer.parent as? View
+        if (a != null && host != null) {
+            val la = IntArray(2); val lh = IntArray(2); a.getLocationOnScreen(la); host.getLocationOnScreen(lh)
+            (card.layoutParams as FrameLayout.LayoutParams).topMargin = (la[1] - lh[1] + a.height + dp(4f)).coerceAtLeast(dp(4f))
+            card.requestLayout()
+            card.post { val over = card.bottom - (host.height - dp(4f)); if (over > 0) { (card.layoutParams as FrameLayout.LayoutParams).topMargin = maxOf(dp(4f), card.top - over); card.requestLayout() } }
+        }
+        layer.visibility = View.VISIBLE
+        refreshNow()
+    }
+    private fun hidePop() { popKind = -1; popLayer?.visibility = View.GONE }
+
     /** 第一页：通道条 */
     private fun mainPage(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -469,12 +546,20 @@ class ConsoleFloatService : Service() {
             val c = chip(it.label) { val v = vm(); if (v == null) needApp() else { ConsoleQuick.toggle(v, it.id, fromFloat = true); h.postDelayed({ refreshNow() }, 60) } }
             c.textSize = 11f; c.setPadding(dp(7f), dp(4f), dp(7f), dp(4f))
             qs[it.id] = c
+            // test21：回荡键长按弹出 / 关闭调节浮层（锁定只管拖动，这里照常可长按）
+            if (it.id == ConsoleQuick.Q_REV) {
+                popAnchors += c
+                c.setOnLongClickListener { _ -> runCatching { c.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }; togglePop(it.id); true }
+            }
             quick.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (quick.childCount > 0) leftMargin = dp(4f) })
         }
         col.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(quick) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6f) })
         refreshers += { val s = st(); if (s != null) for (it in ConsoleQuick.items(s)) qs[it.id]?.let { v -> setChipOn(v, it.on) } }
-        // test19：回荡开着时显示「回荡程度」（0–100 %，同 App 卡；− / + 每次 5 %，点数值回默认 50 %）；test20：下面一行选作用位置
+        popAnchorOf = { k -> qs[k] }
+        // test19：「回荡程度」（0–100 %，同 App 卡；− / + 每次 5 %，点数值回默认 50 %）；test20：下面一行选作用位置
+        // test21：这些不再常驻面板，放进长按回荡键弹出的浮层（关着也能调，下次打开用）
+        val echoSec = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val echoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8f), 0, dp(6f), 0)
             background = GradientDrawable().apply { cornerRadius = dp(10f).toFloat(); setColor((TRACK and 0xFFFFFF) or (((TRACK ushr 24) / 2) shl 24)) } }
         val echoV = tv("", 11f, TXT).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
@@ -489,7 +574,7 @@ class ConsoleFloatService : Service() {
         echoRow.addView(echoBar, LinearLayout.LayoutParams(0, dp(26f), 1f).apply { leftMargin = dp(2f); rightMargin = dp(2f) })
         echoRow.addView(echoStep("+", 1), LinearLayout.LayoutParams(dp(20f), dp(20f)))
         echoRow.addView(echoV, LinearLayout.LayoutParams(dp(40f), ViewGroup.LayoutParams.WRAP_CONTENT))
-        col.addView(echoRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4f) })
+        echoSec.addView(echoRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4f) })
         // test20：回荡作用位置（紧凑分段：效果链后 / kX 后 / JamesDSP 后 / 混音后）+ 混音后时「耳返也加」
         val posRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val posChips = ConsoleQuick.echoPosLabels().mapIndexed { i, t ->
@@ -501,12 +586,12 @@ class ConsoleFloatService : Service() {
         val monChip = chip(tr("耳返也加")) { val v = vm(); val s = st(); if (v == null || s == null) needApp() else { ConsoleQuick.setEchoMon(v, !ConsoleQuick.echoMon(s)); h.postDelayed({ refreshNow() }, 60) } }
             .apply { textSize = 10f; setPadding(dp(5f), dp(3f), dp(5f), dp(3f)) }
         posRow.addView(monChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(4f) })
-        col.addView(posRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6f) })
+        echoSec.addView(posRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        echoSec.addView(tv(tr("再次长按按键或点浮层外关闭"), 10f, SUB).apply { setPadding(dp(2f), dp(5f), 0, 0) })
+        addPopSec(ConsoleQuick.Q_REV, tr("回荡"), echoSec)
         refreshers += {
             val s = st(); val v = vm()
-            val on = s != null && v != null && ConsoleQuick.echoOn(s)
-            echoRow.visibility = if (on) View.VISIBLE else View.GONE
-            posRow.visibility = echoRow.visibility
+            val on = popKind == ConsoleQuick.Q_REV && s != null && v != null
             if (on && !echoBar.dragging) { val a = ConsoleQuick.echoAmt(v!!); echoBar.value = ConsoleEcho.pct(a); echoV.text = "${ConsoleEcho.pct(a)}%" }
             if (on) { val p = ConsoleQuick.echoPos(s!!); posChips.forEachIndexed { i, c -> setChipOn(c, i == p) }
                 monChip.visibility = if (p == com.taocrypt.micmask.inject.EchoRack.POS_BUS) View.VISIBLE else View.GONE; setChipOn(monChip, ConsoleQuick.echoMon(s)) }
