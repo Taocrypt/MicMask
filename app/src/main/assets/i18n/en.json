@@ -2982,5 +2982,7 @@
   "说话时自动压低伴奏，停下约半秒后慢慢恢复": "Lowers the backing track while you talk and eases it back about half a second after you stop",
   "压低": "Reduce",
   "闪避": "Ducking",
-  "回荡": "Reverb"
+  "回荡": "Reverb",
+  "已锁定：面板和侧边方块不能拖动": "Locked: the panel and side tab can't be dragged",
+  "已解锁": "Unlocked"
 }

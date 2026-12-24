@@ -61,6 +61,8 @@ class ConsoleFloatService : Service() {
         private const val OK = 0xFF3DBF6E.toInt()
     }
 
+    /** test17：锁定（Prefs cm_locked）：面板标题栏与侧边方块都不能拖动，方块长按也不关闭（防误触）；控件照常可用 */
+    private var locked = false
     @Volatile private var lat: FloatArray? = null
     private var latT = 0L
 
@@ -111,6 +113,7 @@ class ConsoleFloatService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
             PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
         page = prefs.getInt("cm_page", 0).coerceIn(0, 1)
+        locked = prefs.getBoolean("cm_locked", false)
         val r = FrameLayout(this); root = r
         val b = BallView(); ball = b
         r.addView(b, FrameLayout.LayoutParams(dp(26f), dp(56f)))
@@ -139,18 +142,19 @@ class ConsoleFloatService : Service() {
         init {
             var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false; var longFired = false
             val longRun = Runnable { longFired = true; runCatching { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }; vm()?.setConsoleFloat(false) ?: toggle(applicationContext, false) }
+            val lockedDown = { e: MotionEvent -> sx = e.rawX; sy = e.rawY; moved = false; longFired = false; pressedNow = true; invalidate() }
             setOnTouchListener { _, e ->
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { ballAnim?.cancel(); sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false; longFired = false; pressedNow = true; invalidate()
+                    MotionEvent.ACTION_DOWN -> if (locked) lockedDown(e) else { ballAnim?.cancel(); sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false; longFired = false; pressedNow = true; invalidate()
                         h.postDelayed(longRun, android.view.ViewConfiguration.getLongPressTimeout().toLong()) }
-                    MotionEvent.ACTION_MOVE -> {
+                    MotionEvent.ACTION_MOVE -> if (locked) { if (abs(e.rawX - sx) + abs(e.rawY - sy) > dp(6f)) moved = true } else {
                         if (!moved && abs(e.rawX - sx) + abs(e.rawY - sy) > dp(6f)) { moved = true; h.removeCallbacks(longRun) }
                         if (moved) { lp.x = ox + (e.rawX - sx).toInt(); lp.y = clampBallY(oy + (e.rawY - sy).toInt()); update() }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         h.removeCallbacks(longRun); pressedNow = false; invalidate()
                         if (!longFired && !moved && e.actionMasked == MotionEvent.ACTION_UP) expand(true)
-                        else if (moved) snapBall(true)
+                        else if (moved && !locked) snapBall(true)
                     }
                 }
                 true
@@ -256,7 +260,10 @@ class ConsoleFloatService : Service() {
         val pMain = chip(tr("主控")) { setPage(0) }
         val pAcc = chip(tr("伴奏")) { setPage(1) }
         val min = chip("—") { expand(false) }
+        // test17：锁定（防拖动 / 防误触，状态持久化）
+        val lockB = HeadIcon("@lock", tr("锁定位置")) { setLocked(!locked) }
         head.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(lockB, LinearLayout.LayoutParams(dp(28f), dp(26f)).apply { leftMargin = dp(4f) })
         head.addView(pMain, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6f) })
         head.addView(pAcc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(4f) })
         head.addView(min, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8f) })
@@ -276,6 +283,7 @@ class ConsoleFloatService : Service() {
         pageApply = showPage; showPage()
         refreshers += {
             val s = st(); val mt = meter
+            lockB.on = locked; lockB.invalidate()
             status.text = when {
                 s == null -> tr("请先打开 MicMask")
                 !s.liveOn -> tr("开始变声后生效；设置会保存")
@@ -286,6 +294,26 @@ class ConsoleFloatService : Service() {
         return col
     }
     private var pageApply: () -> Unit = {}
+    private fun setLocked(v: Boolean) {
+        locked = v; prefs.edit().putBoolean("cm_locked", v).apply()
+        android.widget.Toast.makeText(this, if (v) tr("已锁定：面板和侧边方块不能拖动") else tr("已解锁"), android.widget.Toast.LENGTH_SHORT).show()
+        refreshNow()
+    }
+    /** test17：标题栏小图标键（锁头复用 kX 皮肤的矢量图标 @lock） */
+    private inner class HeadIcon(val name: String, desc: String, val onTap: () -> Unit) : View(this@ConsoleFloatService) {
+        var on = false
+        private val pt = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rf = RectF()
+        init { contentDescription = desc; isClickable = true; setOnClickListener { onTap() } }
+        override fun onDraw(c: Canvas) {
+            val d = resources.displayMetrics.density
+            rf.set(0f, 0f, width.toFloat(), height.toFloat())
+            pt.style = Paint.Style.FILL; pt.color = if (on) ACCENT else TRACK
+            c.drawRoundRect(rf, 8f * d, 8f * d, pt)
+            val fg = if (on) 0xFF0B1A19.toInt() else TXT
+            com.taocrypt.micmask.skin.SkinIcons.draw(c, name, rf, fg, on, 0.62f)
+        }
+    }
     private fun setPage(p: Int) { page = p; prefs.edit().putInt("cm_page", p).apply(); pageApply(); refreshNow() }
 
     private fun dragBy(v: View) {
@@ -293,7 +321,7 @@ class ConsoleFloatService : Service() {
         v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false }
-                MotionEvent.ACTION_MOVE -> {
+                MotionEvent.ACTION_MOVE -> if (!locked) {
                     if (!moved && abs(e.rawX - sx) + abs(e.rawY - sy) > dp(6f)) moved = true
                     if (moved) { val (sw, sh) = screen(); lp.x = (ox + (e.rawX - sx).toInt()).coerceIn(-dp(200f), sw - dp(60f)); lp.y = (oy + (e.rawY - sy).toInt()).coerceIn(0, sh - dp(60f)); update() }
                 }
