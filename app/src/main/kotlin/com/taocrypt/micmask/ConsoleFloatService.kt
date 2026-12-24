@@ -358,7 +358,7 @@ class ConsoleFloatService : Service() {
         val ctl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6f), 0, 0) }
         // test15：播放控制改图标按钮（与 App 内调音台卡同一套 AccIcons），进度条单独一行（细轨道 + 小圆点，两端 当前 / 总时长）
         val prev = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PREV, tr("上一首"), dp(28f)) { vm()?.stepAcc(-1); refreshNow() }
-        val play = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PLAY, tr("播放"), dp(32f)) { val mt = meter; vm()?.accCtl(if (mt?.playing == true) 2 else 1); refreshNow() }
+        val play = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PLAY, tr("播放"), dp(32f)) { val v = vm() ?: return@IconBtn; v.accCtl(if (v.accPlay(meter)?.playing == true) 2 else 1); refreshNow() }
         val next = IconBtn(com.taocrypt.micmask.ui2.AccIcons.NEXT, tr("下一首"), dp(28f)) { vm()?.stepAcc(1); refreshNow() }
         val loop = IconBtn(com.taocrypt.micmask.ui2.AccIcons.LOOP_OFF, "", dp(28f)) { val s = st() ?: return@IconBtn; vm()?.setAccLoopMode(AccLoop.next(s.accLoopMode)); refreshNow() }
         for (v in listOf(prev, play, next)) ctl.addView(v, LinearLayout.LayoutParams(v.sz, v.sz).apply { rightMargin = dp(6f) })
@@ -401,7 +401,7 @@ class ConsoleFloatService : Service() {
                     }
                     listOf(st0, if (way.isEmpty()) "" else if (mt?.capMode == AccCapMode.AUTO) tr("抓取方式：自动（当前 {0}）", way) else tr("抓取方式：{0}", way)).filter { it.isNotEmpty() }.joinToString("\n")
                 }
-                src == 2 -> if (s.accItems.isEmpty()) tr("还没有导入伴奏：在 App 声卡页调音台「伴奏 → 导入文件」里添加") else if (!s.liveOn) tr("开始变声后可播放") else ""
+                src == 2 -> if (s.accItems.isEmpty()) tr("还没有导入伴奏：在 App 声卡页调音台「伴奏 → 导入文件」里添加") else if (!s.liveOn) tr("没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播") else ""
                 else -> tr("伴奏关闭")
             }
             val imp = src == 2 && s != null && s.accItems.isNotEmpty()
@@ -422,12 +422,14 @@ class ConsoleFloatService : Service() {
                     }
                 }
                 prev.visibility = if (s.accItems.size > 1) View.VISIBLE else View.GONE; next.visibility = prev.visibility
-                val playing = mt?.playing == true
+                // test16：没在变声时显示 App 内本地预览的状态
+                val ps = vm()?.accPlay(mt)
+                val playing = ps?.playing == true
                 play.set(if (playing) com.taocrypt.micmask.ui2.AccIcons.PAUSE else com.taocrypt.micmask.ui2.AccIcons.PLAY, if (playing) tr("暂停") else tr("播放"), primary = true)
                 loop.set(com.taocrypt.micmask.ui2.AccIcons.loopKind(s.accLoopMode), com.taocrypt.micmask.ui2.accLoopLabel(s.accLoopMode), on = s.accLoopMode != AccLoop.ONE)
-                val len = (mt?.lenMs?.takeIf { it > 0 } ?: s.accLenMs)
+                val len = (ps?.lenMs?.takeIf { it > 0 } ?: s.accLenMs)
                 seekLen = len.coerceAtLeast(1)
-                val pms = if (prog.dragging) prog.value * seekLen / 1000 else (mt?.posMs ?: 0)
+                val pms = if (prog.dragging) prog.value * seekLen / 1000 else (ps?.posMs ?: 0)
                 posT.text = fmt(pms); lenT.text = fmt(len)
                 if (!prog.dragging) prog.value = (pms.toLong() * 1000 / seekLen).toInt().coerceIn(0, 1000)
                 if (!vol.dragging) vol.value = (s.accVol * 100).roundToInt(); volT.text = "${(s.accVol * 100).roundToInt()}%"

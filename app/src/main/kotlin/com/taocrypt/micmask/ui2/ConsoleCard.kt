@@ -260,10 +260,14 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                     LinearProgressIndicator(progress = st.accDecoding)
                 }
                 if (st.accCur.isNotEmpty()) {
-                    val playing = mt?.playing == true
-                    val len = (mt?.lenMs?.takeIf { it > 0 } ?: st.accLenMs).coerceAtLeast(1)
+                    // test16：没在变声时也能播放：App 内本地预览（AccPreview），状态 200 ms 轮询一次；变声中取注入进程电平应答
+                    var pv by remember { mutableStateOf<com.taocrypt.micmask.AccPlay?>(null) }
+                    LaunchedEffect(st.liveOn, st.accCur) { if (st.liveOn) pv = null else while (true) { pv = vm.accPlay(null); delay(200) } }
+                    val ps = if (st.liveOn) mt?.let { com.taocrypt.micmask.AccPlay(it.playing, it.posMs, it.lenMs) } else pv
+                    val playing = ps?.playing == true
+                    val len = (ps?.lenMs?.takeIf { it > 0 } ?: st.accLenMs).coerceAtLeast(1)
                     var drag by remember { mutableFloatStateOf(-1f) }
-                    val posMs = if (drag >= 0f) (drag * len).toInt() else (mt?.posMs ?: 0)
+                    val posMs = if (drag >= 0f) (drag * len).toInt() else (ps?.posMs ?: 0)
                     // test15：播放控制改图标按钮（⏮ ▶/⏸ ⏭ 循环方式），进度条单独一行（细轨道 + 小圆点，两端 当前 / 总时长），音量用细滑块
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (st.accItems.size > 1) AccIconBtn(AccIcons.PREV, tr("上一首")) { vm.stepAcc(-1) }
@@ -274,15 +278,15 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                             vm.setAccLoopMode(com.taocrypt.micmask.AccLoop.next(st.accLoopMode))
                         }
                     }
-                    AccProgress((posMs.toFloat() / len).coerceIn(0f, 1f), fmtMs(posMs), fmtMs(len), st.liveOn, onDrag = { drag = it },
+                    AccProgress((posMs.toFloat() / len).coerceIn(0f, 1f), fmtMs(posMs), fmtMs(len), true, onDrag = { drag = it },
                         onSeek = { if (drag >= 0f) vm.accCtl(3, drag * len); drag = -1f })
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(tr("音量"), fontSize = 13.sp, modifier = Modifier.width(48.dp))
                         ThinSlider(value = st.accVol / 1.5f, onValueChange = { vm.accCtl(5, (it * 150f).roundToInt() / 100f) }, modifier = Modifier.weight(1f))
                         Text("${(st.accVol * 100).roundToInt()}%", fontSize = 12.sp, color = summary, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
                     }
-                    if (!st.liveMonitor) Text(tr("耳返没开：本机听不到伴奏。在设置里打开耳返（请戴耳机）。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
-                    if (!st.liveOn) Text(tr("开始变声后可播放"), fontSize = 12.sp, color = summary)
+                    if (st.liveOn && !st.liveMonitor) Text(tr("耳返没开：本机听不到伴奏。在设置里打开耳返（请戴耳机）。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+                    if (!st.liveOn) Text(tr("没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播"), fontSize = 12.sp, color = summary)
                 }
             }
         }

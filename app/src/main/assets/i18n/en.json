@@ -2913,7 +2913,6 @@
   "播放": "Play",
   "循环": "Loop",
   "耳返没开：本机听不到伴奏。在设置里打开耳返（请戴耳机）。": "Monitor is off: you won't hear the backing on this device. Turn on monitor in Settings (wear headphones).",
-  "开始变声后可播放": "Playable after voice changing starts",
   "对齐微调": "Alignment trim",
   "伴奏送入 kX 机架（FX 总线）": "Send backing into the kX rack (FX bus)",
   "发送里的伴奏延后 {0} ms（人声链路延迟 + 耳返出声 + 微调），与你的人声对齐；耳返里的伴奏不延后。": "Backing in Send is delayed by {0} ms (voice chain latency + monitor output + trim) to line up with your voice; backing in the monitor is not delayed.",
@@ -2975,5 +2974,7 @@
   "下一首": "Next",
   "调音台悬浮窗": "Mixer floating window",
   "打开开关即显示调音台侧边方块：单击展开、拖动贴边、长按关闭；面板上「主控 / 伴奏」切换两页。": "Turning this on shows the mixer side tab: tap to expand, drag to snap to an edge, long-press to close; switch between \"Main\" and \"Accompaniment\" pages on the panel.",
-  "先试 scrcpy 方式；注册失败，或有媒体在播却 3 秒抓到的全是静音（全 0）时自动换 Quve 方式（反之亦然）；记住真正抓到过声音的那种，之后先试它": "Tries the scrcpy method first; if it fails to register, or media is playing but 3 seconds of capture are pure silence (all zeros), switches to the Quve method automatically (and vice versa); remembers the one that actually captured sound and tries it first next time"
+  "先试 scrcpy 方式；注册失败，或有媒体在播却 3 秒抓到的全是静音（全 0）时自动换 Quve 方式（反之亦然）；记住真正抓到过声音的那种，之后先试它": "Tries the scrcpy method first; if it fails to register, or media is playing but 3 seconds of capture are pure silence (all zeros), switches to the Quve method automatically (and vice versa); remembers the one that actually captured sound and tries it first next time",
+  "伴奏预览播放失败": "Couldn't play the backing track preview",
+  "没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播": "Not changing voice: previews on this phone only (others can't hear it); once voice changing starts it carries on from there"
 }

@@ -1751,8 +1751,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.mixSig = 1
         mixExec.execute {
             runCatching {
+                // test16：开始变声 → 先停掉 App 内的本地预览（两边不同时出声），在播就让注入进程从同一位置接着播
+                val handPos = AccPreview.handoff(accFile.path)
                 if (!inj.mixSet(st.mix.toFloatArray())) { L.w("调音台：注入进程不支持（旧版本），跳过"); return@runCatching }
-                if (accFile.isFile) { inj.accLoad(accFile); inj.accCtl(4, if (st.accLoopMode == AccLoop.REPEAT_ONE) 1f else 0f); inj.accCtl(5, st.accVol) }
+                if (accFile.isFile) { inj.accLoad(accFile); inj.accCtl(4, if (st.accLoopMode == AccLoop.REPEAT_ONE) 1f else 0f); inj.accCtl(5, st.accVol)
+                    if (handPos != null && st.accSrc == 2) { inj.accCtl(3, handPos.toFloat()); inj.accCtl(1); accWasPlaying = true; L.i("伴奏预览 → 注入进程接着播（${handPos}ms）") } }
                 if (st.accSrc != 0) inj.accSource(st.accSrc, accCapUids(st.accCapPkgs), accCapMode())?.let { e -> L.w("伴奏来源下发失败：$e"); _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
             }.onFailure { L.w("调音台下发失败：${it.message}") }
         }
@@ -1772,6 +1775,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAccSrc(src: Int) {
         _state.value = _state.value.copy(accSrc = src); prefs.edit().putInt("acc_src", src).apply()
         L.i("UI 伴奏来源 → $src")
+        if (src != 2) { AccPreview.unload(); accWasPlaying = false }
         pushAccSrc()
     }
     private fun pushAccSrc() {
@@ -1833,8 +1837,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 把当前首交给注入进程（[play] = 载入后开始播放） */
     private fun accLoadCur(play: Boolean) {
         val inj = com.taocrypt.micmask.inject.MicInjector
-        if (!inj.liveOn) return
         val f = accFile; val st = _state.value
+        if (!inj.liveOn) {
+            // test16：没在变声 → App 内本地预览（已在预览或要求播放时才载入；只 mmap，同步做）
+            if (!f.isFile) { AccPreview.unload(); return }
+            if (play || AccPreview.loaded) {
+                if (AccPreview.load(f)) { AccPreview.vol = st.accVol; AccPreview.looping = st.accLoopMode == AccLoop.REPEAT_ONE; if (play) AccPreview.play() }
+            }
+            return
+        }
         mixExec.execute {
             if (f.isFile) { inj.accLoad(f); inj.accCtl(4, if (st.accLoopMode == AccLoop.REPEAT_ONE) 1f else 0f); inj.accCtl(5, st.accVol); if (play) inj.accCtl(1) }
             else inj.accLoad(null)
@@ -1861,7 +1872,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (curChanged) accLoadCur(play = false)
     }
     fun clearAcc() {
-        mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accLoad(null) }
+        mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accLoad(null); AccPreview.unload() }
         _state.value.accItems.forEach { accFileOf(it.id).delete() }
         prefs.edit().remove("acc_name").remove("acc_len_ms").apply()
         setAccList(emptyList(), "", _state.value.accLoopMode)
@@ -1870,6 +1881,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAccLoopMode(m: Int) {
         val v = AccLoop.clamp(m); val st = _state.value
         setAccList(st.accItems, st.accCur, v)
+        AccPreview.looping = v == AccLoop.REPEAT_ONE
         mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accCtl(4, if (v == AccLoop.REPEAT_ONE) 1f else 0f) }
     }
     /** 播放控制：0 卸载 1 播放 2 暂停 3 跳转（ms）4 循环 5 音量 */
@@ -1880,8 +1892,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             1 -> accWasPlaying = true
             2 -> accWasPlaying = false
         }
+        // test16：没在变声（注入进程没在跑）时，导入伴奏在 App 内本地预览播放；变声中照旧交给注入进程
+        if (!com.taocrypt.micmask.inject.MicInjector.liveOn) {
+            if (cmd == 5) AccPreview.vol = v
+            if (_state.value.accSrc == 2) accPreviewCtl(cmd, v)   // 同步做（只 mmap，很快），列表监视线程立刻能看到状态
+            return
+        }
         mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accCtl(cmd, v) }
     }
+    private fun accPreviewCtl(cmd: Int, v: Float) {
+        val st = _state.value; val f = accFile
+        if (cmd == 0) { AccPreview.unload(); return }
+        if (cmd == 2) { AccPreview.pause(); return }
+        if (cmd != 1 && cmd != 3) return
+        if (!f.isFile || !AccPreview.load(f)) { if (cmd == 1) { accWasPlaying = false; _state.value = _state.value.copy(toast = tr("伴奏预览播放失败")) }; return }
+        AccPreview.vol = st.accVol; AccPreview.looping = st.accLoopMode == AccLoop.REPEAT_ONE
+        if (cmd == 3) AccPreview.seekMs(v.toInt()) else { AccPreview.play(); L.i("伴奏本地预览播放：${st.accName}") }
+    }
+    /** test16：调音台卡 / 悬浮窗显示的伴奏播放状态：变声中取注入进程电平应答 [mt]，否则取 App 内本地预览（没载入为 null） */
+    fun accPlay(mt: com.taocrypt.micmask.inject.MixMeter?): AccPlay? =
+        if (com.taocrypt.micmask.inject.MicInjector.liveOn) mt?.let { AccPlay(it.playing, it.posMs, it.lenMs) } else AccPreview.state()
     /** test14：列表循环的「播完接下一首」——导入伴奏在播时每 400 ms 看一次电平应答，自然播完就切下一首并播放 */
     @Volatile private var accWasPlaying = false
     private val accWatch = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "acc-list").apply { isDaemon = true } }.apply {
@@ -1889,9 +1919,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 val st = _state.value
                 val inj = com.taocrypt.micmask.inject.MicInjector
-                if (st.accSrc != 2 || !inj.liveOn || st.accItems.isEmpty()) { accWasPlaying = false; return@runCatching }
+                if (st.accSrc != 2 || st.accItems.isEmpty()) { accWasPlaying = false; return@runCatching }
                 if (!accWasPlaying) return@runCatching
-                val mt = inj.mixMeter() ?: return@runCatching
+                // test16：没在变声时看 App 内本地预览
+                val mt = (if (inj.liveOn) inj.mixMeter()?.let { AccPlay(it.playing, it.posMs, it.lenMs) } else AccPreview.state()) ?: run { if (!inj.liveOn) accWasPlaying = false; return@runCatching }
                 if (AccList.endedNaturally(accWasPlaying, mt.playing, mt.posMs, mt.lenMs)) {
                     accWasPlaying = false
                     AccList.afterEnd(st.accItems, st.accCur, st.accLoopMode)?.let { id -> selectAcc(id, play = true); accWasPlaying = true }
@@ -6432,6 +6463,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         if (current === this) current = null
         stopVoicePreview()
+        AccPreview.unload()
         bench.sessionChanged()
         threadTune.cancel()
         super.onCleared()
