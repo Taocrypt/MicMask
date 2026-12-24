@@ -644,9 +644,10 @@ class LiveFloatService : Service() {
         sfxHead.forEach { it.visibility = View.VISIBLE }; sfxRow.visibility = View.VISIBLE
         if (vm == null || st == null) return
         if (st.sounds.isEmpty()) sfxRow.addView(chip(tr("去 App 导入素材"), 0x33FFFFFF) { openApp() })
-        val stopWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, sdp(2), 0, sdp(2)); visibility = View.GONE
-            addView(LinearLayout(this@LiveFloatService).apply { addView(chip(tr("■ 停止音效"), 0xFFE5484D.toInt()) { vm()?.stopSound() }) })
-            addView(buildSeekRow()) }
+        // 本地音频进度条和「停止音效」同一行：左边停止按钮，右边进度条 + 时间，不多占一行
+        val stopWrap = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, sdp(2), 0, sdp(2)); visibility = View.GONE
+            addView(chip(tr("■ 停止音效"), 0xFFE5484D.toInt()) { vm()?.stopSound() })
+            addView(buildSeekRow(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
         sfxStop = stopWrap; sfxRow.addView(stopWrap)
         // 按分组展示：每组一个小标题 + 一行横向滚动
         st.sounds.filter { it.pack !in st.packsOff }.groupBy { it.pack }.forEach { (pack, list) ->
@@ -666,7 +667,7 @@ class LiveFloatService : Service() {
     }
 
     /**
-     * 2.1.4-alpha.18：本地音频播放进度条，只在放本地音频时出现在「停止音效」下面，可以拖动跳转。
+     * 2.1.4-alpha.18：本地音频播放进度条，只在放本地音频时出现在「停止音效」右边（同一行），可以拖动跳转。
      * 进度每 250 ms 按实际播放位置刷新（拖动中不刷）。
      */
     private var seekRow: LinearLayout? = null
@@ -703,7 +704,7 @@ class LiveFloatService : Service() {
             })
         }
         return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE; setPadding(0, sdp(4), 0, 0)
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE
             addView(seekBar, LinearLayout.LayoutParams(0, dp(32), 1f)); addView(seekTime)
         }.also { seekRow = it }
     }
