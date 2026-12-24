@@ -546,8 +546,8 @@ class ConsoleFloatService : Service() {
             val c = chip(it.label) { val v = vm(); if (v == null) needApp() else { ConsoleQuick.toggle(v, it.id, fromFloat = true); h.postDelayed({ refreshNow() }, 60) } }
             c.textSize = 11f; c.setPadding(dp(7f), dp(4f), dp(7f), dp(4f))
             qs[it.id] = c
-            // test21：回荡键长按弹出 / 关闭调节浮层（锁定只管拖动，这里照常可长按）
-            if (it.id == ConsoleQuick.Q_REV) {
+            // test21：回荡 / 闪避键长按弹出 / 关闭调节浮层（锁定只管拖动，这里照常可长按）
+            if (it.id == ConsoleQuick.Q_REV || it.id == ConsoleQuick.Q_DUCK) {
                 popAnchors += c
                 c.setOnLongClickListener { _ -> runCatching { c.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }; togglePop(it.id); true }
             }
@@ -589,6 +589,34 @@ class ConsoleFloatService : Service() {
         echoSec.addView(posRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         echoSec.addView(tv(tr("再次长按按键或点浮层外关闭"), 10f, SUB).apply { setPadding(dp(2f), dp(5f), 0, 0) })
         addPopSec(ConsoleQuick.Q_REV, tr("回荡"), echoSec)
+        // test21：说话闪避的压低量（-3 … -30 dB，默认 -12，同 App 卡；滑块往右 = 压得更多，− / + 每次 1 dB，点数值回默认），放进长按闪避键弹出的浮层
+        val dLo = com.taocrypt.micmask.inject.Ducker.DEPTH_MIN; val dHi = com.taocrypt.micmask.inject.Ducker.DEPTH_MAX; val dDef = com.taocrypt.micmask.inject.Ducker.DEPTH_DEFAULT
+        val duckSec = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val duckRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8f), 0, dp(6f), 0)
+            background = GradientDrawable().apply { cornerRadius = dp(10f).toFloat(); setColor((TRACK and 0xFFFFFF) or (((TRACK ushr 24) / 2) shl 24)) } }
+        val duckV = tv("", 11f, TXT).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        val setDuck = { d: Float -> val v = vm(); if (v == null) needApp() else { val x = d.coerceIn(dLo, dHi).roundToInt().toFloat(); v.setMix(ConsoleMix.P_DUCK_DB, x); duckV.text = "${x.roundToInt()} dB" } }
+        val duckBar = ThinBar(dp(2.5f).toFloat(), dp(5f).toFloat(), (dHi - dLo).roundToInt()) { p, _ -> setDuck(dHi - p) }
+        fun duckStep(t: String, k: Int) = tv(t, 12f, TXT).apply { gravity = Gravity.CENTER
+            setOnClickListener { duckBar.value = duckBar.value + k; setDuck(dHi - duckBar.value) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(TRACK) } }
+        duckV.setOnClickListener { duckBar.value = (dHi - dDef).roundToInt(); setDuck(dDef) }
+        duckRow.addView(tv(tr("压低"), 11f), LinearLayout.LayoutParams(dp(58f), ViewGroup.LayoutParams.WRAP_CONTENT))
+        duckRow.addView(duckStep("−", -1), LinearLayout.LayoutParams(dp(20f), dp(20f)))
+        duckRow.addView(duckBar, LinearLayout.LayoutParams(0, dp(26f), 1f).apply { leftMargin = dp(2f); rightMargin = dp(2f) })
+        duckRow.addView(duckStep("+", 1), LinearLayout.LayoutParams(dp(20f), dp(20f)))
+        duckRow.addView(duckV, LinearLayout.LayoutParams(dp(48f), ViewGroup.LayoutParams.WRAP_CONTENT))
+        duckSec.addView(duckRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        duckSec.addView(tv(tr("说话时自动压低伴奏，停下约半秒后慢慢恢复"), 10f, SUB).apply { setSingleLine(false); maxLines = 2; setPadding(dp(2f), dp(5f), 0, 0) })
+        duckSec.addView(tv(tr("再次长按按键或点浮层外关闭"), 10f, SUB).apply { setPadding(dp(2f), dp(3f), 0, 0) })
+        addPopSec(ConsoleQuick.Q_DUCK, tr("说话闪避"), duckSec)
+        refreshers += {
+            val s = st()
+            if (popKind == ConsoleQuick.Q_DUCK && s != null && !duckBar.dragging) {
+                val d = s.mix.getOrElse(ConsoleMix.P_DUCK_DB) { dDef }.coerceIn(dLo, dHi)
+                duckBar.value = (dHi - d).roundToInt(); duckV.text = "${d.roundToInt()} dB"
+            }
+        }
         refreshers += {
             val s = st(); val v = vm()
             val on = popKind == ConsoleQuick.Q_REV && s != null && v != null
