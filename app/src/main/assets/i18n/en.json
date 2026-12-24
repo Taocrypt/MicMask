@@ -2965,5 +2965,11 @@
   "Quve": "Quve",
   "抓不到时自动换另一种": "Switches to the other one when nothing is captured",
   "照常外放，部分 App 抓不到": "Plays normally; some apps can't be captured",
-  "能抓更多 App，原声略延迟": "Captures more apps; original sound slightly delayed"
+  "能抓更多 App，原声略延迟": "Captures more apps; original sound slightly delayed",
+  "混入伴奏": "Mix in backing track",
+  "按调音台伴奏音量把伴奏混进录音": "Mixes the backing track into the recording at the mixer's accompaniment level",
+  "需要先开始变声（伴奏在注入进程里）": "Start voice changing first (the backing track lives in the injector)",
+  "调音台伴奏来源为「关」：在声卡页调音台选抓取或导入": "Mixer accompaniment source is Off: choose Capture or Import in the Sound Card mixer",
+  "伴奏来自抓取播放，录其他 App 的声音时已包含，不再混入": "The backing track is captured playback, already included when recording other apps, so it isn't mixed in again",
+  "变声已停止，伴奏回传中断，录音已停止": "Voice changing stopped; the backing track feed ended, so recording stopped"
 }
