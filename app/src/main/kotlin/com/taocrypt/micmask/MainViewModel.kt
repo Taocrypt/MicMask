@@ -1765,6 +1765,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun migrateEcho(raw: FloatArray?): FloatArray {
         val CM = com.taocrypt.micmask.inject.ConsoleMix
         val m = CM.pad(raw)
+        // test20：音效送耳返默认 -60（关）→ 0 dB；旧设置还是 -60（没改过）就迁移成 0，用户改成别的值的保留（只做一次）
+        if (!prefs.getBoolean("mix_sfxmon20", false)) {
+            val i = CM.idx(CM.CH_SFX, CM.O_MON)
+            if (raw != null && raw.size > i && m[i] <= CM.OFF_DB) { m[i] = 0f; L.i("调音台迁移（test20）：音效送耳返 -60 dB（旧默认）→ 0 dB") }
+            prefs.edit().putString("mix_cfg", m.joinToString(",")).putBoolean("mix_sfxmon20", true).apply()
+        }
         if (prefs.getBoolean(ConsoleEcho.MIG_KEY, false)) return m
         val st = _state.value
         val g = ConsoleEcho.migrate(prefs.getFloat(ConsoleEcho.AMT_KEY, ConsoleEcho.DEFAULT), st.fx, st.fxCard)
@@ -1812,9 +1818,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val m = _state.value.mix.toMutableList(); if (i !in m.indices || m[i] == v) return
         m[i] = v; setMixAll(m)
     }
+    /** test20：当前 SpeakerSfx 在做「变声中、耳返关时的送麦时外放」（增益跟调音台音效耳返增益走） */
+    @Volatile private var sfxLocalMon = false
     fun setMixAll(m: List<Float>) {
         val a = com.taocrypt.micmask.inject.ConsoleMix.pad(m.toFloatArray())
         _state.value = _state.value.copy(mix = a.toList())
+        if (sfxLocalMon && _state.value.sfxPlaying != null) SpeakerSfx.setSfxGain(SfxMonitorRule.localGain(_state.value.sfxGain, true, com.taocrypt.micmask.inject.ConsoleMix.SfxMon.gain(a)))
         prefs.edit().putString("mix_cfg", a.joinToString(",")).apply()
         mixExec.execute { runCatching { com.taocrypt.micmask.inject.MicInjector.mixSet(a) } }
     }
@@ -4060,6 +4069,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.sfxPlaying == id) { stopSound(); return }
         val s = _state.value.sounds.firstOrNull { it.id == id } ?: SoundBoard.find(ctx, id) ?: return
         sfxJob?.cancel()
+        sfxLocalMon = false
         _state.value = _state.value.copy(sfxPlaying = id, toast = tr("外放：{0}", s.name))
         sfxJob = viewModelScope.launch {
             val n = kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
@@ -4072,6 +4082,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.sfxPlaying == id) { stopSound(); return }
         val s = _state.value.sounds.firstOrNull { it.id == id } ?: SoundBoard.find(ctx, id) ?: return
         sfxJob?.cancel()
+        sfxLocalMon = false
         _state.value = _state.value.copy(sfxPlaying = id)
         sfxJob = viewModelScope.launch {
             val inj = com.taocrypt.micmask.inject.MicInjector
@@ -4092,13 +4103,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val n = kotlinx.coroutines.withContext(Dispatchers.IO) { inj.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
             if (n <= 0) { _state.value = _state.value.copy(sfxPlaying = null, toast = tr("播放失败")); return@launch }
             // 送音时同时外放：同一份素材在 App 里用媒体流（USAGE_MEDIA，音量跟随媒体音量、走当前输出）再放一份给自己听。
-            // 与注入路径无关（AudioPolicy 注入、进程内供音模块都一样）。耳返自 alpha.58 起只取人声、不含音效，
-            // 所以耳返开着也照常外放（alpha.4 修：以前耳返开时跳过，结果耳返和外放都听不到音效）。
+            // test20：变声中本机听音效统一走调音台：耳返开 = 注入进程调音台耳返总线（不再另外外放）；耳返关 + 送麦时外放 = 外放 × 调音台音效耳返增益
             val mon = if (SoundBoard.isFx(s)) _state.value.sfxMonFx else _state.value.sfxMonLocal
             val earMon = _state.value.liveMonitor; val injLive = inj.liveOn
+            val mixMon = com.taocrypt.micmask.inject.ConsoleMix.SfxMon.gain(_state.value.mix.toFloatArray())
+            sfxLocalMon = SfxMonitorRule.playLocal(mon, earMon, injLive) && injLive
             if (SfxMonitorRule.playLocal(mon, earMon, injLive))
-                kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
-            L.i("送麦 ${s.name}：送麦时外放=${if (mon) "开" else "关"} 耳返=${if (earMon) "开" else "关"}（耳返不含音效）→ 本机听音效：${SfxMonitorRule.localPath(mon, earMon, injLive)}")
+                kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, SfxMonitorRule.localGain(_state.value.sfxGain, injLive, mixMon), _state.value.sfxLoop) }
+            L.i("送麦 ${s.name}：送麦时外放=${if (mon) "开" else "关"} 耳返=${if (earMon) "开" else "关"} 调音台音效耳返增益=${"%.2f".format(mixMon)} → 本机听音效：${SfxMonitorRule.localPath(mon, earMon, injLive)}")
             if (!_state.value.sfxLoop) {
                 kotlinx.coroutines.delay(n * 1000L / SoundBoard.SR + 100)
                 if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null)

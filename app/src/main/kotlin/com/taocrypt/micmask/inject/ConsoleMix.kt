@@ -15,7 +15,8 @@ import kotlin.math.pow
  *
  * 用法（音频线程，每块）：[accPrepare] 先算出本块「发送用（已延后）」与「耳返用（未延后）」的伴奏（kX 机架要用 FX 总线时在它之前取），
  * 然后人声走完效果链，再 [mix]。参数经 [set]（Binder 线程）走三缓冲。音频线程不分配、不加锁。
- * 默认参数（人声 0 dB 送两条总线、音效只送发送、伴奏关）下与 test12 逐样本相同：耳返 = 人声，发送 = 人声 + 音效（软限幅同旧 mixSfx）。
+ * 默认参数（人声 0 dB 送两条总线、伴奏关）下发送与 test12 逐样本相同：发送 = 人声 + 音效（软限幅同旧 mixSfx）；
+ * test20 起音效默认也送耳返（0 dB），耳返 = 发送（test13–19 耳返 = 人声）。
  * 纯 Kotlin，JVM 单测直接跑。
  */
 class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private val maxBlock: Int = 4800) {
@@ -44,7 +45,8 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
         const val MAX_DB = 12f
         const val TRIM_MS = 200
 
-        fun defaults(): FloatArray = FloatArray(N).also { it[idx(CH_SFX, O_MON)] = OFF_DB; it[P_DUCK_DB] = Ducker.DEPTH_DEFAULT
+        /** test20：音效送耳返默认 0 dB（以前 -60 = 关）：变声中本机听音效统一走调音台耳返总线，默认就听得到 */
+        fun defaults(): FloatArray = FloatArray(N).also { it[P_DUCK_DB] = Ducker.DEPTH_DEFAULT
             it[P_ECHO_AMT] = com.taocrypt.micmask.ConsoleEcho.DEFAULT; it[P_ECHO_POS] = EchoRack.POS_DEFAULT.toFloat(); it[P_ECHO_MON] = 1f }
         /** test20：回荡四项是调音台自己的设置：套用预设 / 恢复默认时保留当前值（[next] 里这四项换成 [cur] 的） */
         fun keepEcho(next: FloatArray, cur: FloatArray): FloatArray { val q = pad(next); val c = pad(cur); for (i in ECHO_KEYS) q[i] = c[i]; return q }
@@ -55,6 +57,15 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
         /** 与 test12 的 mixSfx 相同的软限幅（±0.95 以上压缩） */
         @JvmStatic fun soft(y: Float): Float =
             if (y > 0.95f) 0.95f + (y - 0.95f) / (1f + (y - 0.95f) * 20f) else if (y < -0.95f) -0.95f + (y + 0.95f) / (1f - (y + 0.95f) * 20f) else y
+    }
+
+    /**
+     * test20：音效通道在耳返里的增益（线性）= 静音 ? 0 : 音效推子 × 音效送耳返 × 耳返总推子。
+     * App 侧「送麦时外放」（耳返关时 SpeakerSfx 本机外放）乘这个，耳返推子 / 音效送耳返拉到底或静音 = 不外放。
+     */
+    object SfxMon {
+        @JvmStatic fun gain(m: FloatArray): Float { val q = pad(m)
+            return if (q[idx(CH_SFX, O_MUTE)] > 0.5f) 0f else gain(q[idx(CH_SFX, O_FADER)]) * gain(q[idx(CH_SFX, O_MON)]) * gain(q[P_MON_MASTER]) }
     }
 
     private val box = ParamTripleBuffer(N)

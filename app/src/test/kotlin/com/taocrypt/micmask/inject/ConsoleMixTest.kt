@@ -35,7 +35,7 @@ class ConsoleMixTest {
             val buf = v.copyOf()
             c.mix(buf, sfx, withSfx, mon, hop)
             assertArrayEquals("发送 = test12（块 $b）", want, buf, 0f)
-            assertArrayEquals("耳返 = 人声（音效默认不进耳返）", v, mon, 0f)
+            assertArrayEquals("test20：音效默认送耳返 0 dB → 耳返 = 发送", want, mon, 0f)
         }
     }
 
@@ -119,7 +119,14 @@ class ConsoleMixTest {
     @Test fun padAndDefault() {
         assertTrue(ConsoleMix.isDefault(FloatArray(0)))
         assertEquals(ConsoleMix.N, ConsoleMix.pad(floatArrayOf(1f)).size)
-        assertEquals(ConsoleMix.OFF_DB, ConsoleMix.defaults()[ConsoleMix.idx(ConsoleMix.CH_SFX, ConsoleMix.O_MON)], 0f)
+        assertEquals(0f, ConsoleMix.defaults()[ConsoleMix.idx(ConsoleMix.CH_SFX, ConsoleMix.O_MON)], 0f)   // test20 起 0 dB
+        // test20：音效耳返增益 = 静音 ? 0 : 推子 × 送耳返 × 耳返总推子
+        val d = ConsoleMix.defaults()
+        assertEquals(1f, ConsoleMix.SfxMon.gain(d), 0f)
+        assertEquals(0f, ConsoleMix.SfxMon.gain(d.copyOf().also { it[ConsoleMix.P_MON_MASTER] = ConsoleMix.OFF_DB }), 0f)
+        assertEquals(0f, ConsoleMix.SfxMon.gain(d.copyOf().also { it[ConsoleMix.idx(ConsoleMix.CH_SFX, ConsoleMix.O_MON)] = ConsoleMix.OFF_DB }), 0f)
+        assertEquals(0f, ConsoleMix.SfxMon.gain(d.copyOf().also { it[ConsoleMix.idx(ConsoleMix.CH_SFX, ConsoleMix.O_MUTE)] = 1f }), 0f)
+        assertEquals(0.5f, ConsoleMix.SfxMon.gain(d.copyOf().also { it[ConsoleMix.P_MON_MASTER] = -6.0206f }), 1e-4f)
     }
 
     @Test fun accPlayerLoopSeekPause() {

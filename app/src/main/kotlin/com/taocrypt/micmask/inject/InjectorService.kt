@@ -3469,7 +3469,7 @@ class InjectorService : Binder {
     @Volatile private var previewPlaying = false
     /** 只在 liveLoop 线程里用 */
     private var softAec: com.taocrypt.micmask.SoftAec? = null
-    /** 耳返/录制预览只取人声（音效混入之前），音效只进麦克风；要本机听音效用悬浮窗长按外放 */
+    /** 耳返 / 录制预览 = 调音台耳返总线（test13 起；test20 起音效默认送耳返 0 dB，本机听音效统一走这里，见 SfxMonitorRule） */
     private fun voiceTap(buf: FloatArray, n: Int) {
         for (i in 0 until n) monBuf[i] = (buf[i] * 32767f).toInt().coerceIn(-32768, 32767).toShort()
         tap(monBuf, n)

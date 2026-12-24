@@ -31,6 +31,8 @@ object SpeakerSfx {
     }
 
     fun stopSfx() { sfx = null }
+    /** test20：播放中改增益（送麦时外放跟着调音台音效耳返增益实时变） */
+    fun setSfxGain(g: Float) { sfxGain = g }
 
     private fun newTrack(bufMs: Int): AudioTrack {
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
