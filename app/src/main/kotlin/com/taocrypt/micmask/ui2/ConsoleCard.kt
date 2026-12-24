@@ -245,19 +245,21 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                     val len = (mt?.lenMs?.takeIf { it > 0 } ?: st.accLenMs).coerceAtLeast(1)
                     var drag by remember { mutableFloatStateOf(-1f) }
                     val posMs = if (drag >= 0f) (drag * len).toInt() else (mt?.posMs ?: 0)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (st.accItems.size > 1) SmallBtn("⏮") { vm.stepAcc(-1) }
-                        SmallBtn(if (playing) tr("暂停") else tr("播放"), primary = !playing) { vm.accCtl(if (playing) 2 else 1) }
-                        if (st.accItems.size > 1) SmallBtn("⏭") { vm.stepAcc(1) }
-                        SmallBtn(accLoopLabel(st.accLoopMode), primary = st.accLoopMode != com.taocrypt.micmask.AccLoop.ONE) { vm.setAccLoopMode(com.taocrypt.micmask.AccLoop.next(st.accLoopMode)) }
+                    // test15：播放控制改图标按钮（⏮ ▶/⏸ ⏭ 循环方式），进度条单独一行（细轨道 + 小圆点，两端 当前 / 总时长），音量用细滑块
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (st.accItems.size > 1) AccIconBtn(AccIcons.PREV, tr("上一首")) { vm.stepAcc(-1) }
+                        AccIconBtn(if (playing) AccIcons.PAUSE else AccIcons.PLAY, if (playing) tr("暂停") else tr("播放"), primary = true, btn = 36.dp) { vm.accCtl(if (playing) 2 else 1) }
+                        if (st.accItems.size > 1) AccIconBtn(AccIcons.NEXT, tr("下一首")) { vm.stepAcc(1) }
                         Spacer(Modifier.weight(1f))
-                        Text("${fmtMs(posMs)} / ${fmtMs(len)}", fontSize = 12.sp, color = summary, maxLines = 1)
+                        AccIconBtn(AccIcons.loopKind(st.accLoopMode), accLoopLabel(st.accLoopMode), on = st.accLoopMode != com.taocrypt.micmask.AccLoop.ONE) {
+                            vm.setAccLoopMode(com.taocrypt.micmask.AccLoop.next(st.accLoopMode))
+                        }
                     }
-                    Slider(value = (posMs.toFloat() / len).coerceIn(0f, 1f), onValueChange = { drag = it },
-                        onValueChangeFinished = { if (drag >= 0f) vm.accCtl(3, drag * len); drag = -1f }, enabled = st.liveOn)
+                    AccProgress((posMs.toFloat() / len).coerceIn(0f, 1f), fmtMs(posMs), fmtMs(len), st.liveOn, onDrag = { drag = it },
+                        onSeek = { if (drag >= 0f) vm.accCtl(3, drag * len); drag = -1f })
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(tr("音量"), fontSize = 13.sp, modifier = Modifier.width(48.dp))
-                        Slider(value = st.accVol, onValueChange = { vm.accCtl(5, it) }, valueRange = 0f..1.5f, modifier = Modifier.weight(1f))
+                        ThinSlider(value = st.accVol / 1.5f, onValueChange = { vm.accCtl(5, (it * 150f).roundToInt() / 100f) }, modifier = Modifier.weight(1f))
                         Text("${(st.accVol * 100).roundToInt()}%", fontSize = 12.sp, color = summary, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
                     }
                     if (!st.liveMonitor) Text(tr("耳返没开：本机听不到伴奏。在设置里打开耳返（请戴耳机）。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
@@ -269,7 +271,7 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
             val trim = m[ConsoleMix.P_ACC_TRIM]
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("对齐微调"), fontSize = 13.sp, modifier = Modifier.width(72.dp))
-                Slider(value = trim, onValueChange = { vm.setMix(ConsoleMix.P_ACC_TRIM, (it / 5f).roundToInt() * 5f) }, valueRange = -ConsoleMix.TRIM_MS.toFloat()..ConsoleMix.TRIM_MS.toFloat(), modifier = Modifier.weight(1f))
+                ThinSlider(value = (trim + ConsoleMix.TRIM_MS) / (2f * ConsoleMix.TRIM_MS), onValueChange = { vm.setMix(ConsoleMix.P_ACC_TRIM, ((it * 2f * ConsoleMix.TRIM_MS - ConsoleMix.TRIM_MS) / 5f).roundToInt() * 5f) }, modifier = Modifier.weight(1f))
                 Text((if (trim > 0) "+" else "") + "${trim.roundToInt()} ms", fontSize = 12.sp, color = summary, modifier = Modifier.width(64.dp), textAlign = TextAlign.End)
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

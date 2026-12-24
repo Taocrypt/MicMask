@@ -356,25 +356,27 @@ class ConsoleFloatService : Service() {
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(list)
         val ctl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6f), 0, 0) }
-        val prev = chip("⏮") { vm()?.stepAcc(-1); refreshNow() }
-        val play = chip(tr("播放")) { val mt = meter; vm()?.accCtl(if (mt?.playing == true) 2 else 1); refreshNow() }
-        val next = chip("⏭") { vm()?.stepAcc(1); refreshNow() }
-        val loop = chip("") { val s = st() ?: return@chip; vm()?.setAccLoopMode(AccLoop.next(s.accLoopMode)); refreshNow() }
-        val pos = tv("", 11f, SUB).apply { gravity = Gravity.END }
-        for (v in listOf(prev, play, next, loop)) ctl.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(4f) })
-        ctl.addView(pos, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // test15：播放控制改图标按钮（与 App 内调音台卡同一套 AccIcons），进度条单独一行（细轨道 + 小圆点，两端 当前 / 总时长）
+        val prev = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PREV, tr("上一首"), dp(28f)) { vm()?.stepAcc(-1); refreshNow() }
+        val play = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PLAY, tr("播放"), dp(32f)) { val mt = meter; vm()?.accCtl(if (mt?.playing == true) 2 else 1); refreshNow() }
+        val next = IconBtn(com.taocrypt.micmask.ui2.AccIcons.NEXT, tr("下一首"), dp(28f)) { vm()?.stepAcc(1); refreshNow() }
+        val loop = IconBtn(com.taocrypt.micmask.ui2.AccIcons.LOOP_OFF, "", dp(28f)) { val s = st() ?: return@IconBtn; vm()?.setAccLoopMode(AccLoop.next(s.accLoopMode)); refreshNow() }
+        for (v in listOf(prev, play, next)) ctl.addView(v, LinearLayout.LayoutParams(v.sz, v.sz).apply { rightMargin = dp(6f) })
+        ctl.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        ctl.addView(loop, LinearLayout.LayoutParams(loop.sz, loop.sz))
         col.addView(ctl)
-        fun seekRow(label: String, max: Int, onSet: (Int) -> Unit): Pair<SeekBar, TextView> {
+        val progRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2f), 0, dp(2f)) }
+        val posT = tv("0:00", 10f, SUB); val lenT = tv("0:00", 10f, SUB)
+        var seekLen = 1
+        val prog = ThinBar(dp(2f).toFloat(), dp(3f).toFloat(), 1000) { p, done -> if (done) vm()?.accCtl(3, p / 1000f * seekLen) }
+        progRow.addView(posT); progRow.addView(prog, LinearLayout.LayoutParams(0, dp(18f), 1f).apply { leftMargin = dp(6f); rightMargin = dp(6f) }); progRow.addView(lenT)
+        col.addView(progRow)
+        fun seekRow(label: String, max: Int, onSet: (Int) -> Unit): Pair<ThinBar, TextView> {
             val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val l = tv(label, 11f); val v = tv("", 10f, SUB).apply { gravity = Gravity.END }
-            val sb = SeekBar(this).apply { this.max = max
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) onSet(p) }
-                    override fun onStartTrackingTouch(s: SeekBar?) {}
-                    override fun onStopTrackingTouch(s: SeekBar?) {}
-                }) }
+            val sb = ThinBar(dp(3f).toFloat(), dp(6f).toFloat(), max) { p, _ -> onSet(p) }
             r.addView(l, LinearLayout.LayoutParams(dp(56f), ViewGroup.LayoutParams.WRAP_CONTENT))
-            r.addView(sb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            r.addView(sb, LinearLayout.LayoutParams(0, dp(24f), 1f))
             r.addView(v, LinearLayout.LayoutParams(dp(52f), ViewGroup.LayoutParams.WRAP_CONTENT))
             col.addView(r)
             return sb to v
@@ -403,7 +405,7 @@ class ConsoleFloatService : Service() {
                 else -> tr("伴奏关闭")
             }
             val imp = src == 2 && s != null && s.accItems.isNotEmpty()
-            list.visibility = if (imp) View.VISIBLE else View.GONE; ctl.visibility = list.visibility
+            list.visibility = if (imp) View.VISIBLE else View.GONE; ctl.visibility = list.visibility; progRow.visibility = list.visibility
             vol.parent.let { (it as View).visibility = list.visibility }
             trim.parent.let { (it as View).visibility = if (src != 0) View.VISIBLE else View.GONE }
             if (imp && s != null) {
@@ -421,13 +423,16 @@ class ConsoleFloatService : Service() {
                 }
                 prev.visibility = if (s.accItems.size > 1) View.VISIBLE else View.GONE; next.visibility = prev.visibility
                 val playing = mt?.playing == true
-                play.text = if (playing) tr("暂停") else tr("播放"); setChipOn(play, !playing)
-                loop.text = com.taocrypt.micmask.ui2.accLoopLabel(s.accLoopMode); setChipOn(loop, s.accLoopMode != AccLoop.ONE)
+                play.set(if (playing) com.taocrypt.micmask.ui2.AccIcons.PAUSE else com.taocrypt.micmask.ui2.AccIcons.PLAY, if (playing) tr("暂停") else tr("播放"), primary = true)
+                loop.set(com.taocrypt.micmask.ui2.AccIcons.loopKind(s.accLoopMode), com.taocrypt.micmask.ui2.accLoopLabel(s.accLoopMode), on = s.accLoopMode != AccLoop.ONE)
                 val len = (mt?.lenMs?.takeIf { it > 0 } ?: s.accLenMs)
-                pos.text = "${fmt(mt?.posMs ?: 0)} / ${fmt(len)}"
-                if (!vol.isPressed) vol.progress = (s.accVol * 100).roundToInt(); volT.text = "${(s.accVol * 100).roundToInt()}%"
+                seekLen = len.coerceAtLeast(1)
+                val pms = if (prog.dragging) prog.value * seekLen / 1000 else (mt?.posMs ?: 0)
+                posT.text = fmt(pms); lenT.text = fmt(len)
+                if (!prog.dragging) prog.value = (pms.toLong() * 1000 / seekLen).toInt().coerceIn(0, 1000)
+                if (!vol.dragging) vol.value = (s.accVol * 100).roundToInt(); volT.text = "${(s.accVol * 100).roundToInt()}%"
             }
-            if (s != null) { val tr0 = s.mix.getOrElse(ConsoleMix.P_ACC_TRIM) { 0f }; if (!trim.isPressed) trim.progress = ((tr0 + ConsoleMix.TRIM_MS) / 5f).roundToInt(); trimT.text = (if (tr0 > 0) "+" else "") + "${tr0.roundToInt()} ms" }
+            if (s != null) { val tr0 = s.mix.getOrElse(ConsoleMix.P_ACC_TRIM) { 0f }; if (!trim.dragging) trim.value = ((tr0 + ConsoleMix.TRIM_MS) / 5f).roundToInt(); trimT.text = (if (tr0 > 0) "+" else "") + "${tr0.roundToInt()} ms" }
         }
         return sv.apply { layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240f)) }
     }
@@ -472,6 +477,49 @@ class ConsoleFloatService : Service() {
             val f = ((pdb + 60f) / 60f).coerceIn(0f, 1f)
             p.strokeWidth = 3f * d; p.color = TRACK; c.drawLine(mx, top, mx, bot, p)
             if (f > 0f) { p.color = if (pdb > -3f) HOT else OK; c.drawLine(mx, bot, mx, bot - (bot - top) * f, p) }
+        }
+    }
+
+    /** test15：圆形图标按钮（AccIcons 自绘）；[primary] = 强调色实心底，[on] = 循环类高亮 */
+    private inner class IconBtn(var kind: Int, desc: String, val sz: Int, val onTap: () -> Unit) : View(this@ConsoleFloatService) {
+        private var primary = false; private var on = false
+        private val bg = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        init { contentDescription = desc; isClickable = true; setOnClickListener { onTap() } }
+        fun set(k: Int, desc: String, primary: Boolean = false, on: Boolean = false) {
+            if (k != kind || primary != this.primary || on != this.on) { kind = k; this.primary = primary; this.on = on; invalidate() }
+            contentDescription = desc
+        }
+        override fun onDraw(c: Canvas) {
+            val r = minOf(width, height) / 2f
+            bg.color = if (primary) ACCENT else if (isPressed) 0x55FFFFFF else TRACK
+            c.drawCircle(width / 2f, height / 2f, r, bg)
+            val fg = if (primary) 0xFF0B1A19.toInt() else if (on) ACCENT else TXT
+            com.taocrypt.micmask.ui2.AccIcons.draw(c, kind, width / 2f, height / 2f, r * 2f * 0.62f, fg)
+        }
+        override fun drawableStateChanged() { super.drawableStateChanged(); invalidate() }
+    }
+
+    /** test15：细滑块（轨道 [trackW]、圆点半径 [thumbR]，0..[max]）；拖动中 [dragging]，回调 (值, 是否松手) */
+    private inner class ThinBar(val trackW: Float, val thumbR: Float, val max: Int, val onSet: (Int, Boolean) -> Unit) : View(this@ConsoleFloatService) {
+        var value = 0; set(v) { val n = v.coerceIn(0, max); if (n != field) { field = n; invalidate() } }
+        var dragging = false; private set
+        private val pt = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { strokeCap = android.graphics.Paint.Cap.ROUND }
+        private fun pad() = thumbR + dp(1f)
+        private fun at(x: Float): Int { val w = (width - 2 * pad()).coerceAtLeast(1f); return (((x - pad()) / w).coerceIn(0f, 1f) * max).roundToInt() }
+        @android.annotation.SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { dragging = true; parent?.requestDisallowInterceptTouchEvent(true); value = at(e.x); onSet(value, false) }
+                MotionEvent.ACTION_MOVE -> { value = at(e.x); onSet(value, false) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { value = at(e.x); dragging = false; onSet(value, true) }
+            }
+            return true
+        }
+        override fun onDraw(c: Canvas) {
+            val y = height / 2f; val x0 = pad(); val x1 = width - pad(); val xv = x0 + (x1 - x0) * value / max.coerceAtLeast(1)
+            pt.strokeWidth = trackW; pt.color = TRACK; c.drawLine(x0, y, x1, y, pt)
+            pt.color = ACCENT; c.drawLine(x0, y, xv, y, pt)
+            pt.style = android.graphics.Paint.Style.FILL; c.drawCircle(xv, y, thumbR, pt); pt.style = android.graphics.Paint.Style.STROKE
         }
     }
 
