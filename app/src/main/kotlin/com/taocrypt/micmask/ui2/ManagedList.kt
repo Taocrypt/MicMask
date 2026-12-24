@@ -312,6 +312,8 @@ fun SkinThumb(vm: com.taocrypt.micmask.MainViewModel, id: String, rev: Any?, mod
     val ctx = LocalContext.current
     val key = "$id@$rev"
     val bmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(ThumbCache.get(key), key) {
+        // key 变了（列表置顶 / 排序后同一槽位换了皮肤）时 value 还是上一个皮肤的图：先按新 key 取缓存，没有就清空再渲染，避免旧图残留
+        value = ThumbCache.get(key)
         if (value != null) return@produceState
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
             val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
