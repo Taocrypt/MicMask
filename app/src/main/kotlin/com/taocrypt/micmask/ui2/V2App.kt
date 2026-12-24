@@ -3441,6 +3441,16 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
                 TextButton(tr("知道了"), onClick = { btHint = false; vm.setBtMicHintSeen() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     colors = ButtonDefaults.textButtonColorsPrimary())
             }
+            // test15：「抓取方式」（伴奏抓取，声卡页调音台「伴奏 → 抓取播放」用）挪到「输入通道」下面，紧凑一行分段
+            var capMode by remember { mutableIntStateOf(vm.accCapMode()) }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(tr("抓取方式"), fontSize = 16.sp, maxLines = 1)
+                    Text(when (capMode) { 1 -> tr("照常外放，部分 App 抓不到"); 2 -> tr("能抓更多 App，原声略延迟"); else -> tr("抓不到时自动换另一种") },
+                        fontSize = 12.sp, color = Summary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+                CompactSeg(listOf(tr("自动"), tr("scrcpy"), tr("Quve")), capMode) { capMode = it; vm.setAccCapMode(it) }
+            }
             SwitchPreference(checked = st.liveAec, onCheckedChange = { if (it != st.liveAec) vm.toggleLiveAecAnywhere() }, title = tr("降噪模式"),
                 summary = (if (st.liveAec) tr("已开：回声消除 + 降噪") else tr("已关：原始麦克风，音质优先")) + if (st.liveOn) tr("（切换会重启变声）") else "")
             var aecOn by remember { mutableStateOf(vm.aecMode() != 0) }
@@ -3464,15 +3474,6 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
                         onValueChangeFinished = { vm.commitMonVolume() })
                 }
             }
-            // test14：伴奏抓取方式（声卡页调音台「伴奏 → 抓取播放」用）
-            var capMode by remember { mutableIntStateOf(vm.accCapMode()) }
-            GlassDropdownPreference(items = listOf(tr("自动"), tr("scrcpy 方式"), tr("Quve 方式")), selectedIndex = capMode, title = tr("伴奏抓取方式"),
-                summary = when (capMode) {
-                    1 -> tr("回环并照常外放（系统原生出声）；部分 App 禁止被捕获时抓不到")
-                    2 -> tr("只回环、由 MicMask 重新播放原声；能抓到更多 App，本机听到的原声多约几十毫秒延迟")
-                    else -> tr("先用 scrcpy 方式，注册失败或有媒体在播却 3 秒抓不到声音时自动换 Quve 方式（反之亦然）")
-                },
-                onSelectedIndexChange = { capMode = it; vm.setAccCapMode(it) })
             SwitchPreference(checked = st.liveFloat, onCheckedChange = { vm.setLiveFloat(it) }, title = tr("悬浮窗开关"),
                 summary = tr("单击展开 · 双击打开 App · 长按关闭"))
             if (st.liveFloat) FloatLookSettings()

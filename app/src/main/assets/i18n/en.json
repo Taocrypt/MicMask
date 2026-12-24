@@ -2947,10 +2947,6 @@
   "scrcpy 方式": "scrcpy method",
   "抓取方式：自动（当前 {0}）": "Capture method: Auto (now {0})",
   "抓取方式：{0}": "Capture method: {0}",
-  "伴奏抓取方式": "Accompaniment capture method",
-  "回环并照常外放（系统原生出声）；部分 App 禁止被捕获时抓不到": "Loopback while the system keeps playing normally; apps that forbid capture can't be captured",
-  "只回环、由 MicMask 重新播放原声；能抓到更多 App，本机听到的原声多约几十毫秒延迟": "Loopback only, MicMask re-plays the original sound; captures more apps, but what you hear on the phone gets a few tens of ms extra latency",
-  "先用 scrcpy 方式，注册失败或有媒体在播却 3 秒抓不到声音时自动换 Quve 方式（反之亦然）": "Starts with the scrcpy method; if it fails to register, or media is playing but nothing is captured for 3 seconds, switches to the Quve method automatically (and vice versa)",
   "已导入 {0} 首，{1} 首失败": "Imported {0} tracks, {1} failed",
   "已导入 {0} 首伴奏": "Imported {0} backing tracks",
   "单曲循环": "Repeat one",
@@ -2963,5 +2959,11 @@
   "主控": "Main",
   "还没有导入伴奏：在 App 声卡页调音台「伴奏 → 导入文件」里添加": "No backing tracks imported yet: add them in the app's Sound Card page, Mixer → Accompaniment → Import file",
   "伴奏关闭": "Accompaniment off",
-  "悬浮窗": "Floating"
+  "悬浮窗": "Floating",
+  "抓取方式": "Capture",
+  "scrcpy": "scrcpy",
+  "Quve": "Quve",
+  "抓不到时自动换另一种": "Switches to the other one when nothing is captured",
+  "照常外放，部分 App 抓不到": "Plays normally; some apps can't be captured",
+  "能抓更多 App，原声略延迟": "Captures more apps; original sound slightly delayed"
 }

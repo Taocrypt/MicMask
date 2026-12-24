@@ -69,3 +69,17 @@ internal fun ChipGrid(labels: List<String>, sel: Int, modifier: Modifier = Modif
         }
     }
 }
+
+/** test15：紧凑分段控件（一行、按内容宽度，高 28 dp）：设置「抓取方式」等少量选项用 */
+@Composable
+internal fun CompactSeg(labels: List<String>, sel: Int, modifier: Modifier = Modifier, onSel: (Int) -> Unit) {
+    val cs = MiuixTheme.colorScheme
+    Row(modifier.clip(RoundedCornerShape(10.dp)).background(cs.secondaryContainer).padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        labels.forEachIndexed { i, t ->
+            val on = i == sel
+            Text(t, Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) cs.primary else Color.Transparent).clickable { onSel(i) }
+                .padding(horizontal = 10.dp, vertical = 4.dp), fontSize = 12.sp, maxLines = 1,
+                color = if (on) cs.onPrimary else cs.onSecondaryContainer)
+        }
+    }
+}
