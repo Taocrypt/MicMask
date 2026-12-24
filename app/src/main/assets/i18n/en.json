@@ -2962,7 +2962,6 @@
   "抓取方式": "Capture",
   "scrcpy": "scrcpy",
   "Quve": "Quve",
-  "抓不到时自动换另一种": "Switches to the other one when nothing is captured",
   "照常外放，部分 App 抓不到": "Plays normally; some apps can't be captured",
   "能抓更多 App，原声略延迟": "Captures more apps; original sound slightly delayed",
   "混入伴奏": "Mix in backing track",
@@ -2975,5 +2974,6 @@
   "上一首": "Previous",
   "下一首": "Next",
   "调音台悬浮窗": "Mixer floating window",
-  "打开开关即显示调音台侧边方块：单击展开、拖动贴边、长按关闭；面板上「主控 / 伴奏」切换两页。": "Turning this on shows the mixer side tab: tap to expand, drag to snap to an edge, long-press to close; switch between \"Main\" and \"Accompaniment\" pages on the panel."
+  "打开开关即显示调音台侧边方块：单击展开、拖动贴边、长按关闭；面板上「主控 / 伴奏」切换两页。": "Turning this on shows the mixer side tab: tap to expand, drag to snap to an edge, long-press to close; switch between \"Main\" and \"Accompaniment\" pages on the panel.",
+  "先试 scrcpy 方式；注册失败，或有媒体在播却 3 秒抓到的全是静音（全 0）时自动换 Quve 方式（反之亦然）；记住真正抓到过声音的那种，之后先试它": "Tries the scrcpy method first; if it fails to register, or media is playing but 3 seconds of capture are pure silence (all zeros), switches to the Quve method automatically (and vice versa); remembers the one that actually captured sound and tries it first next time"
 }

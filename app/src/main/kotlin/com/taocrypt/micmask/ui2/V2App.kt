@@ -3443,16 +3443,15 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
                 TextButton(tr("知道了"), onClick = { btHint = false; vm.setBtMicHintSeen() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     colors = ButtonDefaults.textButtonColorsPrimary())
             }
-            // test15：「抓取方式」（伴奏抓取，声卡页调音台「伴奏 → 抓取播放」用）挪到「输入通道」下面，紧凑一行分段
+            // test16：「抓取方式」（伴奏抓取，声卡页调音台「伴奏 → 抓取播放」用）放「输入通道」下面，改回与同页其他项同级的下拉选择（标题 + 当前值）
             var capMode by remember { mutableIntStateOf(vm.accCapMode()) }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(tr("抓取方式"), fontSize = 16.sp, maxLines = 1)
-                    Text(when (capMode) { 1 -> tr("照常外放，部分 App 抓不到"); 2 -> tr("能抓更多 App，原声略延迟"); else -> tr("抓不到时自动换另一种") },
-                        fontSize = 12.sp, color = Summary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
-                CompactSeg(listOf(tr("自动"), tr("scrcpy"), tr("Quve")), capMode) { capMode = it; vm.setAccCapMode(it) }
-            }
+            GlassDropdownPreference(items = listOf(tr("自动"), tr("scrcpy"), tr("Quve")), selectedIndex = capMode, title = tr("抓取方式"),
+                summary = when (capMode) {
+                    1 -> tr("照常外放，部分 App 抓不到")
+                    2 -> tr("能抓更多 App，原声略延迟")
+                    else -> tr("先试 scrcpy 方式；注册失败，或有媒体在播却 3 秒抓到的全是静音（全 0）时自动换 Quve 方式（反之亦然）；记住真正抓到过声音的那种，之后先试它")
+                },
+                onSelectedIndexChange = { capMode = it; vm.setAccCapMode(it) })
             SwitchPreference(checked = st.liveAec, onCheckedChange = { if (it != st.liveAec) vm.toggleLiveAecAnywhere() }, title = tr("降噪模式"),
                 summary = (if (st.liveAec) tr("已开：回声消除 + 降噪") else tr("已关：原始麦克风，音质优先")) + if (st.liveOn) tr("（切换会重启变声）") else "")
             var aecOn by remember { mutableStateOf(vm.aecMode() != 0) }
