@@ -1,6 +1,7 @@
 package com.taocrypt.micmask
 
 import com.taocrypt.micmask.inject.ConsoleMix
+import com.taocrypt.micmask.inject.FxChain
 import com.taocrypt.micmask.inject.MixMeter
 
 /**
@@ -11,6 +12,8 @@ import com.taocrypt.micmask.inject.MixMeter
  *  - 耳返 = [UiState.liveMonitor]；点 = [MainViewModel.requestLiveMonitor]（外放时 App 内弹确认、悬浮窗 4 秒内再点确认，同变声悬浮窗）。
  *  - 降噪 = [UiState.liveAec]（通话录音源回声消除 + 降噪，同变声悬浮窗「降噪」；变声中切换会重启一次）。
  *  - 音效包 = 调音台「音效」通道没有静音（ConsoleMix CH_SFX 的 M）。（推断：没有单独的「音效包总开关」，取调音台里管它的那一路）
+ *  - 回荡 = 现有混响（FxChain.P_REVERB，「空间」模块里的「混响」）；关 = 记下当前值后置 0，开 = 恢复记下的值，没有就用空间模块默认 0.25。
+ *    只动混响，不动回声 / 房间等其他参数，无参数弹窗。作用于当前变声模式那一页的效果（普通变声改普通页，其余改声卡页）。
  *  - 闪避 = 调音台「说话闪避」（ConsoleMix.P_DUCK）。
  *
  * 信息行：当前模式 · 链路延迟（与悬浮 kX 调音台同一组 latencyParts，同一算法）· 伴奏对齐延后（MixMeter.delayMs）。
@@ -20,15 +23,25 @@ object ConsoleQuick {
     const val Q_MON = 1
     const val Q_NR = 2
     const val Q_SFX = 3
+    const val Q_REV = 4
     const val Q_DUCK = 5
 
     class Item(val id: Int, val label: String, val on: Boolean)
+
+    private const val REV_KEY = "cm_rev_last"
+    private const val REV_DEFAULT = 0.25f
+
+    /** 回荡作用的那一页效果：普通变声 = 1，其余（声卡 / AI 后期跟声卡）= 2 */
+    fun revMode(st: UiState): Int = if (st.liveMode == 1) 1 else 2
+    private fun revList(st: UiState): List<Float> = if (revMode(st) == 1) st.fx else st.fxCard
+    fun reverbOn(st: UiState): Boolean = (revList(st).getOrNull(FxChain.P_REVERB) ?: 0f) > 0.005f
 
     fun items(st: UiState): List<Item> = listOf(
         Item(Q_VSC, tr("虚拟声卡"), st.liveOn && st.liveMode == 2),
         Item(Q_MON, tr("耳返"), st.liveMonitor),
         Item(Q_NR, tr("降噪"), st.liveAec),
         Item(Q_SFX, tr("音效包"), (st.mix.getOrNull(ConsoleMix.idx(ConsoleMix.CH_SFX, ConsoleMix.O_MUTE)) ?: 0f) <= 0.5f),
+        Item(Q_REV, tr("回荡"), reverbOn(st)),
         Item(Q_DUCK, tr("闪避"), (st.mix.getOrNull(ConsoleMix.P_DUCK) ?: 0f) > 0.5f),
     )
 
@@ -39,9 +52,24 @@ object ConsoleQuick {
             Q_MON -> vm.requestLiveMonitor(!st.liveMonitor, fromFloat = fromFloat)
             Q_NR -> vm.toggleLiveAecAnywhere()
             Q_SFX -> { val i = ConsoleMix.idx(ConsoleMix.CH_SFX, ConsoleMix.O_MUTE); vm.setMix(i, if ((st.mix.getOrNull(i) ?: 0f) > 0.5f) 0f else 1f) }
+            Q_REV -> setReverb(vm, st, !reverbOn(st))
             Q_DUCK -> vm.setMix(ConsoleMix.P_DUCK, if ((st.mix.getOrNull(ConsoleMix.P_DUCK) ?: 0f) > 0.5f) 0f else 1f)
         }
         L.i("调音台快捷开关 $id（${if (fromFloat) "悬浮窗" else "App"}）")
+    }
+
+    private fun setReverb(vm: MainViewModel, st: UiState, on: Boolean) {
+        val pf = Prefs.main(vm.getApplication<android.app.Application>())
+        val mode = revMode(st)
+        val key = "${REV_KEY}_$mode"
+        if (on) {
+            val v = pf.getFloat(key, REV_DEFAULT).takeIf { it > 0.005f } ?: REV_DEFAULT
+            vm.setFx(mode, FxChain.P_REVERB, v.coerceIn(0f, 1f))
+        } else {
+            val cur = revList(st).getOrNull(FxChain.P_REVERB) ?: 0f
+            if (cur > 0.005f) pf.edit().putFloat(key, cur).apply()
+            vm.setFx(mode, FxChain.P_REVERB, 0f)
+        }
     }
 
     fun modeText(st: UiState): String =
