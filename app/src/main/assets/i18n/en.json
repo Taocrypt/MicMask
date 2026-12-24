@@ -2976,5 +2976,6 @@
   "没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播": "Not changing voice: previews on this phone only (others can't hear it); once voice changing starts it carries on from there",
   "kX机架调音台": "kX Rack Mixer",
   "打开 kX 即显示 kX机架调音台；「最小化」收成侧边方块，关掉 kX 一并关闭。": "Turning on kX shows the kX Rack Mixer; \"Minimize\" tucks it into a side tab, and turning kX off closes it.",
-  "kX机架调音台需要「显示在其他应用上层」权限，授权后自动打开": "The kX Rack Mixer needs the \"Display over other apps\" permission; it opens automatically once granted"
+  "kX机架调音台需要「显示在其他应用上层」权限，授权后自动打开": "The kX Rack Mixer needs the \"Display over other apps\" permission; it opens automatically once granted",
+  "炸麦": "Mic Blast"
 }
