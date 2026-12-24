@@ -2426,6 +2426,25 @@ private fun LatencyChip(text: String) {
     }
 }
 
+/** test14：插件页搜索框与排序按钮共用的高度 */
+private val KX_SEARCH_H = 36.dp
+
+/** test14：紧凑搜索框（单行、无浮动标签，空时显示占位），背景与排序按钮同色同圆角 */
+@Composable
+private fun CompactSearchField(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
+    val cs = MiuixTheme.colorScheme
+    androidx.compose.foundation.text.BasicTextField(value = value, onValueChange = onChange, singleLine = true,
+        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = cs.onSurface),
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(cs.primary),
+        modifier = modifier.height(KX_SEARCH_H).clip(RoundedCornerShape(8.dp)).background(cs.secondaryContainer).padding(horizontal = 10.dp),
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text(hint, fontSize = 14.sp, color = cs.onSurfaceVariantSummary, maxLines = 1)
+                inner()
+            }
+        })
+}
+
 /** test14：模块卡标题栏右端留白（原 16 dp，开关右侧显得空，收紧） */
 private val ModHeadEnd = 8.dp
 
@@ -2681,10 +2700,12 @@ private fun KxPluginTab(vm: MainViewModel, st: UiState) {
         Box(Modifier.clip(RoundedCornerShape(8.dp)).clickable { searchOpen = !searchOpen; pf.edit().putBoolean("kx_tab_search_open", searchOpen).apply(); if (!searchOpen) q = "" }.padding(6.dp)) {
             Text(if (searchOpen) "▾" else "▸", fontSize = 14.sp)
         }
-        if (searchOpen) TextField(value = q, onValueChange = { q = it.take(40).replace("\n", "") }, label = tr("搜索名称/拼音"), singleLine = true, modifier = Modifier.weight(1f))
+        // test14：搜索框改紧凑款，高度与右侧排序按钮一致（KX_SEARCH_H）
+        if (searchOpen) CompactSearchField(q, { q = it.take(40).replace("\n", "") }, tr("搜索名称/拼音"), Modifier.weight(1f))
         else Text(tr("搜索插件") + " · " + tr("排序：{0}", sortName), Modifier.weight(1f).clickable { searchOpen = true; pf.edit().putBoolean("kx_tab_search_open", true).apply() }.padding(vertical = 6.dp),
             fontSize = 13.sp, color = Summary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        Box(Modifier.padding(start = 6.dp).clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.secondaryContainer).clickable { cycleSort() }.padding(horizontal = 8.dp, vertical = 6.dp)) {
+        Box(Modifier.padding(start = 6.dp).height(KX_SEARCH_H).widthIn(min = KX_SEARCH_H).clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.secondaryContainer).clickable { cycleSort() }.padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center) {
             Text(when (sort) { com.taocrypt.micmask.kx.KxSort.ASC -> "A↓"; com.taocrypt.micmask.kx.KxSort.DESC -> "Z↓"; else -> "≡" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
