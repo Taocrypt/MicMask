@@ -113,9 +113,9 @@ fun ManagedList(
         }
     }
     // test14：图钉与 ⋯ 统一成同一种小圆按钮（同尺寸 / 同圆角 / 同图标大小 / 同色），两者紧挨（[pinMore]）
-    // test15 修：test14 两个按钮仍是透明底（看不出是「小圆按钮」），尺寸 28/26 → 24 dp 也几乎看不出；卡片布局带缩略图时图钉在缩略图角上、⋯ 在下面一行，并不紧挨。
-    // 现在：两者都画同色浅圆底（缩略图上用半透明黑底 + 白图标），间距 4 dp，带缩略图时两者一起放在缩略图右上角
-    val actBg = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    // test15：图钉与 ⋯ 间距 4 dp、列表 / 卡片两种布局都并排，带缩略图时一起放缩略图右上角。
+    // test16：去掉 test15 加的浅圆底（列表布局里两者都无底色、尺寸与位置不变）；缩略图上保留原有的半透明黑底 + 白图标，否则浅色缩略图上看不见
+    val actBg = Color.Transparent
     @Composable fun moreBtn(e: MItem, tint: Color, onDark: Boolean = false) {
         if (sel == null) Box(Modifier.size(ACT_BTN).clip(RoundedCornerShape(ACT_BTN / 2)).background(if (onDark) Color(0x88000000) else actBg).clickable { menu = e }, contentAlignment = Alignment.Center) {
             Icon(MiuixIcons.More, tr("更多"), Modifier.size(ACT_ICON), tint = if (onDark) Color.White.copy(alpha = 0.9f) else tint)
