@@ -280,11 +280,6 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                     }
                     AccProgress((posMs.toFloat() / len).coerceIn(0f, 1f), fmtMs(posMs), fmtMs(len), true, onDrag = { drag = it },
                         onSeek = { if (drag >= 0f) vm.accCtl(3, drag * len); drag = -1f })
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(tr("音量"), fontSize = 13.sp, modifier = Modifier.width(48.dp))
-                        ThinSlider(value = st.accVol / 1.5f, onValueChange = { vm.accCtl(5, (it * 150f).roundToInt() / 100f) }, modifier = Modifier.weight(1f))
-                        Text("${(st.accVol * 100).roundToInt()}%", fontSize = 12.sp, color = summary, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
-                    }
                     if (st.liveOn && !st.liveMonitor) Text(tr("耳返没开：本机听不到伴奏。在设置里打开耳返（请戴耳机）。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
                     if (!st.liveOn) Text(tr("没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播"), fontSize = 12.sp, color = summary)
                 }
@@ -292,10 +287,16 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
         }
         if (st.accSrc != 0) {
             val trim = m[ConsoleMix.P_ACC_TRIM]
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(tr("对齐微调"), fontSize = 13.sp, modifier = Modifier.width(72.dp))
-                ThinSlider(value = (trim + ConsoleMix.TRIM_MS) / (2f * ConsoleMix.TRIM_MS), onValueChange = { vm.setMix(ConsoleMix.P_ACC_TRIM, ((it * 2f * ConsoleMix.TRIM_MS - ConsoleMix.TRIM_MS) / 5f).roundToInt() * 5f) }, modifier = Modifier.weight(1f))
-                Text((if (trim > 0) "+" else "") + "${trim.roundToInt()} ms", fontSize = 12.sp, color = summary, modifier = Modifier.width(64.dp), textAlign = TextAlign.End)
+            // test17：音量 / 对齐微调放进一块浅底分组（与进度条区分）：标签同宽、− 滑块 +、数值右对齐同宽；微调为居中滑块，点数值归零
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
+                .padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)) {
+                if (st.accSrc == 2 && st.accCur.isNotEmpty())
+                    ParamRow(tr("音量"), "${(st.accVol * 100).roundToInt()}%", st.accVol / 1.5f, onStep = { d -> vm.accCtl(5, ((st.accVol * 100).roundToInt() + d * 5).coerceIn(0, 150) / 100f) },
+                        onValue = { vm.accCtl(5, (it * 150f).roundToInt() / 100f) })
+                ParamRow(tr("对齐微调"), (if (trim > 0) "+" else "") + "${trim.roundToInt()} ms", (trim + ConsoleMix.TRIM_MS) / (2f * ConsoleMix.TRIM_MS), center = true,
+                    onStep = { d -> vm.setMix(ConsoleMix.P_ACC_TRIM, (trim + d * 5f).coerceIn(-ConsoleMix.TRIM_MS.toFloat(), ConsoleMix.TRIM_MS.toFloat())) },
+                    onTapValue = { vm.setMix(ConsoleMix.P_ACC_TRIM, 0f) },
+                    onValue = { vm.setMix(ConsoleMix.P_ACC_TRIM, ((it * 2f * ConsoleMix.TRIM_MS - ConsoleMix.TRIM_MS) / 5f).roundToInt() * 5f) })
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("伴奏送入 kX 机架（FX 总线）"), Modifier.weight(1f), fontSize = 13.sp)
@@ -313,6 +314,27 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
         }
     }
     if (pickApps) AccAppPicker(vm, st.accCapPkgs, { pickApps = false }) { vm.setAccCapPkgs(it); pickApps = false }
+}
+
+/** test17：伴奏参数行：标签 64 dp、− / + 步进键、细滑块（[center] = 居中型）、数值 60 dp 右对齐（[onTapValue] 非空时点数值归零） */
+@Composable
+private fun ParamRow(label: String, value: String, frac: Float, center: Boolean = false, onStep: (Int) -> Unit, onTapValue: (() -> Unit)? = null, onValue: (Float) -> Unit) {
+    val cs = MiuixTheme.colorScheme
+    Row(Modifier.fillMaxWidth().height(34.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 13.sp, maxLines = 1, modifier = Modifier.width(64.dp))
+        StepKey("−") { onStep(-1) }
+        ThinSlider(value = frac, onValueChange = onValue, modifier = Modifier.weight(1f).padding(horizontal = 2.dp), center = center)
+        StepKey("+") { onStep(1) }
+        Text(value, fontSize = 12.sp, color = cs.onSurface, maxLines = 1, textAlign = TextAlign.End,
+            modifier = Modifier.width(60.dp).then(if (onTapValue != null) Modifier.clickable { onTapValue() } else Modifier))
+    }
+}
+
+@Composable
+private fun StepKey(t: String, onClick: () -> Unit) {
+    Box(Modifier.size(22.dp).clip(RoundedCornerShape(11.dp)).background(MiuixTheme.colorScheme.secondaryContainer).clickable { onClick() }, contentAlignment = Alignment.Center) {
+        Text(t, fontSize = 13.sp, color = MiuixTheme.colorScheme.onSecondaryContainer)
+    }
 }
 
 internal fun accLoopLabel(m: Int) = when (m) { com.taocrypt.micmask.AccLoop.REPEAT_ONE -> tr("单曲循环"); com.taocrypt.micmask.AccLoop.REPEAT_ALL -> tr("列表循环"); else -> tr("播完停止") }

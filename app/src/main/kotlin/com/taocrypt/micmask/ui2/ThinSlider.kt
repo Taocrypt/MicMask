@@ -20,7 +20,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 横向拖动改值（按下处即起点），单击跳到该位置；[value] 0..1。竖向手势不拦截，列表照常滚动。
  */
 @Composable
-internal fun ThinSlider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+internal fun ThinSlider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, center: Boolean = false) {
     val cs = MiuixTheme.colorScheme
     val cb by rememberUpdatedState(onValueChange)
     val v = value.coerceIn(0f, 1f)
@@ -41,7 +41,10 @@ internal fun ThinSlider(value: Float, onValueChange: (Float) -> Unit, modifier: 
         val pad = 6.dp.toPx(); val y = size.height / 2; val w = size.width - 2 * pad
         val th = 3.dp.toPx()
         drawLine(track, Offset(pad, y), Offset(pad + w, y), strokeWidth = th, cap = StrokeCap.Round)
-        drawLine(active, Offset(pad, y), Offset(pad + w * v, y), strokeWidth = th, cap = StrokeCap.Round)
+        // test17：[center] = 居中型（0 在中间，从中间往两边填色，中间一道刻度；伴奏对齐微调用）
+        val xs = if (center) pad + w / 2 else pad
+        if (center) drawLine(cs.onSurfaceVariantSummary, Offset(xs, y - 5.dp.toPx()), Offset(xs, y + 5.dp.toPx()), strokeWidth = 1.dp.toPx())
+        drawLine(active, Offset(xs, y), Offset(pad + w * v, y), strokeWidth = th, cap = StrokeCap.Round)
         drawCircle(active, radius = 6.dp.toPx(), center = Offset(pad + w * v, y))
         drawCircle(cs.surface, radius = 2.5.dp.toPx(), center = Offset(pad + w * v, y))
     }

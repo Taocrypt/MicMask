@@ -371,18 +371,28 @@ class ConsoleFloatService : Service() {
         val prog = ThinBar(dp(2f).toFloat(), dp(3f).toFloat(), 1000) { p, done -> if (done) vm()?.accCtl(3, p / 1000f * seekLen) }
         progRow.addView(posT); progRow.addView(prog, LinearLayout.LayoutParams(0, dp(18f), 1f).apply { leftMargin = dp(6f); rightMargin = dp(6f) }); progRow.addView(lenT)
         col.addView(progRow)
-        fun seekRow(label: String, max: Int, onSet: (Int) -> Unit): Pair<ThinBar, TextView> {
+        // test17：音量 / 对齐微调放进一块浅底分组（与上面的进度条区分）：标签固定宽、− 滑块 + 、数值右对齐固定宽；
+        // 微调为居中滑块（0 在中间，从中间往两边填色），点数值归零；− / + 每次 5 %（音量）/ 5 ms（微调）
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8f), dp(2f), dp(6f), dp(2f))
+            background = GradientDrawable().apply { cornerRadius = dp(10f).toFloat(); setColor((TRACK and 0xFFFFFF) or (((TRACK ushr 24) / 2) shl 24)) } }
+        col.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6f) })
+        fun seekRow(label: String, max: Int, center: Boolean, step: Int, onSet: (Int) -> Unit, onZero: (() -> Unit)?): Pair<ThinBar, TextView> {
             val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            val l = tv(label, 11f); val v = tv("", 10f, SUB).apply { gravity = Gravity.END }
-            val sb = ThinBar(dp(3f).toFloat(), dp(6f).toFloat(), max) { p, _ -> onSet(p) }
-            r.addView(l, LinearLayout.LayoutParams(dp(56f), ViewGroup.LayoutParams.WRAP_CONTENT))
-            r.addView(sb, LinearLayout.LayoutParams(0, dp(24f), 1f))
-            r.addView(v, LinearLayout.LayoutParams(dp(52f), ViewGroup.LayoutParams.WRAP_CONTENT))
-            col.addView(r)
+            val l = tv(label, 11f); val v = tv("", 11f, TXT).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL; if (onZero != null) setOnClickListener { onZero() } }
+            val sb = ThinBar(dp(2.5f).toFloat(), dp(5f).toFloat(), max, center) { p, _ -> onSet(p) }
+            fun stepBtn(t: String, d: Int) = tv(t, 12f, TXT).apply { gravity = Gravity.CENTER; setOnClickListener { sb.value = sb.value + d; onSet(sb.value) }
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(TRACK) } }
+            r.addView(l, LinearLayout.LayoutParams(dp(52f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            r.addView(stepBtn("−", -step), LinearLayout.LayoutParams(dp(20f), dp(20f)))
+            r.addView(sb, LinearLayout.LayoutParams(0, dp(26f), 1f).apply { leftMargin = dp(2f); rightMargin = dp(2f) })
+            r.addView(stepBtn("+", step), LinearLayout.LayoutParams(dp(20f), dp(20f)))
+            r.addView(v, LinearLayout.LayoutParams(dp(54f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            box.addView(r)
             return sb to v
         }
-        val (vol, volT) = seekRow(tr("音量"), 150) { p -> vm()?.accCtl(5, p / 100f) }
-        val (trim, trimT) = seekRow(tr("对齐微调"), ConsoleMix.TRIM_MS * 2 / 5) { p -> vm()?.setMix(ConsoleMix.P_ACC_TRIM, p * 5f - ConsoleMix.TRIM_MS) }
+        val (vol, volT) = seekRow(tr("音量"), 150, false, 5, { p -> vm()?.accCtl(5, p / 100f) }, null)
+        val (trim, trimT) = seekRow(tr("对齐微调"), ConsoleMix.TRIM_MS * 2 / 5, true, 1, { p -> vm()?.setMix(ConsoleMix.P_ACC_TRIM, p * 5f - ConsoleMix.TRIM_MS) },
+            { vm()?.setMix(ConsoleMix.P_ACC_TRIM, 0f); refreshNow() })
         var listSig = ""
         refreshers += {
             val s = st(); val mt = meter
@@ -408,6 +418,7 @@ class ConsoleFloatService : Service() {
             list.visibility = if (imp) View.VISIBLE else View.GONE; ctl.visibility = list.visibility; progRow.visibility = list.visibility
             vol.parent.let { (it as View).visibility = list.visibility }
             trim.parent.let { (it as View).visibility = if (src != 0) View.VISIBLE else View.GONE }
+            box.visibility = if (src != 0) View.VISIBLE else View.GONE
             if (imp && s != null) {
                 val sig = s.accItems.joinToString(",") { it.id } + "|" + s.accCur
                 if (sig != listSig) {
@@ -502,7 +513,7 @@ class ConsoleFloatService : Service() {
     }
 
     /** test15：细滑块（轨道 [trackW]、圆点半径 [thumbR]，0..[max]）；拖动中 [dragging]，回调 (值, 是否松手) */
-    private inner class ThinBar(val trackW: Float, val thumbR: Float, val max: Int, val onSet: (Int, Boolean) -> Unit) : View(this@ConsoleFloatService) {
+    private inner class ThinBar(val trackW: Float, val thumbR: Float, val max: Int, val center: Boolean = false, val onSet: (Int, Boolean) -> Unit) : View(this@ConsoleFloatService) {
         var value = 0; set(v) { val n = v.coerceIn(0, max); if (n != field) { field = n; invalidate() } }
         var dragging = false; private set
         private val pt = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { strokeCap = android.graphics.Paint.Cap.ROUND }
@@ -520,7 +531,9 @@ class ConsoleFloatService : Service() {
         override fun onDraw(c: Canvas) {
             val y = height / 2f; val x0 = pad(); val x1 = width - pad(); val xv = x0 + (x1 - x0) * value / max.coerceAtLeast(1)
             pt.strokeWidth = trackW; pt.color = TRACK; c.drawLine(x0, y, x1, y, pt)
-            pt.color = ACCENT; c.drawLine(x0, y, xv, y, pt)
+            val xs = if (center) (x0 + x1) / 2f else x0
+            if (center) { pt.strokeWidth = 1f * resources.displayMetrics.density; pt.color = SUB; c.drawLine(xs, y - thumbR * 0.9f, xs, y + thumbR * 0.9f, pt); pt.strokeWidth = trackW }
+            pt.color = ACCENT; c.drawLine(xs, y, xv, y, pt)
             pt.style = android.graphics.Paint.Style.FILL; c.drawCircle(xv, y, thumbR, pt); pt.style = android.graphics.Paint.Style.STROKE
         }
     }
