@@ -2531,7 +2531,6 @@
   "不能覆盖内置默认皮肤": "The built-in default skin cannot be replaced",
   "保存皮肤失败": "Failed to save skin",
   "这套机架总增益估计偏高（约 {0} dB），可能爆音；可在悬浮调音台里调低输出 / 增益类参数。": "This rack's estimated total gain is high (about {0} dB) and may clip; lower its output / gain parameters in the floating mixer.",
-  "悬浮调音台": "Floating mixer",
   "小球 → 紧凑态（总开关、切换机架、主参数）→ 展开逐插件参数；可拖动、收成小球、锁定位置。长按小球关闭。": "Ball → compact view (master switch, rack switching, main parameters) → expanded per-plugin parameters; drag it, collapse it to a ball, or lock its position. Long-press the ball to close.",
   "皮肤": "Skins",
   "导入皮肤": "Import skin",
@@ -2874,7 +2873,6 @@
   "外部文件校验失败：{0}": "External file failed verification: {0}",
   "选择": "Choose",
   "不再提醒": "Don't remind me again",
-  "打开 kX 即显示悬浮调音台；「最小化」收成侧边方块，关掉 kX 一并关闭。": "Turning on kX shows the floating mixer; \"Minimize\" tucks it into a side tab, and turning kX off closes it.",
   "文件里没有音轨": "The file has no audio track",
   "伴奏太长（上限 {0} 分钟）": "Backing track too long (max {0} min)",
   "解码后没有声音数据": "No audio data after decoding",
@@ -2976,5 +2974,8 @@
   "打开开关即显示调音台侧边方块：单击展开、拖动贴边、长按关闭；面板上「主控 / 伴奏」切换两页。": "Turning this on shows the mixer side tab: tap to expand, drag to snap to an edge, long-press to close; switch between \"Main\" and \"Accompaniment\" pages on the panel.",
   "自动：先试上次成功的方式，失败或 3 秒全静音则换另一种": "Auto: tries the last method that worked first; switches to the other on failure or 3 s of silence",
   "伴奏预览播放失败": "Couldn't play the backing track preview",
-  "没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播": "Not changing voice: previews on this phone only (others can't hear it); once voice changing starts it carries on from there"
+  "没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播": "Not changing voice: previews on this phone only (others can't hear it); once voice changing starts it carries on from there",
+  "kX机架调音台": "kX Rack Mixer",
+  "打开 kX 即显示 kX机架调音台；「最小化」收成侧边方块，关掉 kX 一并关闭。": "Turning on kX shows the kX Rack Mixer; \"Minimize\" tucks it into a side tab, and turning kX off closes it.",
+  "kX机架调音台需要「显示在其他应用上层」权限，授权后自动打开": "The kX Rack Mixer needs the \"Display over other apps\" permission; it opens automatically once granted"
 }

@@ -2111,7 +2111,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!on) { kmWaitPerm = false; if (KxMixerService.running) KxMixerService.toggle(ctx, false); _state.value = _state.value.copy(kxMixer = false); return }
         if (CrashGuard.safeMode) return
         if (canFloat()) { kmWaitPerm = false; if (!KxMixerService.running) KxMixerService.toggle(ctx, true); _state.value = _state.value.copy(kxMixer = true) }
-        else if (ask) { kmWaitPerm = true; _state.value = _state.value.copy(toast = tr("悬浮调音台需要「显示在其他应用上层」权限，授权后自动打开")); requestFloatPermission() }
+        else if (ask) { kmWaitPerm = true; _state.value = _state.value.copy(toast = tr("kX机架调音台需要「显示在其他应用上层」权限，授权后自动打开")); requestFloatPermission() }
     }
     fun selectKx(id: String) {
         Thread { kxStore.current = id; kxRefresh(); runCatching { syncKx() } }.start()
