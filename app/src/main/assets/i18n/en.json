@@ -2339,5 +2339,11 @@
   "{0} 大小不对（{1} 字节，应为 {2} 字节），不是官方文件或已损坏": "{0} has the wrong size ({1} bytes, expected {2} bytes); it isn't the official file or is corrupted",
   "{0}：高频补全模型正在下载，下完或取消后再导入": "{0}: high-frequency restoration models are downloading; import again after the download finishes or is cancelled",
   "已导入高频补全模型 {0}": "High-frequency restoration model imported: {0}",
-  "在声纹音色（MeanVC2）的实验功能里打开高频补全": "turn on High-frequency restoration under Experimental for a voiceprint voice (MeanVC2)"
+  "在声纹音色（MeanVC2）的实验功能里打开高频补全": "turn on High-frequency restoration under Experimental for a voiceprint voice (MeanVC2)",
+  "非官方修改版": "Unofficial modified build",
+  "当前安装的不是官方发布的版本，可能被修改过。请谨慎使用，注意隐私和账号安全。建议从官网或官方频道下载正式版。": "The installed app is not an official release and may have been modified. Use it with care and watch your privacy and account security. We recommend downloading the official version from the website or the official channel.",
+  "正式版与当前安装包的签名不同，需要先卸载当前版本再安装，卸载会清空 App 内的数据。": "The official version is signed differently from this one, so uninstall this version before installing it. Uninstalling clears the app's data.",
+  "打开官网": "Open website",
+  "官方频道": "Official channel",
+  "我知道风险，继续使用": "I understand the risk, continue"
 }

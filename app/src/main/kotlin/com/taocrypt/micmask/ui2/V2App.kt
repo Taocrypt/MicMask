@@ -318,6 +318,7 @@ fun V2App(vm: MainViewModel) {
             }
         }
         com.taocrypt.micmask.update.UpdateDialog(st.liveOn)
+        com.taocrypt.micmask.update.UpdateNoticeDialog()
         // round10：分享 / 打开方式进来的普通音频 → 选「文件变声 / 导入本地音频 / 加入音效包」
         if (st.shareAudioAsk.isNotEmpty()) {
             fun go(r: String?) { r?.let { if (it == "@sfx") { goHome(); PageJump.go(2) } else openSub(it) } }
@@ -496,10 +497,11 @@ fun V2App(vm: MainViewModel) {
         // 首启同意弹窗：等导入弹窗、更新弹窗都结束再弹（启动后稍等一下，让启动时的更新检查先出结果）
         val updShow by com.taocrypt.micmask.update.Updater.dialog.collectAsStateWithLifecycle()
         val updForced by com.taocrypt.micmask.update.Updater.forced.collectAsStateWithLifecycle()
+        val updNotice by com.taocrypt.micmask.update.Updater.notice.collectAsStateWithLifecycle()
         var consentNeed by remember { mutableStateOf(com.taocrypt.micmask.BeaconHub.consentNeeded(ctx)) }
         var settled by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { kotlinx.coroutines.delay(1500); settled = true }
-        val otherDialog = st.importing || updShow || updForced != null
+        val otherDialog = st.importing || updShow || updForced != null || updNotice
         // 阻断公告（停服维护）优先于同意弹窗与其他公告；变声中不打断，停止后再弹（期间不能开始新的变声，见 MainViewModel.toggleLive）
         val blockShown = BeaconBlockDialog(blocked = !settled || otherDialog || st.liveOn)
         BeaconConsentDialog(show = consentNeed && settled && !otherDialog && !blockShown) { consentNeed = false }
