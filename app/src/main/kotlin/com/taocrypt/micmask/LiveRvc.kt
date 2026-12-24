@@ -563,7 +563,27 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** 音高算法（alpha.27）：与声码器/测速配置无关，变声中热切换 */
     fun setPitch(fcpe: Boolean) {
         val fk = if (fcpe) 1 else 0
-        if (fk != f0Want) { f0Want = fk; if (f0 != null) swapF0Async() }
+        // a16fix：引擎正在 release 时只记下想要的算法，不再起热切换（新引擎按 f0Want 加载）
+        if (fk != f0Want) { f0Want = fk; if (f0 != null && !retiring) swapF0Async() }
+    }
+    /**
+     * a16fix（ph-2017 20:14:26 推理加载卡住 30 s）：release 开始时置位。之后音高热切换不再起；已经在路上的热切换
+     * 在特征线程上看到它就只关掉自己建的会话。以前 release 与热切换的特征线程任务并发：release 关 f0 会话时特征线程
+     * 可能正用它测速（或两边各关一次），live-feat 卡在原生调用里，featExec.awaitTermination 永远等不到（推断，见 work/a16fix/NOTES.md）。
+     */
+    @Volatile private var retiring = false
+    /** 正在后台建音高会话的热切换线程（release / load 前先等它们结束，见 [quiesceF0Swap]；连切几次可能不止一个） */
+    private val f0Swaps = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+    /** live-feat 工作线程（release 等它退出超时时记状态 / 栈顶） */
+    @Volatile private var featThread: Thread? = null
+
+    /** 等在路上的音高热切换做完（建会话的线程 join + 特征线程上它投的任务跑完）；返回等待毫秒。不能在 live-feat 上调 */
+    private fun quiesceF0Swap(): Long {
+        if (f0Swaps.isEmpty()) return 0L
+        val t0 = System.nanoTime()
+        for (th in f0Swaps) { awaitNativeWork { th.join() }; f0Swaps.remove(th) }
+        if (!featExec.isShutdown) runCatching { featExec.measure {} }
+        return (System.nanoTime() - t0) / 1_000_000
     }
     /** 取 QNN 库目录（只在注入进程里设置；返回 null = 不用 NPU） */
     @Volatile var qnnDirProvider: (() -> File?)? = null
@@ -581,7 +601,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private var pump: Thread? = null
     private val featExec = Executors.newSingleThreadExecutor { r -> Thread({
         boost(); affinity.featureWorker { r.run() }
-    }, "live-feat") }
+    }, "live-feat").also { featThread = it } }
     private val synExec = Executors.newSingleThreadExecutor { r -> Thread({ boost(); affinity.synthWorker { r.run() } }, "live-syn") }
     private fun <T> java.util.concurrent.ExecutorService.measure(work: () -> T): T {
         val task = submit(java.util.concurrent.Callable(work))
@@ -897,6 +917,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
             }
             checkHubert()
             // 音高算法变了（且这个选择还没试过）：只换音高会话，特征重新测速（alpha.27）
+            // a16fix：加载线程和音高热切换都会换 f0，先等在路上的热切换做完
+            quiesceF0Swap().let { if (it > 0) L.i("live 加载：先等音高热切换做完 ${it}ms") }
             if (f0 != null && f0Tried != f0Want) { L.i("live 音高算法 → ${if (f0Want == 1) "FCPE" else "RMVPE"}，重新加载音高模型"); runCatching { f0?.s?.closeOwned() }; f0 = null; benchFeatMs = 0 }
             val featWarm = reusedFeatures && f0 != null && benchFeatMs > 0 && !force
             if (f0 == null) { f0Tried = f0Want; f0 = openF0(f0Want) { l, n -> load(l, n) } }
@@ -1929,8 +1951,16 @@ class LiveRvc(private val open0: (String) -> Any?) {
             check(affinity.verifyReleased()) { "释放后线程亲和性核验失败：${affinity.report()}" }
             return
         }
+        retiring = true
+        val t0 = System.nanoTime()
+        fun ms(a: Long) = (System.nanoTime() - a) / 1_000_000
         stop()
+        // a16fix：先让在路上的音高热切换收尾，再过特征 / 合成线程栅栏，之后才关会话（关会话时没有线程在用它们）
+        val swapMs = quiesceF0Swap()
+        val t1 = System.nanoTime()
         awaitStoppedWork()
+        val stopMs = ms(t1)
+        val t2 = System.nanoTime()
         synExec.measure { hint.close(); phLocal.get()?.second?.close(); phLocal.remove() }
         spk.close()
         runCatching { hubert?.closeOwned() }; runCatching { f0?.s?.closeOwned() }; runCatching { voc?.close() }
@@ -1940,10 +1970,26 @@ class LiveRvc(private val open0: (String) -> Any?) {
         runCatching { mtkHub?.close() }; mtkHub = null
         runCatching { mtkRm?.close() }; mtkRm = null
         index = null
+        val closeMs = ms(t2)
+        val t3 = System.nanoTime()
         featExec.shutdown(); synExec.shutdown()
-        awaitNativeWork { featExec.awaitTermination(Long.MAX_VALUE, java.util.concurrent.TimeUnit.NANOSECONDS) }
-        awaitNativeWork { synExec.awaitTermination(Long.MAX_VALUE, java.util.concurrent.TimeUnit.NANOSECONDS) }
+        awaitExecutorExit(featExec, "live-feat") { featThread }
+        awaitExecutorExit(synExec, "live-syn") { null }
+        L.i("live 释放完成：共 ${ms(t0)}ms（等音高热切换 ${swapMs}ms · 停流 ${stopMs}ms · 关会话 ${closeMs}ms · 线程退出 ${ms(t3)}ms）")
         check(affinity.verifyReleased()) { "释放后线程亲和性核验失败：${affinity.report()}" }
+    }
+
+    /**
+     * 等执行器线程退出。超过 [ReleaseWait.WARN_MS] 只记一行（线程状态 + 栈顶），然后继续等：
+     * 只记一次，持锁线程的日志算「有进展」，多记会让注入进程的卡死监控永远不触发。
+     */
+    private fun awaitExecutorExit(ex: java.util.concurrent.ExecutorService, name: String, worker: () -> Thread?) {
+        val warned = awaitNativeWork { ex.awaitTermination(ReleaseWait.WARN_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        if (warned) return
+        val th = worker()
+        L.w("live 释放：$name 线程 ${ReleaseWait.WARN_MS / 1000} s 还没退出（${th?.state ?: "?"}）" +
+            (th?.let { " 栈顶 " + ReleaseWait.top(it.stackTrace.map { f -> "${f.className.substringAfterLast('.')}.${f.methodName}" }) } ?: ""))
+        awaitNativeWork { ex.awaitTermination(Long.MAX_VALUE, java.util.concurrent.TimeUnit.NANOSECONDS) }
     }
 
     /** Release the optional retrieval index under heap pressure; the current block retains its own reference. */
@@ -2610,27 +2656,37 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     }
                 }
                 made = nf
-                if (want != f0Want) { runCatching { nf.s.closeOwned() }; return@Thread }   // 又切回去了
-                featExec.execute {
-                    if (hubert == null || want != f0Want) { runCatching { nf.s.closeOwned() }; return@execute }
-                    val old = f0
-                    f0 = nf; f0Tried = want
-                    runCatching { old?.s?.closeOwned() }
-                    runCatching {
-                        val z = java.util.Random(7).let { r -> FloatArray(16320) { (r.nextFloat() - 0.5f) * 0.01f } }
-                        runF0(z); var t = 0L
-                        repeat(3) { val a = System.nanoTime(); runF0(z); t += System.nanoTime() - a }
-                        val ms = t / 3_000_000
-                        if (benchFeatMs > 0) benchFeatMs = (benchFeatMs - f0Ms + ms).coerceAtLeast(1)
-                        f0Ms = ms
-                        L.i("live 音高算法热切换 → ${nf.name}：用时 ${(System.nanoTime() - t0) / 1_000_000}ms，音高 ${ms}ms，特征合计≈${benchFeatMs}ms")
-                    }.onFailure { L.e("live 音高算法热切换后测速失败", it) }
+                if (want != f0Want || retiring) { runCatching { nf.s.closeOwned() }; return@Thread }   // 又切回去了 / 引擎在释放
+                try {
+                    featExec.execute {
+                        // a16fix：retiring 在 release 的特征线程栅栏之前置位，所以栅栏之后才跑到这里的任务一定看得到它
+                        if (retiring || hubert == null || want != f0Want) {
+                            runCatching { nf.s.closeOwned() }
+                            if (retiring) L.i("live 音高算法热切换取消：引擎正在释放（新引擎按 ${if (want == 1) "FCPE" else "RMVPE"} 加载）")
+                            return@execute
+                        }
+                        val old = f0
+                        f0 = nf; f0Tried = want
+                        runCatching { old?.s?.closeOwned() }
+                        runCatching {
+                            val z = java.util.Random(7).let { r -> FloatArray(16320) { (r.nextFloat() - 0.5f) * 0.01f } }
+                            runF0(z); var t = 0L
+                            repeat(3) { val a = System.nanoTime(); runF0(z); t += System.nanoTime() - a }
+                            val ms = t / 3_000_000
+                            if (benchFeatMs > 0) benchFeatMs = (benchFeatMs - f0Ms + ms).coerceAtLeast(1)
+                            f0Ms = ms
+                            L.i("live 音高算法热切换 → ${nf.name}：用时 ${(System.nanoTime() - t0) / 1_000_000}ms，音高 ${ms}ms，特征合计≈${benchFeatMs}ms")
+                        }.onFailure { L.e("live 音高算法热切换后测速失败", it) }
+                        }
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    runCatching { nf.s.closeOwned() }   // 引擎已释放：新会话没人用
+                    L.i("live 音高算法热切换取消：引擎已释放（新引擎按 ${if (want == 1) "FCPE" else "RMVPE"} 加载）")
                 }
             } catch (t: Throwable) {
                 made?.let { m -> if (f0 !== m) runCatching { m.s.closeOwned() } }
                 L.e("live 音高算法热切换失败（保留 ${f0?.name}）", t)
             }
-        }, "live-f0swap").apply { isDaemon = true; start() }
+        }, "live-f0swap").apply { isDaemon = true; f0Swaps.add(this); start() }
     }
 
     /** FCPE：Slaney log-mel [1,T,128] → salience [1,T,360] → local_argmax（阈值 0.006） */

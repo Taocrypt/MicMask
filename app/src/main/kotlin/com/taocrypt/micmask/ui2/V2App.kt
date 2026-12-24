@@ -2752,7 +2752,7 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Row(Modifier.padding(top = 6.dp)) { Text(tr("耳返音量"), Modifier.weight(1f), fontSize = 14.sp); Text("${(mv * 100).roundToInt()}%", fontSize = 13.sp, color = Summary) }
                     Slider(value = mv, onValueChange = { mv = (it * 100).roundToInt() / 100f; vm.setMonVolume(mv) }, valueRange = 0f..1f,
-                        onValueChangeFinished = { vm.commitMonVolume() })
+                        onValueChangeFinished = { vm.commitMonVolume(mv) })
                 }
             }
             SwitchPreference(checked = st.liveFloat, onCheckedChange = { vm.setLiveFloat(it) }, title = tr("悬浮窗开关"),

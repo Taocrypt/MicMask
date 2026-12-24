@@ -3235,19 +3235,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 耳返音量 0..1（默认 1 = 100%）：持久化在 monitor_vol；不属于任何「恢复默认」 */
     fun monVolume(): Float = prefs.getFloat("monitor_vol", 1f).coerceIn(0f, 1f)
-    private var monVolSentMs = 0L
-    /** 拖动中：保存并节流下发（约 100 ms 一次）；松手由 [commitMonVolume] 补发最终值 */
+    /** 拖动下发节流（约 100 ms 一次，a16fix 改用 [LatestThrottle]）；松手 [commitMonVolume] 无条件补发最终值 */
+    private val monVolSend = LatestThrottle<Float>(100L)
+    /** 拖动中：保存并节流下发；松手由 [commitMonVolume] 补发最终值 */
     fun setMonVolume(v: Float) {
         val x = v.coerceIn(0f, 1f)
         prefs.edit().putFloat("monitor_vol", x).apply()
         com.taocrypt.micmask.inject.MicInjector.monVol = x
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - monVolSentMs >= 100L) { monVolSentMs = now; com.taocrypt.micmask.inject.MicInjector.setMonitorVolume(x) }
+        monVolSend.offer(x, android.os.SystemClock.elapsedRealtime())?.let { com.taocrypt.micmask.inject.MicInjector.setMonitorVolume(it) }
     }
-    fun commitMonVolume() {
-        val x = monVolume()
-        monVolSentMs = android.os.SystemClock.elapsedRealtime()
-        com.taocrypt.micmask.inject.MicInjector.setMonitorVolume(x)
+    /** 松手：最终值一定发出去（不受节流窗口影响），[v] 为 null 时取已保存的值 */
+    fun commitMonVolume(v: Float? = null) {
+        val x = (v ?: monVolume()).coerceIn(0f, 1f)
+        if (v != null) { prefs.edit().putFloat("monitor_vol", x).apply(); com.taocrypt.micmask.inject.MicInjector.monVol = x }
+        com.taocrypt.micmask.inject.MicInjector.setMonitorVolume(monVolSend.finish(x, android.os.SystemClock.elapsedRealtime()))
         L.i("UI 耳返音量=${Math.round(x * 100)}%")
     }
 

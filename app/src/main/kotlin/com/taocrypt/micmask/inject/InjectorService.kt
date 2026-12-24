@@ -699,29 +699,15 @@ class InjectorService : Binder {
                 TX_LIVE_TUNE -> {
                     val reload = readTune(data)
                     if (reload && engine != null) {
-                        slog('I', "高级参数变了，重新加载模型")
-                        val wasRunning = running && liveExternal
-                        val old = engine
+                        // a16fix：合并 / 排队（RetuneQueue）。最多一次在做、一次在排队；排队中的被后来的取代，不再每次起一个线程
                         val my = startSeq.incrementAndGet()
-                        Thread({
-                            // exitstuck：与 engine-start 串行（engineLock）。以前这里不加锁：上一次重载还在 load / 测速同一个引擎时，
-                            // 第二次调参数（拖线程滑块会连发）就把它 release 掉，ORT 会话被关在用着的线程手里（23:48:59 日志后注入进程死亡，推断为此）
-                            withEngineLock("重新加载模型") {
-                                if (engine === old) {
-                                    try { retireEngine() } catch (e: Exception) {
-                                        engineState = "旧引擎释放失败"
-                                        slog('E', engineState, e)
-                                        return@withEngineLock
-                                    }
-                                }
-                                when {
-                                    !wasRunning -> {}
-                                    !running -> slog('I', "重新加载模型：变声已停止，不再启动推理")
-                                    my != startSeq.get() -> slog('I', "重新加载模型：已被新的调整取代")
-                                    else -> coldStart(my)
-                                }
-                            }
-                        }, "engine-retune").start()
+                        val r = retuneQ.request(my, System.nanoTime())
+                        slog('I', "高级参数变了，重新加载模型 #${r.id}" + when {
+                            r.superseded != null -> "（取代排队中的 #${r.superseded}，${r.busy?.let { "#$it 还在做" } ?: "等锁"}）"
+                            r.busy != null -> "（排在 #${r.busy} 后面）"
+                            else -> ""
+                        })
+                        if (r.spawn) Thread({ runRetune() }, "engine-retune").start()
                     }
                     reply?.writeNoException()
                     return true
@@ -1950,7 +1936,12 @@ class InjectorService : Binder {
         }
         slog('E', "推理加载卡住：engineLock 被 ${h?.name ?: "?"}（$lockTag）持有 ${held / 1000}s、${idle / 1000}s 没有进展，堆 ${heapLine()}；标记卡死，请 App 重启注入进程。调用栈：$sb")
         engineState = "失败：推理加载卡住（${held / 1000}s），正在重启注入服务"
-        InjectorGuard.record("推理加载卡住 ${held / 1000}s（$lockTag），已标记 stuck")
+        // a16fix：上面那行 E 日志常常来不及被 App 拉走（ph-2017 就没有），清理记录里再留一份短栈（持锁线程 + live-feat / live-syn）
+        val brief = runCatching {
+            Thread.getAllStackTraces().entries.filter { (t, _) -> t === h || t.name == "live-feat" || t.name == "live-syn" || t.name == "live-f0swap" }
+                .take(4).joinToString(" | ") { (t, st) -> "${t.name}(${t.state}): " + com.taocrypt.micmask.ReleaseWait.top(st.map { f -> "${f.className.substringAfterLast('.')}.${f.methodName}" }, 6) }
+        }.getOrDefault("")
+        InjectorGuard.record("推理加载卡住 ${held / 1000}s（$lockTag），已标记 stuck" + if (brief.isNotEmpty()) "；栈：$brief" else "")
     }
 
     /**
@@ -2243,6 +2234,46 @@ class InjectorService : Binder {
         sessionTier = null
         engine?.sessionTier = null
         slog('I', "RVC_TIER_SESSION action=CLEAR reason=$why from=${st.from} to=${st.to}")
+    }
+
+    /** a16fix：重新加载模型的合并队列（见 [com.taocrypt.micmask.RetuneQueue]） */
+    private val retuneQ = com.taocrypt.micmask.RetuneQueue()
+
+    /**
+     * 「高级参数变了，重新加载模型」的工作线程（engine-retune）。
+     * exitstuck：与 engine-start 串行（engineLock）。以前这里不加锁：上一次重载还在 load / 测速同一个引擎时，
+     * 第二次调参数（拖线程滑块会连发）就把它 release 掉，ORT 会话被关在用着的线程手里（23:48:59 日志后注入进程死亡，推断为此）。
+     * a16fix：持锁后才领任务（领排队中最新的那次），每一步记耗时：等锁 → 释放旧引擎 → 加载并启动。
+     */
+    private fun runRetune() {
+        withEngineLock("重新加载模型") {
+            val job = retuneQ.begin() ?: return@withEngineLock
+            val tag = "重新加载模型 #${job.id}"
+            val t0 = System.nanoTime()
+            try {
+                slog('I', "$tag 开始：等锁 ${(t0 - job.queuedNs) / 1_000_000}ms${if (job.merged > 1) "，合并了 ${job.merged} 次调整" else ""}")
+                if (rebuildEngine && engine != null) {
+                    val t1 = System.nanoTime()
+                    try { retireEngine() } catch (e: Exception) {
+                        engineState = "旧引擎释放失败"
+                        slog('E', "$tag：$engineState", e)
+                        return@withEngineLock
+                    }
+                    slog('I', "$tag 旧引擎已释放 ${(System.nanoTime() - t1) / 1_000_000}ms")
+                }
+                when {
+                    !running -> slog('I', "$tag：变声已停止，不再启动推理")
+                    !liveExternal -> slog('I', "$tag：不在 AI 变声，只释放旧引擎")
+                    job.seq != startSeq.get() -> slog('I', "$tag：已被新的调整取代")
+                    engine?.isRunning == true -> slog('I', "$tag：引擎已按新参数在运行，跳过")
+                    else -> {
+                        val t2 = System.nanoTime()
+                        coldStart(job.seq)
+                        slog('I', "$tag 完成：加载并启动 ${(System.nanoTime() - t2) / 1_000_000}ms（共 ${(System.nanoTime() - t0) / 1_000_000}ms）状态=${engineState.ifEmpty { "-" }}")
+                    }
+                }
+            } finally { retuneQ.end(job.id) }
+        }
     }
 
     private fun retireEngine() {
@@ -2907,16 +2938,37 @@ class InjectorService : Binder {
      * 音量缩放相当于回声路径增益变化，由 AEC3 的回声路径估计吸收）。送进目标应用的变声输出不受影响。
      */
     @Volatile private var monVol = 1f
-    private var monVolLogMs = 0L
+    /** a16fix：耳返音量日志节流（每秒最多一行，压下的最后一个值 1 s 后补记，见 [com.taocrypt.micmask.LatestThrottle]） */
+    private val monVolLog = com.taocrypt.micmask.LatestThrottle<Int>(1000L)
+    @Volatile private var monVolFlushArmed = false
     private fun monVolPct() = Math.round(monVol * 100)
+    private fun monVolLine(pct: Int, tail: String = "") = "耳返音量=$pct%$tail${if (monTrack == null) "（耳返未开，开耳返时生效）" else ""}"
     private fun setMonVolume(v: Float) {
         val x = if (v.isNaN()) 1f else v.coerceIn(0f, 1f)
         val changed = x != monVol
         monVol = x
         monTrack?.let { t -> runCatching { t.setVolume(x) }.onFailure { slog('W', "耳返音量设置失败", it) } }
-        // 拖动时 App 约 100 ms 发一次：日志最多每秒一行（App 松手时另记「UI 耳返音量=」最终值）
+        // 拖动时 App 约 100 ms 发一次（松手补发最终值）：日志每秒最多一行；以前只记每秒第一个，最终值常常没记，看起来像没送到
+        if (!changed) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (changed && now - monVolLogMs >= 1000L) { monVolLogMs = now; slog('I', "耳返音量=${monVolPct()}%${if (monTrack == null) "（耳返未开，开耳返时生效）" else ""}") }
+        monVolLog.offer(monVolPct(), now)?.let { slog('I', monVolLine(it)) }
+        if (monVolLog.hasPending() && !monVolFlushArmed) {
+            monVolFlushArmed = true
+            Thread({
+                try {
+                    while (true) {
+                        Thread.sleep(1050L)
+                        monVolLog.flush(android.os.SystemClock.elapsedRealtime())?.let { slog('I', monVolLine(it, "（最终）")) }
+                        if (!monVolLog.hasPending()) {
+                            monVolFlushArmed = false
+                            // 竞态兜底：清标志前后又压下了值（那次 setMonVolume 看到标志还在、没起线程）就接着补
+                            if (!monVolLog.hasPending()) break
+                            monVolFlushArmed = true
+                        }
+                    }
+                } catch (_: InterruptedException) { monVolFlushArmed = false }
+            }, "monvol-log").apply { isDaemon = true; start() }
+        }
     }
 
     private val monBuf = ShortArray(SR / 100)
@@ -3124,7 +3176,12 @@ class InjectorService : Binder {
                     Thread.sleep(10); head = monHead(t)
                 }
                 if (head < 0L) Thread.sleep(t.bufferSizeInFrames * 1000L / SR + 10L)
-                if (o != count || head < o) slog('W', "试听播放头未确认全部样本 head=$head written=$o captured=$count")
+                // a16fix：差不到一个混音周期（≤40 ms）是 AudioTrack 流模式的正常尾巴，finally 里 stop() 会播完，只记信息
+                when (com.taocrypt.micmask.PreviewDrain.judge(head, o, count, SR)) {
+                    com.taocrypt.micmask.PreviewDrain.Verdict.OK -> {}
+                    com.taocrypt.micmask.PreviewDrain.Verdict.TAIL -> slog('I', "试听回放结束：播放头停在末尾前 ${if (head >= 0) "${(o - head) * 1000 / SR}ms" else "（读不到）"}（不足一个混音周期，stop 时播完）head=$head written=$o")
+                    com.taocrypt.micmask.PreviewDrain.Verdict.SHORT -> slog('W', "试听播放头未确认全部样本 head=$head written=$o captured=$count")
+                }
             } catch (t: Throwable) { slog('E', "预览回放失败", t) }
             finally { runCatching { track?.stop() }; runCatching { track?.release() }; previewPlaying = false; aecPrevRef.clear() }
         }, "preview").start()
