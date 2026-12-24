@@ -155,8 +155,11 @@ class LiveFloatService : Service() {
             h.postDelayed(this, 250)
         }
     }
-    private fun startDeckTick() { if (!h.hasCallbacks(deckTick)) h.postDelayed(deckTick, 250) }
+    /** 进度 ticker 是否已排队（Handler.hasCallbacks 要 API 29，minSdk 26 不能用） */
+    private var deckTickOn = false
+    private fun startDeckTick() { if (!deckTickOn) { deckTickOn = true; h.postDelayed(deckTick, 250) } }
     private fun stopDeckTick() {
+        deckTickOn = false
         h.removeCallbacks(deckTick)
         if (::deckProgress.isInitialized) deckProgress.progress = 0
         if (::deckPct.isInitialized) deckPct.text = "—"
