@@ -218,6 +218,8 @@ class InjectorService : Binder {
                 } else synchronized(accCapLock) { accCap?.stop(); accCap = null; accSw = null; console.capMonForce = false }
                 if (src != accSrc) slog('I', "伴奏来源 → ${when (src) { 1 -> "抓取"; 2 -> "导入"; else -> "关" }}")
                 accSrc = if (src == 1 && err != null) 0 else src
+                // test19：抓取伴奏 → 起预处理诊断（目标录音会话挂了哪些系统效果）
+                if (accSrc == 1) { ppForce = true; ppEnsure() }
                 accCtlEnsure()
                 reply?.writeInt(if (err == null) 1 else 0); reply?.writeString(err)
             }
@@ -250,8 +252,85 @@ class InjectorService : Binder {
                 focusEnsure()
                 reply?.writeInt(synchronized(focusLedger) { focusLedger.orig.size })
             }
+            // test19：10 = 实验「关闭对方录音的系统降噪 / 回声消除」开关 on(int)；诊断日志在伴奏来源 = 抓取时总是记录
+            10 -> {
+                val on = data.readInt() == 1
+                if (on != ppOn) slog('I', "关闭对方录音的系统降噪 / 回声消除（实验）→ ${if (on) "开" else "关"}")
+                ppOn = on; ppForce = true
+                ppEnsure()
+                reply?.writeInt(1)
+            }
         }
     }
+
+    // ---- test19：抓取伴奏时目标录音会话的系统预处理：诊断日志（dumpsys media.audio_flinger）+ 实验关闭（PreprocOff）----
+    @Volatile private var ppOn = false
+    @Volatile private var ppForce = false
+    private var ppThread: android.os.HandlerThread? = null
+    private var ppH: android.os.Handler? = null
+    private var ppOff: PreprocOff? = null
+    private var ppSig = ""
+    private var ppDumpMs = 0L
+    /** 起预处理检查线程（带 Looper：AudioEffect 回调要用），每 2 s 看一次目标录音会话 */
+    private fun ppEnsure() {
+        if (inApp) return
+        synchronized(this) {
+            if (ppH != null) { ppH?.post(ppTick); return }
+            val t = android.os.HandlerThread("preproc").apply { start() }
+            ppThread = t; ppH = android.os.Handler(t.looper); ppOff = PreprocOff { lv, m -> slog(lv, m) }
+            ppH?.post(ppTick)
+        }
+    }
+    private val ppTick: Runnable = object : Runnable { override fun run() {
+        val hh = ppH ?: return
+        hh.removeCallbacks(this)
+        runCatching { ppStep() }.onFailure { slog('W', "系统预处理检查出错", it) }
+        if (!guardExiting.get()) hh.postDelayed(this, 2000)
+    } }
+    private fun ppStep() {
+        val active = accSrc == 1 && running
+        val off = ppOff ?: return
+        if (!active) { if (off.holding) off.releaseAll("不在抓取伴奏 / 已停止变声"); ppSig = ""; return }
+        val ss = recSessions()
+        val sig = ss.map { "${it.session}/${it.pkg}/${it.source}" }.sorted().joinToString(",")
+        val changed = sig != ppSig
+        var kinds: Map<Int, Set<String>> = emptyMap()
+        val now = android.os.SystemClock.uptimeMillis()
+        if ((changed || ppForce) && now - ppDumpMs >= 5000L && ss.isNotEmpty()) {
+            ppDumpMs = now
+            val dump = focusSh("dumpsys media.audio_flinger 2>&1 | head -c 400000")
+            val parsed = runCatching { AfDump.parse(dump) }.getOrDefault(emptyMap())
+            for (r in ss) slog('I', "抓取伴奏诊断：目标录音 " + AfDump.describe(parsed[r.session], r.session, r.source, r.pkg) + " 设备类型=${r.device}")
+            if (parsed.isEmpty()) slog('W', "抓取伴奏诊断：audio_flinger 里没解析到录音效果链（输出 ${dump.length} 字）")
+            kinds = parsed.mapValues { (_, v) -> v.effects.map { it.kind }.toSet() }
+            ppSig = sig; ppForce = false
+        } else if (changed && ss.isEmpty()) ppSig = sig
+        // 只在看过 dumpsys（新会话）后创建；kinds 为空时三种都试
+        if (!ppOn) { if (off.holding) off.releaseAll("开关已关"); return }
+        off.sync(true, ss.associate { it.session to it.pkg }, kinds)
+    }
+    private fun ppRelease(why: String) {
+        val hh = ppH ?: return
+        val done = java.util.concurrent.CountDownLatch(1)
+        hh.post { runCatching { ppOff?.releaseAll(why) }; done.countDown() }
+        runCatching { done.await(1000, java.util.concurrent.TimeUnit.MILLISECONDS) }
+    }
+    private class RecSess(val pkg: String, val session: Int, val source: Int, val device: Int)
+    /** 当前在录音的目标 App 会话（session id、录音源、输入设备类型），过滤规则同 [recordingTargets] */
+    private fun recSessions(): List<RecSess> = runCatching {
+        val list = am?.activeRecordingConfigurations ?: return emptyList()
+        val c = android.media.AudioRecordingConfiguration::class.java
+        val gu = c.getMethod("getClientUid")
+        val pm = shellCtx?.packageManager
+        list.mapNotNull { r ->
+            val u = gu.invoke(r) as Int
+            if (u < 10000 || u == callerUid || u == Process.myUid() || u == ShellAudioRecord.REC_UID || telephonyRec(r)) return@mapNotNull null
+            if (!scopeAll && u !in targetUids) return@mapNotNull null
+            val pkg = (runCatching { c.getMethod("getClientPackageName").invoke(r) as String? }.getOrNull()) ?: runCatching { pm?.getNameForUid(u) }.getOrNull()
+                ?: targetAppPkgs[CloneUids.appId(u)] ?: "uid$u"
+            RecSess(pkg.substringBefore(':'), r.clientAudioSessionId, r.clientAudioSource, r.audioDevice?.type ?: -1)
+        }
+    }.getOrDefault(emptyList())
 
     // ---- test19：防止伴奏被打断（TAKE_AUDIO_FOCUS → ignore，见 FocusGuard.kt）----
     @Volatile private var focusOn = false
@@ -2101,6 +2180,7 @@ class InjectorService : Binder {
     /** 注销注入、还原无障碍 uid / 蓝牙通信设备；disarm 卡住（锁被占）时 1.5 s 后直接注销策略 */
     private fun guardCleanup(why: String) {
         runCatching { focusRestoreAll("注入进程清理（$why）") }
+        runCatching { ppRelease("注入进程清理（$why）") }
         val t = Thread({ runCatching { disarm("guard: $why") } }, "guard-disarm").apply { isDaemon = true; start() }
         runCatching { t.join(1500) }
         if (t.isAlive) {
