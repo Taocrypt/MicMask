@@ -37,11 +37,22 @@ class MainActivity : ComponentActivity() {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
         val t0 = SystemClock.uptimeMillis()
-        // 首帧就绪或最多 0.8 秒后放行
-        splash.setKeepOnScreenCondition { !firstFrame && SystemClock.uptimeMillis() - t0 < 800 }
+        // Android 12+ 启动页播放图标绘制动画（splash_anim，约 1 s）：首帧就绪后至少留到 0.7 s（描线、填色已完成），最多 1.1 s；
+        // 系统关闭了动画（开发者选项动画时长 0）时动画直接显示结束帧，不额外等待。Android 11 及以下为静态图标，仍是首帧或 0.8 s。
+        val animIcon = android.os.Build.VERSION.SDK_INT >= 31 && android.animation.ValueAnimator.areAnimatorsEnabled()
+        val minMs = if (animIcon) 700L else 0L
+        val maxMs = if (animIcon) 1100L else 800L
+        splash.setKeepOnScreenCondition {
+            val el = SystemClock.uptimeMillis() - t0
+            el < maxMs && (!firstFrame || el < minMs)
+        }
         splash.setOnExitAnimationListener { p ->
-            // 退场：背景和图标整体一起淡出（同 GitHub），图标不单独停留
-            p.view.animate().alpha(0f).setDuration(180)
+            // 退场：背景和图标整体一起淡出（同 GitHub）；有动画时图标同时轻微放大，动画没播完也顺滑收尾
+            if (animIcon) runCatching {
+                p.iconView.animate().scaleX(1.06f).scaleY(1.06f).setDuration(220)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+            }
+            p.view.animate().alpha(0f).setDuration(if (animIcon) 220 else 180)
                 .setInterpolator(android.view.animation.AccelerateInterpolator())
                 .withEndAction { p.remove() }.start()
         }
