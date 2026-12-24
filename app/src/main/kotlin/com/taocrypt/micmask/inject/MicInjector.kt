@@ -482,9 +482,9 @@ object MicInjector {
     fun zygiskVersion(): String? = runCatching { android.system.Os.getenv("MICMASK_ZYGISK") }.getOrNull()?.takeIf { it.isNotBlank() }
     /**
      * round11：本版 App 对应的模块构建号（= 模块 module.prop versionCode = loader 设的 MICMASK_ZYGISK）。
-     * 2.1.4 起为 4（防卡开机自救 + 开机诊断 + 关键进程硬拒绝），2.1.4-alpha.9 起为 5（进程内供音按「包名@用户号」过滤分身，targets_fmt=2）；micmask_shm.h 的 MM_MODULE_BUILD 是共享内存统计头里的构建号，布局没变仍为 3，只用于日志。
+     * 2.1.4 起为 4（防卡开机自救 + 开机诊断 + 关键进程硬拒绝），2.1.4-alpha.9 起为 5（进程内供音按「包名@用户号」过滤分身，targets_fmt=2），构建 6 起字节系应用不初始化内嵌 ShadowHook、改为挂 JNI 并借用应用自带的那份（bytedance/android-inline-hook#109）；micmask_shm.h 的 MM_MODULE_BUILD 是共享内存统计头里的构建号，布局没变仍为 3，只用于日志。
      */
-    const val MODULE_BUILD = 5
+    const val MODULE_BUILD = 6
     /**
      * round11：手机上的模块与 App 版本不一致（多为升级 App 后没重刷模块）→ 返回给用户看的提示；一致 / 没装模块 → null。
      * 依据：loader 设的 MICMASK_ZYGISK（实际加载的 Zygisk 部分），以及 post-fs-data 写的 module_code（旧模块没有这一行）。开机后不会变，算一次缓存。
