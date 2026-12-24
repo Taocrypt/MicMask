@@ -156,6 +156,7 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             }
             Text(when (edit) { 1 -> tr("正在调：各通道送进「发送」总线的电平（对方听到）"); 2 -> tr("正在调：各通道送进「耳返」总线的电平（本机耳机）"); else -> tr("正在调：通道推子（同时作用于两条总线）。M = 静音，双击推子复位") },
                 Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary)
+            DuckSection(vm, st)
             AccSection(vm, st, mt)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.End) {
                 MiniBtn(tr("恢复默认")) { vm.resetMix() }
@@ -334,6 +335,32 @@ private fun ParamRow(label: String, value: String, frac: Float, center: Boolean 
 private fun StepKey(t: String, onClick: () -> Unit) {
     Box(Modifier.size(22.dp).clip(RoundedCornerShape(11.dp)).background(MiuixTheme.colorScheme.secondaryContainer).clickable { onClick() }, contentAlignment = Alignment.Center) {
         Text(t, fontSize = 13.sp, color = MiuixTheme.colorScheme.onSecondaryContainer)
+    }
+}
+
+/** test17：说话闪避：开关 + 压低量（-3 … -30 dB，默认 -12）；在注入进程混音处按人声电平压低发送与耳返里的伴奏 */
+@Composable
+private fun DuckSection(vm: MainViewModel, st: UiState) {
+    val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val m = st.mix
+    val on = m.getOrElse(ConsoleMix.P_DUCK) { 0f } > 0.5f
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("说话闪避"), Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Switch(checked = on, onCheckedChange = { vm.setMix(ConsoleMix.P_DUCK, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))
+        }
+        Text(tr("说话时自动压低伴奏，停下约半秒后慢慢恢复"), fontSize = 12.sp, color = summary)
+        if (on) {
+            val lo = com.taocrypt.micmask.inject.Ducker.DEPTH_MIN; val hi = com.taocrypt.micmask.inject.Ducker.DEPTH_MAX
+            val d = m.getOrElse(ConsoleMix.P_DUCK_DB) { com.taocrypt.micmask.inject.Ducker.DEPTH_DEFAULT }.coerceIn(lo, hi)
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
+                .padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)) {
+                // 滑块往右 = 压得更多
+                ParamRow(tr("压低"), "${d.roundToInt()} dB", (hi - d) / (hi - lo), onStep = { k -> vm.setMix(ConsoleMix.P_DUCK_DB, (d - k).coerceIn(lo, hi)) },
+                    onTapValue = { vm.setMix(ConsoleMix.P_DUCK_DB, com.taocrypt.micmask.inject.Ducker.DEPTH_DEFAULT) },
+                    onValue = { vm.setMix(ConsoleMix.P_DUCK_DB, (hi - it * (hi - lo)).roundToInt().toFloat()) })
+            }
+        }
     }
 }
 

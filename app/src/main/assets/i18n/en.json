@@ -2977,5 +2977,8 @@
   "kX机架调音台": "kX Rack Mixer",
   "打开 kX 即显示 kX机架调音台；「最小化」收成侧边方块，关掉 kX 一并关闭。": "Turning on kX shows the kX Rack Mixer; \"Minimize\" tucks it into a side tab, and turning kX off closes it.",
   "kX机架调音台需要「显示在其他应用上层」权限，授权后自动打开": "The kX Rack Mixer needs the \"Display over other apps\" permission; it opens automatically once granted",
-  "炸麦": "Mic Blast"
+  "炸麦": "Mic Blast",
+  "说话闪避": "Talk-over ducking",
+  "说话时自动压低伴奏，停下约半秒后慢慢恢复": "Lowers the backing track while you talk and eases it back about half a second after you stop",
+  "压低": "Reduce"
 }
