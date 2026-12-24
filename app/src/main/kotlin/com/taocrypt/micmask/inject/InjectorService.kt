@@ -125,11 +125,30 @@ class InjectorService : Binder {
     /** 耳返 AudioTrack 里排队待播的样本（tap 写；伴奏对齐用），-1 = 耳返没开 */
     @Volatile private var monQueuedS = -1
     @Volatile private var accCtlThread: Thread? = null
+    /** test15：悬浮窗录音「混入伴奏」回传取点（TX_MIX op 6/7/8）；[accRecDelayS] = 控制线程估算的伴奏延后（样本，inferred） */
+    private val accTap = AccRecTap(SR)
+    @Volatile private var accRecDelayS = 0
+    private var lastAccOn = false
+    /** 音频线程：每块在 [chainAndMix] 之后调；[mic] = 本块原始麦克风（效果链之前） */
+    private fun accTapWrite(mic: ShortArray, n: Int) {
+        val t = accTap
+        if (!t.on) return
+        t.write(if (micMuted) null else mic, accIn, lastAccOn, console.accRecGain(), accRecDelayS, n, android.os.SystemClock.uptimeMillis())
+    }
+    /** 伴奏延后估算（ms）：采集块 + 麦克风积压 + 采集硬件（人声进主循环的时间）+ 导入伴奏时耳返排队（伴奏到耳机的时间）。不含输出硬件延迟（未知，inferred） */
+    private fun accRecDelayMs(parts: IntArray): Int {
+        var ms = 0
+        for (i in intArrayOf(0, 1, 4)) if (i < parts.size && parts[i] > 0) ms += parts[i]
+        val mq = monQueuedS
+        if (accSrc == 2 && mq > 0) ms += mq * 1000 / SR
+        return ms
+    }
 
     /** 效果链 + 调音台：人声（[buf]）→ FxChain → kX（可带伴奏 FX 总线）→ JamesDSP → 与音效 / 伴奏混成发送（写回 [buf]）与耳返（tap） */
     private fun chainAndMix(buf: FloatArray, n: Int) {
         val src = accSrc
         val accOn = when (src) { 2 -> accPlayer.read(accIn, n); 1 -> accCap?.read(accIn, n) == true; else -> false }
+        lastAccOn = accOn
         console.accPrepare(accIn, accOn, src == 1, n)
         fx.process(buf, n)
         kxs.process(buf, n, if (console.kxAcc && console.accSendLive) console.accSend else null)
@@ -202,6 +221,27 @@ class InjectorService : Binder {
                 accCtlEnsure()
                 reply?.writeInt(if (err == null) 1 else 0); reply?.writeString(err)
             }
+            // test15：悬浮窗录音混入伴奏。6 = 开 maxMs(int) withMic(int) → ok(int) delayMs(int) accSrc(int)；
+            // 7 = 拉 max(int) → on(int) stopReason(int) delayMs(int) withMic(int) [mic byte[]] acc byte[]（48k mono s16le，两段等长）；8 = 关
+            6 -> {
+                val maxMs = data.readInt().toLong(); val mic = data.readInt() == 1
+                val parts = runCatching { latencyParts() }.getOrNull()
+                if (parts != null) accRecDelayS = accRecDelayMs(parts) * SR / 1000
+                accTap.start(maxMs, mic, android.os.SystemClock.uptimeMillis())
+                slog('I', "悬浮窗录音混入伴奏：开（${if (mic) "真麦 + 伴奏" else "只伴奏"}，伴奏来源 ${accSrc}，延后估算 ${accRecDelayS * 1000 / SR}ms，最长 ${maxMs / 1000}s）")
+                reply?.writeInt(1); reply?.writeInt(accRecDelayS * 1000 / SR); reply?.writeInt(accSrc)
+            }
+            7 -> {
+                val max = data.readInt().coerceIn(0, SR)
+                val now = android.os.SystemClock.uptimeMillis()
+                if (accTap.checkExpire(now)) slog('W', "悬浮窗录音混入伴奏：自动关闭（${if (accTap.stopReason == AccRecTap.STOP_DEADLINE) "到时" else "无人拉取"}）")
+                val (m, a) = accTap.pull(max, now)
+                reply?.writeInt(if (accTap.on) 1 else 0); reply?.writeInt(accTap.stopReason); reply?.writeInt(accTap.appliedDelay * 1000 / SR); reply?.writeInt(if (m != null) 1 else 0)
+                fun bytes(x: ShortArray): ByteArray { val b = ByteArray(x.size * 2); for (i in x.indices) { val v = x[i].toInt(); b[2 * i] = v.toByte(); b[2 * i + 1] = (v shr 8).toByte() }; return b }
+                if (m != null) reply?.writeByteArray(bytes(m))
+                reply?.writeByteArray(bytes(a))
+            }
+            8 -> { if (accTap.on) slog('I', "悬浮窗录音混入伴奏：关"); accTap.stop() }
         }
     }
 
@@ -279,6 +319,7 @@ class InjectorService : Binder {
             while (accSrc != 0) {
                 if (accSrc == 1) runCatching { accCapWatch() }.onFailure { slog('W', "伴奏抓取方式切换出错", it) }
                 val parts = runCatching { latencyParts() }.getOrNull()
+                if (parts != null && accTap.on) accRecDelayS = accRecDelayMs(parts) * SR / 1000
                 if (parts != null) {
                     var ms = 0; for (v in parts) if (v > 0) ms += v
                     var s = ms * SR / 1000
@@ -4881,6 +4922,7 @@ class InjectorService : Binder {
                     if (pk > VOICED_PEAK) lastVoicedNs = System.nanoTime()
                     applyMicMute(fxBuf, hop)
                     chainAndMix(fxBuf, hop)
+                    accTapWrite(mic, hop)
                     for (i in 0 until hop) {
                         var v = (fxBuf[i] * 32767f).toInt().coerceIn(-32768, 32767)
                         if (v == 0) v = rnd.nextInt(5) - 2
@@ -4919,6 +4961,7 @@ class InjectorService : Binder {
                 }
                 applyMicMute(fxBuf, hop)
                 chainAndMix(fxBuf, hop)
+                accTapWrite(mic, hop)
                 for (i in 0 until hop) {
                     val y = fxBuf[i]
                     // 微弱抖动，避免出现整段纯 0（微信会判定录音异常）
@@ -5570,6 +5613,7 @@ class InjectorService : Binder {
         sfx = null
         // test13：停止变声时释放伴奏抓取（AudioPolicy）、暂停导入伴奏；App 下次开播重新下发
         if (accSrc != 0 || accCap != null) { runCatching { accCap?.stop() }; accCap = null; accSw = null; accSrc = 0; accPlayer.pause() }
+        accTap.stop()
         if (micMuted) setMicMute(false, "停止变声自动复位")
         muteG = 1f
         slog('I', "DISARM ($why)")

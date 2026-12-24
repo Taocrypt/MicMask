@@ -89,6 +89,9 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
     /** 当前参数里的微调（样本） */
     fun trimSamples(): Int = (p[P_ACC_TRIM].coerceIn(-TRIM_MS.toFloat(), TRIM_MS.toFloat()) * sr / 1000f).toInt()
 
+    /** test15：悬浮窗录音混入伴奏用的伴奏增益 = 伴奏通道推子 / 静音 × 伴奏送发送电平（不含总线推子）；音频线程调用 */
+    fun accRecGain(): Float = chGain(CH_ACC) * gain(p[idx(CH_ACC, O_SEND)])
+
     private fun chGain(ch: Int): Float = if (p[idx(ch, O_MUTE)] > 0.5f) 0f else gain(p[idx(ch, O_FADER)])
 
     /**

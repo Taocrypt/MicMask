@@ -1665,6 +1665,25 @@ object MicInjector {
         }
     }.getOrElse { it.message ?: it.javaClass.simpleName }
 
+    /** test15：悬浮窗录音混入伴奏：开回传取点（[withMic] = 同时回传原始麦克风）。返回 (伴奏延后估算 ms, 伴奏来源)；没在变声 / 旧注入进程 null */
+    fun accRecStart(maxMs: Long, withMic: Boolean): Pair<Int, Int>? = if (!liveOn) null else runCatching {
+        call(InjectorService.TX_MIX, { d -> d.writeInt(6); d.writeInt(maxMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()); d.writeInt(if (withMic) 1 else 0) }) { r ->
+            if (!mixOk(r) || r.dataAvail() < 12 || r.readInt() != 1) null else r.readInt() to r.readInt()
+        }
+    }.getOrNull()
+    /** 一次拉回的伴奏（与真麦等长、逐样本对齐）；[on] = false 表示注入进程那边已关闭（[stopReason] 见 AccRecTap.STOP_*） */
+    class AccRecChunk(val on: Boolean, val stopReason: Int, val delayMs: Int, val mic: ShortArray?, val acc: ShortArray)
+    fun accRecPull(max: Int): AccRecChunk? = if (!liveOn) null else runCatching {
+        call(InjectorService.TX_MIX, { d -> d.writeInt(7); d.writeInt(max) }) { r ->
+            if (!mixOk(r) || r.dataAvail() < 16) return@call null
+            val on = r.readInt() == 1; val why = r.readInt(); val dms = r.readInt(); val hasMic = r.readInt() == 1
+            fun sh(b: ByteArray?): ShortArray { val x = b ?: ByteArray(0); return ShortArray(x.size / 2) { i -> ((x[2 * i].toInt() and 0xff) or (x[2 * i + 1].toInt() shl 8)).toShort() } }
+            val mic = if (hasMic) sh(r.createByteArray()) else null
+            AccRecChunk(on, why, dms, mic, sh(r.createByteArray()))
+        }
+    }.getOrNull()
+    fun accRecStop() { if (liveOn) runCatching { call(InjectorService.TX_MIX, { d -> d.writeInt(8) }) { } } }
+
     /** 语音包：把 48k mono s16le 文件交给注入进程混进麦克风通道。返回采样数，失败 -1 */
     fun playSfx(f: File, gain: Float, loop: Boolean): Int = runCatching {
         ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
