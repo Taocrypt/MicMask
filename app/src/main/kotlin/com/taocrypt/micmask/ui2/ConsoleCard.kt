@@ -106,13 +106,32 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
         }
     }
     val mt = meter
+    // test16：首次打开调音台悬浮窗时弹提示（同 kX 开启弹窗：精简说明 +「不再提醒」+「知道了」；Prefs cm_float_tip_off，悬浮窗设置「恢复默认」时重置）
+    var floatTip by remember { mutableStateOf(false) }
+    if (floatTip) {
+        var never by remember { mutableStateOf(false) }
+        WindowDialog(show = true, title = tr("调音台悬浮窗"), summary = tr("打开开关即显示调音台侧边方块：单击展开、拖动贴边、长按关闭；面板上「主控 / 伴奏」切换两页。"),
+            onDismissRequest = { floatTip = false }) {
+            Column {
+                Row(Modifier.fillMaxWidth().clickable { never = !never }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(state = ToggleableState(never), onClick = { never = !never })
+                    Text(tr("不再提醒"), fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp))
+                }
+                TextButton(tr("知道了"), onClick = { if (never) pf.edit().putBoolean("cm_float_tip_off", true).apply(); floatTip = false },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), colors = ButtonDefaults.textButtonColorsPrimary())
+            }
+        }
+    }
     Card(Modifier.fillMaxWidth().padding(PaddingValues(horizontal = 12.dp)).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // test15：标题栏与其他模块卡一致：延迟胶囊（调音台实际附加的延迟 = 发送里伴奏对齐延后，无伴奏为 0）+ 开关（= 调音台悬浮窗开 / 关；无悬浮窗权限时去授权，回来自动打开）
             Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(start = 16.dp, end = ModHeadEnd), verticalAlignment = Alignment.CenterVertically) {
                 ModHeadTitle((if (open) "▾ " else "▸ ") + tr("调音台"), emptyList())
                 LatencyChip(tr("{0} ms", if (st.accSrc != 0 && mt != null) mt.delayMs else 0))
-                Switch(checked = st.consoleFloat, onCheckedChange = { vm.setConsoleFloat(it) })
+                Switch(checked = st.consoleFloat, onCheckedChange = {
+                    vm.setConsoleFloat(it)
+                    if (it && !pf.getBoolean("cm_float_tip_off", false)) floatTip = true
+                })
             }
             val status = when {
                 !st.liveOn -> tr("开始变声后生效；设置会保存")

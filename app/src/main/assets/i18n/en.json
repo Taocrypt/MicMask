@@ -2973,5 +2973,7 @@
   "变声已停止，伴奏回传中断，录音已停止": "Voice changing stopped; the backing track feed ended, so recording stopped",
   "{0} ms": "{0} ms",
   "上一首": "Previous",
-  "下一首": "Next"
+  "下一首": "Next",
+  "调音台悬浮窗": "Mixer floating window",
+  "打开开关即显示调音台侧边方块：单击展开、拖动贴边、长按关闭；面板上「主控 / 伴奏」切换两页。": "Turning this on shows the mixer side tab: tap to expand, drag to snap to an edge, long-press to close; switch between \"Main\" and \"Accompaniment\" pages on the panel."
 }
