@@ -98,10 +98,15 @@ object AboutLinks {
     const val DONATE_PLAN = "5a2e6d94e42011f18ad35254001e7c00"
     const val DONATE = "https://afdian.com/order/create?plan_id=$DONATE_PLAN&product_type=0"
     const val DONATE_HOME = "https://afdian.com/a/taocrypt"
-    /** 赞赏墙名单（GitHub Action 定时从爱发电生成），按顺序尝试。 */
+    /** 赞赏墙名单（GitHub Action 定时从爱发电生成，只有赞助者），按顺序尝试。 */
     val SPONSORS = listOf(
         "https://raw.githubusercontent.com/Taocrypt/MicMask/main/sponsors/sponsors.json",
         "https://cdn.jsdelivr.net/gh/Taocrypt/MicMask@main/sponsors/sponsors.json",
+    )
+    /** 赞赏墙快照（GitHub Action 每天北京 08:05 从后台拉一次，含贡献者和档位）：后台连不上时先用它，按顺序尝试。 */
+    val SPONSOR_SNAPSHOT = listOf(
+        "https://raw.githubusercontent.com/Taocrypt/MicMask/main/sponsors/wall.json",
+        "https://cdn.jsdelivr.net/gh/Taocrypt/MicMask@main/sponsors/wall.json",
     )
 
     /**
