@@ -37,7 +37,7 @@ import kotlin.math.roundToInt
 /**
  * test14（用户 12-24）：调音台单独的悬浮窗（与 kX 悬浮面板 [KxMixerService] 互不影响，可同时开）。
  * 收起时是贴边的侧边方块（做法同 kX：只朝屏幕内侧两角圆、拖动后吸附左右边、上下避开系统栏），
- * 与 kX 区分：青绿底色 + 自绘「三根竖推子」图标（kX 是深灰底 + 横线），默认贴右边、位置分开记（cm_ball_side / cm_ball_y）。
+ * 与 kX 区分：皮肤配色底色（默认青绿，test18 起随调音台皮肤换色，都不是深灰）+ 自绘「三根竖推子」图标（kX 是深灰底 + 横线），默认贴右边、位置分开记（cm_ball_side / cm_ball_y）。
  * 单击方块展开、长按方块关闭；展开面板：标题栏可拖动（cm_x / cm_y），两页——
  *  1. 主控：人声 / 音效·TTS / 伴奏三路通道条 + 发送 / 耳返总线（推子、电平、M 静音，双击推子复位），上方分段选「通道 / 送发送 / 送耳返」；
  *  2. 伴奏：来源（关 / 抓取 / 导入）、抓取状态与方式、导入列表（点一首切换）、⏮ 播放/暂停 ⏭、循环方式、进度、音量、对齐微调。
@@ -59,7 +59,7 @@ class ConsoleFloatService : Service() {
     }
 
     /**
-     * test17：调音台皮肤（.mkxs，见 [com.taocrypt.micmask.skin.ConsoleSkin]）：方块底色（内置皮肤都是青绿系，区别于 kX 的深灰）、强调色、面板底色等。
+     * test17：调音台皮肤（.mkxs，见 [com.taocrypt.micmask.skin.ConsoleSkin]）：方块底色 / 描边 / 图标（内置皮肤各不相同，都区别于 kX 的深灰）、强调色、面板底色等。
      * 当前皮肤 id 记在 Prefs cm_skin；App 内调音台卡或面板标题栏的皮肤键切换后 [applySkin] 重建面板。
      */
     private var sk = com.taocrypt.micmask.skin.ConsoleSkin.BUILTIN[0]
@@ -300,7 +300,7 @@ class ConsoleFloatService : Service() {
             status.text = when {
                 s == null -> tr("请先打开 MicMask")
                 !s.liveOn -> tr("开始变声后生效；设置会保存")
-                mt == null -> tr("注入服务版本过旧，调音台不可用")
+                mt == null -> com.taocrypt.micmask.ConsoleQuick.meterNullText()
                 else -> ConsoleQuick.infoLine(s, lat, mt)   // test17：模式 · 链路延迟 · 伴奏延后
             }
         }
@@ -320,10 +320,10 @@ class ConsoleFloatService : Service() {
         applySkin()
         android.widget.Toast.makeText(this, tr("皮肤：{0}", ConsoleSkins.label(n)), android.widget.Toast.LENGTH_SHORT).show()
     }
-    /** 重读当前皮肤并重画（方块 + 面板） */
+    /** 重读当前皮肤并重画（方块 + 面板）；test18：方块底色 / 描边 / 图标都取皮肤，收起状态下也立即重绘 */
     private fun applySkin() {
         sk = ConsoleSkins.store(applicationContext).load(prefs.getString("cm_skin", "").orEmpty())
-        ball?.invalidate()
+        ball?.let { it.invalidate(); if (!expanded) update() }
         val r = root ?: return
         if (expanded) { panel?.let { r.removeView(it) }; val p = buildPanel(); panel = p; r.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)); refreshNow() }
     }
@@ -483,7 +483,7 @@ class ConsoleFloatService : Service() {
                 src == 1 -> {
                     val way = if (mt?.capPath == AccCapPath.QUVE) tr("Quve 方式") else if (mt?.capPath == AccCapPath.SCRCPY) tr("scrcpy 方式") else ""
                     val st0 = when {
-                        mt == null -> if (s.liveOn) "" else tr("开始变声后开始抓取")
+                        mt == null -> if (s.liveOn) ConsoleQuick.meterNullText() else tr("开始变声后开始抓取")
                         mt.capStatus == AccCapture.ST_FAIL -> tr("抓取失败：{0}", mt.capNote)
                         mt.capStatus == AccCapture.ST_SILENT -> tr("有媒体在播放但抓不到声音：该 App 可能禁止被捕获（或有版权保护），也可能不在抓取范围")
                         mt.capStatus == AccCapture.ST_RUN -> if (mt.renderKept) tr("抓取中：本机照常播放原声") else tr("抓取中：本机原声已被接走，改由耳返播放")
@@ -491,7 +491,7 @@ class ConsoleFloatService : Service() {
                     }
                     listOf(st0, if (way.isEmpty()) "" else if (mt?.capMode == AccCapMode.AUTO) tr("抓取方式：自动（当前 {0}）", way) else tr("抓取方式：{0}", way)).filter { it.isNotEmpty() }.joinToString("\n")
                 }
-                src == 2 -> if (s.accItems.isEmpty()) tr("还没有导入伴奏：在 App 声卡页调音台「伴奏 → 导入文件」里添加") else if (!s.liveOn) tr("没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播") else ""
+                src == 2 -> if (s.accItems.isEmpty()) tr("还没有导入伴奏：在 App 声卡页调音台「伴奏 → 导入文件」里添加") else if (!s.liveOn) tr("没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播") else if (mt == null) ConsoleQuick.meterNullText() else ""
                 else -> tr("伴奏关闭")
             }
             val imp = src == 2 && s != null && s.accItems.isNotEmpty()

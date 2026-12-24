@@ -83,6 +83,16 @@ object ConsoleQuick {
         return tr("延迟 {0}{1} ms", if (est) tr("约 ") else "", total.toInt())
     }
 
+    /**
+     * test18：调音台电平读不到（meter == null）时的状态文字，按 [com.taocrypt.micmask.inject.MicInjector.lastMixErr] 区分：
+     * 连接中 / 读取失败（重试中）/ 真·旧版本（收到应答但 magic 不对）。
+     */
+    fun meterNullText(): String = when (com.taocrypt.micmask.inject.MicInjector.lastMixErr) {
+        com.taocrypt.micmask.inject.MicInjector.MIX_OLD -> tr("注入服务版本过旧，调音台不可用")
+        com.taocrypt.micmask.inject.MicInjector.MIX_FAIL -> tr("调音台读取失败，正在重试")
+        else -> tr("注入服务连接中…")
+    }
+
     /** 信息行：模式 · 链路延迟 · 伴奏延后 · 闪避中 */
     fun infoLine(st: UiState, lat: FloatArray?, mt: MixMeter?): String {
         val segs = mutableListOf(modeText(st))

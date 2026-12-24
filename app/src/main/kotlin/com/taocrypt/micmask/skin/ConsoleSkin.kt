@@ -16,7 +16,8 @@ import java.io.File
  * | `button.textColor` | 强调色上的文字与图标 |
  * | `ball.color` / `ball.stroke.color` / `ball.iconColor` | 贴边方块底色、描边、三推子图标 |
  *
- * 内置 4 套（[BUILTIN]）方块都保持青绿系，延续「调音台青绿方块、kX 深灰方块」的区分。纯 Kotlin（不碰 Android），JVM 单测 ConsoleSkinTest。
+ * 内置 4 套（[BUILTIN]）：test18 起侧边方块随皮肤换色（底色 / 描边 / 图标与各自面板配色一致：青绿 = 原样、夜蓝 = 蓝、琥珀 = 橙、高对比 = 亮青底黑图标），
+ * 各不相同且都不是 kX 那种深灰方块，便于区分。纯 Kotlin（不碰 Android），JVM 单测 ConsoleSkinTest。
  */
 class ConsoleSkin(
     val id: String, val name: String, val builtin: Boolean,
@@ -51,15 +52,15 @@ class ConsoleSkin(
         const val DEFAULT_ID = "micmask.console.teal"
         fun hex(v: Int): String = "#%08X".format(((v.toLong() and 0xFFFFFF) shl 8) or ((v.toLong() ushr 24) and 0xFF))
 
-        private fun sk(id: String, name: String, panel: Long, accent: Long, track: Long, text: Long, sub: Long, onAccent: Long, ball: Long, ballStroke: Long, stroke: Long) =
-            ConsoleSkin(id, name, true, panel.toInt(), accent.toInt(), track.toInt(), text.toInt(), sub.toInt(), onAccent.toInt(), ball.toInt(), ballStroke.toInt(), 0xFFFFFFFF.toInt(), 14f, stroke.toInt())
+        private fun sk(id: String, name: String, panel: Long, accent: Long, track: Long, text: Long, sub: Long, onAccent: Long, ball: Long, ballStroke: Long, stroke: Long, ballIcon: Long = 0xFFFFFFFF) =
+            ConsoleSkin(id, name, true, panel.toInt(), accent.toInt(), track.toInt(), text.toInt(), sub.toInt(), onAccent.toInt(), ball.toInt(), ballStroke.toInt(), ballIcon.toInt(), 14f, stroke.toInt())
 
-        /** 内置皮肤：第一套 = test16 原配色（逐值相同） */
+        /** 内置皮肤：第一套 = test16 原配色（逐值相同）；test18：方块（底色 / 描边 / 图标）各套各自配色 */
         val BUILTIN = listOf(
             sk(DEFAULT_ID, "青绿", 0xF21B1F22, 0xFF2EC4B6, 0x33FFFFFF, 0xFFFFFFFF, 0xB3FFFFFF, 0xFF0B1A19, 0xE6127A70, 0x55FFFFFF, 0x662EC4B6),
-            sk("micmask.console.night", "夜蓝", 0xF20E1626, 0xFF4DA3FF, 0x334DA3FF, 0xFFEAF2FF, 0xB3C9D8F0, 0xFF071223, 0xE6107C74, 0x664DA3FF, 0x664DA3FF),
-            sk("micmask.console.amber", "琥珀", 0xF2221A12, 0xFFFFB347, 0x33FFD9A8, 0xFFFFF4E6, 0xB3FFE2C2, 0xFF2A1A08, 0xE6127A70, 0x66FFB347, 0x66FFB347),
-            sk("micmask.console.mono", "高对比", 0xFA000000, 0xFF5CF2E0, 0x4DFFFFFF, 0xFFFFFFFF, 0xCCFFFFFF, 0xFF000000, 0xF00E8C80, 0xCCFFFFFF, 0xCCFFFFFF),
+            sk("micmask.console.night", "夜蓝", 0xF20E1626, 0xFF4DA3FF, 0x334DA3FF, 0xFFEAF2FF, 0xB3C9D8F0, 0xFF071223, 0xE61F5FBF, 0x88A8CFFF, 0x664DA3FF, 0xFFEAF2FF),
+            sk("micmask.console.amber", "琥珀", 0xF2221A12, 0xFFFFB347, 0x33FFD9A8, 0xFFFFF4E6, 0xB3FFE2C2, 0xFF2A1A08, 0xE6C77A1A, 0x88FFD9A8, 0x66FFB347, 0xFFFFF4E6),
+            sk("micmask.console.mono", "高对比", 0xFA000000, 0xFF5CF2E0, 0x4DFFFFFF, 0xFFFFFFFF, 0xCCFFFFFF, 0xFF000000, 0xF05CF2E0, 0xFFFFFFFF, 0xCCFFFFFF, 0xFF000000),
         )
         fun builtin(id: String): ConsoleSkin? = BUILTIN.firstOrNull { it.id == id }
 

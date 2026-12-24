@@ -2884,6 +2884,8 @@
   "伴奏 +{0} ms": "Backing +{0} ms",
   "开始变声后生效；设置会保存": "Takes effect after voice changing starts; settings are saved",
   "注入服务版本过旧，调音台不可用": "The injection service is outdated; the mixer is unavailable",
+  "注入服务连接中…": "Connecting to the injection service…",
+  "调音台读取失败，正在重试": "Couldn't read the mixer; retrying",
   "人声 / 音效 / 伴奏三路，发送（对方听到）与耳返（本机）两条总线": "Three channels (Voice / SFX / Backing) and two buses: Send (what others hear) and Monitor (this device)",
   "通道": "Channel",
   "送发送": "To Send",

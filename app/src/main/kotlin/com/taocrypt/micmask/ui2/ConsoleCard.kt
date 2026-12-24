@@ -139,7 +139,7 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             }
             val status = when {
                 !st.liveOn -> tr("开始变声后生效；设置会保存")
-                mt == null -> tr("注入服务版本过旧，调音台不可用")
+                mt == null -> com.taocrypt.micmask.ConsoleQuick.meterNullText()
                 else -> tr("人声 / 音效 / 伴奏三路，发送（对方听到）与耳返（本机）两条总线")
             }
             Text(status, Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary, maxLines = 2)

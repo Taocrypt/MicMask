@@ -248,18 +248,7 @@ object MicInjector {
             if (service != null && service !is InjectorService && !buildRestarted) {
                 val theirs = runCatching { buildIdOf(service) }.getOrNull()
                 if (theirs != InjectorService.BUILD_ID) {
-                    buildRestarted = true
-                    binder = null
-                    L.w("MicInjector 注入进程版本不一致（注入进程 ${theirs ?: "旧版，未回报"}，App ${InjectorService.BUILD_ID}）：让旧注入进程退出并重新启动")
-                    val app = appCtx
-                    Thread {
-                        exitInjector(service, "注入进程版本与 App 不一致")
-                        if (app != null) {
-                            if (!rootMode) runCatching { Shizuku.unbindUserService(args(app), conn, true) }
-                            sweepInjectors(app, "注入进程版本不一致")
-                            main.post { selfLaunched = false; setPhase(Phase.CONNECTING, tr("正在启动注入服务…")); if (rootMode) startRoot(app) else startConnect(app) }
-                        }
-                    }.start()
+                    restartStale(service, "注入进程版本不一致（注入进程 ${theirs ?: "旧版，未回报"}，App ${InjectorService.BUILD_ID}）")
                     return
                 }
             }
@@ -769,6 +758,25 @@ object MicInjector {
 
     /** 本 App 进程里是否已因构建标识不一致重启过注入进程（只重启一次） */
     @Volatile private var buildRestarted = false
+
+    /**
+     * 让旧注入进程自清理退出并按当前模式重新拉起（BUILD_ID 不一致时用；test18：调音台收到应答但 magic 不对时也走这里）。
+     * 每个 App 进程最多一次（[buildRestarted]），防循环。
+     */
+    private fun restartStale(service: IBinder, why: String) {
+        buildRestarted = true
+        binder = null
+        L.w("MicInjector $why：让旧注入进程退出并重新启动")
+        val app = appCtx
+        Thread {
+            exitInjector(service, "注入进程版本与 App 不一致")
+            if (app != null) {
+                if (!rootMode) runCatching { Shizuku.unbindUserService(args(app), conn, true) }
+                sweepInjectors(app, "注入进程版本不一致")
+                main.post { selfLaunched = false; setPhase(Phase.CONNECTING, tr("正在启动注入服务…")); if (rootMode) startRoot(app) else startConnect(app) }
+            }
+        }.start()
+    }
 
     /** 注入进程回报的构建标识（TX_GUARD op 5）；旧版不认识 op 5 → null */
     private fun buildIdOf(b: IBinder): String? {
@@ -1651,14 +1659,46 @@ object MicInjector {
     private fun mixOk(r: Parcel) = r.dataAvail() >= 4 && r.readInt() == InjectorService.MIX_MAGIC
     /** 调音台参数（ConsoleMix.P_*）；返回 false = 注入进程不支持（旧版本） */
     fun mixSet(p: FloatArray): Boolean = liveOn && runCatching { call(InjectorService.TX_MIX, { d -> d.writeInt(1); d.writeInt(p.size); p.forEach { d.writeFloat(it) } }) { mixOk(it) } }.getOrDefault(false)
-    /** 电平与伴奏状态：[MixMeter]；没在跑 / 旧注入进程时 null */
-    fun mixMeter(): MixMeter? = if (!liveOn) null else runCatching { call(InjectorService.TX_MIX, { d -> d.writeInt(2) }) { r ->
-        if (!mixOk(r)) return@call null
-        val m = FloatArray(5) { r.readFloat() }
-        MixMeter(m, r.readInt(), r.readInt(), r.readInt() == 1, r.readInt(), r.readInt(), r.readInt() == 1, r.readInt(), r.readInt() == 1, r.readString().orEmpty(),
-            if (r.dataAvail() >= 4) r.readInt() else -1,
-            if (r.dataAvail() >= 4) r.readInt() else AccCapPath.NONE, if (r.dataAvail() >= 4) r.readInt() else AccCapMode.AUTO)
-    } }.getOrNull()
+    /** test18：上一次 [mixMeter] 为什么是 null（[MIX_OK] / [MIX_CONN] / [MIX_FAIL] / [MIX_OLD]），调音台据此区分「连接中 / 读取失败 / 真·旧版本」 */
+    @Volatile var lastMixErr = MIX_OK; private set
+    const val MIX_OK = 0
+    /** 未开始变声、binder 未连上 / 重连中、注入进程已死（DeadObject） */
+    const val MIX_CONN = 1
+    /** transact 其他异常、应答解析异常 */
+    const val MIX_FAIL = 2
+    /** 收到应答但 magic 不对 = 注入进程不认识 TX_MIX op 2（旧版本） */
+    const val MIX_OLD = 3
+    @Volatile private var mixWarnAt = 0L
+
+    /** 电平与伴奏状态：[MixMeter]；null 时原因见 [lastMixErr] */
+    fun mixMeter(): MixMeter? {
+        if (!liveOn) { lastMixErr = MIX_CONN; return null }
+        val b = binder
+        if (b == null || phase == Phase.CONNECTING) { lastMixErr = MIX_CONN; return null }
+        var old = false
+        val res = runCatching { call(InjectorService.TX_MIX, { d -> d.writeInt(2) }) { r ->
+            if (!mixOk(r)) { old = true; return@call null }
+            val m = FloatArray(5) { r.readFloat() }
+            MixMeter(m, r.readInt(), r.readInt(), r.readInt() == 1, r.readInt(), r.readInt(), r.readInt() == 1, r.readInt(), r.readInt() == 1, r.readString().orEmpty(),
+                if (r.dataAvail() >= 4) r.readInt() else -1,
+                if (r.dataAvail() >= 4) r.readInt() else AccCapPath.NONE, if (r.dataAvail() >= 4) r.readInt() else AccCapMode.AUTO)
+        } }
+        val e = res.exceptionOrNull()
+        when {
+            e != null -> {
+                lastMixErr = if (e is android.os.DeadObjectException || binder == null) MIX_CONN else MIX_FAIL
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - mixWarnAt >= 10_000L) { mixWarnAt = now; L.w("MicInjector 调音台读取失败（${if (lastMixErr == MIX_CONN) "注入服务连接中" else "调用异常"}）：${e.javaClass.simpleName}: ${e.message}") }
+            }
+            old -> {
+                lastMixErr = MIX_OLD
+                // 与 BUILD_ID 不一致同一套：只在本 App 进程还没重启过时触发一次（防循环）
+                if (!buildRestarted && b !is InjectorService && binder === b) restartStale(b, "调音台应答 magic 不对（注入进程不认识 TX_MIX，旧版本）")
+            }
+            else -> lastMixErr = MIX_OK
+        }
+        return res.getOrNull()
+    }
     /** 导入伴奏：48k mono s16le 文件（null = 卸载）；返回样本数，失败 -1 */
     fun accLoad(f: File?): Int = if (!liveOn) -1 else runCatching {
         if (f == null) call(InjectorService.TX_MIX, { d -> d.writeInt(3); d.writeInt(0) }) { if (mixOk(it)) it.readInt() else -1 }

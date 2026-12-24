@@ -29,8 +29,28 @@ class ConsoleSkinTest {
         assertEquals(0xE6127A70.toInt(), d.ball)
         assertEquals(0xFF2EC4B6.toInt(), d.accent)
         assertEquals(0xF21B1F22.toInt(), d.panel)
-        // 全部内置皮肤方块保持青绿系（绿、蓝分量明显高于红），区别于 kX 深灰方块
-        for (s in ConsoleSkin.BUILTIN) { val r = (s.ball shr 16) and 0xFF; val g = (s.ball shr 8) and 0xFF; val b = s.ball and 0xFF; assertTrue(s.id, g > r + 60 && b > r + 40) }
+        // 青绿方块保持原样
+        assertEquals(0x55FFFFFF, d.ballStroke)
+        assertEquals(0xFFFFFFFF.toInt(), d.ballIcon)
+    }
+
+    private fun rgb(c: Int) = intArrayOf((c shr 16) and 0xFF, (c shr 8) and 0xFF, c and 0xFF)
+    private fun lum(c: Int) = rgb(c).let { 0.2126 * it[0] + 0.7152 * it[1] + 0.0722 * it[2] }
+    private fun argmax(c: Int) = rgb(c).let { v -> v.indices.maxByOrNull { v[it] }!! }
+
+    /** test18：方块随皮肤换色——四套各不相同、主色调与各自强调色一致、都不是 kX 那种深灰、图标与底色对比够 */
+    @Test fun builtinBallsDistinctMatchPanelNotGray() {
+        val all = ConsoleSkin.BUILTIN
+        assertEquals(all.size, all.map { it.ball }.toSet().size)
+        assertEquals(all.size, all.map { it.ball to it.ballStroke to it.ballIcon }.toSet().size)
+        for (s in all) {
+            val v = rgb(s.ball)
+            val chroma = v.max() - v.min()
+            assertTrue("${s.id} 方块不能是深灰", chroma >= 60 || lum(s.ball) >= 200)
+            assertTrue("${s.id} 方块不透明度够", (s.ball ushr 24) >= 0xC0)
+            assertEquals("${s.id} 方块主色调与强调色一致", argmax(s.accent), argmax(s.ball))
+            assertTrue("${s.id} 图标与方块对比", kotlin.math.abs(lum(s.ballIcon) - lum(s.ball)) >= 100)
+        }
     }
 
     @Test fun hexIsRgbaOrder() {
