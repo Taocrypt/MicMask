@@ -2647,7 +2647,7 @@ private fun KxRackList(vm: MainViewModel, st: UiState, pick: () -> Unit, openPlu
         menuActs = { e ->
             val entry = st.kxRacks.firstOrNull { it.id == e.id }
             listOf(MAct(tr("复制")) { vm.copyKxRack(e.id) },
-                MAct(tr("整套恢复导入值"), entry != null && changed(entry)) { vm.restoreKxRack(e.id) })
+                MAct(tr("恢复"), entry != null && changed(entry)) { vm.restoreKxRack(e.id) })
         },
         onOpen = { e -> if (e.id != st.kxCur) vm.selectKx(e.id); openPlugins() })
 }

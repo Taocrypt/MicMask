@@ -112,16 +112,23 @@ fun ManagedList(
             MiniBtn(tr("完成"), primary = true) { sel = null }
         }
     }
+    // test14：图钉与 ⋯ 统一成同一种小圆按钮（同尺寸 / 同圆角 / 同图标大小 / 同色），两者紧挨（[pinMore]）
     @Composable fun moreBtn(e: MItem, tint: Color) {
-        if (sel == null) Box(Modifier.size(28.dp).clip(RoundedCornerShape(14.dp)).clickable { menu = e }, contentAlignment = Alignment.Center) {
-            Icon(MiuixIcons.More, tr("更多"), Modifier.size(17.dp), tint = tint)
+        if (sel == null) Box(Modifier.size(ACT_BTN).clip(RoundedCornerShape(ACT_BTN / 2)).clickable { menu = e }, contentAlignment = Alignment.Center) {
+            Icon(MiuixIcons.More, tr("更多"), Modifier.size(ACT_ICON), tint = tint)
         }
     }
     @Composable fun pinBtn(e: MItem, onDark: Boolean = false) {
         val on = e.id in pins
-        if (sel == null) Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp))
+        if (sel == null) Box(Modifier.size(ACT_BTN).clip(RoundedCornerShape(ACT_BTN / 2))
             .background(if (onDark) Color(0x88000000) else Color.Transparent).clickable { onPin(e.id) }, contentAlignment = Alignment.Center) {
-            PinGlyph(on, if (on) primary else if (onDark) Color.White.copy(alpha = 0.8f) else Summary, Modifier.size(15.dp))
+            PinGlyph(on, if (on) primary else if (onDark) Color.White.copy(alpha = 0.8f) else Summary, Modifier.size(ACT_ICON - 1.dp))
+        }
+    }
+    @Composable fun pinMore(e: MItem, pin: Boolean = true) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+            if (pin) pinBtn(e)
+            moreBtn(e, Summary)
         }
     }
     @Composable fun tagChip(e: MItem) {
@@ -170,8 +177,7 @@ fun ManagedList(
                                 }
                                 Text((if (using && thumb == null) tr("使用中") + " · " else "") + e.sub, fontSize = 11.sp, color = Summary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            if (thumb == null) pinBtn(e)
-                            moreBtn(e, Summary)
+                            pinMore(e, pin = thumb == null)
                         }
                     }
                 }
@@ -196,8 +202,7 @@ fun ManagedList(
                 // test13：作者 / 说明靠右（右对齐、紧挨着图钉与 ⋯）
                 Text(e.sub, fontSize = 11.sp, color = Summary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.End,
                     modifier = Modifier.padding(start = 6.dp).weight(0.55f, fill = false))
-                pinBtn(e)
-                moreBtn(e, Summary)
+                pinMore(e)
             }
         }
     }
@@ -277,6 +282,10 @@ internal fun MiniBtn(t: String, enabled: Boolean = true, primary: Boolean = fals
     Text(t, Modifier.clip(shape).background(if (enabled) bg else bg.copy(alpha = 0.4f)).clickable(enabled = enabled, onClick = onClick)
         .padding(horizontal = 9.dp, vertical = 4.dp), fontSize = 12.sp, maxLines = 1, color = if (enabled) fg else fg.copy(alpha = 0.4f))
 }
+
+/** test14：卡片 / 行上图钉与 ⋯ 按钮的统一尺寸 */
+private val ACT_BTN = 24.dp
+private val ACT_ICON = 16.dp
 
 /** 图钉图标（实心 = 已置顶，描边 = 未置顶），Canvas 画，不依赖图标库 */
 @Composable
