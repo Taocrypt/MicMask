@@ -1620,6 +1620,8 @@ class InjectorService : Binder {
         InjectorGuard.markStart()
         slog('I', "注入进程 stdio：${InjectorGuard.redirectStdio()}")
         installCrashHandler()
+        // fb-0054：app_process 起的注入进程包名是 android、uid 是 2000，HyperOS 的 startRecording 里读系统设置会被 AMS 拒绝 → 预置 settings provider
+        if (Process.myUid() == 2000) { hiddenApiOnce; slog('I', "系统设置读取通道：${SettingsSeed.seed()}") }
         if (!InjectorGuard.acquire(pkg) { lv, m -> slog(lv, m) }) {
             // 已有更新的注入进程：本进程还没注册任何注入，直接结束
             InjectorGuard.markCleanExit()
@@ -3308,7 +3310,13 @@ class InjectorService : Binder {
                         btRestore(if (tuneMic == 3) (if (btParked) "按需占用：目标未在录音" else "没找到蓝牙耳机麦，回退自动") else "输入通道不是蓝牙耳机")
                     if (want != null) slog('I', "LIVE 指定输入设备 ${want.type}/${want.productName} → ${r.setPreferredDevice(want)}")
                 }
-                r.startRecording()
+                try { r.startRecording() } catch (e: SecurityException) {
+                    // fb-0054：HyperOS 的 startRecording 里读系统设置被拒（包名 android 与 uid 不符）→ 预置 settings provider 后重试一次
+                    if (!SettingsSeed.isPkgUidMismatch(e)) throw e
+                    slog('W', "开始录音被系统拒绝（读系统设置时包名与 uid 不符，HyperOS 企业管控检查）：${describe(e)}；预置系统设置读取通道（${SettingsSeed.seed()}）后重试")
+                    r.startRecording()
+                    slog('I', "开始录音：重试成功")
+                }
                 if (tuneMic == 3) Thread({ runCatching { Thread.sleep(600) }; if (curRec === r || curRec == null) logRoute(r, "蓝牙耳机：") }, "bt-route").apply { isDaemon = true; start() }
                 lastReadNs = System.nanoTime()
                 val rd = runCatching { r.routedDevice }.getOrNull()

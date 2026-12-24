@@ -73,6 +73,9 @@
   - 「录音会话变化（目标录音数仍为 N）：[…]」：目标数没变、但录音会话有增减（如系统录屏开始 / 结束、某路被系统静音），每秒最多一行。系统录屏、录像卡住时看这一行：录屏结束后它那几路是不是还在、是不是一直挂在注入通道上。
   - 导出日志的 logcat.txt 系统段：关键词加了录屏 / 编码封装链路（MediaRecorder、MPEG4Writer、MediaMuxer、MediaCodec、CCodec、ScreenRecord、SmartShot、MediaProjection、r_submix 等），并带上 audioserver、media.codec / swcodec、进程名含 record / screen / smartshot 的进程的全部日志（按 PID）。
   - 包内新增 audio-state.txt（有 Shizuku / root 时）：导出时刻的录屏 / 音频相关进程、录屏前台服务、dumpsys audio 录音段、dumpsys media.audio_policy、dumpsys media.audio_flinger（每段有长度上限，MAC 地址打码）。录屏卡住时先别重启、直接导出，能看到谁还占着录音输入、注入规则是否还在。
+- fb-0054（2.1.4-alpha.18 起）：
+  - 「系统设置读取通道：Secure,Global,System 已预置 / 跳过：…」：Shizuku / ROOT（降为 shell）注入进程启动时预置读系统设置用的 provider。HyperOS（Android 15）的 AudioRecord.startRecording() 会读企业管控设置，注入进程（app_process，包名 android、uid 2000）走普通方式会被系统拒绝，报「Given calling package android does not match caller's uid 2000」、liveLoop 直接失败。
+  - 「开始录音被系统拒绝（读系统设置时包名与 uid 不符…）…后重试」「开始录音：重试成功」：启动时没预置成功、开始录音时补救。重试仍抛同样的异常 = 补救无效，带日志反馈。
 - round8（2.1.1-alpha.20）新日志：
   - 「断流#N：…（重建录音后 1.5 s 内，不计入自动降档）」：换录音源 / 重建录音造成的断流，不算算力不够，不会触发降档。
   - 「重建录音（原因）（换源，不计入失效上限；本分钟换源第 N 次）」：换源类重建不占「麦克风反复失效」每分钟 9 次的上限（另有每分钟 30 次保险，超了提示「录音方式反复切换」并停止）；「第 N 次」才是麦克风失效类重建。
