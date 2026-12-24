@@ -2548,7 +2548,8 @@ class InjectorService : Binder {
                 val first = flushSession != armGen.toLong()
                 // alpha.8（ph-1645 小米 MT6991「前面失音」）：会话首次冷启动时，加载期间最后 ≤1 s 里有说话就留下（从第一帧说话起），
                 // 全是安静（峰值低于静音门限 +6 dB）照旧全丢；重载 / 改参数仍全丢（alpha.6 的理由：留 1 s 会让整场延迟多 1 s）
-                val keepMax = if (first) minOf(stale, SR) else 0
+                // 断音反馈 12-22：外部模式且目标还没在录音（按语音键之前）时留到 2.5 s（RvcBacklog.startKeepSamples）
+                val keepMax = com.taocrypt.micmask.RvcBacklog.startKeepSamples(first, stale, liveExternal, tgtRecNow, SR)
                 var d = if (running && stale - keepMax > 0) micRing.spliceOut(0, stale - keepMax, 0) else 0
                 var kept = 0
                 if (running && keepMax > 0) {
@@ -2560,7 +2561,7 @@ class InjectorService : Binder {
                 val now = System.nanoTime()
                 val stages = if (traceStartup) "gen=$generation loadEngineMs=${(loadedNs - setupT0) / 1_000_000} atMs=${now / 1_000_000} firstSpeechGuard=${if (tuneFirstSpeechGuard) 1 else 0} " else ""
                 slog('I', "RVC_START_FLUSH session=$armGen first=${if (first) 1 else 0} setupMs=${(now - setupT0) / 1_000_000} $stages" +
-                    "inputBeforeMs=${stale * 1000 / SR} droppedMs=${d * 1000 / SR} blockMs=${e.BLOCK_S * 1000 / SR} keptMs=${kept * 1000 / SR} 丢弃加载期间录音 ${d * 1000 / SR}ms" + (if (kept > 0) "，保留最后 ${kept * 1000 / SR}ms 说话" else ""))
+                    "inputBeforeMs=${stale * 1000 / SR} droppedMs=${d * 1000 / SR} blockMs=${e.BLOCK_S * 1000 / SR} keptMs=${kept * 1000 / SR} keepMaxMs=${keepMax * 1000 / SR} targetRec=$tgtRecNow 丢弃加载期间录音 ${d * 1000 / SR}ms" + (if (kept > 0) "，保留最后 ${kept * 1000 / SR}ms 说话" else ""))
             }
             previewOrigin = PreviewOrigin(armGen, engGen + 1, micRing.stats(), outRing.writtenSamples)
             e.protectFirstSpeech = firstSpeechGuardOn
@@ -2605,7 +2606,8 @@ class InjectorService : Binder {
     private var primeAdaptNs = 0L
     /** after-alpha.4：静音段慢收回的目标谷底（输出缓冲锯齿的最低点） */
     private val SLOW_VALLEY_MS = 150
-    private val micRing = ShortRing(SR * 3)
+    /** 断音反馈 12-22：3 s → 6 s（RvcBacklog.MIC_RING_MS），NPU 卡约 3 s 时不再被直接覆盖 */
+    private val micRing = ShortRing(SR * com.taocrypt.micmask.RvcBacklog.MIC_RING_MS / 1000)
     private val outRing = ShortRing(SR * 3)
     /** 传音接收模式：outRing 里是远端音频（App 经 TX_LIVE_PUSH 逐包推入），积压裁剪改用更紧的阈值做漂移校正 */
     @Volatile private var linkRx = false
