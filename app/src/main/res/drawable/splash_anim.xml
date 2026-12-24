@@ -1,273 +1,225 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 启动页图标绘制动画（Android 12+，values-v31 的 Theme.MicMask.Starting 使用；更低版本仍用静态 splash_icon.png）。
-     由 splash_icon.png 矢量化生成，结束帧与静态图标一致。约 1 s：底板浮现 → 白色描边从帽顶 / 底座向两侧勾出轮廓
-     → 自下而上灌入填色 → 面具睁眼、话筒格栅展开 → 两侧声波向外扫出。 -->
+<!-- 启动页图标绘制动画（Android 12+ 的 Theme.MicMask.Starting 使用；更低版本用静态 splash_icon.png）。
+     由官方标志 micmask-icon-rounded.svg 的几何生成（tools/splash_anim/gen.py），结束帧与标志一致。
+     约 1 s：底板浮现 → 白线从话筒头、面具顶部中线向两侧勾出轮廓，支架、立杆、底座依次画出 → 话筒自下而上填色、面具显色
+     → 面具睁眼、格栅划出 → 两侧声波画出并向外扫出涟漪。 -->
 <animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt">
     <aapt:attr name="android:drawable">
-        <vector
-            android:width="288dp"
-            android:height="288dp"
-            android:viewportWidth="1152"
-            android:viewportHeight="1152">
-            <group android:name="bgg" android:pivotX="575.5" android:pivotY="575.5"
-                android:scaleX="0.88" android:scaleY="0.88">
-                <path android:name="bg" android:fillAlpha="0"
-                    android:pathData="M364.5,919.6C343.1,916.2 322.8,907.9 303.8,894.8C264.7,867.8 236.7,824.1 231.0,781.4C230.2,774.8 230.0,720.0 230.2,568.0L230.6,363.5L232.8,353.5C239.3,325.4 251.1,301.6 268.4,282.2C291.0,256.7 319.1,240.5 354.0,232.8L364.5,230.5L574.0,230.5C807.0,230.5 788.0,230.0 809.4,237.1C865.1,255.7 912.4,312.4 920.0,369.6C920.8,376.2 921.0,431.0 920.8,583.0L920.4,787.5L918.2,797.5C910.2,832.4 894.1,860.2 868.8,882.6C849.4,899.9 825.6,911.7 797.5,918.2L787.5,920.4L580.0,920.6C416.5,920.8 370.8,920.6 364.5,919.6Z">
+        <vector android:width="288dp" android:height="288dp" android:viewportWidth="180" android:viewportHeight="180">
+        <group android:translateX="36" android:translateY="36">
+            <group android:name="bgg" android:pivotX="54" android:pivotY="54" android:scaleX="0.88" android:scaleY="0.88">
+                <path android:name="bg" android:pathData="M24,0 L84,0 A24,24 0 0 1 108,24 L108,84 A24,24 0 0 1 84,108 L24,108 A24,24 0 0 1 0,84 L0,24 A24,24 0 0 1 24,0 Z" android:fillAlpha="0">
                     <aapt:attr name="android:fillColor">
-                        <gradient android:type="linear" android:startX="230" android:startY="230" android:endX="921" android:endY="921">
-                            <item android:offset="0" android:color="#FF1C1937" />
-                            <item android:offset="0.5" android:color="#FF131025" />
-                            <item android:offset="1" android:color="#FF280E2A" />
+                        <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="108" android:endY="108">
+                            <item android:offset="0" android:color="#FF1E1B3A" />
+                            <item android:offset="0.6" android:color="#FF120F24" />
+                            <item android:offset="1" android:color="#FF2A0E2A" />
                         </gradient>
                     </aapt:attr>
                 </path>
-                <path android:name="glow" android:fillAlpha="0"
-                    android:pathData="M364.5,919.6C343.1,916.2 322.8,907.9 303.8,894.8C264.7,867.8 236.7,824.1 231.0,781.4C230.2,774.8 230.0,720.0 230.2,568.0L230.6,363.5L232.8,353.5C239.3,325.4 251.1,301.6 268.4,282.2C291.0,256.7 319.1,240.5 354.0,232.8L364.5,230.5L574.0,230.5C807.0,230.5 788.0,230.0 809.4,237.1C865.1,255.7 912.4,312.4 920.0,369.6C920.8,376.2 921.0,431.0 920.8,583.0L920.4,787.5L918.2,797.5C910.2,832.4 894.1,860.2 868.8,882.6C849.4,899.9 825.6,911.7 797.5,918.2L787.5,920.4L580.0,920.6C416.5,920.8 370.8,920.6 364.5,919.6Z">
+                <path android:name="glow" android:pathData="M24,0 L84,0 A24,24 0 0 1 108,24 L108,84 A24,24 0 0 1 84,108 L24,108 A24,24 0 0 1 0,84 L0,24 A24,24 0 0 1 24,0 Z" android:fillAlpha="0">
                     <aapt:attr name="android:fillColor">
-                        <gradient android:type="radial" android:centerX="566" android:centerY="480" android:gradientRadius="330">
-                            <item android:offset="0" android:color="#D93A2A6A" />
-                            <item android:offset="0.45" android:color="#6B3A2A6A" />
-                            <item android:offset="1" android:color="#003A2A6A" />
+                        <gradient android:type="radial" android:centerX="54" android:centerY="46" android:gradientRadius="40">
+                            <item android:offset="0" android:color="#598B5CF6" />
+                            <item android:offset="1" android:color="#008B5CF6" />
                         </gradient>
                     </aapt:attr>
                 </path>
             </group>
-            <group android:name="arcL" android:translateX="70">
-                <path android:name="arcpL" android:fillColor="#FFE1E0E6" android:fillAlpha="0"
-                    android:pathData="M441.4,607.6C438.6,605.6 433.4,594.8 431.4,587.0C428.5,575.4 431.2,560.4 438.3,549.3C441.5,544.3 444.9,543.0 448.5,545.4C451.9,547.6 451.7,550.6 447.4,558.7C441.2,570.6 441.2,582.4 447.4,594.2C451.6,602.2 451.9,605.3 448.8,607.4C446.0,609.4 444.0,609.4 441.4,607.6Z" />
-            </group>
-            <group android:name="ripL" android:pivotX="440" android:pivotY="576">
-                <path android:name="rippL" android:fillColor="#FFE1E0E6" android:fillAlpha="0"
-                    android:pathData="M441.4,607.6C438.6,605.6 433.4,594.8 431.4,587.0C428.5,575.4 431.2,560.4 438.3,549.3C441.5,544.3 444.9,543.0 448.5,545.4C451.9,547.6 451.7,550.6 447.4,558.7C441.2,570.6 441.2,582.4 447.4,594.2C451.6,602.2 451.9,605.3 448.8,607.4C446.0,609.4 444.0,609.4 441.4,607.6Z" />
-            </group>
-            <group android:name="arcR" android:translateX="-70">
-                <path android:name="arcpR" android:fillColor="#FFE1E0E6" android:fillAlpha="0"
-                    android:pathData="M702.2,607.4C699.1,605.3 699.4,602.2 703.6,594.3C709.8,582.4 709.8,570.6 703.6,558.8C699.3,550.6 699.1,547.7 702.5,545.4C707.9,541.9 712.9,546.6 717.8,560.0C722.6,573.1 721.6,586.2 714.8,599.8C710.3,608.7 706.9,610.8 702.2,607.4Z" />
-            </group>
-            <group android:name="ripR" android:pivotX="711" android:pivotY="576">
-                <path android:name="rippR" android:fillColor="#FFE1E0E6" android:fillAlpha="0"
-                    android:pathData="M702.2,607.4C699.1,605.3 699.4,602.2 703.6,594.3C709.8,582.4 709.8,570.6 703.6,558.8C699.3,550.6 699.1,547.7 702.5,545.4C707.9,541.9 712.9,546.6 717.8,560.0C722.6,573.1 721.6,586.2 714.8,599.8C710.3,608.7 706.9,610.8 702.2,607.4Z" />
-            </group>
-            <group android:name="fill">
-                <clip-path android:name="clip" android:pathData="M400,712 L752,712 L752,712 L400,712 Z" />
-                <path android:fillColor="#FFFFFFFF" android:pathData="M575.9,707.0L575.5,707.0L533.1,707.0L530.4,704.6C526.6,701.4 526.5,696.0 530.3,692.2C533.0,689.5 533.1,689.5 550.0,689.2L567.1,688.9L566.8,676.3L566.5,663.7L558.5,661.9C540.2,658.0 526.2,650.4 513.5,637.5C500.2,624.0 491.7,606.6 489.1,587.7C487.5,576.4 487.7,574.5 490.6,571.1C492.7,568.6 493.9,568.0 497.1,568.0C503.4,568.0 505.5,570.9 506.3,580.5C507.9,601.2 517.3,619.1 532.7,631.0C546.0,641.2 558.5,645.4 575.5,645.4C592.5,645.4 605.0,641.2 618.3,631.0C633.7,619.1 643.1,601.2 644.7,580.5C645.5,570.9 647.6,568.0 653.9,568.0C657.1,568.0 658.3,568.6 660.4,571.1C663.3,574.5 663.5,576.4 661.9,587.7C659.3,606.6 650.8,624.0 637.5,637.5C624.8,650.4 610.8,658.0 592.5,661.9L584.5,663.7L584.2,676.3L583.9,688.9L601.0,689.2C617.9,689.5 618.0,689.5 620.7,692.2C624.4,695.9 624.3,701.5 620.5,704.7L617.9,707.0L575.9,707.0Z" />
-                <path android:fillColor="#FFFFFFFF" android:pathData="M575.8,459.4C584.6,459.6 593.3,462.3 601.5,467.5C606.7,470.8 617.5,481.8 619.2,485.5C620.1,487.5 620.8,487.6 633.3,487.6C652.7,487.6 664.7,491.5 676.2,501.9L681.2,506.3L680.8,515.5C680.5,523.3 680.1,525.5 677.2,531.2C669.0,547.9 654.2,557.5 635.0,558.5L627.5,558.9L627.0,576.2C626.4,594.7 625.5,598.3 619.7,608.3C616.1,614.4 605.2,624.3 598.7,627.4C587.6,632.6 575.8,634.1 565.3,631.6C553.2,628.6 539.3,618.3 531.9,606.9C525.5,596.9 524.0,590.6 524.0,574.1L524.0,559.3L516.0,558.6C495.9,556.9 482.0,547.9 473.8,531.2C470.9,525.5 470.5,523.3 470.2,515.5L469.8,506.3L474.8,501.9C486.0,491.8 498.2,487.7 516.7,487.5L528.9,487.5L532.0,482.9C536.8,475.6 545.3,468.2 553.2,464.5C560.7,461.0 568.4,459.3 575.8,459.4Z" />
-                <path android:pathData="M576.2,514.1C583.6,514.0 589.6,511.6 599.3,505.1C610.3,497.6 618.8,494.8 632.5,494.2C649.4,493.5 662.0,497.6 671.6,506.8C676.1,511.1 676.2,511.3 675.6,515.8C674.8,521.7 669.9,532.1 665.5,537.6C653.9,551.7 632.2,555.8 609.5,548.2C604.5,546.5 596.5,543.7 591.6,542.0C584.7,539.5 581.0,538.8 575.5,538.8C570.0,538.8 566.3,539.5 559.4,542.0C535.1,550.7 532.9,551.2 521.5,551.7C511.9,552.0 509.7,551.8 503.9,549.8C491.8,545.5 484.7,539.0 479.0,526.9C477.4,523.4 475.7,518.4 475.4,515.8C474.8,511.3 474.9,511.1 479.4,506.8C489.0,497.6 501.6,493.5 518.5,494.2C532.4,494.8 539.5,497.1 551.5,505.0C562.4,512.1 567.6,514.1 575.6,514.1C575.8,514.1 576.0,514.1 576.2,514.1Z">
+            <group android:pivotX="54" android:pivotY="52.5" android:scaleX="0.68" android:scaleY="0.68" android:translateY="2">
+                <path android:name="s_stand" android:pathData="M36,52 A18,18 0 0 0 72,52" android:strokeWidth="4.2" android:trimPathStart="0.5" android:trimPathEnd="0.5" android:strokeColor="#FFFFFFFF" android:strokeLineCap="round" />
+                <path android:name="s_stem" android:pathData="M54,70 L54,79" android:strokeWidth="4.2" android:trimPathEnd="0" android:strokeColor="#FFFFFFFF" android:strokeLineCap="round" />
+                <path android:name="s_base" android:pathData="M45,80 L63,80" android:strokeWidth="4.2" android:trimPathStart="0.5" android:trimPathEnd="0.5" android:strokeColor="#FFFFFFFF" android:strokeLineCap="round" />
+                <group android:name="capsf">
+                    <clip-path android:name="clip" android:pathData="M40,66 L68,66 L68,66 L40,66 Z" />
+                    <path android:pathData="M54,65 A12,12 0 0 1 42,53 L42,37 A12,12 0 0 1 66,37 L66,53 A12,12 0 0 1 54,65 Z" android:fillColor="#FFFFFFFF" />
+                </group>
+                <path android:name="o_caps" android:pathData="M54,65 A12,12 0 0 1 42,53 L42,37 A12,12 0 0 1 66,37 L66,53 A12,12 0 0 1 54,65 Z" android:strokeWidth="1.6" android:trimPathStart="0.5" android:trimPathEnd="0.5" android:strokeLineJoin="round" android:strokeColor="#FFFFFFFF" android:strokeLineCap="round" />
+                <path android:name="g1" android:pathData="M47,53 L61,53" android:strokeColor="#FFC7D2FE" android:strokeWidth="1.6" android:strokeLineCap="round" android:trimPathEnd="0" />
+                <path android:name="g2" android:pathData="M47,57.5 L61,57.5" android:strokeColor="#FFC7D2FE" android:strokeWidth="1.6" android:strokeLineCap="round" android:trimPathEnd="0" />
+                <path android:name="maskf" android:pathData="M54,44 C50.5,44 48,46.4 43,47 C36,48 31,44 30,37 C34,31 44,31 49,35 C51,36.5 52.5,37 54,37 C55.5,37 57,36.5 59,35 C64,31 74,31 78,37 C77,44 72,48 65,47 C60,46.4 57.5,44 54,44 Z" android:fillAlpha="0">
                     <aapt:attr name="android:fillColor">
-                        <gradient android:type="linear" android:startX="475" android:startY="494" android:endX="676" android:endY="552">
-                            <item android:offset="0" android:color="#FF231750" />
-                            <item android:offset="1" android:color="#FF360A60" />
+                        <gradient android:type="linear" android:startX="30" android:startY="32.2122" android:endX="78" android:endY="47.1521">
+                            <item android:offset="0" android:color="#FF1E1B4B" />
+                            <item android:offset="1" android:color="#FF3B0764" />
                         </gradient>
                     </aapt:attr>
                 </path>
+                <path android:name="o_mask" android:pathData="M54,44 C50.5,44 48,46.4 43,47 C36,48 31,44 30,37 C34,31 44,31 49,35 C51,36.5 52.5,37 54,37 C55.5,37 57,36.5 59,35 C64,31 74,31 78,37 C77,44 72,48 65,47 C60,46.4 57.5,44 54,44 Z" android:strokeWidth="1.6" android:strokeLineJoin="round" android:trimPathStart="0.5" android:trimPathEnd="0.5" android:strokeColor="#FFFFFFFF" />
+                <group android:name="eyesg" android:pivotY="39.6" android:scaleY="0">
+                    <path android:pathData="M37.5,39.6 A5,3 0 1 0 47.5,39.6 A5,3 0 1 0 37.5,39.6 Z M60.5,39.6 A5,3 0 1 0 70.5,39.6 A5,3 0 1 0 60.5,39.6 Z" android:fillColor="#FFF9A8D4" />
+                </group>
+                <group android:name="wL" android:translateX="6">
+                    <path android:name="wpL" android:pathData="M24,46 Q20,52 24,58" android:strokeWidth="3" android:strokeAlpha="0.85" android:trimPathStart="0.5" android:trimPathEnd="0.5" android:strokeColor="#FFFFFFFF" android:strokeLineCap="round" />
+                </group>
+                <group android:name="rL" android:pivotX="22" android:pivotY="52">
+                    <path android:name="rpL" android:pathData="M24,46 Q20,52 24,58" android:strokeWidth="3" android:strokeAlpha="0" android:strokeColor="#FFFFFFFF" android:strokeLineCap="round" />
+                </group>
+                <group android:name="wR" android:translateX="-6">
+                    <path android:name="wpR" android:pathData="M84,46 Q88,52 84,58" android:strokeWidth="3" android:strokeAlpha="0.85" android:trimPathStart="0.5" android:trimPathEnd="0.5" android:strokeColor="#FFFFFFFF" android:strokeLineCap="round" />
+                </group>
+                <group android:name="rR" android:pivotX="86" android:pivotY="52">
+                    <path android:name="rpR" android:pathData="M84,46 Q88,52 84,58" android:strokeWidth="3" android:strokeAlpha="0" android:strokeColor="#FFFFFFFF" android:strokeLineCap="round" />
+                </group>
             </group>
-            <group android:name="eyesg" android:pivotY="522" android:scaleY="0">
-                <path android:fillColor="#FFF9A8D4" android:pathData="M514.5,533.5C512.3,532.7 510.4,531.6 510.2,531.0C510.0,530.5 509.5,530.2 509.0,530.5C507.7,531.3 504.0,525.5 504.0,522.7C504.0,521.3 504.7,519.5 505.5,518.6C506.4,517.8 507.0,516.7 506.9,516.3C506.5,514.3 516.6,510.5 523.2,510.2C532.6,509.6 538.4,511.4 543.2,516.3C547.2,520.5 548.0,523.8 545.5,526.3C544.7,527.1 544.4,528.0 544.7,528.4C545.0,528.7 544.4,529.3 543.4,529.7C542.4,530.1 540.9,531.0 540.2,531.7C536.8,535.0 521.8,536.1 514.5,533.5ZM614.6,533.5C612.5,532.8 610.4,531.7 610.1,531.2C609.8,530.8 608.6,530.0 607.6,529.7C606.6,529.3 606.0,528.7 606.3,528.4C606.6,528.0 606.3,527.1 605.5,526.3C603.1,524.0 603.8,520.6 607.4,516.7C611.5,512.2 617.3,510.0 625.3,510.0C631.6,510.0 639.0,511.7 639.0,513.2C639.0,513.7 639.4,513.9 639.9,513.6C640.4,513.3 641.1,513.7 641.4,514.5C641.7,515.3 642.3,515.9 642.7,515.8C643.1,515.6 643.7,516.0 643.9,516.5C644.2,517.0 645.0,518.1 645.7,518.8C647.1,520.2 647.5,526.0 646.2,526.0C645.8,526.0 645.0,527.0 644.5,528.2C643.9,529.5 642.9,530.4 642.2,530.2C641.5,530.1 641.0,530.4 641.0,530.9C641.0,534.4 622.4,536.3 614.6,533.5Z" />
-            </group>
-            <group android:name="ln" android:pivotX="541" android:scaleX="0">
-                <path android:name="lnp" android:fillColor="#FFC7D2FE" android:fillAlpha="0" android:pathData="M542.2,582.8C540.6,581.2 540.7,580.5 542.6,578.6C543.9,577.2 548.3,577.0 575.5,577.0C602.7,577.0 607.1,577.2 608.4,578.6C610.3,580.5 610.4,581.2 608.8,582.8C607.9,583.7 599.1,584.0 575.5,584.0C551.9,584.0 543.1,583.7 542.2,582.8ZM542.1,602.2C541.5,601.1 541.5,599.8 542.1,598.7C543.0,597.1 545.9,597.0 575.5,597.0C605.1,597.0 608.0,597.1 608.9,598.7C609.5,599.8 609.5,601.1 608.9,602.2C608.0,603.9 605.5,604.0 575.5,604.0C545.5,604.0 543.0,603.9 542.1,602.2Z" />
-            </group>
-            <path android:name="st_w1" android:strokeColor="#FFFFFFFF" android:strokeWidth="7"
-                android:strokeLineCap="round" android:strokeLineJoin="round"
-                android:trimPathEnd="0" android:trimPathOffset="1"
-                android:pathData="M575.9,707.0L575.5,707.0L533.1,707.0L530.4,704.6C526.6,701.4 526.5,696.0 530.3,692.2C533.0,689.5 533.1,689.5 550.0,689.2L567.1,688.9L566.8,676.3L566.5,663.7L558.5,661.9C540.2,658.0 526.2,650.4 513.5,637.5C500.2,624.0 491.7,606.6 489.1,587.7C487.5,576.4 487.7,574.5 490.6,571.1C492.7,568.6 493.9,568.0 497.1,568.0C503.4,568.0 505.5,570.9 506.3,580.5C507.9,601.2 517.3,619.1 532.7,631.0C546.0,641.2 558.5,645.4 575.5,645.4C592.5,645.4 605.0,641.2 618.3,631.0C633.7,619.1 643.1,601.2 644.7,580.5C645.5,570.9 647.6,568.0 653.9,568.0C657.1,568.0 658.3,568.6 660.4,571.1C663.3,574.5 663.5,576.4 661.9,587.7C659.3,606.6 650.8,624.0 637.5,637.5C624.8,650.4 610.8,658.0 592.5,661.9L584.5,663.7L584.2,676.3L583.9,688.9L601.0,689.2C617.9,689.5 618.0,689.5 620.7,692.2C624.4,695.9 624.3,701.5 620.5,704.7L617.9,707.0L575.9,707.0Z" />
-            <path android:name="st_w0" android:strokeColor="#FFFFFFFF" android:strokeWidth="7"
-                android:strokeLineCap="round" android:strokeLineJoin="round"
-                android:trimPathEnd="0" android:trimPathOffset="1"
-                android:pathData="M575.8,459.4C584.6,459.6 593.3,462.3 601.5,467.5C606.7,470.8 617.5,481.8 619.2,485.5C620.1,487.5 620.8,487.6 633.3,487.6C652.7,487.6 664.7,491.5 676.2,501.9L681.2,506.3L680.8,515.5C680.5,523.3 680.1,525.5 677.2,531.2C669.0,547.9 654.2,557.5 635.0,558.5L627.5,558.9L627.0,576.2C626.4,594.7 625.5,598.3 619.7,608.3C616.1,614.4 605.2,624.3 598.7,627.4C587.6,632.6 575.8,634.1 565.3,631.6C553.2,628.6 539.3,618.3 531.9,606.9C525.5,596.9 524.0,590.6 524.0,574.1L524.0,559.3L516.0,558.6C495.9,556.9 482.0,547.9 473.8,531.2C470.9,525.5 470.5,523.3 470.2,515.5L469.8,506.3L474.8,501.9C486.0,491.8 498.2,487.7 516.7,487.5L528.9,487.5L532.0,482.9C536.8,475.6 545.3,468.2 553.2,464.5C560.7,461.0 568.4,459.3 575.8,459.4Z" />
-            <path android:name="st_mi" android:strokeColor="#FFFFFFFF" android:strokeWidth="7"
-                android:strokeLineCap="round" android:strokeLineJoin="round"
-                android:trimPathEnd="0" android:trimPathOffset="1"
-                android:pathData="M576.2,514.1C583.6,514.0 589.6,511.6 599.3,505.1C610.3,497.6 618.8,494.8 632.5,494.2C649.4,493.5 662.0,497.6 671.6,506.8C676.1,511.1 676.2,511.3 675.6,515.8C674.8,521.7 669.9,532.1 665.5,537.6C653.9,551.7 632.2,555.8 609.5,548.2C604.5,546.5 596.5,543.7 591.6,542.0C584.7,539.5 581.0,538.8 575.5,538.8C570.0,538.8 566.3,539.5 559.4,542.0C535.1,550.7 532.9,551.2 521.5,551.7C511.9,552.0 509.7,551.8 503.9,549.8C491.8,545.5 484.7,539.0 479.0,526.9C477.4,523.4 475.7,518.4 475.4,515.8C474.8,511.3 474.9,511.1 479.4,506.8C489.0,497.6 501.6,493.5 518.5,494.2C532.4,494.8 539.5,497.1 551.5,505.0C562.4,512.1 567.6,514.1 575.6,514.1C575.8,514.1 576.0,514.1 576.2,514.1Z" />
+        </group>
         </vector>
     </aapt:attr>
     <target android:name="bgg">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="scaleX" android:valueType="floatType"
-                    android:valueFrom="0.88" android:valueTo="1"
-                    android:startOffset="0" android:duration="380" android:interpolator="@android:interpolator/decelerate_quad" />
-                <objectAnimator android:propertyName="scaleY" android:valueType="floatType"
-                    android:valueFrom="0.88" android:valueTo="1"
-                    android:startOffset="0" android:duration="380" android:interpolator="@android:interpolator/decelerate_quad" />
+                <objectAnimator android:propertyName="scaleX" android:valueType="floatType" android:valueFrom="0.88" android:valueTo="1" android:startOffset="0" android:duration="380" android:interpolator="@android:interpolator/decelerate_quad" />
+                <objectAnimator android:propertyName="scaleY" android:valueType="floatType" android:valueFrom="0.88" android:valueTo="1" android:startOffset="0" android:duration="380" android:interpolator="@android:interpolator/decelerate_quad" />
             </set>
         </aapt:attr>
     </target>
     <target android:name="bg">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="fillAlpha" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="1"
-                    android:startOffset="0" android:duration="160" android:interpolator="@android:interpolator/linear" />
+                <objectAnimator android:propertyName="fillAlpha" android:valueType="floatType" android:valueFrom="0" android:valueTo="1" android:startOffset="0" android:duration="160" android:interpolator="@android:interpolator/linear" />
             </set>
         </aapt:attr>
     </target>
     <target android:name="glow">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="fillAlpha" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="1"
-                    android:startOffset="80" android:duration="520" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                <objectAnimator android:propertyName="fillAlpha" android:valueType="floatType" android:valueFrom="0" android:valueTo="1" android:startOffset="60" android:duration="560" android:interpolator="@android:interpolator/fast_out_slow_in" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="st_w0">
+    <target android:name="o_caps">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="1"
-                    android:startOffset="110" android:duration="470" android:interpolator="@android:interpolator/fast_out_slow_in" />
-                <objectAnimator android:propertyName="trimPathOffset" android:valueType="floatType"
-                    android:valueFrom="1" android:valueTo="0.5"
-                    android:startOffset="110" android:duration="470" android:interpolator="@android:interpolator/fast_out_slow_in" />
-                <objectAnimator android:propertyName="strokeAlpha" android:valueType="floatType"
-                    android:valueFrom="1" android:valueTo="0"
-                    android:startOffset="640" android:duration="200" android:interpolator="@android:interpolator/accelerate_quad" />
+                <objectAnimator android:propertyName="trimPathStart" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="0" android:startOffset="100" android:duration="460" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="1" android:startOffset="100" android:duration="460" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                <objectAnimator android:propertyName="strokeAlpha" android:valueType="floatType" android:valueFrom="1" android:valueTo="0" android:startOffset="700" android:duration="180" android:interpolator="@android:interpolator/accelerate_quad" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="st_mi">
+    <target android:name="o_mask">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="1"
-                    android:startOffset="170" android:duration="470" android:interpolator="@android:interpolator/fast_out_slow_in" />
-                <objectAnimator android:propertyName="trimPathOffset" android:valueType="floatType"
-                    android:valueFrom="1" android:valueTo="0.5"
-                    android:startOffset="170" android:duration="470" android:interpolator="@android:interpolator/fast_out_slow_in" />
-                <objectAnimator android:propertyName="strokeAlpha" android:valueType="floatType"
-                    android:valueFrom="1" android:valueTo="0"
-                    android:startOffset="640" android:duration="200" android:interpolator="@android:interpolator/accelerate_quad" />
+                <objectAnimator android:propertyName="trimPathStart" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="0" android:startOffset="150" android:duration="460" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="1" android:startOffset="150" android:duration="460" android:interpolator="@android:interpolator/fast_out_slow_in" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="st_w1">
+    <target android:name="s_stand">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="1"
-                    android:startOffset="150" android:duration="470" android:interpolator="@android:interpolator/fast_out_slow_in" />
-                <objectAnimator android:propertyName="trimPathOffset" android:valueType="floatType"
-                    android:valueFrom="1" android:valueTo="0.5"
-                    android:startOffset="150" android:duration="470" android:interpolator="@android:interpolator/fast_out_slow_in" />
-                <objectAnimator android:propertyName="strokeAlpha" android:valueType="floatType"
-                    android:valueFrom="1" android:valueTo="0"
-                    android:startOffset="640" android:duration="200" android:interpolator="@android:interpolator/accelerate_quad" />
+                <objectAnimator android:propertyName="trimPathStart" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="0" android:startOffset="230" android:duration="420" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="1" android:startOffset="230" android:duration="420" android:interpolator="@android:interpolator/fast_out_slow_in" />
+            </set>
+        </aapt:attr>
+    </target>
+    <target android:name="s_stem">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType" android:valueFrom="0" android:valueTo="1" android:startOffset="430" android:duration="200" android:interpolator="@android:interpolator/fast_out_slow_in" />
+            </set>
+        </aapt:attr>
+    </target>
+    <target android:name="s_base">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator android:propertyName="trimPathStart" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="0" android:startOffset="540" android:duration="260" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="1" android:startOffset="540" android:duration="260" android:interpolator="@android:interpolator/fast_out_slow_in" />
             </set>
         </aapt:attr>
     </target>
     <target android:name="clip">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="pathData" android:valueType="pathType"
-                    android:valueFrom="M400,712 L752,712 L752,712 L400,712 Z" android:valueTo="M400,712 L752,712 L752,452 L400,452 Z"
-                    android:startOffset="440" android:duration="340" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                <objectAnimator android:propertyName="pathData" android:valueType="pathType" android:valueFrom="M40,66 L68,66 L68,66 L40,66 Z" android:valueTo="M40,66 L68,66 L68,24 L40,24 Z" android:startOffset="480" android:duration="320" android:interpolator="@android:interpolator/fast_out_slow_in" />
+            </set>
+        </aapt:attr>
+    </target>
+    <target android:name="maskf">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator android:propertyName="fillAlpha" android:valueType="floatType" android:valueFrom="0" android:valueTo="1" android:startOffset="560" android:duration="240" android:interpolator="@android:interpolator/fast_out_slow_in" />
             </set>
         </aapt:attr>
     </target>
     <target android:name="eyesg">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="scaleY" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="1"
-                    android:startOffset="640" android:duration="260" android:interpolator="@android:anim/overshoot_interpolator" />
+                <objectAnimator android:propertyName="scaleY" android:valueType="floatType" android:valueFrom="0" android:valueTo="1" android:startOffset="650" android:duration="260" android:interpolator="@android:anim/overshoot_interpolator" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="ln">
+    <target android:name="g1">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="scaleX" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="1"
-                    android:startOffset="690" android:duration="240" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType" android:valueFrom="0" android:valueTo="1" android:startOffset="680" android:duration="200" android:interpolator="@android:interpolator/fast_out_slow_in" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="lnp">
+    <target android:name="g2">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="fillAlpha" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="1"
-                    android:startOffset="690" android:duration="120" android:interpolator="@android:interpolator/linear" />
+                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType" android:valueFrom="0" android:valueTo="1" android:startOffset="730" android:duration="200" android:interpolator="@android:interpolator/fast_out_slow_in" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="arcL">
+    <target android:name="wL">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="translateX" android:valueType="floatType"
-                    android:valueFrom="70" android:valueTo="0"
-                    android:startOffset="700" android:duration="300" android:interpolator="@android:interpolator/decelerate_quad" />
+                <objectAnimator android:propertyName="translateX" android:valueType="floatType" android:valueFrom="6" android:valueTo="0" android:startOffset="700" android:duration="300" android:interpolator="@android:interpolator/decelerate_quad" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="arcpL">
+    <target android:name="wpL">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="fillAlpha" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="1"
-                    android:startOffset="700" android:duration="180" android:interpolator="@android:interpolator/linear" />
+                <objectAnimator android:propertyName="trimPathStart" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="0" android:startOffset="700" android:duration="260" android:interpolator="@android:interpolator/decelerate_quad" />
+                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="1" android:startOffset="700" android:duration="260" android:interpolator="@android:interpolator/decelerate_quad" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="ripL">
+    <target android:name="rL">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="translateX" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="-80"
-                    android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/decelerate_quad" />
-                <objectAnimator android:propertyName="scaleY" android:valueType="floatType"
-                    android:valueFrom="1" android:valueTo="1.25"
-                    android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/decelerate_quad" />
+                <objectAnimator android:propertyName="translateX" android:valueType="floatType" android:valueFrom="0" android:valueTo="-8" android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/decelerate_quad" />
+                <objectAnimator android:propertyName="scaleY" android:valueType="floatType" android:valueFrom="1" android:valueTo="1.25" android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/decelerate_quad" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="rippL">
+    <target android:name="rpL">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="fillAlpha" android:valueType="floatType"
-                    android:valueFrom="0.9" android:valueTo="0"
-                    android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/accelerate_quad" />
+                <objectAnimator android:propertyName="strokeAlpha" android:valueType="floatType" android:valueFrom="0.85" android:valueTo="0" android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/accelerate_quad" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="arcR">
+    <target android:name="wR">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="translateX" android:valueType="floatType"
-                    android:valueFrom="-70" android:valueTo="0"
-                    android:startOffset="700" android:duration="300" android:interpolator="@android:interpolator/decelerate_quad" />
+                <objectAnimator android:propertyName="translateX" android:valueType="floatType" android:valueFrom="-6" android:valueTo="0" android:startOffset="700" android:duration="300" android:interpolator="@android:interpolator/decelerate_quad" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="arcpR">
+    <target android:name="wpR">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="fillAlpha" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="1"
-                    android:startOffset="700" android:duration="180" android:interpolator="@android:interpolator/linear" />
+                <objectAnimator android:propertyName="trimPathStart" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="0" android:startOffset="700" android:duration="260" android:interpolator="@android:interpolator/decelerate_quad" />
+                <objectAnimator android:propertyName="trimPathEnd" android:valueType="floatType" android:valueFrom="0.5" android:valueTo="1" android:startOffset="700" android:duration="260" android:interpolator="@android:interpolator/decelerate_quad" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="ripR">
+    <target android:name="rR">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="translateX" android:valueType="floatType"
-                    android:valueFrom="0" android:valueTo="80"
-                    android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/decelerate_quad" />
-                <objectAnimator android:propertyName="scaleY" android:valueType="floatType"
-                    android:valueFrom="1" android:valueTo="1.25"
-                    android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/decelerate_quad" />
+                <objectAnimator android:propertyName="translateX" android:valueType="floatType" android:valueFrom="0" android:valueTo="8" android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/decelerate_quad" />
+                <objectAnimator android:propertyName="scaleY" android:valueType="floatType" android:valueFrom="1" android:valueTo="1.25" android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/decelerate_quad" />
             </set>
         </aapt:attr>
     </target>
-    <target android:name="rippR">
+    <target android:name="rpR">
         <aapt:attr name="android:animation">
             <set>
-                <objectAnimator android:propertyName="fillAlpha" android:valueType="floatType"
-                    android:valueFrom="0.9" android:valueTo="0"
-                    android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/accelerate_quad" />
+                <objectAnimator android:propertyName="strokeAlpha" android:valueType="floatType" android:valueFrom="0.85" android:valueTo="0" android:startOffset="760" android:duration="240" android:interpolator="@android:interpolator/accelerate_quad" />
             </set>
         </aapt:attr>
     </target>
