@@ -1646,7 +1646,8 @@ object MicInjector {
         if (!mixOk(r)) return@call null
         val m = FloatArray(5) { r.readFloat() }
         MixMeter(m, r.readInt(), r.readInt(), r.readInt() == 1, r.readInt(), r.readInt(), r.readInt() == 1, r.readInt(), r.readInt() == 1, r.readString().orEmpty(),
-            if (r.dataAvail() >= 4) r.readInt() else -1)
+            if (r.dataAvail() >= 4) r.readInt() else -1,
+            if (r.dataAvail() >= 4) r.readInt() else AccCapPath.NONE, if (r.dataAvail() >= 4) r.readInt() else AccCapMode.AUTO)
     } }.getOrNull()
     /** 导入伴奏：48k mono s16le 文件（null = 卸载）；返回样本数，失败 -1 */
     fun accLoad(f: File?): Int = if (!liveOn) -1 else runCatching {
@@ -1657,9 +1658,9 @@ object MicInjector {
     }.getOrDefault(-1)
     /** 伴奏播放控制：0 卸载 1 播放 2 暂停 3 跳转（v = ms）4 循环（v>0.5）5 音量 */
     fun accCtl(cmd: Int, v: Float = 0f): Boolean = liveOn && runCatching { call(InjectorService.TX_MIX, { d -> d.writeInt(4); d.writeInt(cmd); d.writeFloat(v) }) { mixOk(it) } }.getOrDefault(false)
-    /** 伴奏来源：0 关 1 抓取（[uids] 空 = 全部媒体）2 导入。返回 null = 成功，否则原因 */
-    fun accSource(src: Int, uids: IntArray = IntArray(0)): String? = if (!liveOn) tr("没在变声") else runCatching {
-        call(InjectorService.TX_MIX, { d -> d.writeInt(5); d.writeInt(src); if (src == 1) { d.writeInt(uids.size); uids.forEach { d.writeInt(it) } } }) { r ->
+    /** 伴奏来源：0 关 1 抓取（[uids] 空 = 全部媒体；[mode] = AccCapMode 伴奏抓取方式）2 导入。返回 null = 成功，否则原因 */
+    fun accSource(src: Int, uids: IntArray = IntArray(0), mode: Int = AccCapMode.AUTO): String? = if (!liveOn) tr("没在变声") else runCatching {
+        call(InjectorService.TX_MIX, { d -> d.writeInt(5); d.writeInt(src); if (src == 1) { d.writeInt(uids.size); uids.forEach { d.writeInt(it) }; d.writeInt(mode) } }) { r ->
             if (!mixOk(r)) tr("注入服务版本过旧，请在 设置 → 其他 点「停止注入」后重新开始") else if (r.readInt() == 1) null else r.readString() ?: "?"
         }
     }.getOrElse { it.message ?: it.javaClass.simpleName }

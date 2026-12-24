@@ -116,7 +116,12 @@ class InjectorService : Binder {
     private val monF = FloatArray(SR / 100)
     /** 伴奏来源：0 关、1 抓取（AudioPolicy 回环）、2 导入文件 */
     @Volatile private var accSrc = 0
-    @Volatile private var accCap: AccCapture? = null
+    @Volatile private var accCap: AccSource? = null
+    /** test14：伴奏抓取方式的回退状态机（op 5 每次新建）；[accCapPrefer] = 本进程里上次真正抓到过声音的路径 */
+    @Volatile private var accSw: AccCapSwitch? = null
+    @Volatile private var accCapPrefer = AccCapPath.NONE
+    private var accCapArgs: Pair<IntArray, IntArray>? = null
+    private val accCapLock = Any()
     /** 耳返 AudioTrack 里排队待播的样本（tap 写；伴奏对齐用），-1 = 耳返没开 */
     @Volatile private var monQueuedS = -1
     @Volatile private var accCtlThread: Thread? = null
@@ -145,8 +150,11 @@ class InjectorService : Binder {
                 reply?.writeInt(if (accPlayer.playing) 1 else 0); reply?.writeInt((accPlayer.position.toLong() * 1000 / SR).toInt()); reply?.writeInt((accPlayer.length.toLong() * 1000 / SR).toInt())
                 reply?.writeInt(if (accPlayer.looping) 1 else 0)
                 val c = accCap
-                reply?.writeInt(c?.status ?: AccCapture.ST_IDLE); reply?.writeInt(if (c?.renderKept != false) 1 else 0); reply?.writeString(c?.note.orEmpty())
+                val lastErr = accCapLastErr
+                reply?.writeInt(c?.status ?: if (accSrc == 1 && lastErr.isNotEmpty()) AccCapture.ST_FAIL else AccCapture.ST_IDLE)
+                reply?.writeInt(if (c?.renderKept != false) 1 else 0); reply?.writeString(c?.note ?: lastErr)
                 reply?.writeInt(monQueuedS.let { if (it < 0) -1 else it * 1000 / SR })
+                reply?.writeInt(c?.path ?: AccCapPath.NONE); reply?.writeInt(accSw?.mode ?: AccCapMode.AUTO)
             }
             3 -> {
                 val pfd = runCatching { data.readFileDescriptor() }.getOrNull()
@@ -178,17 +186,17 @@ class InjectorService : Binder {
             5 -> {
                 val src = data.readInt().coerceIn(0, 2)
                 val inc = if (src == 1) IntArray(data.readInt().coerceIn(0, 64)) { data.readInt() } else IntArray(0)
+                // test14：末尾可带「伴奏抓取方式」（旧 App 不带 → 自动）
+                val mode = if (src == 1 && data.dataAvail() >= 4) AccCapMode.clamp(data.readInt()) else AccCapMode.AUTO
                 var err: String? = null
                 if (src == 1) {
                     val c = shellCtx ?: ctx; val m = am
                     if (c == null || m == null) err = "no context"
                     else {
-                        val cap = accCap ?: AccCapture(SR) { lv, msg -> slog(lv, msg) }.also { accCap = it }
-                        val ex = (listOf(Process.myUid(), ShellAudioRecord.REC_UID, callerUid) + targetUids.toList()).filter { it >= 0 }.distinct().toIntArray()
-                        err = runCatching { cap.start(c, m, inc, ex) }.getOrElse { it.message ?: it.javaClass.simpleName }
-                        console.capMonForce = !cap.renderKept
+                        val ex = accExcludeUids(listOf(Process.myUid(), ShellAudioRecord.REC_UID, callerUid), targetUids.toList())
+                        err = accCapBegin(c, m, inc, ex, mode)
                     }
-                } else { accCap?.stop(); console.capMonForce = false }
+                } else synchronized(accCapLock) { accCap?.stop(); accCap = null; accSw = null; console.capMonForce = false }
                 if (src != accSrc) slog('I', "伴奏来源 → ${when (src) { 1 -> "抓取"; 2 -> "导入"; else -> "关" }}")
                 accSrc = if (src == 1 && err != null) 0 else src
                 accCtlEnsure()
@@ -196,6 +204,69 @@ class InjectorService : Binder {
             }
         }
     }
+
+    private fun accCapName(p: Int) = when (p) { AccCapPath.SCRCPY -> "scrcpy 方式"; AccCapPath.QUVE -> "Quve 方式"; else -> "无" }
+    private fun accModeName(m: Int) = when (m) { AccCapMode.SCRCPY -> "scrcpy 方式"; AccCapMode.QUVE -> "Quve 方式"; else -> "自动" }
+    private fun newAccSource(p: Int): AccSource = if (p == AccCapPath.QUVE) AccCaptureQuve(SR) { lv, msg -> slog(lv, msg) } else AccCapture(SR) { lv, msg -> slog(lv, msg) }
+
+    /** test14：按「伴奏抓取方式」开始抓取；自动模式下一条注册失败立即试另一条。返回 null = 成功 */
+    private fun accCapBegin(c: Context, m: AudioManager, inc: IntArray, ex: IntArray, mode: Int): String? = synchronized(accCapLock) {
+        accCap?.stop(); accCap = null
+        val sw = AccCapSwitch(mode, accCapPrefer)
+        accSw = sw; accCapArgs = inc to ex; accCapAllSilentLogged = false
+        slog('I', "伴奏抓取方式：${accModeName(sw.mode)}（顺序 ${sw.order.joinToString(" → ") { accCapName(it) }}）")
+        accCapTry(c, m, sw, sw.first(), "开始")
+    }
+
+    private fun accCapTry(c: Context, m: AudioManager, sw: AccCapSwitch, first: Int, why: String): String? {
+        val (inc, ex) = accCapArgs ?: return "no args"
+        var p: Int? = first
+        val errs = ArrayList<String>()
+        var reason = why
+        while (p != null) {
+            val cap = newAccSource(p)
+            val e = runCatching { cap.start(c, m, inc, ex) }.getOrElse { it.message ?: it.javaClass.simpleName }
+            if (e == null) {
+                sw.onStarted(p); accCap = cap; console.capMonForce = !cap.renderKept; accCapLastErr = ""
+                slog('I', "伴奏抓取 → ${accCapName(p)}（$reason）：本机原声${if (cap.renderKept) "保留" else "改由耳返播放"}")
+                return null
+            }
+            errs += "${accCapName(p)}: $e"
+            slog('W', "伴奏抓取（${accCapName(p)}）失败：$e")
+            val failed = p
+            p = sw.onStartFail(failed, e)
+            reason = "${accCapName(failed)} 注册失败，自动切换"
+        }
+        accCap = null; console.capMonForce = false
+        accCapLastErr = errs.joinToString("；")
+        return accCapLastErr
+    }
+
+    /** 控制线程每 100 ms：自动模式下「有媒体在播却 3 s 全 0」或运行中出错 → 切另一条；抓到声音就记成下次优先 */
+    private fun accCapWatch() {
+        val cap = accCap ?: return
+        val sw = accSw ?: return
+        if (cap.heard && !sw.heard) { sw.onSound(cap.path); if (accCapPrefer != cap.path) { accCapPrefer = cap.path; slog('I', "伴奏抓取：${accCapName(cap.path)} 抓到声音，之后自动模式先用它") } }
+        if (sw.mode != AccCapMode.AUTO) return
+        val next = when (cap.status) {
+            AccCapture.ST_SILENT -> sw.onSilent(cap.path)?.also { slog('W', "伴奏抓取：${accCapName(cap.path)} 有媒体在播但 3 s 全 0，自动切到 ${accCapName(it)}") }
+            AccCapture.ST_FAIL -> sw.onRunFail(cap.path, cap.note)?.also { slog('W', "伴奏抓取：${accCapName(cap.path)} 运行中出错（${cap.note}），自动切到 ${accCapName(it)}") }
+            else -> null
+        } ?: run {
+            if (cap.status == AccCapture.ST_SILENT && sw.history.lastOrNull()?.endsWith("silent 3s") == true && sw.order.size > 1 && !accCapAllSilentLogged) {
+                accCapAllSilentLogged = true; slog('W', "伴奏抓取：两种方式都抓不到声音，该 App 可能禁止被捕获（或有版权保护），留在 ${accCapName(cap.path)}")
+            }
+            return
+        }
+        val c = shellCtx ?: ctx ?: return; val m = am ?: return
+        synchronized(accCapLock) {
+            if (accSw !== sw || accCap !== cap) return
+            cap.stop(); accCap = null
+            accCapTry(c, m, sw, next, "${accCapName(cap.path)} ${if (cap.status == AccCapture.ST_FAIL) "出错" else "全 0"}，自动切换")
+        }
+    }
+    @Volatile private var accCapAllSilentLogged = false
+    @Volatile private var accCapLastErr = ""
 
     /**
      * 伴奏对齐控制线程（有伴奏来源时运行，每 100 ms）：发送总线伴奏延后 = 人声链路延迟（[latencyParts] 各项：采集块 + 麦克风积压 + AI 块 + 输出缓冲 + 采集硬件）
@@ -206,6 +277,7 @@ class InjectorService : Binder {
         accCtlThread = Thread({
             val win = IntArray(10); var wn = 0; var wi = 0
             while (accSrc != 0) {
+                if (accSrc == 1) runCatching { accCapWatch() }.onFailure { slog('W', "伴奏抓取方式切换出错", it) }
                 val parts = runCatching { latencyParts() }.getOrNull()
                 if (parts != null) {
                     var ms = 0; for (v in parts) if (v > 0) ms += v
@@ -5497,7 +5569,7 @@ class InjectorService : Binder {
         synchronized(capLock) { capturePreview?.finish("cancelled"); capturePreview = null; previewOrigin = null }
         sfx = null
         // test13：停止变声时释放伴奏抓取（AudioPolicy）、暂停导入伴奏；App 下次开播重新下发
-        if (accSrc != 0 || accCap != null) { runCatching { accCap?.stop() }; accSrc = 0; accPlayer.pause() }
+        if (accSrc != 0 || accCap != null) { runCatching { accCap?.stop() }; accCap = null; accSw = null; accSrc = 0; accPlayer.pause() }
         if (micMuted) setMicMute(false, "停止变声自动复位")
         muteG = 1f
         slog('I', "DISARM ($why)")

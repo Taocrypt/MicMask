@@ -203,4 +203,6 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
 
 /** 调音台电平与伴奏状态（TX_MIX op 2 的应答）：peaks = 人声 / 音效 / 伴奏 / 发送 / 耳返（线性峰值），delayMs = 发送伴奏当前延后 */
 class MixMeter(val peaks: FloatArray, val delayMs: Int, val src: Int, val playing: Boolean, val posMs: Int, val lenMs: Int, val looping: Boolean,
-               val capStatus: Int, val renderKept: Boolean, val capNote: String, val monQueueMs: Int)
+               val capStatus: Int, val renderKept: Boolean, val capNote: String, val monQueueMs: Int,
+               /** test14：当前在跑的抓取路径（AccCapPath）与注入进程收到的方式（AccCapMode）；旧注入进程 = NONE / AUTO */
+               val capPath: Int = AccCapPath.NONE, val capMode: Int = AccCapMode.AUTO)

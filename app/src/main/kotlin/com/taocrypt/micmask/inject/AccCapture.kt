@@ -13,16 +13,21 @@ import android.os.Build
  * 路由标志先试 LOOP_BACK|RENDER（抓到的同时本机照常外放 / 进耳机，需 Android 13+），不行再试指定当前输出设备，
  * 最后退回只 LOOP_BACK（本机不再出原声 → [renderKept] = false，调音台把抓到的伴奏自动混进耳返，用户仍能听到）。
  * 抓取线程把立体声混成单声道写进 [FloatSpsc]，注入线程每块 [read]。
+ * test14：设置「伴奏抓取方式」里叫「scrcpy 方式」；另一条是 [AccCaptureQuve]（只 LOOP_BACK + 本进程回放），自动模式两条互为回退（AccCapSwitch）。
  * 思路参考 scrcpy 的 playback 音频源（Apache-2.0，https://github.com/Genymobile/scrcpy），代码自写；均未在真机验证。
  */
-class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) {
+class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) : AccSource {
     companion object {
         const val ST_IDLE = 0; const val ST_RUN = 1; const val ST_SILENT = 2; const val ST_FAIL = 3
     }
+    override val path = AccCapPath.SCRCPY
     private val ring = FloatSpsc(sr)
-    @Volatile var status = ST_IDLE; private set
-    @Volatile var note = ""; private set
-    @Volatile var renderKept = true; private set
+    @Volatile override var status = ST_IDLE; private set
+    @Volatile override var note = ""; private set
+    @Volatile override var renderKept = true; private set
+    @Volatile override var heard = false; private set
+    private var exUids = IntArray(0)
+    private var incUids = IntArray(0)
     @Volatile private var running = false
     private var policy: Any? = null
     private var rec: AudioRecord? = null
@@ -32,9 +37,9 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) {
     @Volatile private var lastSoundNs = 0L
 
     /** Binder 线程：注册并开始抓取；失败返回原因 */
-    @Synchronized fun start(ctx: Context, audioManager: AudioManager, include: IntArray, exclude: IntArray): String? {
+    @Synchronized override fun start(ctx: Context, audioManager: AudioManager, include: IntArray, exclude: IntArray): String? {
         stop()
-        am = audioManager
+        am = audioManager; exUids = exclude; incUids = include
         val I = Integer.TYPE
         val ruleCls = Class.forName("android.media.audiopolicy.AudioMixingRule")
         val ruleB = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder")
@@ -96,7 +101,7 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) {
         if (r == null) { status = ST_FAIL; note = errs.joinToString("；"); log('W', "伴奏抓取：注册失败（$note）"); return note }
         log('I', "伴奏抓取：$note（本机原声${if (renderKept) "保留" else "被接走，改由耳返播放"}）范围=${if (include.isNotEmpty()) "uid " + include.joinToString(",") else "媒体/游戏/未知，排除 uid " + exclude.joinToString(",")}" +
             if (errs.isNotEmpty()) "；之前失败：${errs.joinToString("；")}" else "")
-        ring.clear(); running = true; status = ST_RUN; lastSoundNs = System.nanoTime()
+        ring.clear(); running = true; heard = false; status = ST_RUN; lastSoundNs = System.nanoTime()
         thread = Thread({ loop(r) }, "micmask-acc-cap").apply { isDaemon = true; start() }
         return null
     }
@@ -123,8 +128,8 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) {
                 for (i in 0 until f) { val v = (st[2 * i] + st[2 * i + 1]) / 65536f; mono[i] = v; if (st[2 * i].toInt() != 0 || st[2 * i + 1].toInt() != 0) any = true }
                 ring.write(mono, f)
                 val now = System.nanoTime()
-                if (any) { lastSoundNs = now; if (status == ST_SILENT) status = ST_RUN; silentLogged = false }
-                else if (now - lastSoundNs > 3_000_000_000L && musicActive()) {
+                if (any) { lastSoundNs = now; heard = true; if (status == ST_SILENT) status = ST_RUN; silentLogged = false }
+                else if (now - lastSoundNs > 3_000_000_000L && playing.get(now)) {
                     // 有媒体在放、我们却一直抓到纯 0：多半是该 App 禁止被捕获（allowAudioPlaybackCapture=false / DRM）或没匹配上
                     status = ST_SILENT
                     if (!silentLogged) { silentLogged = true; log('W', "伴奏抓取：有媒体在播放但 3 s 内抓到的全是 0（该 App 可能禁止被捕获 / DRM，或不在抓取范围）") }
@@ -133,16 +138,18 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) {
         } catch (t: Throwable) { status = ST_FAIL; note = "${t.javaClass.simpleName}: ${t.message}"; log('W', "伴奏抓取线程出错：$note") }
         finally { runCatching { r.stop() } }
     }
-    private fun musicActive(): Boolean = runCatching { am?.isMusicActive == true }.getOrDefault(false)
+    /** test14：先按播放配置看「别的 App」在不在放（耳返也是 USAGE_MEDIA，isMusicActive 会一直 true），读不到再退回 isMusicActive */
+    private val playing = AccPlayWatch.Throttle { musicActive() }
+    private fun musicActive(): Boolean = AccPlayWatch.othersPlaying(am, exUids, incUids) ?: runCatching { am?.isMusicActive == true }.getOrDefault(false)
 
     /** 注入线程：读一块；目标积压 40 ms，超过 200 ms 丢旧的。返回 false = 没在抓 */
-    fun read(dst: FloatArray, n: Int): Boolean {
+    override fun read(dst: FloatArray, n: Int): Boolean {
         if (!running) return false
         ring.read(dst, n, sr / 5, sr / 25)
         return true
     }
 
-    @Synchronized fun stop() {
+    @Synchronized override fun stop() {
         running = false
         thread?.let { runCatching { it.join(300) } }; thread = null
         rec?.let { runCatching { it.release() } }; rec = null
