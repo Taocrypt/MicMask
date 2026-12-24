@@ -579,7 +579,6 @@
   "清空": "Clear",
   "激励": "Exciter",
   "灰色的语气缺参考音频，下载或导入 TTS 模型后可用": "Grayed-out tones lack reference audio; available after downloading or importing the TTS model",
-  "炸房": "Blowout",
   "点「停止」结束，或回到 App 点当前模式的「停止」": "Tap \"Stop\" to end, or tap \"Stop\" for the current mode in the app",
   "点「添加音频」选择多个 mp3（也支持 ogg/m4a/wav/flac），文件原样打包不转码。": "Tap \"Add audio\" to select multiple mp3 files (ogg/m4a/wav/flac also work); files are packed as-is without transcoding.",
   "点一条用作输入，长按多选": "Tap one to use as input, long-press to multi-select",

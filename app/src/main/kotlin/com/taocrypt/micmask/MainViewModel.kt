@@ -1690,6 +1690,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
 
+    /**
+     * test17：内置效果预设「炸房」已删除。旧设置里仍选着它（且用户自己没有同名预设）时，参数回到中性、预设名回到「原声」，
+     * 避免界面显示一个不存在的预设、链路继续跑那套爆音参数。
+     */
+    private fun migrateDroppedPresets() {
+        val dropped = setOf("炸房")
+        for ((mode, fxKey, nameKey) in listOf(Triple(2, "fx_card", "fx_card_preset"), Triple(1, "fx", "fx_preset"))) {
+            val n = prefs.getString(nameKey, null) ?: continue
+            if (n !in dropped || loadUserPresets(mode).any { it.name == n }) continue
+            prefs.edit().putString(fxKey, com.taocrypt.micmask.inject.FxChain.neutral().joinToString(",")).putString(nameKey, "原声").apply()
+            L.i("效果预设「$n」已移除，回退到原声（$nameKey）")
+        }
+    }
     private fun loadFx(key: String): List<Float> {
         val raw = prefs.getString(key, null) ?: return com.taocrypt.micmask.inject.FxChain.neutral().toList()
         val a = raw.split(',').mapNotNull { it.toFloatOrNull() }
@@ -2370,6 +2383,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun initFx() {
         current = this
         vcfgEnsure()
+        migrateDroppedPresets()
         _state.value = _state.value.copy(voiceTab = prefs.getInt("voice_tab", 0), sounds = SoundBoard.list(ctx), sfxTab = prefs.getInt("sfx_tab", 0), gridLayout = prefs.getBoolean("grid_layout", true),
             sfxGain = prefs.getFloat("sfx_gain", 0.8f), sfxLoop = prefs.getBoolean("sfx_loop", false),
             sfxMonFx = prefs.getBoolean("sfx_mon_fx", false), sfxMonLocal = prefs.getBoolean("sfx_mon_local", false), fx = loadFx("fx"), fxPreset = prefs.getString("fx_preset", "原声") ?: "原声",
