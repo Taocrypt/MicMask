@@ -2835,14 +2835,14 @@ private fun KxMixerRow(vm: MainViewModel, st: UiState) {
     ImportMissDialog(miss)
     val skinPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importSkin(u) else miss.value = tr("皮肤") }
     val curId = st.skinCur.ifEmpty { com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID }
-    // App 内制作皮肤（test13）：标题栏右侧「导入」（test20 起，原「导入皮肤」）「新建」；编辑 / 复制在单项菜单；连点两下卡片 = 编辑（内置默认 = 复制后编辑）
+    // App 内制作皮肤（test13）：标题栏右侧「导入皮肤」「新建」；编辑 / 复制在单项菜单；连点两下卡片 = 编辑（内置默认 = 复制后编辑）
     var editor by remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
     ManagedList(tr("皮肤 (.mkxs)"), "skin_layout",
         st.skins.map { k -> MItem(k.id, if (k.builtin) tr("默认") else k.name, k.author.ifBlank { tr("未署名") }, fixed = k.builtin) }, curId, st.skinPins,
         onSelect = { vm.selectSkin(it) }, onMove = { a, b -> vm.moveSkin(a, b) }, onPin = { vm.pinSkin(it) },
         onRename = { id, n -> vm.renameSkin(id, n) }, onDelete = { vm.deleteSkins(it) }, onShare = { vm.shareSkins(it) },
         thumb = { e, m -> SkinThumb(vm, e.id, st.skins.firstOrNull { it.id == e.id }?.let { it.name + "|" + it.author + "|" + st.skins.size }, m) },
-        headerActions = listOf(tr("导入") to { skinPicker.launch(com.taocrypt.micmask.skin.SkinStore.PICK_MIME) }, tr("新建") to { editor = null to false }),
+        headerActions = listOf(tr("导入皮肤") to { skinPicker.launch(com.taocrypt.micmask.skin.SkinStore.PICK_MIME) }, tr("新建") to { editor = null to false }),
         menuActs = { e -> listOf(MAct(tr("编辑"), !e.fixed) { editor = e.id to true }, MAct(tr("复制")) { editor = e.id to false }) },
         onOpen = { e -> editor = if (e.fixed) e.id to false else e.id to true },
         fixedNote = tr("内置默认皮肤不能改名或删除"))

@@ -2531,6 +2531,7 @@
   "这套机架总增益估计偏高（约 {0} dB），可能爆音；可在悬浮调音台里调低输出 / 增益类参数。": "This rack's estimated total gain is high (about {0} dB) and may clip; lower its output / gain parameters in the floating mixer.",
   "小球 → 紧凑态（总开关、切换机架、主参数）→ 展开逐插件参数；可拖动、收成小球、锁定位置。长按小球关闭。": "Ball → compact view (master switch, rack switching, main parameters) → expanded per-plugin parameters; drag it, collapse it to a ball, or lock its position. Long-press the ball to close.",
   "皮肤": "Skins",
+  "导入皮肤": "Import skin",
   "删除皮肤": "Delete skin",
   "低功耗：动态背景改静态首帧": "Low power: show first frame of animated backgrounds",
   "皮肤里的 GIF / 动态 WebP / APNG / MP4 背景只显示第一帧。": "GIF / animated WebP / APNG / MP4 backgrounds in skins show only their first frame.",
