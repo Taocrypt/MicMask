@@ -345,6 +345,13 @@ class InjectorService : Binder {
     @Volatile private var focusLoaded = false
     private val focusBad = HashSet<String>()
     private val focusFile get() = java.io.File(MODEL_DIR, FocusRules.FILE)
+    private val focusLearnFile get() = java.io.File(MODEL_DIR, FocusRules.LEARN_FILE)
+    /** test20：兜底自动续播 */
+    private val resumeWatch = ResumeWatch()
+    @Volatile private var resumeBusy = false
+    private val focusWake = Object()
+    private fun focusLearnPersist() = runCatching { focusLearnFile.writeText(focusLedger.serializeLearned() + "\n") }
+        .onFailure { slog('W', "防止伴奏被打断：学到的录音 App 落盘失败", it) }
     private fun focusSh(c: String): String = runCatching {
         val p = ProcessBuilder("timeout", "4", "sh", "-c", c).redirectErrorStream(true).start()
         p.inputStream.bufferedReader().readText().trim().take(400).also { p.waitFor() }
@@ -359,13 +366,17 @@ class InjectorService : Binder {
         if (!focusLoaded) {
             focusLoaded = true
             runCatching { if (focusFile.isFile) synchronized(focusLedger) { val n = focusLedger.merge(focusFile.readText()); if (n > 0) slog('W', "防止伴奏被打断：发现上次未还原的 $n 个记录（${focusLedger.serialize().replace('\n', ' ')}），按规则还原") } }
+            runCatching { if (focusLearnFile.isFile) synchronized(focusLedger) { focusLedger.loadLearned(focusLearnFile.readText()) } }
+            slog('I', "防止伴奏被打断：学到的录音 App ${synchronized(focusLedger) { focusLedger.learned.size }} 个（另有内置 ${FocusRules.SEED.joinToString("、")}）")
         }
-        if (focusThread?.isAlive == true) return
+        if (focusThread?.isAlive == true) { synchronized(focusWake) { focusWake.notifyAll() }; return }
         focusThread = Thread({
             while (!guardExiting.get()) {
                 runCatching { focusTick() }.onFailure { slog('W', "防止伴奏被打断：检查出错", it) }
+                runCatching { resumeTick() }.onFailure { slog('W', "自动续播：检查出错", it) }
                 if (!focusOn && synchronized(focusLedger) { focusLedger.orig.isEmpty() }) break
-                try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
+                // test20：开关开着时 500 ms 一次（开麦后 3 s 窗口内要能看到播放器暂停），否则 2 s；op 9 会立即唤醒
+                try { synchronized(focusWake) { focusWake.wait(if (focusOn) 500L else 2000L) } } catch (_: InterruptedException) { break }
             }
             focusThread = null
         }, "focus-guard").apply { isDaemon = true; start() }
@@ -374,17 +385,22 @@ class InjectorService : Binder {
         val active = focusOn && accSrc == 1 && running && !inApp
         val rec = if (active) recordingTargets().map { it.second }.filter { it.isNotEmpty() && it !in focusBad } else emptyList()
         val now = android.os.SystemClock.uptimeMillis()
-        val p = focusLedger.plan(active, rec, now)
+        // test20：提前生效：学到的录音 App + 内置 + 当前「指定 App」注入目标（自动识别范围没有明确包名，只有学到的 / 内置）
+        val pre = if (active) focusLedger.presetPkgs(targetAppPkgs.values).filter { it !in focusBad && focusInstalled(it) } else emptyList()
+        val p = focusLedger.plan(active, rec, now, pre)
         if (p.empty) return
+        var learnedNew = false
         for (pkg in p.set) {
             val out = focusSh(FocusRules.getCmd(pkg))
             val m = FocusRules.parseMode(out)
             if (m == null) { focusBad += pkg; slog('W', "防止伴奏被打断：读不到 $pkg 的 ${FocusRules.OP} 原值（$out），本次注入进程内不再改它"); continue }
             // 先记账落盘再改，保证改了就一定有还原记录
-            focusLedger.applied(pkg, m, now); focusPersist()
+            if (focusLedger.applied(pkg, m, now)) learnedNew = true
+            focusPersist()
             val r = focusSh(FocusRules.setCmd(pkg, "ignore"))
-            slog('I', "防止伴奏被打断：$pkg ${FocusRules.OP} $m → ignore${if (r.isNotEmpty()) "（$r）" else ""}")
+            slog('I', "防止伴奏被打断：$pkg ${FocusRules.OP} $m → ignore（${if (pkg in rec) "正在录音" else "提前生效，未等开麦"}）${if (r.isNotEmpty()) "（$r）" else ""}")
         }
+        if (learnedNew) focusLearnPersist()
         for ((pkg, m) in p.restore) {
             val r = focusSh(FocusRules.setCmd(pkg, m))
             slog('I', "防止伴奏被打断：还原 $pkg ${FocusRules.OP} → $m${if (r.isNotEmpty()) "（$r）" else ""}")
@@ -392,6 +408,69 @@ class InjectorService : Binder {
         }
         focusPersist()
     }
+    /** 预设的包本机装了没（没装就不改，免得对不存在的包跑 appops） */
+    private fun focusInstalled(pkg: String): Boolean = runCatching { shellCtx?.packageManager?.getPackageInfo(pkg, 0) != null }.getOrDefault(false)
+
+    /** test20：播放器状态（包名 → 在播 / 暂停）：AudioPlaybackConfiguration 的 playerState（隐藏 API，反射）+ 活动媒体会话的 PlaybackState */
+    private fun playerStates(): Pair<Set<String>, Set<String>> {
+        val playing = HashSet<String>(); val paused = HashSet<String>()
+        val pm = shellCtx?.packageManager
+        runCatching {
+            val c = android.media.AudioPlaybackConfiguration::class.java
+            val gs = c.getMethod("getPlayerState"); val gu = c.getMethod("getClientUid")
+            for (cfg in am?.activePlaybackConfigurations.orEmpty()) {
+                val u = gu.invoke(cfg) as Int
+                if (u < 10000) continue
+                val pkg = runCatching { pm?.getPackagesForUid(u)?.firstOrNull() }.getOrNull() ?: continue
+                when (gs.invoke(cfg) as Int) { 2 -> playing += pkg; 3 -> paused += pkg }   // PLAYER_STATE_STARTED / PAUSED
+            }
+        }
+        for (mc in mediaControllers()) runCatching {
+            when (mc.playbackState?.state) { android.media.session.PlaybackState.STATE_PLAYING -> playing += mc.packageName; android.media.session.PlaybackState.STATE_PAUSED -> paused += mc.packageName }
+        }
+        paused.removeAll(playing)
+        return playing to paused
+    }
+    /** shell 有 MEDIA_CONTENT_CONTROL 时能拿到；拿不到 = 空表（续播退回 cmd media_session / 媒体键） */
+    private fun mediaControllers(): List<android.media.session.MediaController> = runCatching {
+        val msm = (shellCtx ?: ctx)?.getSystemService(Context.MEDIA_SESSION_SERVICE) as? android.media.session.MediaSessionManager
+        msm?.getActiveSessions(null).orEmpty()
+    }.getOrDefault(emptyList())
+
+    /** test20：兜底自动续播：目标开麦后 3 s 内原本在播的播放器变成暂停 → 发 play（最多重试 2 次，间隔 500 ms） */
+    private fun resumeTick() {
+        val active = focusOn && accSrc == 1 && running && !inApp
+        if (!active) { resumeWatch.step(false, 0L, 0, 0, emptySet(), emptySet(), emptySet()); return }
+        val tg = recordingTargets()
+        val mode = runCatching { am?.mode ?: 0 }.getOrDefault(0)
+        val (playing, paused) = playerStates()
+        val exclude = HashSet<String>().apply { tg.forEach { add(it.second) }; addAll(targetAppPkgs.values); add("com.taocrypt.micmask") }
+        val now = android.os.SystemClock.uptimeMillis()
+        val hit = resumeWatch.step(true, now, tg.size, mode, playing, paused, exclude)
+        if (hit.isEmpty() || resumeBusy) return
+        slog('W', "自动续播：目标开麦（${resumeWatch.openWhy}）后 ${hit.joinToString("、")} 变成暂停，发送播放")
+        resumeBusy = true
+        Thread({
+            try { for (pkg in hit) resumePlay(pkg) } finally { resumeBusy = false }
+        }, "focus-resume").apply { isDaemon = true; start() }
+    }
+    private fun resumePlay(pkg: String) {
+        for (k in 0..2) {   // 第一次 + 最多重试 2 次
+            if (k > 0) { try { Thread.sleep(500) } catch (_: InterruptedException) { return } }
+            if (pkg in playerStates().first) { slog('I', "自动续播：$pkg 已恢复播放${if (k > 0) "（第 ${k} 次后）" else ""}"); return }
+            val mc = mediaControllers().firstOrNull { it.packageName == pkg }
+            val how = if (mc != null && runCatching { mc.transportControls.play() }.isSuccess) "MediaController.play()"
+            else {
+                val r = focusSh("cmd media_session dispatch play 2>&1")
+                if (r.isEmpty() || !(r.contains("Error", true) || r.contains("Exception") || r.contains("Unknown", true))) "cmd media_session dispatch play${if (r.isNotEmpty()) "（$r）" else ""}"
+                else { val r2 = focusSh("input keyevent 126 2>&1"); "input keyevent 126（media_session 失败：$r）${if (r2.isNotEmpty()) "（$r2）" else ""}" }
+            }
+            slog('I', "自动续播：对 $pkg 发送播放 #${k + 1}：$how")
+        }
+        try { Thread.sleep(500) } catch (_: InterruptedException) { return }
+        slog(if (pkg in playerStates().first) 'I' else 'W', "自动续播：$pkg ${if (pkg in playerStates().first) "已恢复播放" else "重试后仍未恢复播放"}")
+    }
+
     /** 退出 / 自清理时：全部还原（同步，最多每包 4 s） */
     private fun focusRestoreAll(why: String) {
         if (inApp) return
