@@ -30,13 +30,15 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
         const val P_ACC_TRIM = 14      // 伴奏对齐微调 ms（-200..+200，正 = 发送里的伴奏再晚一点）
         const val P_CAP_MON = 15       // 抓取的伴奏也混进耳返（0/1；默认 0：用户听到的是原 App 的播放）
         const val P_KX_ACC = 16        // 伴奏送入 kX 机架 FX 总线（0/1）
-        const val N = 17
+        const val P_DUCK = 17          // test17：说话闪避（0/1，默认 0）：说话时压低伴奏（发送与耳返两条总线里的伴奏）
+        const val P_DUCK_DB = 18       // test17：闪避压低量 dB（Ducker.DEPTH_MIN..DEPTH_MAX，默认 -12）
+        const val N = 19
         /** 推子下限：≤ 这个值 = 无声 */
         const val OFF_DB = -60f
         const val MAX_DB = 12f
         const val TRIM_MS = 200
 
-        fun defaults(): FloatArray = FloatArray(N).also { it[idx(CH_SFX, O_MON)] = OFF_DB }
+        fun defaults(): FloatArray = FloatArray(N).also { it[idx(CH_SFX, O_MON)] = OFF_DB; it[P_DUCK_DB] = Ducker.DEPTH_DEFAULT }
         fun pad(a: FloatArray?): FloatArray { val d = defaults(); if (a != null) System.arraycopy(a, 0, d, 0, minOf(a.size, N)); return d }
         fun isDefault(a: FloatArray): Boolean { val d = defaults(); val q = pad(a); for (i in 0 until N) if (abs(q[i] - d[i]) > 1e-4f) return false; return true }
         fun gain(db: Float): Float = if (db <= OFF_DB) 0f else if (db == 0f) 1f else 10f.pow(db.coerceAtMost(MAX_DB) / 20f)
@@ -79,6 +81,10 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
     private val gS = FloatArray(CHN); private val gM = FloatArray(CHN)
     private val tS = FloatArray(CHN); private val tM = FloatArray(CHN)
     private var first = true
+    /** test17：说话闪避（侧链 = 推子后人声峰值） */
+    private val duck = Ducker(sr)
+    /** 当前闪避增益（线性，1 = 未压低；诊断 / 测试用） */
+    val duckGain: Float get() = duck.gain
 
     private fun pollParams() { if (box.poll(pIn)) System.arraycopy(pIn, 0, p, 0, N) }
 
@@ -153,6 +159,10 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
         // 电平（推子后、总线前）
         var pv = 0f; for (i in 0 until n) { val a = abs(voice[i]); if (a > pv) pv = a }
         meter(0, pv * gv)
+        // test17：说话闪避：块内从上一块的闪避增益线性过渡到本块的（只作用于伴奏）
+        val dk0 = duck.gain
+        val dk1 = duck.step(pv * gv, n, p[P_DUCK] > 0.5f, p[P_DUCK_DB])
+        val ducking = dk0 < 1f || dk1 < 1f
         var ps = 0f; if (sfxOn) for (i in 0 until n) { val a = abs(sfx[i]); if (a > ps) ps = a }
         meter(1, ps * gs)
         var pa = 0f; if (accLive) for (i in 0 until n) { val a = abs(if (accMonLive) accMon[i] else accSend[i]); if (a > pa) pa = a }
@@ -171,7 +181,7 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
                 val a = (i + 1) * inv
                 var y = voice[i] * (mv0 + (mv1 - mv0) * a)
                 if (monS) y += sfx[i] * (ms0 + (ms1 - ms0) * a)
-                if (monA) y += accMon[i] * (ma0 + (ma1 - ma0) * a)
+                if (monA) y += accMon[i] * (ma0 + (ma1 - ma0) * a) * (if (ducking) dk0 + (dk1 - dk0) * a else 1f)
                 mon[i] = if (monS || monA) soft(y) else y
             }
         }
@@ -187,7 +197,7 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
                 val a = (i + 1) * inv
                 var y = if (vUnity) voice[i] else voice[i] * (sv0 + (sv1 - sv0) * a)
                 if (sndS) y += sfx[i] * (if (ss0 == ss1) ss1 else ss0 + (ss1 - ss0) * a)
-                if (sndA) y += accSend[i] * (if (sa0 == sa1) sa1 else sa0 + (sa1 - sa0) * a)
+                if (sndA) y += accSend[i] * (if (sa0 == sa1) sa1 else sa0 + (sa1 - sa0) * a) * (if (ducking) dk0 + (dk1 - dk0) * a else 1f)
                 voice[i] = if (sndS || sndA) soft(y) else y
             }
         }
@@ -201,7 +211,7 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
     private fun meter(i: Int, v: Float) { val m = meters[i] * decay; meters[i] = if (v > m) v else m }
 
     /** 清空延迟线（换伴奏源 / 重新开始时，Binder 侧在音频线程停着时调用；音频线程跑着时不调） */
-    fun reset() { java.util.Arrays.fill(dl, 0f); dw = 0; tail = 0; accLive = false; accMonLive = false; meters.fill(0f) }
+    fun reset() { java.util.Arrays.fill(dl, 0f); dw = 0; tail = 0; accLive = false; accMonLive = false; meters.fill(0f); duck.reset() }
 }
 
 /** 调音台电平与伴奏状态（TX_MIX op 2 的应答）：peaks = 人声 / 音效 / 伴奏 / 发送 / 耳返（线性峰值），delayMs = 发送伴奏当前延后 */
