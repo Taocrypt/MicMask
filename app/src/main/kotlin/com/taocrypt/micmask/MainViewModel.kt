@@ -1726,7 +1726,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 if (!inj.mixSet(st.mix.toFloatArray())) { L.w("调音台：注入进程不支持（旧版本），跳过"); return@runCatching }
                 if (accFile.isFile) { inj.accLoad(accFile); inj.accCtl(4, if (st.accLoop) 1f else 0f); inj.accCtl(5, st.accVol) }
-                if (st.accSrc != 0) inj.accSource(st.accSrc, accCapUids(st.accCapPkgs))?.let { e -> L.w("伴奏来源下发失败：$e"); _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
+                if (st.accSrc != 0) inj.accSource(st.accSrc, accCapUids(st.accCapPkgs), accCapMode())?.let { e -> L.w("伴奏来源下发失败：$e"); _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
             }.onFailure { L.w("调音台下发失败：${it.message}") }
         }
     }
@@ -1752,8 +1752,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         mixExec.execute {
             val inj = com.taocrypt.micmask.inject.MicInjector
             if (!inj.liveOn) return@execute
-            inj.accSource(st.accSrc, accCapUids(st.accCapPkgs))?.let { e -> _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
+            inj.accSource(st.accSrc, accCapUids(st.accCapPkgs), accCapMode())?.let { e -> _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
         }
+    }
+    /** test14：伴奏抓取方式（AccCapMode：0 自动 / 1 scrcpy 方式 / 2 Quve 方式） */
+    fun accCapMode(): Int = com.taocrypt.micmask.inject.AccCapMode.clamp(prefs.getInt("acc_cap_mode", 0))
+    fun setAccCapMode(m: Int) {
+        val v = com.taocrypt.micmask.inject.AccCapMode.clamp(m)
+        if (v == accCapMode()) return
+        prefs.edit().putInt("acc_cap_mode", v).apply()
+        L.i("UI 伴奏抓取方式 → ${when (v) { 1 -> "scrcpy"; 2 -> "quve"; else -> "auto" }}")
+        if (_state.value.accSrc == 1) pushAccSrc()
     }
     fun setAccCapPkgs(pkgs: List<String>) {
         _state.value = _state.value.copy(accCapPkgs = pkgs); prefs.edit().putString("acc_cap_pkgs", pkgs.joinToString(",")).apply()

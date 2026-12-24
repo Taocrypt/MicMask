@@ -130,6 +130,9 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 - [RNNoise](https://github.com/xiph/rnnoise)：声卡「清理」卡的降噪与语音判定（Xiph.Org，BSD-3-Clause），随 APK 附带
 - [MicUp](https://github.com/papergray/MicUp)：重模块超时自动旁路等思路参考（papergray，MIT），代码自写
 - [kX Project](https://github.com/kxproject/kx-audio-driver)：声卡「kX 机架」：FX8010 指令语义与 LOG/EXP 算法依据其头文件与文档，插件微码表抽取自其插件源码并保留各插件版权行（Eugene Gavrilov 等，GPL-2.0 或更高，以 GPL-3.0 随附）；解释器代码自写
+- [Quve](https://github.com/nanbeimerco/Quve)：声卡调音台「伴奏 → 抓取播放」的 Quve 方式：只回环的 AudioPolicy、排除用途写法的混音规则与 sink 回退改编自此项目（nanbeimerco，GPL-3.0），保留其版权声明
+- [ViPER4Shizuku](https://github.com/Jirayu-ninl/ViPER4Shizuku)：伴奏抓取自建录音 sink 时归属 shell 包的做法参考（TheIceJi，GPL-3.0）
+- [scrcpy](https://github.com/Genymobile/scrcpy)：伴奏抓取 scrcpy 方式：回环并外放的播放音频源思路参考（Genymobile，Apache-2.0），代码自写
 
 **声纹变声**
 - [MeanVC2](https://github.com/ASLP-lab/MeanVC2)：实验性的声纹变声引擎，零样本流式音色转换（ASLP-lab，代码与权重 Apache-2.0），模型按需下载

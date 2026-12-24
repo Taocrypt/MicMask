@@ -219,6 +219,11 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                     else -> ""
                 }
                 if (capMsg.isNotEmpty()) Text(capMsg, fontSize = 12.sp, color = summary)
+                // test14：当前抓取方式（设置 → 变声设置 → 伴奏抓取方式）
+                if (mt != null && mt.capPath != com.taocrypt.micmask.inject.AccCapPath.NONE) {
+                    val way = if (mt.capPath == com.taocrypt.micmask.inject.AccCapPath.QUVE) tr("Quve 方式") else tr("scrcpy 方式")
+                    Text(if (mt.capMode == com.taocrypt.micmask.inject.AccCapMode.AUTO) tr("抓取方式：自动（当前 {0}）", way) else tr("抓取方式：{0}", way), fontSize = 12.sp, color = summary)
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("耳返也混入抓取的伴奏"), Modifier.weight(1f), fontSize = 13.sp)
                     Switch(checked = m[ConsoleMix.P_CAP_MON] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_CAP_MON, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))

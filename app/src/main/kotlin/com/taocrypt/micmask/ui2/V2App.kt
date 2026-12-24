@@ -3431,6 +3431,15 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
                         onValueChangeFinished = { vm.commitMonVolume() })
                 }
             }
+            // test14：伴奏抓取方式（声卡页调音台「伴奏 → 抓取播放」用）
+            var capMode by remember { mutableIntStateOf(vm.accCapMode()) }
+            GlassDropdownPreference(items = listOf(tr("自动"), tr("scrcpy 方式"), tr("Quve 方式")), selectedIndex = capMode, title = tr("伴奏抓取方式"),
+                summary = when (capMode) {
+                    1 -> tr("回环并照常外放（系统原生出声）；部分 App 禁止被捕获时抓不到")
+                    2 -> tr("只回环、由 MicMask 重新播放原声；能抓到更多 App，本机听到的原声多约几十毫秒延迟")
+                    else -> tr("先用 scrcpy 方式，注册失败或有媒体在播却 3 秒抓不到声音时自动换 Quve 方式（反之亦然）")
+                },
+                onSelectedIndexChange = { capMode = it; vm.setAccCapMode(it) })
             SwitchPreference(checked = st.liveFloat, onCheckedChange = { vm.setLiveFloat(it) }, title = tr("悬浮窗开关"),
                 summary = tr("单击展开 · 双击打开 App · 长按关闭"))
             if (st.liveFloat) FloatLookSettings()

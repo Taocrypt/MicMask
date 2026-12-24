@@ -85,6 +85,19 @@ JNI 封装（`jni_jamesdsp.c`）与 JamesDSP 预设导入（`JdspPresetImport.kt
 >
 > （许可条款与上文 MIT 相同）
 
+### Quve（GPL-3.0）与 ViPER4Shizuku（GPL-3.0）· 伴奏抓取
+
+声卡调音台「伴奏 → 抓取播放」的「Quve 方式」（`app/src/main/kotlin/com/taocrypt/micmask/inject/AccCaptureQuve.kt`）与混音规则规划
+（`inject/AccCapPlan.kt` 的 `planMixRules`、`CAPTURED_USAGES`、`NON_CAPTURED_USAGES`、`MAX_CRITERIA_PER_MIX`）改编自
+[nanbeimerco/Quve](https://github.com/nanbeimerco/Quve)（GPL-3.0，v1.11.2 / 提交 54d4720，`AudioLoopbackUserService.kt`）：
+uid 2000 进程内只带 `ROUTE_FLAG_LOOP_BACK` 的播放器回环 AudioPolicy、「排除其余用途」写法（保留拔耳机暂停）与超过 20 条时的退路、
+`excludeMixRule` 排除 uid、`registerAudioPolicyStatic` 注册、`createAudioRecordSink` 拿不到时按 `REMOTE_SUBMIX` + `addr=` + `SUBMIX_FIXED_VOLUME` 自建 sink、
+本进程低延迟 AudioTrack 回放原声。自建 sink 归属 shell 包的做法参考
+[Jirayu-ninl/ViPER4Shizuku](https://github.com/Jirayu-ninl/ViPER4Shizuku) 的 `capture-shizuku`（GPL-3.0，Copyright (C) 2026 TheIceJi）。
+两者与 MicMask 同为 GPL-3.0，借用代码的文件头保留来源与许可说明，许可全文即本仓库 `LICENSE`。
+「scrcpy 方式」（`inject/AccCapture.kt`）思路参考 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy)（Apache-2.0）的 playback 音频源，代码自写、未复制。
+感谢 Quve、ViPER4Shizuku 与 scrcpy 的作者。
+
 ## 第三方组件 · 声纹变声（MeanVC2）
 
 ### MeanVC2 声纹变声（实验，feat/meanvc2；模型按需下载，不随 APK 分发）
@@ -367,6 +380,9 @@ VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件
 | RootlessJamesDSP（ThePBone）：JNI 封装接口与预设导入格式思路（jni_jamesdsp.c、JdspPresetImport.kt，自写） | GPL-3.0（见上文） |
 | RNNoise v0.1.1（xiph/rnnoise）：声卡降噪与语音判定（app/src/main/cpp/rnnoise） | BSD-3-Clause（见 notices/RNNoise-BSD-3.txt） |
 | MicUp（papergray/MicUp）：重模块超时自动旁路的思路（OverrunGuard.kt，Kotlin 自写，未复制代码） | MIT（见 notices/MicUp-MIT.txt） |
+| Quve（nanbeimerco/Quve）：伴奏抓取「Quve 方式」的回环策略、混音规则规划与 sink 回退（AccCaptureQuve.kt、AccCapPlan.kt，改编） | GPL-3.0（见上文） |
+| ViPER4Shizuku（TheIceJi）：自建录音 sink 归属 shell 包的做法（AccCaptureQuve.kt，参考） | GPL-3.0（见上文） |
+| scrcpy（Genymobile）：伴奏抓取「scrcpy 方式」的播放音频源思路（AccCapture.kt，自写） | Apache-2.0（见 notices/Apache-2.0.txt） |
 | TorchGate（RVC WebUI，Asaf Zorea）/ noisereduce：输入/输出谱门限降噪思路（TorchGate.kt，Kotlin 重写） | MIT（见上文） |
 | GTCRN 流式模型 gtcrn.onnx（Xiaobin-Rong/gtcrn，AI 输入降噪默认算法）/ android-realtime-voice-isolation：流式接法思路（GtcrnStream.kt，Kotlin 自写） | MIT（见上文） |
 | 3D-Speaker CAM++ 说话人嵌入模型（sherpa-onnx 导出的 ONNX，声纹门限按需下载，不随 APK 分发） | Apache-2.0（见上文） |
