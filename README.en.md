@@ -127,14 +127,14 @@ Grouped by function, most important first within each group (same as "About → 
 - [RVC-Android](https://github.com/ouor/RVC-Android): reference for RVC inference on Android
 
 **Virtual sound card**
+- [MicUp](https://github.com/papergray/MicUp): reference for ideas such as automatically bypassing heavy modules that time out (papergray, MIT); code written independently
+- [RNNoise](https://github.com/xiph/rnnoise): noise reduction and speech detection for the sound card's Cleanup card (Xiph.Org, BSD-3-Clause), bundled with the APK
+- [Quve](https://github.com/nanbeimerco/Quve): the "Quve method" of the mixer's accompaniment capture — the loopback-only AudioPolicy, the exclude-usages mix rules and the sink fallback are adapted from this project (nanbeimerco, GPL-3.0), with its copyright notice kept
+- [scrcpy](https://github.com/Genymobile/scrcpy): the "scrcpy method" of accompaniment capture follows the idea of its playback audio source (Genymobile, Apache-2.0); code written independently
+- [ViPER4Shizuku](https://github.com/Jirayu-ninl/ViPER4Shizuku): reference for attributing the self-built capture sink to the shell package (TheIceJi, GPL-3.0)
+- [kX Project](https://github.com/kxproject/kx-audio-driver): the sound card's kX Rack — FX8010 instruction semantics and the LOG/EXP algorithm follow its headers and docs; the plugin microcode table is extracted from its plugin sources with each plugin's copyright line kept (Eugene Gavrilov and others, GPL-2.0-or-later, shipped under GPL-3.0); interpreter code written independently
 - [libjamesdsp](https://github.com/james34602/JamesDSPManager): the JamesDSP effects engine behind the sound card's Advanced card (james34602, GPL-2.0, shipped under GPL-3.0 via the "any later version" clause); separate native library, loaded on demand
 - [RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP): reference for the JamesDSP native wrapper interface and preset import format (ThePBone, GPL-3.0); code written independently
-- [RNNoise](https://github.com/xiph/rnnoise): noise reduction and speech detection for the sound card's Cleanup card (Xiph.Org, BSD-3-Clause), bundled with the APK
-- [MicUp](https://github.com/papergray/MicUp): reference for ideas such as automatically bypassing heavy modules that time out (papergray, MIT); code written independently
-- [kX Project](https://github.com/kxproject/kx-audio-driver): the sound card's kX Rack — FX8010 instruction semantics and the LOG/EXP algorithm follow its headers and docs; the plugin microcode table is extracted from its plugin sources with each plugin's copyright line kept (Eugene Gavrilov and others, GPL-2.0-or-later, shipped under GPL-3.0); interpreter code written independently
-- [Quve](https://github.com/nanbeimerco/Quve): the "Quve method" of the mixer's accompaniment capture — the loopback-only AudioPolicy, the exclude-usages mix rules and the sink fallback are adapted from this project (nanbeimerco, GPL-3.0), with its copyright notice kept
-- [ViPER4Shizuku](https://github.com/Jirayu-ninl/ViPER4Shizuku): reference for attributing the self-built capture sink to the shell package (TheIceJi, GPL-3.0)
-- [scrcpy](https://github.com/Genymobile/scrcpy): the "scrcpy method" of accompaniment capture follows the idea of its playback audio source (Genymobile, Apache-2.0); code written independently
 
 **Voiceprint voice changing**
 - [MeanVC2](https://github.com/ASLP-lab/MeanVC2): experimental voiceprint engine, zero-shot streaming voice conversion (ASLP-lab, code and weights Apache-2.0), models downloaded on demand
@@ -148,9 +148,9 @@ Grouped by function, most important first within each group (same as "About → 
 
 **Pitch extraction and voice processing**
 - [FCPE](https://github.com/CNChTu/FCPE): optional fast pitch extraction model (MIT), converted to ONNX and quantized by MicMask, downloaded on demand
+- [Alkove](https://github.com/alkove-ai/alkove): optional voice focus (on-device target speaker extraction, Apache-2.0); native library ships in the APK, models downloaded on demand
 - [GTCRN](https://github.com/Xiaobin-Rong/gtcrn): ultra-light streaming denoise model used by default for AI voice input noise reduction (MIT), bundled with the APK
 - [android-realtime-voice-isolation](https://github.com/sk2andy/android-realtime-voice-isolation): reference for running GTCRN frame by frame on Android (MIT); code written independently
-- [Alkove](https://github.com/alkove-ai/alkove): optional voice focus (on-device target speaker extraction, Apache-2.0); native library ships in the APK, models downloaded on demand
 
 **Inference runtime**
 - [LiteRT](https://github.com/google-ai-edge/LiteRT): Google's on-device inference engine (Apache-2.0); the Dimensity NPU vocoder (in testing) uses it to run on the MediaTek NPU

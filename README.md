@@ -125,14 +125,14 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 - [RVC-Android](https://github.com/ouor/RVC-Android)：安卓端 RVC 推理方案参考
 
 **虚拟声卡**
+- [MicUp](https://github.com/papergray/MicUp)：重模块超时自动旁路等思路参考（papergray，MIT），代码自写
+- [RNNoise](https://github.com/xiph/rnnoise)：声卡「清理」卡的降噪与语音判定（Xiph.Org，BSD-3-Clause），随 APK 附带
+- [Quve](https://github.com/nanbeimerco/Quve)：声卡调音台「伴奏 → 抓取播放」的 Quve 方式：只回环的 AudioPolicy、排除用途写法的混音规则与 sink 回退改编自此项目（nanbeimerco，GPL-3.0），保留其版权声明
+- [scrcpy](https://github.com/Genymobile/scrcpy)：伴奏抓取 scrcpy 方式：回环并外放的播放音频源思路参考（Genymobile，Apache-2.0），代码自写
+- [ViPER4Shizuku](https://github.com/Jirayu-ninl/ViPER4Shizuku)：伴奏抓取自建录音 sink 时归属 shell 包的做法参考（TheIceJi，GPL-3.0）
+- [kX Project](https://github.com/kxproject/kx-audio-driver)：声卡「kX 机架」：FX8010 指令语义与 LOG/EXP 算法依据其头文件与文档，插件微码表抽取自其插件源码并保留各插件版权行（Eugene Gavrilov 等，GPL-2.0 或更高，以 GPL-3.0 随附）；解释器代码自写
 - [libjamesdsp](https://github.com/james34602/JamesDSPManager)：声卡「高级」卡的 JamesDSP 音效引擎（james34602，GPL-2.0，按「任一版本」以 GPL-3.0 随附），单独原生库，按需加载
 - [RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP)：JamesDSP 原生封装接口与预设导入格式参考（ThePBone，GPL-3.0），代码自写
-- [RNNoise](https://github.com/xiph/rnnoise)：声卡「清理」卡的降噪与语音判定（Xiph.Org，BSD-3-Clause），随 APK 附带
-- [MicUp](https://github.com/papergray/MicUp)：重模块超时自动旁路等思路参考（papergray，MIT），代码自写
-- [kX Project](https://github.com/kxproject/kx-audio-driver)：声卡「kX 机架」：FX8010 指令语义与 LOG/EXP 算法依据其头文件与文档，插件微码表抽取自其插件源码并保留各插件版权行（Eugene Gavrilov 等，GPL-2.0 或更高，以 GPL-3.0 随附）；解释器代码自写
-- [Quve](https://github.com/nanbeimerco/Quve)：声卡调音台「伴奏 → 抓取播放」的 Quve 方式：只回环的 AudioPolicy、排除用途写法的混音规则与 sink 回退改编自此项目（nanbeimerco，GPL-3.0），保留其版权声明
-- [ViPER4Shizuku](https://github.com/Jirayu-ninl/ViPER4Shizuku)：伴奏抓取自建录音 sink 时归属 shell 包的做法参考（TheIceJi，GPL-3.0）
-- [scrcpy](https://github.com/Genymobile/scrcpy)：伴奏抓取 scrcpy 方式：回环并外放的播放音频源思路参考（Genymobile，Apache-2.0），代码自写
 
 **声纹变声**
 - [MeanVC2](https://github.com/ASLP-lab/MeanVC2)：实验性的声纹变声引擎，零样本流式音色转换（ASLP-lab，代码与权重 Apache-2.0），模型按需下载
@@ -146,9 +146,9 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 
 **音高提取与人声处理**
 - [FCPE](https://github.com/CNChTu/FCPE)：可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载
+- [Alkove](https://github.com/alkove-ai/alkove)：可选的声纹聚焦（端侧目标人声提取，Apache-2.0），原生库随 APK，模型按需下载
 - [GTCRN](https://github.com/Xiaobin-Rong/gtcrn)：AI 变声「输入降噪」默认用的超轻量流式降噪模型（MIT），随 APK 附带
 - [android-realtime-voice-isolation](https://github.com/sk2andy/android-realtime-voice-isolation)：GTCRN 在安卓上逐帧流式调用的做法参考（MIT），代码自写
-- [Alkove](https://github.com/alkove-ai/alkove)：可选的声纹聚焦（端侧目标人声提取，Apache-2.0），原生库随 APK，模型按需下载
 
 **推理运行时**
 - [LiteRT](https://github.com/google-ai-edge/LiteRT)：Google 端侧推理引擎（Apache-2.0），天玑 NPU 声码器（测试中）经它调用联发科 NPU
