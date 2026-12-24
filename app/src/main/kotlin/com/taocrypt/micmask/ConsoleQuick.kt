@@ -11,9 +11,11 @@ import com.taocrypt.micmask.inject.MixMeter
  *  - 虚拟声卡 = 声卡模式（liveMode 2）在运行；点 = [MainViewModel.startMode] (2)（在跑就停，其他模式在跑就切过来）。
  *  - 耳返 = [UiState.liveMonitor]；点 = [MainViewModel.requestLiveMonitor]（外放时 App 内弹确认、悬浮窗 4 秒内再点确认，同变声悬浮窗）。
  *  - 降噪 = [UiState.liveAec]（通话录音源回声消除 + 降噪，同变声悬浮窗「降噪」；变声中切换会重启一次）。
- *  - 音效包 = 调音台「音效」通道没有静音（ConsoleMix CH_SFX 的 M）。（推断：没有单独的「音效包总开关」，取调音台里管它的那一路）
- *  - 回荡 = 现有混响（FxChain.P_REVERB，「空间」模块里的「混响」）；关 = 记下当前值后置 0，开 = 恢复记下的值，没有就用空间模块默认 0.25。
- *    只动混响，不动回声 / 房间等其他参数，无参数弹窗。作用于当前变声模式那一页的效果（普通变声改普通页，其余改声卡页）。
+ *  - 音效包：test19 起不再映射「音效」通道静音（test17 的推断有误）。点 = 跳到调音台的「音效包」页（悬浮窗第三页签「音效」、
+ *    App 卡里的「音效包」区块，见 [ConsoleSfx]）；有音效正在送麦时高亮。
+ *  - 回荡 = 人声回音（延迟回声，复用效果链现有的回声 FxChain.P_ECHO / P_ECHO_FB / P_ECHO_MS，见 [ConsoleEcho]）；test19 起不再改混响
+ *    （test17 当成混响是理解错了）。开 = 按「回荡程度」（Prefs cm_echo_amt，默认 50 %）写湿声与反馈、延迟限 120–250 ms；关 = 回声湿声置 0。
+ *    作用于当前变声模式那一页的效果（普通变声改普通页，其余改声卡页）。调音台卡 / 悬浮窗里开着时可调程度（同说话闪避）。
  *  - 闪避 = 调音台「说话闪避」（ConsoleMix.P_DUCK）。
  *
  * 信息行：当前模式 · 链路延迟（与悬浮 kX 调音台同一组 latencyParts，同一算法）· 伴奏对齐延后（MixMeter.delayMs）。
@@ -28,48 +30,49 @@ object ConsoleQuick {
 
     class Item(val id: Int, val label: String, val on: Boolean)
 
-    private const val REV_KEY = "cm_rev_last"
-    private const val REV_DEFAULT = 0.25f
-
     /** 回荡作用的那一页效果：普通变声 = 1，其余（声卡 / AI 后期跟声卡）= 2 */
     fun revMode(st: UiState): Int = if (st.liveMode == 1) 1 else 2
     private fun revList(st: UiState): List<Float> = if (revMode(st) == 1) st.fx else st.fxCard
-    fun reverbOn(st: UiState): Boolean = (revList(st).getOrNull(FxChain.P_REVERB) ?: 0f) > 0.005f
+    fun echoOn(st: UiState): Boolean = ConsoleEcho.on(revList(st))
 
     fun items(st: UiState): List<Item> = listOf(
         Item(Q_VSC, tr("虚拟声卡"), st.liveOn && st.liveMode == 2),
         Item(Q_MON, tr("耳返"), st.liveMonitor),
         Item(Q_NR, tr("降噪"), st.liveAec),
-        Item(Q_SFX, tr("音效包"), (st.mix.getOrNull(ConsoleMix.idx(ConsoleMix.CH_SFX, ConsoleMix.O_MUTE)) ?: 0f) <= 0.5f),
-        Item(Q_REV, tr("回荡"), reverbOn(st)),
+        Item(Q_SFX, tr("音效包"), ConsoleSfx.quickOn(st.sounds, st.sfxPlaying)),
+        Item(Q_REV, tr("回荡"), echoOn(st)),
         Item(Q_DUCK, tr("闪避"), (st.mix.getOrNull(ConsoleMix.P_DUCK) ?: 0f) > 0.5f),
     )
 
-    fun toggle(vm: MainViewModel, id: Int, fromFloat: Boolean) {
+    /** [openSfx]：「音效包」键 = 打开调音台的音效包页（悬浮窗切页签 / App 卡展开区块），由调用方给 */
+    fun toggle(vm: MainViewModel, id: Int, fromFloat: Boolean, openSfx: () -> Unit = {}) {
         val st = vm.state.value
         when (id) {
             Q_VSC -> vm.startMode(2)
             Q_MON -> vm.requestLiveMonitor(!st.liveMonitor, fromFloat = fromFloat)
             Q_NR -> vm.toggleLiveAecAnywhere()
-            Q_SFX -> { val i = ConsoleMix.idx(ConsoleMix.CH_SFX, ConsoleMix.O_MUTE); vm.setMix(i, if ((st.mix.getOrNull(i) ?: 0f) > 0.5f) 0f else 1f) }
-            Q_REV -> setReverb(vm, st, !reverbOn(st))
+            Q_SFX -> openSfx()
+            Q_REV -> setEcho(vm, !echoOn(st))
             Q_DUCK -> vm.setMix(ConsoleMix.P_DUCK, if ((st.mix.getOrNull(ConsoleMix.P_DUCK) ?: 0f) > 0.5f) 0f else 1f)
         }
         L.i("调音台快捷开关 $id（${if (fromFloat) "悬浮窗" else "App"}）")
     }
 
-    private fun setReverb(vm: MainViewModel, st: UiState, on: Boolean) {
-        val pf = Prefs.main(vm.getApplication<android.app.Application>())
+    fun echoAmt(vm: MainViewModel): Float =
+        ConsoleEcho.amt(Prefs.main(vm.getApplication<android.app.Application>()).getFloat(ConsoleEcho.AMT_KEY, ConsoleEcho.DEFAULT))
+
+    /** 回荡开 / 关：只动回声三项（关只把湿声置 0），不碰混响 */
+    fun setEcho(vm: MainViewModel, on: Boolean) {
+        val st = vm.state.value
         val mode = revMode(st)
-        val key = "${REV_KEY}_$mode"
-        if (on) {
-            val v = pf.getFloat(key, REV_DEFAULT).takeIf { it > 0.005f } ?: REV_DEFAULT
-            vm.setFx(mode, FxChain.P_REVERB, v.coerceIn(0f, 1f))
-        } else {
-            val cur = revList(st).getOrNull(FxChain.P_REVERB) ?: 0f
-            if (cur > 0.005f) pf.edit().putFloat(key, cur).apply()
-            vm.setFx(mode, FxChain.P_REVERB, 0f)
-        }
+        for ((i, v) in ConsoleEcho.params(on, echoAmt(vm), revList(st))) vm.setFx(mode, i, v)
+    }
+
+    /** 调「回荡程度」：存 Prefs；开着就立即生效（关着只记下，下次打开用） */
+    fun setEchoAmt(vm: MainViewModel, a: Float) {
+        val v = ConsoleEcho.amt(a)
+        Prefs.main(vm.getApplication<android.app.Application>()).edit().putFloat(ConsoleEcho.AMT_KEY, v).apply()
+        if (echoOn(vm.state.value)) setEcho(vm, true)
     }
 
     fun modeText(st: UiState): String =

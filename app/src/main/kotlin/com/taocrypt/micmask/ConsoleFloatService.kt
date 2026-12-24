@@ -40,7 +40,8 @@ import kotlin.math.roundToInt
  * 与 kX 区分：皮肤配色底色（默认青绿，test18 起随调音台皮肤换色，都不是深灰）+ 自绘「三根竖推子」图标（kX 是深灰底 + 横线），默认贴右边、位置分开记（cm_ball_side / cm_ball_y）。
  * 单击方块展开、长按方块关闭；展开面板：标题栏可拖动（cm_x / cm_y），两页——
  *  1. 主控：人声 / 音效·TTS / 伴奏三路通道条 + 发送 / 耳返总线（推子、电平、M 静音，双击推子复位），上方分段选「通道 / 送发送 / 送耳返」；
- *  2. 伴奏：来源（关 / 抓取 / 导入）、抓取状态与方式、导入列表（点一首切换）、⏮ 播放/暂停 ⏭、循环方式、进度、音量、对齐微调。
+ *  2. 伴奏：来源（关 / 抓取 / 导入）、抓取状态与方式、导入列表（点一首切换）、⏮ 播放/暂停 ⏭、循环方式、进度、音量、对齐微调；
+ *  3. 音效（test19）：音效包里导入的音效，卡片 / 列表两种视图（cm_sfx_view），点一项送麦、再点停止、长按只外放（同主变声悬浮窗），见 [ConsoleSfx]。
  * 操作都经 [MainViewModel.current]（与 kX 悬浮面板一致；App 进程不在时提示打开 App）。面板显示且亮屏时每 100 ms 轮询一次电平。
  * 纯 View 实现（不用 Compose，浮窗里不需要生命周期宿主）。
  */
@@ -122,7 +123,7 @@ class ConsoleFloatService : Service() {
         lp = WindowManager.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
             PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
-        page = prefs.getInt("cm_page", 0).coerceIn(0, 1)
+        page = ConsoleSfx.page(prefs.getInt(ConsoleSfx.PAGE_KEY, 0))
         sk = ConsoleSkins.store(applicationContext).load(prefs.getString("cm_skin", "").orEmpty())
         locked = prefs.getBoolean("cm_locked", false)
         val r = FrameLayout(this); root = r
@@ -270,6 +271,8 @@ class ConsoleFloatService : Service() {
         val title = tv(tr("调音台"), 14f, TXT, bold = true)
         val pMain = chip(tr("主控")) { setPage(0) }
         val pAcc = chip(tr("伴奏")) { setPage(1) }
+        val pSfx = chip(tr("音效")) { setPage(ConsoleSfx.PAGE_SFX) }
+        for (c in listOf(pMain, pAcc, pSfx)) c.setPadding(dp(7f), dp(4f), dp(7f), dp(4f))
         val min = chip("—") { expand(false) }
         // test17：锁定（防拖动 / 防误触，状态持久化）与皮肤（点一下换下一套）
         val lockB = HeadIcon("@lock", tr("锁定位置")) { setLocked(!locked) }
@@ -279,19 +282,21 @@ class ConsoleFloatService : Service() {
         head.addView(skinB, LinearLayout.LayoutParams(dp(28f), dp(26f)).apply { leftMargin = dp(2f) })
         head.addView(pMain, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6f) })
         head.addView(pAcc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(4f) })
+        head.addView(pSfx, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(4f) })
         head.addView(min, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8f) })
         dragBy(head)
         col.addView(head)
         val status = tv("", 11f, SUB).apply { setPadding(0, dp(4f), 0, dp(4f)) }
         col.addView(status)
         val body = FrameLayout(this)
-        val main = mainPage(); val acc = accPage()
-        body.addView(main); body.addView(acc)
+        val main = mainPage(); val acc = accPage(); val sfx = sfxPage()
+        body.addView(main); body.addView(acc); body.addView(sfx)
         col.addView(body, LinearLayout.LayoutParams(dp(292f), ViewGroup.LayoutParams.WRAP_CONTENT))
         val showPage = {
             main.visibility = if (page == 0) View.VISIBLE else View.GONE
             acc.visibility = if (page == 1) View.VISIBLE else View.GONE
-            setChipOn(pMain, page == 0); setChipOn(pAcc, page == 1)
+            sfx.visibility = if (page == ConsoleSfx.PAGE_SFX) View.VISIBLE else View.GONE
+            setChipOn(pMain, page == 0); setChipOn(pAcc, page == 1); setChipOn(pSfx, page == ConsoleSfx.PAGE_SFX)
         }
         pageApply = showPage; showPage()
         refreshers += {
@@ -351,7 +356,7 @@ class ConsoleFloatService : Service() {
             } else com.taocrypt.micmask.skin.SkinIcons.draw(c, name, rf, fg, on, 0.62f)
         }
     }
-    private fun setPage(p: Int) { page = p; prefs.edit().putInt("cm_page", p).apply(); pageApply(); refreshNow() }
+    private fun setPage(p: Int) { page = ConsoleSfx.page(p); prefs.edit().putInt(ConsoleSfx.PAGE_KEY, page).apply(); pageApply(); refreshNow() }
 
     private fun dragBy(v: View) {
         var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
@@ -375,7 +380,7 @@ class ConsoleFloatService : Service() {
         val quick = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val qs = HashMap<Int, TextView>()
         for (it in ConsoleQuick.items(st() ?: UiState())) {
-            val c = chip(it.label) { val v = vm(); if (v == null) needApp() else { ConsoleQuick.toggle(v, it.id, fromFloat = true); h.postDelayed({ refreshNow() }, 60) } }
+            val c = chip(it.label) { val v = vm(); if (v == null) needApp() else { ConsoleQuick.toggle(v, it.id, fromFloat = true) { setPage(ConsoleSfx.PAGE_SFX) }; h.postDelayed({ refreshNow() }, 60) } }
             c.textSize = 11f; c.setPadding(dp(7f), dp(4f), dp(7f), dp(4f))
             qs[it.id] = c
             quick.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (quick.childCount > 0) leftMargin = dp(4f) })
@@ -383,6 +388,28 @@ class ConsoleFloatService : Service() {
         col.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(quick) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6f) })
         refreshers += { val s = st(); if (s != null) for (it in ConsoleQuick.items(s)) qs[it.id]?.let { v -> setChipOn(v, it.on) } }
+        // test19：回荡开着时显示「回荡程度」（0–100 %，同 App 卡；− / + 每次 5 %，点数值回默认 50 %）
+        val echoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8f), 0, dp(6f), 0)
+            background = GradientDrawable().apply { cornerRadius = dp(10f).toFloat(); setColor((TRACK and 0xFFFFFF) or (((TRACK ushr 24) / 2) shl 24)) } }
+        val echoV = tv("", 11f, TXT).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        val setEcho = { a: Float -> val v = vm(); if (v == null) needApp() else { ConsoleQuick.setEchoAmt(v, a); echoV.text = "${ConsoleEcho.pct(a)}%" } }
+        val echoBar = ThinBar(dp(2.5f).toFloat(), dp(5f).toFloat(), 100) { p, _ -> setEcho(p / 100f) }
+        fun echoStep(t: String, k: Int) = tv(t, 12f, TXT).apply { gravity = Gravity.CENTER
+            setOnClickListener { val a = ConsoleEcho.step(echoBar.value / 100f, k); echoBar.value = ConsoleEcho.pct(a); setEcho(a) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(TRACK) } }
+        echoV.setOnClickListener { echoBar.value = ConsoleEcho.pct(ConsoleEcho.DEFAULT); setEcho(ConsoleEcho.DEFAULT) }
+        echoRow.addView(tv(tr("回荡程度"), 11f), LinearLayout.LayoutParams(dp(58f), ViewGroup.LayoutParams.WRAP_CONTENT))
+        echoRow.addView(echoStep("−", -1), LinearLayout.LayoutParams(dp(20f), dp(20f)))
+        echoRow.addView(echoBar, LinearLayout.LayoutParams(0, dp(26f), 1f).apply { leftMargin = dp(2f); rightMargin = dp(2f) })
+        echoRow.addView(echoStep("+", 1), LinearLayout.LayoutParams(dp(20f), dp(20f)))
+        echoRow.addView(echoV, LinearLayout.LayoutParams(dp(40f), ViewGroup.LayoutParams.WRAP_CONTENT))
+        col.addView(echoRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6f) })
+        refreshers += {
+            val s = st(); val v = vm()
+            val on = s != null && v != null && ConsoleQuick.echoOn(s)
+            echoRow.visibility = if (on) View.VISIBLE else View.GONE
+            if (on && !echoBar.dragging) { val a = ConsoleQuick.echoAmt(v!!); echoBar.value = ConsoleEcho.pct(a); echoV.text = "${ConsoleEcho.pct(a)}%" }
+        }
         val seg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val segs = listOf(tr("通道"), tr("送发送"), tr("送耳返")).mapIndexed { i, t -> chip(t) { edit = i; refreshNow() }.also { seg.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(4f) }) } }
         col.addView(seg)
@@ -528,6 +555,98 @@ class ConsoleFloatService : Service() {
             if (s != null) { val tr0 = s.mix.getOrElse(ConsoleMix.P_ACC_TRIM) { 0f }; if (!trim.dragging) trim.value = ((tr0 + ConsoleMix.TRIM_MS) / 5f).roundToInt(); trimT.text = (if (tr0 > 0) "+" else "") + "${tr0.roundToInt()} ms" }
         }
         return sv.apply { layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240f)) }
+    }
+
+    /**
+     * test19：第三页「音效」：音效包里导入的音效（[UiState.sounds]，同主变声悬浮窗不列关了悬浮窗显示的分组）。
+     * 顶部：数量 · 卡片 / 列表切换（cm_sfx_view，与 App 卡共用）· 正在送麦时「■ 停止」；分组小标题 + 卡片（每行 3 个）或列表。
+     * 点一项 = [MainViewModel.playSound]（送麦，再点同一个停止），长按 = [MainViewModel.playSoundSpeaker]（只外放），同主变声悬浮窗；
+     * 正在送的那项用强调色底。配色全取当前调音台皮肤；锁定只管拖动，这里照常可点。
+     */
+    private fun sfxPage(): View {
+        val sv = ScrollView(this)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sv.addView(col)
+        var view = ConsoleSfx.view(prefs.getInt(ConsoleSfx.VIEW_KEY, ConsoleSfx.VIEW_GRID))
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val count = tv("", 11f, SUB)
+        val stop = chip(tr("■ 停止")) { vm()?.stopSound(); h.postDelayed({ refreshNow() }, 60) }
+        val viewB = chip("") {}
+        top.addView(count, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(stop, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(4f) })
+        top.addView(viewB)
+        col.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4f) })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(list)
+        val items = HashMap<String, TextView>()
+        var sig: String? = null
+        fun paint(playing: String?) {
+            items.forEach { (id, v) ->
+                val on = id == playing
+                (v.background as? GradientDrawable)?.setColor(if (on) ACCENT else TRACK)
+                v.setTextColor(if (on) ON_ACCENT else TXT)
+            }
+            stop.visibility = if (playing != null) View.VISIBLE else View.GONE
+        }
+        fun item(e: ConsoleSfx.Entry, grid: Boolean): TextView = tv(if (grid) e.name else "${e.name}  ·  ${e.dur}", 12f).apply {
+            gravity = if (grid) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.START
+            setPadding(dp(8f), dp(if (grid) 9f else 6f), dp(8f), dp(if (grid) 9f else 6f))
+            background = GradientDrawable().apply { cornerRadius = dp(8f).toFloat(); setColor(TRACK) }
+            setOnClickListener { val v = vm(); if (v == null) needApp() else { v.playSound(e.id); h.postDelayed({ refreshNow() }, 60) } }
+            setOnLongClickListener { val v = vm(); if (v == null) needApp() else { v.playSoundSpeaker(e.id); h.postDelayed({ refreshNow() }, 60) }; true }
+        }
+        fun rebuild(s: UiState?) {
+            list.removeAllViews(); items.clear()
+            if (s == null) { list.addView(tv(tr("请先打开 MicMask"), 12f, SUB)); count.text = ""; return }
+            val secs = ConsoleSfx.sections(s.sounds, s.sfxPlaying, s.packsOff, hideOff = true)
+            count.text = tr("音效包 {0} 个", secs.sumOf { it.entries.size })
+            when (ConsoleSfx.empty(s.sounds, s.packsOff, hideOff = true)) {
+                ConsoleSfx.Empty.NO_SOUNDS -> {
+                    list.addView(tv(tr("还没有音效：在 App「音效包」页添加 mp3 音效或导入 .mim3 音效包"), 12f, SUB).apply { setSingleLine(false); maxLines = 3; setPadding(0, dp(6f), 0, dp(6f)) })
+                    list.addView(chip(tr("去导入音效")) { openSfxImport() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    return
+                }
+                ConsoleSfx.Empty.ALL_HIDDEN -> {
+                    list.addView(tv(tr("音效包的分组都关了「在悬浮窗显示」：在 App「音效包」页打开分组开关"), 12f, SUB).apply { setSingleLine(false); maxLines = 3; setPadding(0, dp(6f), 0, dp(6f)) })
+                    list.addView(chip(tr("去音效包")) { openSfxImport() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    return
+                }
+                ConsoleSfx.Empty.NONE -> {}
+            }
+            val grid = view == ConsoleSfx.VIEW_GRID
+            for (sec in secs) {
+                list.addView(tv("▍" + (if (sec.preset) tr("预设音效") else sec.pack) + tr(" {0} 个", sec.entries.size), 10.5f, SUB).apply { setPadding(0, dp(4f), 0, dp(3f)) })
+                if (grid) sec.entries.chunked(ConsoleSfx.GRID_COLS).forEach { rowE ->
+                    val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    rowE.forEachIndexed { i, e -> val v = item(e, true); items[e.id] = v
+                        row.addView(v, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(4f) }) }
+                    repeat(ConsoleSfx.GRID_COLS - rowE.size) { row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(4f) }) }
+                    list.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4f) })
+                } else sec.entries.forEach { e -> val v = item(e, false); items[e.id] = v
+                    list.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(3f) }) }
+            }
+            list.addView(tv(tr("点一下送进麦克风，再点停止；长按只外放"), 10.5f, SUB).apply { setSingleLine(false); setPadding(0, dp(2f), 0, 0) })
+        }
+        fun setViewLabel() { viewB.text = if (view == ConsoleSfx.VIEW_GRID) tr("▦ 卡片") else tr("☰ 列表") }
+        setViewLabel()
+        viewB.setOnClickListener { view = ConsoleSfx.nextView(view); prefs.edit().putInt(ConsoleSfx.VIEW_KEY, view).apply(); setViewLabel(); sig = null; refreshNow() }
+        refreshers += {
+            if (page == ConsoleSfx.PAGE_SFX) {
+                val s = st()
+                // 换视图也可能是 App 卡那边改的：每次刷新对一下 Prefs
+                val pv = ConsoleSfx.view(prefs.getInt(ConsoleSfx.VIEW_KEY, view))
+                if (pv != view) { view = pv; setViewLabel() }
+                val k = if (s == null) "" else ConsoleSfx.signature(s.sounds, s.packsOff, view)
+                if (k != sig) { sig = k; rebuild(s) }
+                paint(s?.sfxPlaying)
+            }
+        }
+        return sv.apply { layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240f)) }
+    }
+    /** 空状态「去导入」：打开 App 的音效包页（音效包那一栏） */
+    private fun openSfxImport() {
+        startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_SFX, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
     }
 
     private fun fmt(ms: Int): String { val s = ms.coerceAtLeast(0) / 1000; return "%d:%02d".format(s / 60, s % 60) }
