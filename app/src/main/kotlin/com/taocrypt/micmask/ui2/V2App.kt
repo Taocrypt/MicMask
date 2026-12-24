@@ -2313,10 +2313,8 @@ private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Bool
     var open by rememberSaveable(title) { mutableStateOf(on) }
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp)) {
-            Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text((if (open) "▾ " else "▸ ") + tr(title), Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                if (menu.isNotEmpty()) MoreMenu(menu)
-                Spacer(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(start = 16.dp, end = ModHeadEnd), verticalAlignment = Alignment.CenterVertically) {
+                ModHeadTitle((if (open) "▾ " else "▸ ") + tr(title), menu)
                 LatencyChip(latency)
                 top.yukonga.miuix.kmp.basic.Switch(checked = on, onCheckedChange = { onToggle(it); if (it) open = true })
             }
@@ -2343,11 +2341,10 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
     val subs = listOf(j.reverbOn, j.bassOn, j.tubeOn, j.liveOn)
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                // test13：标题 → ⋯ → 弹性空白 → 延迟胶囊 → 总开关（各模块卡一致）
-                Text((if (open) "▾ " else "▸ ") + tr("高级（JamesDSP）"), Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                MoreMenu(listOf(tr("从文件导入预设") to onImport, tr("恢复默认") to { vm.setJdsp(com.taocrypt.micmask.inject.JdspCfg(on = j.on)) }))
-                Spacer(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(start = 16.dp, end = ModHeadEnd), verticalAlignment = Alignment.CenterVertically) {
+                // test13：标题 → ⋯ → 弹性空白 → 延迟胶囊 → 总开关（各模块卡一致）；test14：标题先占满再省略，不再被弹性空白分走一半而截断
+                ModHeadTitle((if (open) "▾ " else "▸ ") + tr("高级（JamesDSP）"),
+                    listOf(tr("从文件导入预设") to onImport, tr("恢复默认") to { vm.setJdsp(com.taocrypt.micmask.inject.JdspCfg(on = j.on)) }))
                 LatencyChip(if (j.on) tr("约 +0 ms") else tr("0 ms"))
                 Switch(checked = j.on, onCheckedChange = { vm.setJdsp(j.copy(on = it)); if (it) setOpen(true) })
             }
@@ -2424,8 +2421,23 @@ private fun JdspSlider(label: String, v: Float, min: Float, max: Float, text: St
 @Composable
 private fun LatencyChip(text: String) {
     val t = text.trim().let { if (it.firstOrNull()?.isDigit() == true) "+$it" else it }
-    Box(Modifier.padding(end = 8.dp).background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
+    Box(Modifier.padding(start = 6.dp, end = 4.dp).background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
         Text(t, fontSize = 11.sp, color = Summary, maxLines = 1)
+    }
+}
+
+/** test14：模块卡标题栏右端留白（原 16 dp，开关右侧显得空，收紧） */
+private val ModHeadEnd = 8.dp
+
+/**
+ * test14：模块卡标题 + ⋯：外层占满标题栏剩余宽度，标题在其中先完整显示、放不下才省略（之前标题 weight(fill=false) 与弹性空白平分剩余宽度，
+ * 「高级（JamesDSP）」括号里被截断）；⋯ 紧跟标题。
+ */
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.ModHeadTitle(text: String, menu: List<Pair<String, () -> Unit>>) {
+    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        if (menu.isNotEmpty()) MoreMenu(menu)
     }
 }
 
@@ -2437,7 +2449,7 @@ private fun MoreMenu(items: List<Pair<String, () -> Unit>>) {
     var show by remember { mutableStateOf(false) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     Box {
-        Box(Modifier.padding(end = 6.dp).clip(RoundedCornerShape(10.dp)).clickable { show = true }.padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Box(Modifier.padding(start = 2.dp).clip(RoundedCornerShape(10.dp)).clickable { show = true }.padding(horizontal = 6.dp, vertical = 4.dp)) {
             Text("⋯", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
         if (show) {
@@ -2502,8 +2514,8 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
     }
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text((if (open) "▾ " else "▸ ") + tr("kX 机架"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(start = 16.dp, end = ModHeadEnd), verticalAlignment = Alignment.CenterVertically) {
+                ModHeadTitle((if (open) "▾ " else "▸ ") + tr("kX 机架"), emptyList())
                 LatencyChip(tr("0 ms"))
                 Switch(checked = on, onCheckedChange = {
                     if (it && !has) pick() else vm.setKxOn(it); if (it) setOpen(true)
