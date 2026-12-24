@@ -1555,7 +1555,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         vcfgEnsure()
         _state.value = _state.value.copy(voiceTab = prefs.getInt("voice_tab", 0), sounds = SoundBoard.list(ctx), sfxTab = prefs.getInt("sfx_tab", 0), gridLayout = prefs.getBoolean("grid_layout", true),
             sfxGain = prefs.getFloat("sfx_gain", 0.8f), sfxLoop = prefs.getBoolean("sfx_loop", false),
-            sfxMonFx = prefs.getBoolean("sfx_mon_fx", false), sfxMonLocal = prefs.getBoolean("sfx_mon_local", false), fx = loadFx("fx"), fxPreset = prefs.getString("fx_preset", "原声") ?: "原声",
+            sfxMonFx = sfxMonInit(), sfxMonLocal = sfxMonInit(), fx = loadFx("fx"), fxPreset = prefs.getString("fx_preset", "原声") ?: "原声",
             fxCard = loadFx("fx_card"), fxCardPreset = prefs.getString("fx_card_preset", "原声") ?: "原声",
             aiPostFx = AiPostFx.sanitize(prefs.getInt(AiPostFx.KEY, AiPostFx.NONE)), aiPostFxLast = AiPostFx.sanitizeLast(prefs.getInt(AiPostFx.KEY_LAST, AiPostFx.NORMAL)),
             userPresets = mapOf(1 to loadUserPresets(1), 2 to loadUserPresets(2)),
@@ -3200,12 +3200,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             kotlinx.coroutines.delay(250)
         }
     }
-    /** 送音时同时外放：[fx]=true 音效包页，false 本地音频页 */
+    /** 2.1.4-alpha.18：音效包、本地音频两页的「送麦时外放」改为同一个开关（以前各存各的）；旧设置任一页开着就算开 */
+    private fun sfxMonInit() = prefs.getBoolean("sfx_mon_fx", false) || prefs.getBoolean("sfx_mon_local", false)
     fun setSfxMonitor(fx: Boolean, v: Boolean) {
-        _state.value = if (fx) _state.value.copy(sfxMonFx = v) else _state.value.copy(sfxMonLocal = v)
-        prefs.edit().putBoolean(if (fx) "sfx_mon_fx" else "sfx_mon_local", v).apply()
+        _state.value = _state.value.copy(sfxMonFx = v, sfxMonLocal = v)
+        prefs.edit().putBoolean("sfx_mon_fx", v).putBoolean("sfx_mon_local", v).apply()
         if (!v && _state.value.sfxPlaying != null && com.taocrypt.micmask.inject.MicInjector.liveOn) SpeakerSfx.stopSfx()
-        L.i("UI 送音时同时外放（${if (fx) "音效包" else "本地音频"}）→ $v")
+        L.i("UI 送音时同时外放（${if (fx) "音效包" else "本地音频"}页，两页同步）→ $v")
     }
     private fun stopSoundLocal() { sfxJob?.cancel(); sfxJob = null; if (_state.value.sfxPlaying != null) _state.value = _state.value.copy(sfxPlaying = null) }
     fun stopSound() { stopSoundLocal(); com.taocrypt.micmask.inject.MicInjector.stopSfx(); SpeakerSfx.stopSfx() }

@@ -2400,7 +2400,7 @@ private fun SfxHeader(vm: MainViewModel, st: UiState, open: (String) -> Unit) {
                 Text(tr("送麦时循环"), Modifier.weight(1f), fontSize = 14.sp)
                 top.yukonga.miuix.kmp.basic.Switch(checked = st.sfxLoop, onCheckedChange = { vm.setSfxLoop(it) })
             }
-            // 送音时同时外放（音效包、本地音频各自一个开关）
+            // 送音时同时外放（2.1.4-alpha.18 起音效包、本地音频两页共用一个开关，和「送麦时循环」一样）
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("送麦时外放"), Modifier.weight(1f), fontSize = 14.sp)
                 top.yukonga.miuix.kmp.basic.Switch(checked = if (fx) st.sfxMonFx else st.sfxMonLocal, onCheckedChange = { vm.setSfxMonitor(fx, it) })
