@@ -113,22 +113,25 @@ fun ManagedList(
         }
     }
     // test14：图钉与 ⋯ 统一成同一种小圆按钮（同尺寸 / 同圆角 / 同图标大小 / 同色），两者紧挨（[pinMore]）
-    @Composable fun moreBtn(e: MItem, tint: Color) {
-        if (sel == null) Box(Modifier.size(ACT_BTN).clip(RoundedCornerShape(ACT_BTN / 2)).clickable { menu = e }, contentAlignment = Alignment.Center) {
-            Icon(MiuixIcons.More, tr("更多"), Modifier.size(ACT_ICON), tint = tint)
+    // test15 修：test14 两个按钮仍是透明底（看不出是「小圆按钮」），尺寸 28/26 → 24 dp 也几乎看不出；卡片布局带缩略图时图钉在缩略图角上、⋯ 在下面一行，并不紧挨。
+    // 现在：两者都画同色浅圆底（缩略图上用半透明黑底 + 白图标），间距 4 dp，带缩略图时两者一起放在缩略图右上角
+    val actBg = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    @Composable fun moreBtn(e: MItem, tint: Color, onDark: Boolean = false) {
+        if (sel == null) Box(Modifier.size(ACT_BTN).clip(RoundedCornerShape(ACT_BTN / 2)).background(if (onDark) Color(0x88000000) else actBg).clickable { menu = e }, contentAlignment = Alignment.Center) {
+            Icon(MiuixIcons.More, tr("更多"), Modifier.size(ACT_ICON), tint = if (onDark) Color.White.copy(alpha = 0.9f) else tint)
         }
     }
     @Composable fun pinBtn(e: MItem, onDark: Boolean = false) {
         val on = e.id in pins
         if (sel == null) Box(Modifier.size(ACT_BTN).clip(RoundedCornerShape(ACT_BTN / 2))
-            .background(if (onDark) Color(0x88000000) else Color.Transparent).clickable { onPin(e.id) }, contentAlignment = Alignment.Center) {
+            .background(if (onDark) Color(0x88000000) else actBg).clickable { onPin(e.id) }, contentAlignment = Alignment.Center) {
             PinGlyph(on, if (on) primary else if (onDark) Color.White.copy(alpha = 0.8f) else Summary, Modifier.size(ACT_ICON - 1.dp))
         }
     }
-    @Composable fun pinMore(e: MItem, pin: Boolean = true) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-            if (pin) pinBtn(e)
-            moreBtn(e, Summary)
+    @Composable fun pinMore(e: MItem, onDark: Boolean = false) {
+        if (sel == null) Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            pinBtn(e, onDark)
+            moreBtn(e, Summary, onDark)
         }
     }
     @Composable fun tagChip(e: MItem) {
@@ -162,7 +165,7 @@ fun ManagedList(
                                 thumb(e, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
                                 if (using) Text(tr("使用中"), Modifier.align(Alignment.TopStart).padding(4.dp).clip(RoundedCornerShape(6.dp)).background(primary)
                                     .padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 10.sp, color = MiuixTheme.colorScheme.onPrimary)
-                                Box(Modifier.align(Alignment.TopEnd).padding(3.dp)) { pinBtn(e, onDark = true) }
+                                Box(Modifier.align(Alignment.TopEnd).padding(3.dp)) { pinMore(e, onDark = true) }
                             }
                             Spacer(Modifier.height(6.dp))
                         }
@@ -177,7 +180,7 @@ fun ManagedList(
                                 }
                                 Text((if (using && thumb == null) tr("使用中") + " · " else "") + e.sub, fontSize = 11.sp, color = Summary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            pinMore(e, pin = thumb == null)
+                            if (thumb == null) pinMore(e)
                         }
                     }
                 }
