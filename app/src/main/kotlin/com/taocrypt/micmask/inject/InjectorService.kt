@@ -394,6 +394,8 @@ class InjectorService : Binder {
                     return true
                 }
                 TX_DISARM -> {
+                    // 停止变声：正在放的音效 / 本地音频一起停，下次开始变声不会接着上次的位置继续放
+                    if (sfx != null) { sfx = null; slog('I', "语音包 随停止变声一起停止") }
                     disarm("client")
                     reply?.writeNoException()
                     return true

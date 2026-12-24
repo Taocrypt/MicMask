@@ -1319,7 +1319,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (inj.liveOn || _state.value.liveOn) {
             bench.sessionChanged()
             statLiveEnd()
-            stopSoundLocal()
+            // 停止变声时音效 / 本地音频一起停：以前只清了界面状态，「送音时同时外放」那一份还在扬声器里接着放
+            stopSoundLocal(); runCatching { inj.stopSfx() }; SpeakerSfx.stopSfx()
             inj.stopLive(ctx)
             // 推理在 shell 进程，随 DISARM 停止
             LiveService.stop(ctx)
@@ -3148,7 +3149,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun deleteSound(s: SoundBoard.Sound) { if (_state.value.sfxPlaying == s.id) stopSound(); SoundBoard.delete(s); refreshSounds() }
     fun renameSound(s: SoundBoard.Sound, n: String) { if (!SoundBoard.rename(s, n)) _state.value = _state.value.copy(toast = tr("重名或无法改名")); refreshSounds() }
-    fun setSfxGain(v: Float) { _state.value = _state.value.copy(sfxGain = v); prefs.edit().putFloat("sfx_gain", v).apply() }
+    fun setSfxGain(v: Float) {
+        _state.value = _state.value.copy(sfxGain = v); prefs.edit().putFloat("sfx_gain", v).apply()
+        // 正在放的那一份即时改音量（以前要下次播放才生效，变声中拖音量没反应）：注入进程里送麦的一份 + 本机外放的一份
+        if (_state.value.sfxPlaying != null) {
+            SpeakerSfx.setGain(v)
+            val inj = com.taocrypt.micmask.inject.MicInjector
+            if (inj.liveOn && !_state.value.sfxViaSpeaker) viewModelScope.launch(Dispatchers.IO) { inj.sfxCtl(2, (v * 1000).toInt()) }
+        }
+    }
     fun setSfxLoop(v: Boolean) { _state.value = _state.value.copy(sfxLoop = v); prefs.edit().putBoolean("sfx_loop", v).apply() }
     /** 正在放的这一份的进度：[位置, 总长]（采样，16 kHz）；查不到返回 null */
     fun sfxProgress(): IntArray? {
