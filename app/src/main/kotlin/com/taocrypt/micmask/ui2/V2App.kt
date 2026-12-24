@@ -2419,7 +2419,7 @@ private fun JdspSlider(label: String, v: Float, min: Float, max: Float, text: St
 
 /** test11：模块卡标题栏右侧的延迟小胶囊（统一「+N ms」样式，不再单占一行） */
 @Composable
-private fun LatencyChip(text: String) {
+internal fun LatencyChip(text: String) {
     val t = text.trim().let { if (it.firstOrNull()?.isDigit() == true) "+$it" else it }
     Box(Modifier.padding(start = 6.dp, end = 4.dp).background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
         Text(t, fontSize = 11.sp, color = Summary, maxLines = 1)
@@ -2446,14 +2446,14 @@ private fun CompactSearchField(value: String, onChange: (String) -> Unit, hint: 
 }
 
 /** test14：模块卡标题栏右端留白（原 16 dp，开关右侧显得空，收紧） */
-private val ModHeadEnd = 8.dp
+internal val ModHeadEnd = 8.dp
 
 /**
  * test14：模块卡标题 + ⋯：外层占满标题栏剩余宽度，标题在其中先完整显示、放不下才省略（之前标题 weight(fill=false) 与弹性空白平分剩余宽度，
  * 「高级（JamesDSP）」括号里被截断）；⋯ 紧跟标题。
  */
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.ModHeadTitle(text: String, menu: List<Pair<String, () -> Unit>>) {
+internal fun androidx.compose.foundation.layout.RowScope.ModHeadTitle(text: String, menu: List<Pair<String, () -> Unit>>) {
     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
         Text(text, Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         if (menu.isNotEmpty()) MoreMenu(menu)

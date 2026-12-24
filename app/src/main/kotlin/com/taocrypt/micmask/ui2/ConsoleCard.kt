@@ -97,27 +97,22 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
     val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val m = st.mix
     var meter by remember { mutableStateOf<MixMeter?>(null) }
+    // test15：折叠时也低频轮询（标题栏延迟胶囊要显示伴奏对齐延迟）
     LaunchedEffect(open, st.liveOn) {
         meter = null
-        while (open && st.liveOn) {
+        while (st.liveOn) {
             meter = withContext(Dispatchers.IO) { runCatching { vm.mixMeter() }.getOrNull() }
-            delay(100)
+            delay(if (open) 100 else 1000)
         }
     }
     val mt = meter
     Card(Modifier.fillMaxWidth().padding(PaddingValues(horizontal = 12.dp)).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text((if (open) "▾ " else "▸ ") + tr("调音台"), Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.weight(1f))
-                // test14：调音台悬浮窗开关
-                Box(Modifier.padding(end = 6.dp).clip(RoundedCornerShape(10.dp)).background(if (st.consoleFloat) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
-                    .clickable { vm.setConsoleFloat(!st.consoleFloat) }.padding(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text(tr("悬浮窗"), fontSize = 11.sp, color = if (st.consoleFloat) MiuixTheme.colorScheme.onPrimary else summary, maxLines = 1)
-                }
-                if (st.accSrc != 0 && mt != null) Box(Modifier.background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text(tr("伴奏 +{0} ms", mt.delayMs), fontSize = 11.sp, color = summary, maxLines = 1)
-                }
+            // test15：标题栏与其他模块卡一致：延迟胶囊（调音台实际附加的延迟 = 发送里伴奏对齐延后，无伴奏为 0）+ 开关（= 调音台悬浮窗开 / 关；无悬浮窗权限时去授权，回来自动打开）
+            Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(start = 16.dp, end = ModHeadEnd), verticalAlignment = Alignment.CenterVertically) {
+                ModHeadTitle((if (open) "▾ " else "▸ ") + tr("调音台"), emptyList())
+                LatencyChip(tr("{0} ms", if (st.accSrc != 0 && mt != null) mt.delayMs else 0))
+                Switch(checked = st.consoleFloat, onCheckedChange = { vm.setConsoleFloat(it) })
             }
             val status = when {
                 !st.liveOn -> tr("开始变声后生效；设置会保存")

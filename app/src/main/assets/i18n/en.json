@@ -2959,7 +2959,6 @@
   "主控": "Main",
   "还没有导入伴奏：在 App 声卡页调音台「伴奏 → 导入文件」里添加": "No backing tracks imported yet: add them in the app's Sound Card page, Mixer → Accompaniment → Import file",
   "伴奏关闭": "Accompaniment off",
-  "悬浮窗": "Floating",
   "抓取方式": "Capture",
   "scrcpy": "scrcpy",
   "Quve": "Quve",
@@ -2971,5 +2970,6 @@
   "需要先开始变声（伴奏在注入进程里）": "Start voice changing first (the backing track lives in the injector)",
   "调音台伴奏来源为「关」：在声卡页调音台选抓取或导入": "Mixer accompaniment source is Off: choose Capture or Import in the Sound Card mixer",
   "伴奏来自抓取播放，录其他 App 的声音时已包含，不再混入": "The backing track is captured playback, already included when recording other apps, so it isn't mixed in again",
-  "变声已停止，伴奏回传中断，录音已停止": "Voice changing stopped; the backing track feed ended, so recording stopped"
+  "变声已停止，伴奏回传中断，录音已停止": "Voice changing stopped; the backing track feed ended, so recording stopped",
+  "{0} ms": "{0} ms"
 }
