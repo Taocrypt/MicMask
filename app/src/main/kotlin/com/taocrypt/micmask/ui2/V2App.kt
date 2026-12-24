@@ -3449,7 +3449,7 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
                 summary = when (capMode) {
                     1 -> tr("照常外放，部分 App 抓不到")
                     2 -> tr("能抓更多 App，原声略延迟")
-                    else -> tr("先试 scrcpy 方式；注册失败，或有媒体在播却 3 秒抓到的全是静音（全 0）时自动换 Quve 方式（反之亦然）；记住真正抓到过声音的那种，之后先试它")
+                    else -> tr("自动：先试上次成功的方式，失败或 3 秒全静音则换另一种")
                 },
                 onSelectedIndexChange = { capMode = it; vm.setAccCapMode(it) })
             SwitchPreference(checked = st.liveAec, onCheckedChange = { if (it != st.liveAec) vm.toggleLiveAecAnywhere() }, title = tr("降噪模式"),

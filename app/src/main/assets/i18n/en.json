@@ -2974,7 +2974,7 @@
   "下一首": "Next",
   "调音台悬浮窗": "Mixer floating window",
   "打开开关即显示调音台侧边方块：单击展开、拖动贴边、长按关闭；面板上「主控 / 伴奏」切换两页。": "Turning this on shows the mixer side tab: tap to expand, drag to snap to an edge, long-press to close; switch between \"Main\" and \"Accompaniment\" pages on the panel.",
-  "先试 scrcpy 方式；注册失败，或有媒体在播却 3 秒抓到的全是静音（全 0）时自动换 Quve 方式（反之亦然）；记住真正抓到过声音的那种，之后先试它": "Tries the scrcpy method first; if it fails to register, or media is playing but 3 seconds of capture are pure silence (all zeros), switches to the Quve method automatically (and vice versa); remembers the one that actually captured sound and tries it first next time",
+  "自动：先试上次成功的方式，失败或 3 秒全静音则换另一种": "Auto: tries the last method that worked first; switches to the other on failure or 3 s of silence",
   "伴奏预览播放失败": "Couldn't play the backing track preview",
   "没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播": "Not changing voice: previews on this phone only (others can't hear it); once voice changing starts it carries on from there"
 }
