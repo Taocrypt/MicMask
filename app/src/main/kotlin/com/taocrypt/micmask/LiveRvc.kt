@@ -151,6 +151,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         const val SYN_THREADS = 4
         /** setVocoder 位域：低 2 位声码器、4 = HuBERT NPU、8 = 音高 FCPE（alpha.27）、16 = NEON 合并计算（PR #3 原为 8，合并时让给 FCPE） */
         const val FCPE_FLAG = 8
+        /** 延迟高反馈 12-21：声码器设为 NPU 但 NPU 声码器不可用时，档位说明末尾的标记（延迟自检据此不把「换手机」排第一） */
+        const val NPU_VOC_FAIL_NOTE = NpuVocFallback.NOTE
         /** 共振峰算法（formantAlgo）：0 = PSOLA（默认），1 = 真包络 warp（实验） */
         const val FORMANT_PSOLA = 0
         const val FORMANT_ENV = 1
@@ -1095,8 +1097,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         vocTrialFailed = false
         if (vocoder == 0 || vocoder == 2) runCatching { buildVoc(open(pick.name), netG!!) }.onFailure { L.e("live NEON 声码器准备失败", it) }.getOrNull()
             ?.let { vp -> bench(vp, ph0, LEN, screened = pick.neonMs)?.let { cands += vp to it } ?: vp.close() }
-        if (vocoder == 0 || vocoder == 3) runCatching { buildNpu(open(pick.name), netG!!, ph0, pi, pf) }.onFailure { vocTrialFailed = true; L.e("live NPU 声码器准备失败", it) }.getOrNull()
-            ?.let { vp -> bench(vp, ph0, LEN)?.let { cands += vp to it } ?: vp.close() }
+        if (vocoder == 0 || vocoder == 3) runCatching { buildNpu(open(pick.name), netG!!, ph0, pi, pf) }.onFailure { vocTrialFailed = true; npuFail.set("error"); L.e("live NPU 声码器准备失败", it) }.getOrNull()
+            ?.let { vp -> bench(vp, ph0, LEN)?.let { cands += vp to it } ?: vp.close().also { npuFail.set("bench") } }
         if (ortMs >= 0) L.i("live 声码器测速：ORT 整图 ${ortMs}ms")
         // rt-overload：NPU 校验 SNR 落在灰区（15–20 dB）没通过 → 先试 NEON fp16（测得跟得上就用），跟不上才 ORT int8 整图
         val grey = if (fixed == null && (vocoder == 0 || vocoder == 3) && cands.none { it.first.kind == "NPU" })
@@ -1111,13 +1113,26 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 "（NPU 声码器校验在 ${RvcNpuGrey.LOW_DB.toInt()}–${RvcNpuGrey.HIGH_DB.toInt()} dB 灰区未通过：${if (choice == RvcNpuGrey.Choice.NEON) "改用 NEON fp16" else "NEON 跟不上，按原逻辑，音质可能下降"}）")
             if (choice == RvcNpuGrey.Choice.NEON) greyPick = neon?.first
         }
+        // 延迟高反馈 12-21：设置是 NPU 但天玑 NPU 声码器本身用不了（试跑失败、建模型失败等，不是校验不过）→ 先试 NEON，
+        // NEON 没建成或不比 ORT 整图快才用 ORT（以前设成 NPU 不建 NEON 候选，直接落 ORT）
+        val failReason = if (fixed == null && grey == null && cands.none { it.first.kind == "NPU" } && npuVocFailed()) npuFail.get() else null
+        vocFailMark = if (failReason != null) NPU_VOC_FAIL_NOTE else ""
+        if (failReason != null) {
+            var neon = cands.firstOrNull { it.first.kind == "NEON" }
+            if (neon == null) runCatching { buildVoc(open(pick.name), netG!!) }.onFailure { L.e("live NEON 声码器准备失败（NPU 声码器不可用的退路）", it) }.getOrNull()
+                ?.let { vp -> bench(vp, ph0, LEN)?.let { ms -> neon = vp to ms; cands += vp to ms } ?: vp.close() }
+            val choice = NpuVocFallback.choose(neon?.second, ortMs)
+            L.w("RVC_NPU_FALLBACK reason=$failReason neonMs=${neon?.second ?: "-"} ortMs=$ortMs blockMs=${BLOCK * 10} choice=$choice" +
+                "（NPU 声码器不可用：先试 NEON，${if (choice == NpuVocFallback.Choice.NEON) "改用 NEON fp16" else "NEON 没建成或不比 ORT 整图快，用 ORT 整图"}）")
+            if (choice == NpuVocFallback.Choice.NEON) greyPick = neon?.first
+        }
         val forced = cands.firstOrNull { it.first === greyPick } ?: cands.firstOrNull { (vocoder == 2 && it.first.kind == "NEON") || (vocoder == 3 && it.first.kind == "NPU") }
         val best = forced ?: cands.minByOrNull { it.second }?.takeIf { ortMs < 0 || it.second * 100 < ortMs * 95 }
         for ((vp, _) in cands) if (vp !== best?.first) vp.close()
         if (best != null) {
             voc = best.first; synMs = best.second; vocNote = if (best.first.kind == "NPU") " · NPU 声码器" else " · NEON 声码器"
             if (grey != null) vocNote += greyNote(grey, best.first.kind)
-            L.i("live 声码器：用 ${best.first.kind}${if (greyPick != null && best.first === greyPick) "（NPU 灰区退路）" else if (forced != null) "（设置指定）" else "（${best.second}ms，ORT 整图 ${ortMs}ms）"}")
+            L.i("live 声码器：用 ${best.first.kind}${if (failReason != null && best.first === greyPick) "（NPU 声码器不可用的退路）" else if (greyPick != null && best.first === greyPick) "（NPU 灰区退路）" else if (forced != null) "（设置指定）" else "（${best.second}ms，ORT 整图 ${ortMs}ms）"}")
         } else if (vocoder != 1) {
             if (grey != null) vocNote = " · ORT 整图" + greyNote(grey, "ORT")
             L.i("live 声码器：用 ORT 整图（${ortMs}ms）${if (cands.isNotEmpty()) "，拆分通路不更快" else ""}")
@@ -1143,7 +1158,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
         firstSpeechBenchMs = if (featMs > 0 && synMs > 0) featMs + synMs else 0L
         val tier = if (BLOCK <= 25) "高级" else if (BLOCK <= 30) "标准" else "省电"
-        benchSummary = (if (compatOf(netG!!) != null) "兼容模式·" else "") + "${tier}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote" +
+        benchSummary = (if (compatOf(netG!!) != null) "兼容模式·" else "") + "${tier}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote$vocFailMark" +
             (if (hubNpuNote.isEmpty()) "" else " · $hubNpuNote") + (if (resume) " · 沿用本次降档" else "")
         L.i("live 选用 ${pick.name} → $benchSummary")
         // phone15：第三段 fail = 有拆分通路（NPU/NEON）不是「更慢」而是「试跑出错」（如 QNN 6031/6033，NPU 被占用或上下文没释放）。
@@ -1267,7 +1282,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 if (!running) return@execute
                 CUT = 0
                 resetRuntimeSchedule()
-                benchSummary = "标准档(高级跟不上自动退回)：每步 ${BLOCK * 10}ms"
+                benchSummary = "标准档(高级跟不上自动退回)：每步 ${BLOCK * 10}ms$vocFailMark"
                 L.i("live 已退回标准档，每步 ${BLOCK * 10}ms（本次运行有效）")
                 health.reset(); startT = System.nanoTime()
                 onConfig?.invoke(BLOCK * 10)
@@ -1389,7 +1404,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     bindHintPools(next.hints)
                     resetRuntimeSchedule()
                     benchSummary = (if (restore) "标准档(已恢复)" else "省电档(自动)") + "：每步 ${BLOCK * 10}ms" +
-                        (voc?.let { " · ${it.kind} 声码器" } ?: "")
+                        (voc?.let { " · ${it.kind} 声码器" } ?: "") + vocFailMark
                     if (restore) L.i("RVC_TIER_TRIAL action=RESTORED model=$curName blockMs=${BLOCK * 10} backend=${voc?.kind ?: "ORT"} source=resident requestToCommitMs=${(System.nanoTime() - started) / 1_000_000}")
                     else L.i("live 已自动降档到 $curName，每步 ${BLOCK * 10}ms（本次运行有效，下次开始仍按测速结果）")
                     runCatching { onConfig?.invoke(BLOCK * 10) }.onFailure { L.e("live 降档通知失败", it) }
@@ -1764,7 +1779,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 if (newHub != null) { oldHub = hubert; hubert = newHub; hubertNpu = newHubNpu; benchFeatMs = 0 }
                 if (newMtkHub != null) {
                     // 断音反馈 12-22：本次运行已因慢返回不用 NPU HuBERT 时，新维度的也不换上
-                    if (hubSlow.off) { val om = mtkHub; mtkHub = null; runCatching { om?.close() }; runCatching { newMtkHub?.close() } }
+                    if (hubSlow.off) { val om = mtkHub; mtkHub = null; runCatching { om?.close() }; runCatching { newMtkHub.close() } }
                     else { val om = mtkHub; mtkHub = newMtkHub; hubNpuFails.set(0); runCatching { om?.close() } }
                     dropParkedNpu(rm = false)
                 }
@@ -1838,8 +1853,19 @@ class LiveRvc(private val open0: (String) -> Any?) {
             } else {
                 if ((vocoder == 0 || vocoder == 2) && (liveBackend == null || liveBackend == "NEON") && !stale()) runCatching { buildVoc(f, ns) }.onFailure { L.e("live NEON 声码器准备失败", it) }.getOrNull()
                     ?.let { vp -> bench(vp)?.let { cands += vp to it } ?: vp.close() }
-                if ((vocoder == 0 || vocoder == 3) && (liveBackend == null || liveBackend == "NPU") && !stale()) runCatching { buildNpu(f, ns, ph, pi, pf) }.onFailure { L.e("live NPU 声码器准备失败", it) }.getOrNull()
+                npuFail.set(null); vocFailMark = ""
+                if ((vocoder == 0 || vocoder == 3) && (liveBackend == null || liveBackend == "NPU") && !stale()) runCatching { buildNpu(f, ns, ph, pi, pf) }.onFailure { npuFail.set("error"); L.e("live NPU 声码器准备失败", it) }.getOrNull()
                     ?.let { vp -> bench(vp)?.let { cands += vp to it } ?: vp.close() }
+                // 延迟高反馈 12-21：设置是 NPU、天玑 NPU 声码器本身不可用 → 先试 NEON（同 load）
+                if (cands.none { it.first.kind == "NPU" } && npuVocFailed() && !stale()) {
+                    var neon = cands.firstOrNull { it.first.kind == "NEON" }
+                    if (neon == null) runCatching { buildVoc(f, ns) }.onFailure { L.e("live NEON 声码器准备失败（NPU 声码器不可用的退路）", it) }.getOrNull()
+                        ?.let { vp -> bench(vp)?.let { ms -> neon = vp to ms; cands += vp to ms } ?: vp.close() }
+                    val choice = NpuVocFallback.choose(neon?.second, ortMs)
+                    L.w("RVC_NPU_FALLBACK reason=${npuFail.get()} neonMs=${neon?.second ?: "-"} ortMs=$ortMs blockMs=${(nl - XF_FR) * 10} choice=$choice（热切换）")
+                    vocFailMark = NPU_VOC_FAIL_NOTE
+                    if (choice == NpuVocFallback.Choice.NEON) greyPick = neon?.first
+                }
                 // 自动：NPU 灰区没通过且 NEON 跟得上 → 用 NEON（rt-overload）
                 if (vocoder == 0 && cands.none { it.first.kind == "NPU" }) npuGrey.get()?.takeIf { RvcNpuGrey.grey(it) }?.let { snr ->
                     grey = snr
@@ -1890,7 +1916,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val blockMs = (frames - XF_FR) * 10
         NeonVocoder.lastOom = false
         var oom = false
+        npuFail.set(null); vocFailMark = ""
         val npu = runCatching { buildNpu(f, ns, ph, pi, pf) }.onFailure {
+            if (it !is OutOfMemoryError) npuFail.set("error")
             if (it is OutOfMemoryError) oom = true
             L.e("live NPU 声码器准备失败${if (it is OutOfMemoryError) "（内存不足：${NeonVocoder.heapLine()}，旧音色释放后重试）" else ""}", it)
         }.getOrNull()
@@ -1899,6 +1927,17 @@ class LiveRvc(private val open0: (String) -> Any?) {
         if (npu != null) {
             val ms = bench(npu) ?: run { npu.close(); return HotVoc(null, 0, null) }
             return HotVoc(npu, ms, null)
+        }
+        // 延迟高反馈 12-21：天玑 NPU 声码器本身不可用 → 先试 NEON；这里没有 ORT 测速，按灰区同一口径（跟得上块长才用）
+        if (npuVocFailed()) {
+            val neon = runCatching { buildVoc(f, ns) }.onFailure { L.e("live NEON 声码器准备失败（NPU 声码器不可用的退路）", it) }.getOrNull()
+            val neonMs = neon?.let(bench)
+            val ok = RvcNpuGrey.keepsUp(neonMs, lastFeatMs.takeIf { it > 0 } ?: benchFeatMs, blockMs, serial)
+            L.w("RVC_NPU_FALLBACK reason=${npuFail.get()} neonMs=${neonMs ?: "-"} blockMs=$blockMs serial=$serial choice=${if (ok) "NEON" else "ORT"}（热切换，后台准备）")
+            vocFailMark = NPU_VOC_FAIL_NOTE
+            if (ok && neon != null && neonMs != null) return HotVoc(neon, neonMs, null)
+            neon?.close()
+            return HotVoc(null, 0, null)
         }
         val snr = npuGrey.get()?.takeIf { RvcNpuGrey.grey(it) } ?: return HotVoc(null, 0, null)
         val neon = runCatching { buildVoc(f, ns) }.onFailure { L.e("live NEON 声码器准备失败（NPU 灰区退路）", it) }.getOrNull()
@@ -1914,7 +1953,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private fun hotSummary(synMs: Long, compat: Boolean, vocNote: String): String {
         val featMs = benchFeatMs
         val tn = if (BLOCK <= 25) "高级" else if (BLOCK <= 30) "标准" else "省电"
-        return (if (compat) "兼容模式·" else "") + "${tn}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote"
+        return (if (compat) "兼容模式·" else "") + "${tn}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote$vocFailMark"
     }
 
     fun stop() {
@@ -2943,6 +2982,13 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     /** 本线程最近一次 [buildNpu] 因校验 SNR 不够被拒时的 SNR（灰区退路用，rt-overload） */
     private val npuGrey = ThreadLocal<Double?>()
+    /** 延迟高反馈 12-21：本线程上次准备天玑 NPU 声码器为什么没成（MtkVocoder.lastFail，"error" = 准备时抛异常）；null = 成功 / 没试 */
+    private val npuFail = ThreadLocal<String?>()
+    /** 档位说明末尾的「NPU 声码器不可用」标记：设为 NPU 却退到了 NEON / ORT 时非空，换上 NPU 声码器时清掉（降档等改写说明时也带上） */
+    @Volatile private var vocFailMark = ""
+
+    /** 天玑 + 声码器设为 NPU、NPU 声码器本身不可用（不是 SNR 校验不过）：改走 NEON 优先（[NpuVocFallback]） */
+    private fun npuVocFailed(): Boolean = vocoder == 3 && MtkVocoder.supported && NpuVocFallback.failed(npuFail.get())
 
     /** 摘要里的灰区提示。界面按「NPU 校验」识别并显示一行说明（V2App） */
     private fun greyNote(snr: Double, kind: String) =
@@ -2961,7 +3007,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     /** 骁龙 NPU 声码器通路：QNN 库在注入进程里才有（qnnDir） */
     private fun buildNpu(f: Any?, owner: OrtSession, ph: FloatArray, pi: LongArray, pf: FloatArray): VocPath? {
-        npuGrey.set(null)
+        npuGrey.set(null); npuFail.set(null)
         if (MtkVocoder.supported) return buildMtk(f, owner, ph, pi, pf)
         val dir = runCatching { qnnDirProvider?.invoke() }.onFailure { L.e("live NPU：取 QNN 组件失败", it) }.getOrNull() ?: run { if (vocoder == 3) L.w("live NPU 声码器：没有 QNN 组件（在 AI 页「高级」里下载）或本机不支持"); return null }
         if (f !is File) return null
@@ -3015,7 +3061,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     (ref ?: NeonVocoder.open(sp.blob, effS, false).also { ref = it }).run(a, b, c, d)
                 }
             } finally { runCatching { ref?.close() } }
-            if (dec == null) { npuGrey.set(if (npuGreyNeon) MtkVocoder.lastRejectSnr() else null); pre.closeOwned(); return null }
+            if (dec == null) { npuGrey.set(if (npuGreyNeon) MtkVocoder.lastRejectSnr() else null); npuFail.set(MtkVocoder.lastFail()); pre.closeOwned(); return null }
             L.i("live 天玑 NPU 声码器就绪 ${f.name}：${dec.desc}，用时 ${(System.nanoTime() - t) / 1_000_000}ms")
             return VocPath(owner, pre, sp, dec.desc, "NPU", { a, b, c, d -> dec.run(a, b, c, d) }, { dec.close() })
         } catch (e: Throwable) { pre.closeOwned(); throw e }

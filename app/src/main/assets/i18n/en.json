@@ -1909,6 +1909,8 @@
   "游戏降低画质和帧率": "Lower game graphics and frame rate",
   "换轻量音色，或关掉检索和降噪": "Use a lighter voice, or turn off index and denoise",
   "换有线耳机": "Use wired headphones",
+  "声码器设成了「NPU」，但本机这次没能用上 NPU，合成改在 CPU 上做，延迟因此偏高。建议把「声码器」改成「自动」，停止变声后再做一次「性能测试」": "Vocoder is set to \"NPU\", but the NPU could not be used on this device this time, so synthesis runs on the CPU and latency is higher. Set \"Vocoder\" to \"Auto\", then stop voice changing and run \"Benchmark\" again",
+  "声码器改为「自动」": "Set vocoder to Auto",
   "还是觉得高": "Still too high",
   "延迟太高？": "Latency too high?",
   "延迟只影响说话衔接，不影响对方听到的音质；开黑、语音聊天等大部分场景不必在意。": "Latency only affects conversational timing, not the sound quality others hear. For gaming voice chat and most calls it's fine.",

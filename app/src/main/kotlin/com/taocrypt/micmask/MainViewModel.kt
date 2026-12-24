@@ -4247,7 +4247,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun latencyCheck(): Pair<LatencySnapshot, LatencyReport> {
         val bench = _state.value.liveBench
         val backend = Regex("NPU|NEON|ORT|兼容模式").findAll(bench).map { it.value }.distinct().joinToString("+")
-        return LatencyProbe.run(ctx, _state.value.aiTier, backend)
+        // 延迟高反馈 12-21：声码器设为 NPU 却退到了 NEON / ORT（档位说明带标记）→ 自检第一条建议改声码器设置，不劝换手机
+        val npuVocFailed = LatencyAdvisor.npuVocMissing(aiVocoder(), com.taocrypt.micmask.inject.MicInjector.liveOn, bench)
+        return LatencyProbe.run(ctx, _state.value.aiTier, backend, npuVocFailed)
     }
 
     /** dl-net-hint：下载失败像网络问题时，在错误文案后加一句（并弹一次网络说明，同一次下载只弹一次） */

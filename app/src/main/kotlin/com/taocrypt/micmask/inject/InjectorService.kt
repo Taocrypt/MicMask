@@ -452,8 +452,10 @@ class InjectorService : Binder {
                     liveExternal = head.external
                     val primeReq = head.primeMs.coerceIn(20, 1500)
                     // 传音接收：音源是远端音频，不沿用 AI 引擎定档的预缓冲（tierPrimeMs 可能是上一次 AI 变声留下的 330 ms+）
-                    livePrimeMs = if (linkRx) primeReq else maxOf(primeReq, tierPrimeMs)
                     val rvcHere = head.rvcHere
+                    // 延迟高反馈 12-21：本进程推理且引擎已定档 → 直接用定档值（热启动不回调 onConfig；以前取 max(380, 330) = 380）
+                    livePrimeMs = com.taocrypt.micmask.LivePrime.start(linkRx, rvcHere, primeReq, tierPrimeMs)
+                    if (rvcHere && !linkRx) slog('I', "开播预缓冲：请求 ${primeReq}ms 定档 ${tierPrimeMs}ms → 用 ${livePrimeMs}ms")
                     liveRvcHere = rvcHere
                     if (data.dataAvail() >= 16) readTune(data)
                     micRing.clear(); outRing.clear()
