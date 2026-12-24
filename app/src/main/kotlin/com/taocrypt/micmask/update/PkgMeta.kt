@@ -34,6 +34,9 @@ internal object PkgMeta {
 
     fun flagged(k: Kind) = k == Kind.B
 
+    /** 启动提示：只看 [k] 与启动门槛 [ready]，不参与版本比较 */
+    fun notice(k: Kind, ready: Boolean) = flagged(k) && ready
+
     /** 日志一行（短码） */
     fun line(k: Kind, err: Throwable? = null) = "pm:" + k.code + (err?.let { " " + it.javaClass.simpleName } ?: "")
 }

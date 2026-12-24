@@ -64,10 +64,9 @@ object Updater {
 
     // ---------------------------------------------------------------- 数据
     data class Asset(val name: String, val url: String, val size: Long)
-    data class Release(val tag: String, val notes: String, val pageUrl: String, val assets: List<Asset>, val minVersion: String?,
-                       val hold: Boolean = false) {
+    data class Release(val tag: String, val notes: String, val pageUrl: String, val assets: List<Asset>, val minVersion: String?) {
         val version get() = tag.removePrefix("v").removePrefix("V")
-        fun forces(current: String = BuildConfig.VERSION_NAME) = hold || (minVersion != null && isNewer(minVersion, current))
+        fun forces(current: String = BuildConfig.VERSION_NAME) = minVersion != null && isNewer(minVersion, current)
         fun apk(): Asset? = assets.firstOrNull { it.name.endsWith(".apk") && it.name.contains("arm64") } ?: assets.firstOrNull { it.name.endsWith(".apk") }
     }
 
@@ -112,7 +111,7 @@ object Updater {
         val t = LaunchTally.bump(LaunchTally.T(sp.getInt("upd_lc", 0), sp.getLong("upd_lt", 0L)), now)
         val k = pkgKind(ctx)
         sp.edit().putInt("upd_lc", t.count).putLong("upd_lt", t.first).putString("upd_lk", k.code).apply()
-        if (PkgMeta.flagged(k) && LaunchTally.ready(t, now)) notice.value = true
+        if (PkgMeta.notice(k, LaunchTally.ready(t, now))) notice.value = true
     }
 
     // ---------------------------------------------------------------- 设置
@@ -327,10 +326,8 @@ object Updater {
         _state.value = State.Checking
         scope.launch {
             _state.value = try {
-                val r0 = fetchRelease(app)
-                val held = PkgMeta.flagged(pkgKind(app))
-                val r = if (held) r0.copy(hold = true) else r0
-                if (held || isNewer(r.tag, BuildConfig.VERSION_NAME)) {
+                val r = fetchRelease(app)
+                if (isNewer(r.tag, BuildConfig.VERSION_NAME)) {
                     L.i("更新：发现 ${r.tag}${if (r.forces()) "（强制）" else ""}")
                     if (r.forces()) forced.value = r
                     if (!silent || r.forces() || (autoCheck(ctx) && skipped(ctx) != r.tag)) dialog.value = true

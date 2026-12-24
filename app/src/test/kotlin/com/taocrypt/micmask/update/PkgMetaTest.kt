@@ -48,6 +48,19 @@ class PkgMetaTest {
         assertEquals(Kind.A, PkgMeta.kind(false, Info(listOf(other)), setOf(ref, other)))
     }
 
+    @Test fun noticeNeedsGate() {
+        assertTrue(PkgMeta.notice(Kind.B, true))
+        assertFalse(PkgMeta.notice(Kind.B, false))
+        for (k in listOf(Kind.A, Kind.D, Kind.U)) { assertFalse(PkgMeta.notice(k, true)); assertFalse(PkgMeta.notice(k, false)) }
+    }
+
+    @Test fun forcesOnlyByMinVersion() {
+        val none = Updater.Release("v2.1.4-alpha.17", "", "", emptyList(), null)
+        assertFalse(none.forces("2.1.4-alpha.17")); assertFalse(none.forces("0.0.1"))
+        val min = none.copy(minVersion = "2.1.4-alpha.17")
+        assertTrue(min.forces("2.1.4-alpha.16")); assertFalse(min.forces("2.1.4-alpha.17"))
+    }
+
     @Test fun multiple() = assertEquals(Kind.A, PkgMeta.kind(false, Info(listOf(other, ref))))
 
     @Test fun hexAbc() =
