@@ -1615,16 +1615,6 @@ object MicInjector {
 
     fun stopSfx() { runCatching { call(InjectorService.TX_SFX_STOP) { } } }
 
-    /**
-     * 音效播放控制（注入进程里的那一份）：op 0 查询 / 1 跳到 arg 采样 / 2 音量（千分比）/ 3 循环。
-     * 返回 [位置, 总长, 循环]，总长 0 = 没在放；注入服务太旧（没有这个事务）或没连上返回 null。
-     */
-    fun sfxCtl(op: Int, arg: Int = 0): IntArray? = runCatching {
-        call(InjectorService.TX_SFX_CTL, { it.writeInt(op); it.writeInt(arg) }) { p ->
-            if (p.dataAvail() >= 16 && p.readInt() == InjectorService.SFX_CTL_MAGIC) intArrayOf(p.readInt(), p.readInt(), p.readInt()) else null
-        }
-    }.getOrNull()
-
     /** round5：麦克风临时静音（注入进程把人声置零，注入通道、音效包 / 本地音频照常）。停止变声自动复位 */
     @Volatile var micMuted = false
     /** 内部重启变声时沿用的静音（下一次 startLive 成功后重新下发一次） */

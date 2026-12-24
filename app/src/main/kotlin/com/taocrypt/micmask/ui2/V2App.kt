@@ -2459,9 +2459,6 @@ private fun SfxSelBar(vm: MainViewModel, st: UiState, sel: Set<String>, all: Lis
                     onClick = { vm.sfxSelSet(if (sel.containsAll(ids)) emptySet() else ids) }, modifier = Modifier.weight(1f))
                 TextButton(tr("重命名"), enabled = sel.size == 1, onClick = { vm.sfxRename(sel.first()) }, modifier = Modifier.weight(1f))
             }
-            // 2.1.4-alpha.18：「常用」素材排在悬浮窗音效区最上面
-            TextButton(if (sel.isNotEmpty() && st.sfxFav.containsAll(sel)) tr("取消常用") else tr("设为常用（悬浮窗置顶）"), enabled = sel.isNotEmpty(),
-                onClick = { vm.toggleFavSelected() }, modifier = Modifier.fillMaxWidth())
             // round5：移动到其他分组（只在音效包页；本地音频不分组）
             if (st.sfxTab == 0) TextButton(tr("移动到分组"), enabled = sel.isNotEmpty(), onClick = { move = true }, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
