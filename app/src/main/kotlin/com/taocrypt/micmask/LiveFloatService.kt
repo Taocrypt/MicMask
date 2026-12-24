@@ -249,9 +249,15 @@ class LiveFloatService : Service() {
      */
     private fun capAutoHeight() {
         if (!::panel.isInitialized || Prefs.main(applicationContext).getInt("lf_panel_h", 0) > 0) return
-        val maxH = (screen().second * 0.78f).toInt()
         val l = panel.layoutParams as? LinearLayout.LayoutParams ?: return
-        if (maxH > 0 && panel.height > maxH) { l.height = maxH; panel.layoutParams = l; bodyScroll?.layoutParams = scrollLp(maxH) }
+        // 先放回随内容，量完再决定要不要封顶：内容变少、横屏转回竖屏后不会一直卡在上次封顶的高度
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        if (l.height != wrap) { l.height = wrap; panel.layoutParams = l; bodyScroll?.layoutParams = scrollLp(wrap) }
+        panel.post {
+            val maxH = (screen().second * 0.78f).toInt()
+            if (maxH > 0 && panel.height > maxH) { l.height = maxH; panel.layoutParams = l; bodyScroll?.layoutParams = scrollLp(maxH) }
+            place(false)
+        }
     }
 
     private fun panelH() = Prefs.main(applicationContext).getInt("lf_panel_h", 0).let { if (it <= 0) ViewGroup.LayoutParams.WRAP_CONTENT else minOf(dp(it), screen().second - dp(80)) }
@@ -520,7 +526,7 @@ class LiveFloatService : Service() {
         if (speaker) paintRec(st)
         val modeKey = "$mode|$on|$speaker|${System.identityHashCode(vm)}|${st != null}|${st?.liveMonitor}|${st?.liveAec}|" +
             "${on && MicInjector.liveOn}|${on && MicInjector.liveOn && MicInjector.micMuted}|${st?.aiPostFx}|" +
-            "${runCatching { com.taocrypt.micmask.inject.MicInjector.shizukuGranted() }.getOrDefault(false)}"
+            "${runCatching { com.taocrypt.micmask.inject.MicInjector.shizukuGranted() }.getOrDefault(false)}|${tr("耳返")}"
         if (force || modeKey != lastModeKey) {
             lastModeKey = modeKey
             modeRow.removeAllViews()
