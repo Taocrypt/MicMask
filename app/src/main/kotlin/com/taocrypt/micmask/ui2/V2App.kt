@@ -2704,11 +2704,11 @@ private fun KxPluginTab(vm: MainViewModel, st: UiState) {
         if (searchOpen) CompactSearchField(q, { q = it.take(40).replace("\n", "") }, tr("搜索名称/拼音"), Modifier.weight(1f))
         else Text(tr("搜索插件") + " · " + tr("排序：{0}", sortName), Modifier.weight(1f).clickable { searchOpen = true; pf.edit().putBoolean("kx_tab_search_open", true).apply() }.padding(vertical = 6.dp),
             fontSize = 13.sp, color = Summary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        // test15：App 内插件页的排序按钮原来是浅底 + 默认文字色（浅色主题下是黑色），与悬浮面板不一致 → 主色底 + 白色图标
+        // test15：App 内插件页的排序按钮主色底 + 白色图标；test16：图标改 90% 白、去掉加粗
         Box(Modifier.padding(start = 6.dp).height(KX_SEARCH_H).widthIn(min = KX_SEARCH_H).clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.primary).clickable { cycleSort() }.padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center) {
-            Text(when (sort) { com.taocrypt.micmask.kx.KxSort.ASC -> "A↓"; com.taocrypt.micmask.kx.KxSort.DESC -> "Z↓"; else -> "≡" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                color = androidx.compose.ui.graphics.Color.White)
+            Text(when (sort) { com.taocrypt.micmask.kx.KxSort.ASC -> "A↓"; com.taocrypt.micmask.kx.KxSort.DESC -> "Z↓"; else -> "≡" }, fontSize = 13.sp,
+                color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f))
         }
     }
     var open by remember(st.kxCur) { mutableStateOf(setOf<Int>()) }

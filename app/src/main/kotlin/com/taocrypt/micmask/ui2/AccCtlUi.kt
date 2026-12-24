@@ -50,7 +50,7 @@ object AccIcons {
     /** 在以 ([cx],[cy]) 为中心、边长 [s] 的方格里画 [kind]，颜色 [color] */
     fun draw(c: ACanvas, kind: Int, cx: Float, cy: Float, s: Float, color: Int) {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.FILL }
-        val st = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.STROKE; strokeWidth = s * 0.1f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        val st = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.STROKE; strokeWidth = s * 0.075f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
         val u = s / 24f
         fun tri(x0: Float, y0: Float, x1: Float, y1: Float, x2: Float, y2: Float) = Path().apply { moveTo(cx + x0 * u, cy + y0 * u); lineTo(cx + x1 * u, cy + y1 * u); lineTo(cx + x2 * u, cy + y2 * u); close() }
         when (kind) {

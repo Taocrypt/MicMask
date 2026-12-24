@@ -485,10 +485,8 @@ class KxMixerService : Service() {
             isClickable = true
         }
         val toggle = IconView("@chev", ic).apply { contentDescription = tr("搜索") }
-        // test15 修：test14 只把排序图标从默认 0xE6FFFFFF（90% 白）改成 0xFFFFFFFF，几乎看不出差别，而且线条细（1.8/24）显灰。
-        // 现在：皮肤 styles.types.search 显式写了 iconColor 才用皮肤色，否则纯白；线条加粗到 2.4/24，任何皮肤底色上都清楚
-        val skinIc = res?.loaded?.r?.styles?.types?.get("search")?.iconColor?.takeIf { (it ushr 24) >= 0x30 }
-        val sort = IconView("@sort", skinIc ?: 0xFFFFFFFF.toInt(), stroke = 2.4f).apply { contentDescription = tr("排序") }
+        // test16：排序图标改回 90% 白（0xE6FFFFFF，不随皮肤 iconColor），线条恢复原来的细线宽（1.8/24，与同行 ▾ / × 一致）
+        val sort = IconView("@sort", 0xE6FFFFFF.toInt()).apply { contentDescription = tr("排序") }
         fun apply() {
             val open = searchOpen
             field.visibility = if (open) View.VISIBLE else View.GONE
