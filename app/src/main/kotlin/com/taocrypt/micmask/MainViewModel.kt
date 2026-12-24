@@ -305,6 +305,10 @@ data class UiState(
     val accLenMs: Int = 0,
     val accDecoding: Float = -1f,
     val accLoop: Boolean = false,
+    /** test14：导入伴奏播放列表、当前首 id、循环方式（AccLoop）；accName / accLenMs / accLoop 由当前首与方式推出 */
+    val accItems: List<AccItem> = emptyList(),
+    val accCur: String = "",
+    val accLoopMode: Int = AccLoop.ONE,
     val accVol: Float = 1f,
     val accCapPkgs: List<String> = emptyList(),
     /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
@@ -1706,13 +1710,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ test13：调音台 / 伴奏
     private val accDir get() = java.io.File(ctx.filesDir, "acc").apply { mkdirs() }
-    private val accFile get() = java.io.File(accDir, "current.pcm")
+    /** test14：当前首的解码文件（列表空 / 文件丢了 = 不存在的路径） */
+    private val accFile get() = accFileOf(_state.value.accCur)
+    private fun accFileOf(id: String) = java.io.File(accDir, if (id.isEmpty()) "none.pcm" else "$id.pcm")
     private fun initMix() {
         val raw = prefs.getString("mix_cfg", null)?.split(',')?.mapNotNull { it.toFloatOrNull() }?.toFloatArray()
+        // test14：旧版只有一首 current.pcm → 迁移成列表第一首
+        val legacy = java.io.File(accDir, "current.pcm")
+        if (legacy.isFile && prefs.getString("acc_list", null) == null) {
+            val id = AccList.newId(System.currentTimeMillis(), 0)
+            if (legacy.renameTo(java.io.File(accDir, "$id.pcm"))) prefs.edit().putString("acc_list", AccList.encode(listOf(AccItem(id, prefs.getString("acc_name", "").orEmpty().ifEmpty { "1" }, prefs.getInt("acc_len_ms", 0)))))
+                .putString("acc_cur", id).putInt("acc_loop_mode", if (prefs.getBoolean("acc_loop", false)) AccLoop.REPEAT_ONE else AccLoop.ONE).apply()
+        }
+        val items = AccList.decode(prefs.getString("acc_list", null)).filter { accFileOf(it.id).isFile }
+        val cur = prefs.getString("acc_cur", "").orEmpty().takeIf { c -> items.any { it.id == c } } ?: items.firstOrNull()?.id.orEmpty()
+        val mode = AccLoop.clamp(prefs.getInt("acc_loop_mode", AccLoop.ONE))
         _state.value = _state.value.copy(mix = com.taocrypt.micmask.inject.ConsoleMix.pad(raw).toList(), accSrc = prefs.getInt("acc_src", 0).coerceIn(0, 2),
-            accName = if (accFile.isFile) prefs.getString("acc_name", "").orEmpty() else "", accLenMs = if (accFile.isFile) prefs.getInt("acc_len_ms", 0) else 0,
-            accLoop = prefs.getBoolean("acc_loop", false), accVol = prefs.getFloat("acc_vol", 1f),
+            accVol = prefs.getFloat("acc_vol", 1f),
             accCapPkgs = prefs.getString("acc_cap_pkgs", "").orEmpty().split(',').filter { it.isNotBlank() })
+        setAccList(items, cur, mode, persist = false)
+    }
+    /** 更新列表状态（并推出 accName / accLenMs / accLoop）；[persist] 写 Prefs */
+    private fun setAccList(items: List<AccItem>, cur: String, mode: Int, persist: Boolean = true) {
+        val c = items.firstOrNull { it.id == cur }
+        _state.value = _state.value.copy(accItems = items, accCur = c?.id.orEmpty(), accLoopMode = mode,
+            accName = c?.name.orEmpty(), accLenMs = c?.lenMs ?: 0, accLoop = mode == AccLoop.REPEAT_ONE)
+        if (persist) prefs.edit().putString("acc_list", AccList.encode(items)).putString("acc_cur", c?.id.orEmpty()).putInt("acc_loop_mode", mode).apply()
     }
     private val mixExec = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "mix-ui").apply { isDaemon = true } }
     /** 抓取目标 uid（主空间） */
@@ -1725,7 +1748,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         mixExec.execute {
             runCatching {
                 if (!inj.mixSet(st.mix.toFloatArray())) { L.w("调音台：注入进程不支持（旧版本），跳过"); return@runCatching }
-                if (accFile.isFile) { inj.accLoad(accFile); inj.accCtl(4, if (st.accLoop) 1f else 0f); inj.accCtl(5, st.accVol) }
+                if (accFile.isFile) { inj.accLoad(accFile); inj.accCtl(4, if (st.accLoopMode == AccLoop.REPEAT_ONE) 1f else 0f); inj.accCtl(5, st.accVol) }
                 if (st.accSrc != 0) inj.accSource(st.accSrc, accCapUids(st.accCapPkgs), accCapMode())?.let { e -> L.w("伴奏来源下发失败：$e"); _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
             }.onFailure { L.w("调音台下发失败：${it.message}") }
         }
@@ -1768,39 +1791,109 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(accCapPkgs = pkgs); prefs.edit().putString("acc_cap_pkgs", pkgs.joinToString(",")).apply()
         if (_state.value.accSrc == 1) pushAccSrc()
     }
-    /** 导入伴奏：解码成 48k 单声道 s16le（只留当前一首），注入中就直接载入 */
-    fun importAcc(u: android.net.Uri) {
-        if (_state.value.accDecoding >= 0f) return
+    /** test14：导入伴奏（可多选）：逐首解码成 48k 单声道 s16le 加到列表末尾；列表原来是空的就选中第一首并（注入中）载入 */
+    fun importAcc(u: android.net.Uri) = importAccs(listOf(u))
+    fun importAccs(uris: List<android.net.Uri>) {
+        if (uris.isEmpty() || _state.value.accDecoding >= 0f) return
         _state.value = _state.value.copy(accDecoding = 0f)
         Thread {
-            runCatching {
+            val added = ArrayList<AccItem>(); val failed = ArrayList<String>()
+            uris.forEachIndexed { k, u ->
                 val name = runCatching { AudioIo.displayName(ctx, u) }.getOrNull() ?: u.lastPathSegment.orEmpty()
-                var last = 0L
-                val tmp = java.io.File(accDir, "decoding.pcm")
-                val r = AccDecode.decode(ctx, u, tmp) { f -> val now = android.os.SystemClock.uptimeMillis(); if (now - last > 200) { last = now; _state.value = _state.value.copy(accDecoding = f) } }
-                val inj = com.taocrypt.micmask.inject.MicInjector
-                if (inj.liveOn) inj.accLoad(null)
-                accFile.delete(); if (!tmp.renameTo(accFile)) throw IllegalStateException("rename")
-                val ms = (r.samples * 1000 / AccDecode.SR).toInt()
-                prefs.edit().putString("acc_name", name).putInt("acc_len_ms", ms).apply()
-                _state.value = _state.value.copy(accName = name, accLenMs = ms, accDecoding = -1f, toast = tr("已导入伴奏「{0}」", name))
-                L.i("伴奏导入：$name ${ms}ms")
-                if (inj.liveOn) mixExec.execute { inj.accLoad(accFile); inj.accCtl(4, if (_state.value.accLoop) 1f else 0f); inj.accCtl(5, _state.value.accVol) }
-            }.onFailure { e -> L.w("伴奏导入失败：${e.message}"); _state.value = _state.value.copy(accDecoding = -1f, toast = tr("伴奏导入失败：{0}", e.message ?: e.javaClass.simpleName)) }
+                runCatching {
+                    var last = 0L
+                    val id = AccList.newId(System.currentTimeMillis(), k)
+                    val tmp = java.io.File(accDir, "decoding.pcm")
+                    val r = AccDecode.decode(ctx, u, tmp) { f -> val now = android.os.SystemClock.uptimeMillis(); if (now - last > 200) { last = now; _state.value = _state.value.copy(accDecoding = (k + f) / uris.size) } }
+                    val dst = accFileOf(id); dst.delete()
+                    if (!tmp.renameTo(dst)) throw IllegalStateException("rename")
+                    val ms = (r.samples * 1000 / AccDecode.SR).toInt()
+                    val it = AccItem(id, name, ms)
+                    added += it
+                    val st = _state.value
+                    setAccList(st.accItems + it, st.accCur.ifEmpty { id }, st.accLoopMode)
+                    L.i("伴奏导入：$name ${ms}ms（${k + 1}/${uris.size}）")
+                }.onFailure { e -> failed += name; L.w("伴奏导入失败（$name）：${e.message}") }
+            }
+            val st = _state.value
+            _state.value = st.copy(accDecoding = -1f, toast = when {
+                failed.isNotEmpty() && added.isEmpty() -> tr("伴奏导入失败：{0}", failed.joinToString("、"))
+                failed.isNotEmpty() -> tr("已导入 {0} 首，{1} 首失败", added.size, failed.size)
+                added.size == 1 -> tr("已导入伴奏「{0}」", added[0].name)
+                else -> tr("已导入 {0} 首伴奏", added.size)
+            })
+            // 原来没有当前首（列表空）→ 刚选中的第一首载入注入进程
+            if (added.isNotEmpty() && added.any { it.id == st.accCur } && st.accItems.size == added.size) accLoadCur(play = false)
         }.start()
+    }
+    /** 把当前首交给注入进程（[play] = 载入后开始播放） */
+    private fun accLoadCur(play: Boolean) {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        if (!inj.liveOn) return
+        val f = accFile; val st = _state.value
+        mixExec.execute {
+            if (f.isFile) { inj.accLoad(f); inj.accCtl(4, if (st.accLoopMode == AccLoop.REPEAT_ONE) 1f else 0f); inj.accCtl(5, st.accVol); if (play) inj.accCtl(1) }
+            else inj.accLoad(null)
+        }
+    }
+    /** 切到列表里的某一首；[play] null = 保持原来的播放 / 暂停状态 */
+    fun selectAcc(id: String, play: Boolean? = null) {
+        val st = _state.value
+        if (st.accItems.none { it.id == id }) return
+        val wasPlaying = accWasPlaying
+        setAccList(st.accItems, id, st.accLoopMode)
+        L.i("伴奏切换 → ${st.accItems.first { it.id == id }.name}")
+        accLoadCur(play ?: wasPlaying)
+    }
+    /** 上一首 / 下一首（绕回） */
+    fun stepAcc(dir: Int) { val st = _state.value; AccList.step(st.accItems, st.accCur, dir)?.let { selectAcc(it) } }
+    fun removeAcc(id: String) {
+        val st = _state.value
+        val next = AccList.afterRemove(st.accItems, st.accCur, id)
+        val items = st.accItems.filter { it.id != id }
+        accFileOf(id).delete()
+        val curChanged = next != st.accCur
+        setAccList(items, next, st.accLoopMode)
+        if (curChanged) accLoadCur(play = false)
     }
     fun clearAcc() {
         mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accLoad(null) }
-        accFile.delete(); prefs.edit().remove("acc_name").remove("acc_len_ms").apply()
-        _state.value = _state.value.copy(accName = "", accLenMs = 0)
+        _state.value.accItems.forEach { accFileOf(it.id).delete() }
+        prefs.edit().remove("acc_name").remove("acc_len_ms").apply()
+        setAccList(emptyList(), "", _state.value.accLoopMode)
+    }
+    /** 循环方式：播完停 → 单曲循环 → 列表循环 */
+    fun setAccLoopMode(m: Int) {
+        val v = AccLoop.clamp(m); val st = _state.value
+        setAccList(st.accItems, st.accCur, v)
+        mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accCtl(4, if (v == AccLoop.REPEAT_ONE) 1f else 0f) }
     }
     /** 播放控制：0 卸载 1 播放 2 暂停 3 跳转（ms）4 循环 5 音量 */
     fun accCtl(cmd: Int, v: Float = 0f) {
         when (cmd) {
-            4 -> { _state.value = _state.value.copy(accLoop = v > 0.5f); prefs.edit().putBoolean("acc_loop", v > 0.5f).apply() }
+            4 -> { setAccLoopMode(if (v > 0.5f) AccLoop.REPEAT_ONE else AccLoop.ONE); return }
             5 -> { _state.value = _state.value.copy(accVol = v); prefs.edit().putFloat("acc_vol", v).apply() }
+            1 -> accWasPlaying = true
+            2 -> accWasPlaying = false
         }
         mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accCtl(cmd, v) }
+    }
+    /** test14：列表循环的「播完接下一首」——导入伴奏在播时每 400 ms 看一次电平应答，自然播完就切下一首并播放 */
+    @Volatile private var accWasPlaying = false
+    private val accWatch = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "acc-list").apply { isDaemon = true } }.apply {
+        scheduleWithFixedDelay({
+            runCatching {
+                val st = _state.value
+                val inj = com.taocrypt.micmask.inject.MicInjector
+                if (st.accSrc != 2 || !inj.liveOn || st.accItems.isEmpty()) { accWasPlaying = false; return@runCatching }
+                if (!accWasPlaying) return@runCatching
+                val mt = inj.mixMeter() ?: return@runCatching
+                if (AccList.endedNaturally(accWasPlaying, mt.playing, mt.posMs, mt.lenMs)) {
+                    accWasPlaying = false
+                    AccList.afterEnd(st.accItems, st.accCur, st.accLoopMode)?.let { id -> selectAcc(id, play = true); accWasPlaying = true }
+                } else if (!mt.playing && mt.lenMs > 0) accWasPlaying = false
+            }
+        }, 1000L, 400L, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
     // ------------------------------------------------------------------ kX 机架（feat/kx-rack）

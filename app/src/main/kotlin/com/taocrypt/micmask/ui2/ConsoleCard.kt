@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -201,7 +204,8 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
     val m = st.mix
     var askCap by remember { mutableStateOf(false) }
     var pickApps by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.importAcc(u) }
+    // test14：一次可选多个文件
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { us -> if (us.isNotEmpty()) vm.importAccs(us) }
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(tr("伴奏"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
@@ -231,22 +235,21 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                 Text(tr("请佩戴耳机：外放的伴奏会被麦克风再录一次。"), fontSize = 12.sp, color = summary)
             }
             2 -> {
-                SetRow(tr("伴奏文件"), st.accName.ifEmpty { tr("未选择") }) {
-                    SmallBtn(tr("选择"), outline = true) { picker.launch(arrayOf("audio/*")) }
-                    if (st.accName.isNotEmpty()) SmallBtn("×") { vm.clearAcc() }
-                }
+                AccListSection(vm, st) { picker.launch(arrayOf("audio/*")) }
                 if (st.accDecoding >= 0f) {
                     Text(tr("正在解码… {0}%", (st.accDecoding * 100).roundToInt()), fontSize = 12.sp, color = summary)
                     LinearProgressIndicator(progress = st.accDecoding)
                 }
-                if (st.accName.isNotEmpty()) {
+                if (st.accCur.isNotEmpty()) {
                     val playing = mt?.playing == true
                     val len = (mt?.lenMs?.takeIf { it > 0 } ?: st.accLenMs).coerceAtLeast(1)
                     var drag by remember { mutableFloatStateOf(-1f) }
                     val posMs = if (drag >= 0f) (drag * len).toInt() else (mt?.posMs ?: 0)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (st.accItems.size > 1) SmallBtn("⏮") { vm.stepAcc(-1) }
                         SmallBtn(if (playing) tr("暂停") else tr("播放"), primary = !playing) { vm.accCtl(if (playing) 2 else 1) }
-                        SmallBtn(tr("循环"), primary = st.accLoop) { vm.accCtl(4, if (st.accLoop) 0f else 1f) }
+                        if (st.accItems.size > 1) SmallBtn("⏭") { vm.stepAcc(1) }
+                        SmallBtn(accLoopLabel(st.accLoopMode), primary = st.accLoopMode != com.taocrypt.micmask.AccLoop.ONE) { vm.setAccLoopMode(com.taocrypt.micmask.AccLoop.next(st.accLoopMode)) }
                         Spacer(Modifier.weight(1f))
                         Text("${fmtMs(posMs)} / ${fmtMs(len)}", fontSize = 12.sp, color = summary, maxLines = 1)
                     }
@@ -285,6 +288,40 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
         }
     }
     if (pickApps) AccAppPicker(vm, st.accCapPkgs, { pickApps = false }) { vm.setAccCapPkgs(it); pickApps = false }
+}
+
+internal fun accLoopLabel(m: Int) = when (m) { com.taocrypt.micmask.AccLoop.REPEAT_ONE -> tr("单曲循环"); com.taocrypt.micmask.AccLoop.REPEAT_ALL -> tr("列表循环"); else -> tr("播完停止") }
+
+/** test14：导入伴奏列表：标题「伴奏文件（N）」+ 添加（可多选）/ 清空；每行 名称 + 时长，点一行切换（保持播放状态），× 删除；当前首高亮 */
+@Composable
+private fun AccListSection(vm: MainViewModel, st: UiState, add: () -> Unit) {
+    val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val primary = MiuixTheme.colorScheme.primary
+    var askClear by remember { mutableStateOf(false) }
+    SetRow(tr("伴奏文件"), if (st.accItems.isEmpty()) tr("未选择") else tr("{0} 首", st.accItems.size)) {
+        SmallBtn(tr("添加"), outline = true, onClick = add)
+        if (st.accItems.isNotEmpty()) SmallBtn(tr("清空")) { askClear = true }
+    }
+    if (st.accItems.isNotEmpty()) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        st.accItems.forEachIndexed { i, it ->
+            val cur = it.id == st.accCur
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (cur) primary.copy(alpha = 0.14f) else androidx.compose.ui.graphics.Color.Transparent)
+                .clickable { if (!cur) vm.selectAcc(it.id) }.padding(start = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (cur) "▶" else "${i + 1}", fontSize = 12.sp, color = if (cur) primary else summary, modifier = Modifier.width(22.dp))
+                Text(it.name, Modifier.weight(1f), fontSize = 13.sp, color = if (cur) primary else androidx.compose.ui.graphics.Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(fmtMs(it.lenMs), fontSize = 11.sp, color = summary, modifier = Modifier.padding(horizontal = 6.dp))
+                Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).clickable { vm.removeAcc(it.id) }, contentAlignment = Alignment.Center) {
+                    Text("×", fontSize = 14.sp, color = summary)
+                }
+            }
+        }
+    }
+    if (askClear) WindowDialog(show = true, title = tr("清空伴奏列表？"), summary = tr("会删除已导入的 {0} 首伴奏（原文件不受影响）。", st.accItems.size), onDismissRequest = { askClear = false }) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(tr("取消"), onClick = { askClear = false }, modifier = Modifier.weight(1f))
+            TextButton(tr("清空"), onClick = { askClear = false; vm.clearAcc() }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+        }
+    }
 }
 
 private fun appLabel(vm: MainViewModel, pkg: String): String = runCatching {

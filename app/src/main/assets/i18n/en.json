@@ -2950,5 +2950,13 @@
   "伴奏抓取方式": "Accompaniment capture method",
   "回环并照常外放（系统原生出声）；部分 App 禁止被捕获时抓不到": "Loopback while the system keeps playing normally; apps that forbid capture can't be captured",
   "只回环、由 MicMask 重新播放原声；能抓到更多 App，本机听到的原声多约几十毫秒延迟": "Loopback only, MicMask re-plays the original sound; captures more apps, but what you hear on the phone gets a few tens of ms extra latency",
-  "先用 scrcpy 方式，注册失败或有媒体在播却 3 秒抓不到声音时自动换 Quve 方式（反之亦然）": "Starts with the scrcpy method; if it fails to register, or media is playing but nothing is captured for 3 seconds, switches to the Quve method automatically (and vice versa)"
+  "先用 scrcpy 方式，注册失败或有媒体在播却 3 秒抓不到声音时自动换 Quve 方式（反之亦然）": "Starts with the scrcpy method; if it fails to register, or media is playing but nothing is captured for 3 seconds, switches to the Quve method automatically (and vice versa)",
+  "已导入 {0} 首，{1} 首失败": "Imported {0} tracks, {1} failed",
+  "已导入 {0} 首伴奏": "Imported {0} backing tracks",
+  "单曲循环": "Repeat one",
+  "列表循环": "Repeat all",
+  "播完停止": "Stop after track",
+  "{0} 首": "{0} tracks",
+  "清空伴奏列表？": "Clear the backing track list?",
+  "会删除已导入的 {0} 首伴奏（原文件不受影响）。": "This deletes the {0} imported backing tracks (your original files are not affected)."
 }
