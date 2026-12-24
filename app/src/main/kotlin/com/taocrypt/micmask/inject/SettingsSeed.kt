@@ -11,7 +11,7 @@ import android.os.IBinder
  * 注入进程是 app_process 起的（ActivityThread.systemMain），进程里的 Context 包名是 "android"，而进程 uid 是 2000（shell），
  * AMS 校验「调用包名属于调用 uid」失败；而且 systemMain 的 ApplicationThread 没登记到 AMS，普通 acquireProvider 本来也走不通。
  *
- * 处理：进程启动时用 getContentProviderExternal（ShellMain 交 binder 用的同一个接口，shell 可用）拿到 settings 的
+ * 处理：只在 startRecording 抛出这个异常时（不影响其他机型），用 getContentProviderExternal（ShellMain 交 binder 用的同一个接口，shell 可用）拿到 settings 的
  * IContentProvider，填进 Settings.Secure / Global / System 的 sProviderHolder.mContentProvider，之后进程里读设置
  * 不再走 acquireProvider。读系统设置时 SettingsProvider 对 uid < 10000 的调用方不校验包名（读码 AOSP，HyperOS 未核实）。
  * 失败不影响原流程（只是和以前一样）。
