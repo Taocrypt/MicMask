@@ -2920,7 +2920,7 @@
   "发送里的伴奏按人声链路延迟自动延后，与你的人声对齐；耳返里的伴奏不延后。": "Backing in Send is delayed automatically by the voice chain latency to line up with your voice; backing in the monitor is not delayed.",
   "抓取播放的伴奏": "Capture backing from playback",
   "请佩戴耳机：外放会被麦克风再录一次，对方会听到两遍伴奏。部分 App 禁止被捕获（或有版权保护），这种情况下抓不到声音。": "Please wear headphones: the speaker is picked up again by the mic, so others would hear the backing twice. Some apps forbid capture (or are copy-protected); in that case no sound is captured.",
-  "已戴耳机，开始": "Headphones on, start",
+  "确认开始": "Start",
   "抓取哪些 App 的播放": "Which apps' playback to capture",
   "不选 = 全部媒体 / 游戏声音（自动排除本 App 与目标聊天 App，避免回环）": "None selected = all media / game sound (this app and target chat apps are excluded automatically to avoid loops)",
   "全部媒体": "All media",

@@ -289,7 +289,7 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
         onDismissRequest = { askCap = false }) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(tr("取消"), onClick = { askCap = false }, modifier = Modifier.weight(1f))
-            TextButton(tr("已戴耳机，开始"), onClick = { askCap = false; vm.setAccSrc(1) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+            TextButton(tr("确认开始"), onClick = { askCap = false; vm.setAccSrc(1) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
         }
     }
     if (pickApps) AccAppPicker(vm, st.accCapPkgs, { pickApps = false }) { vm.setAccCapPkgs(it); pickApps = false }
