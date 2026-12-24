@@ -3803,6 +3803,7 @@ class InjectorService : Binder {
             val tapBuf = ShortArray(hop)
             var statT = System.nanoTime(); var rdMax = 0L; var wrMax = 0L; var obMin = Int.MAX_VALUE; var obMax = 0
             var lastUnder = 0L; var lastRec = -1; var liveDrop0 = liveDropSamples
+            var lastRecDet = ""   // fb-0038：上次记下的录音会话列表（目标数不变时会话增减也记一行）
             // 输出积压裁剪（alpha.9）：当前 1 s 窗口内 / 上一个完整窗口的输出缓冲最小值（-1 = 还没有完整窗口）
             var trimWinMin = Int.MAX_VALUE; var trimLastMin = -1; var trimWinT = System.nanoTime()
             var trimZeroLogNs = 0L; var lastQuietTrim = false
@@ -3848,7 +3849,10 @@ class InjectorService : Binder {
                     (if (rs != null) " 追速=${"%.3f".format(rs.first)} 起拍+$rxResyncSec" else "") +
                     (if (liveDropSamples != liveDrop0) " 写不进=${(liveDropSamples - liveDrop0) * 1000 / SR}ms" else ""))
                 rxResyncSec = 0; liveDrop0 = liveDropSamples
-                if (rc != lastRec) { slog('I', "目标录音数 $lastRec → $rc ${recDetail()}"); lastRec = rc }
+                // fb-0038：系统录屏等非目标录音（uid < 10000）不进目标数，开 / 关时以前没有记录；会话列表变了也记一行（每秒最多一行）
+                val recDet = recDetail()
+                if (rc != lastRec) { slog('I', "目标录音数 $lastRec → $rc $recDet"); lastRec = rc; lastRecDet = recDet }
+                else if (recDet != lastRecDet) { slog('I', "录音会话变化（目标录音数仍为 $rc）：$recDet"); lastRecDet = recDet }
                 echoTick(rec != null, rc)
                 if (shmActive) shmReport(rc)
                 if (liveRvcHere && !linkRx) {
@@ -5454,7 +5458,10 @@ class InjectorService : Binder {
         list.joinToString(prefix = "[", postfix = "]") { r ->
             val uid = g(r, "getClientUid") as? Int ?: -1
             val pkg = g(r, "getClientPackageName") ?: runCatching { pm?.getNameForUid(uid) }.getOrNull()
-            "uid=$uid $pkg src=${g(r, "getClientAudioSource")} 静音=${g(r, "isClientSilenced")} 设备=${(g(r, "getAudioDevice") as? android.media.AudioDeviceInfo)?.type}"
+            val dev = (g(r, "getAudioDevice") as? android.media.AudioDeviceInfo)?.type
+            // fb-0038：会话号区分同一 uid 的多路录音；设备 25（REMOTE_SUBMIX）= 被接到注入通道
+            "uid=$uid $pkg src=${g(r, "getClientAudioSource")} 静音=${g(r, "isClientSilenced")} 设备=$dev" +
+                (if (dev == android.media.AudioDeviceInfo.TYPE_REMOTE_SUBMIX) "(注入通道)" else "") + " 会话=${g(r, "getClientAudioSessionId")}"
         }
     }.getOrDefault("")
 
