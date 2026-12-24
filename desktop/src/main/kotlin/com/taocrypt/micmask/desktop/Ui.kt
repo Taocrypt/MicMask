@@ -1,7 +1,9 @@
 package com.taocrypt.micmask.desktop
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -87,6 +89,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 object ExportUi {
     var open by mutableStateOf(false)
     var lastMsg by mutableStateOf("")
+    /** 长按直接导出进行中（防连按） */
+    var quick by mutableStateOf(false)
     fun request() { Ui.show(); open = true }
 }
 
@@ -200,10 +204,12 @@ internal fun Section(title: String, modifier: Modifier = Modifier, content: @Com
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun Link(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun Link(text: String, enabled: Boolean = true, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+    val m = Modifier.clip(RoundedCornerShape(6.dp)).let { if (onLongClick == null) it.clickable(enabled = enabled, onClick = onClick) else it.combinedClickable(enabled = enabled, onLongClick = onLongClick, onClick = onClick) }
     Text(text, fontSize = S13, color = if (enabled) pri() else MiuixTheme.colorScheme.disabledOnSurface,
-        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 6.dp, vertical = 4.dp))
+        modifier = m.padding(horizontal = 6.dp, vertical = 4.dp))
 }
 
 @Composable
@@ -1734,7 +1740,19 @@ private fun LogPage() {
 /** 「导出日志」：先弹对话框填标题与问题描述，再打包到桌面并在资源管理器里选中 */
 @Composable
 private fun ExportLink() {
-    Link(tr("导出日志")) { ExportUi.open = true }
+    // 12-24（用户定）：长按「导出日志」跳过对话框直接导出（标题、问题描述留空），导出到同一位置并在资源管理器里选中
+    val qs = rememberCoroutineScope()
+    Link(tr("导出日志"), onLongClick = {
+        if (!ExportUi.quick) {
+            ExportUi.quick = true
+            qs.launch {
+                val r = withContext(Dispatchers.IO) { runCatching { DeskLog.exportWithReport("", "") } }
+                ExportUi.quick = false
+                r.onSuccess { ExportUi.lastMsg = tr("已导出：{0}", it.absolutePath); DeskLog.i("系统", "长按直接导出：${it.name}") }
+                    .onFailure { ExportUi.lastMsg = tr("导出失败：{0}", it.message ?: it.javaClass.simpleName); DeskLog.e("系统", "长按直接导出失败：${it.message}") }
+            }
+        }
+    }) { ExportUi.open = true }
     // 12-17：软件内反馈（后台没启用时灰掉，悬停说明见文字）
     Link(if (DeskBeacon.feedbackEnabled()) tr("反馈问题") else tr("反馈问题（未启用）"), enabled = DeskBeacon.feedbackEnabled()) { FeedbackUi.show() }
     if (ExportUi.lastMsg.isNotEmpty()) Text(ExportUi.lastMsg, fontSize = S12, color = sub())
