@@ -2980,5 +2980,6 @@
   "炸麦": "Mic Blast",
   "说话闪避": "Talk-over ducking",
   "说话时自动压低伴奏，停下约半秒后慢慢恢复": "Lowers the backing track while you talk and eases it back about half a second after you stop",
-  "压低": "Reduce"
+  "压低": "Reduce",
+  "闪避": "Ducking"
 }

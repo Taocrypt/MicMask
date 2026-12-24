@@ -1633,6 +1633,16 @@ object MicInjector {
         val lat = FloatArray(5) { -1f }
         for (i in 0 until 5) if (r.dataAvail() >= 4) lat[i] = r.readInt().toFloat()
         if (on == 0) floatArrayOf(0f, 0f, 0f, 0f, 0f, ext[2]) + lat else floatArrayOf(a, b, ns / 100_000f, ext[0], ext[1], ext[2]) + lat } }.getOrNull()
+    /**
+     * test17：调音台信息行用的链路延迟各项（ms：采集块、麦克风积压、AI 块（约，-1 无）、输出缓冲、采集硬件（约））。
+     * 与悬浮 kX 调音台同一数据源（TX_KX op 4 的 latencyParts），但不要求载入 kX 机架；没在变声或旧注入进程时 null。
+     */
+    fun chainLatency(): FloatArray? = if (!liveOn) null else runCatching { call(InjectorService.TX_KX, { d -> d.writeInt(4) }) { r ->
+        r.readInt(); r.readLong(); r.readLong(); r.readInt(); r.readFloat(); r.readFloat()
+        if (r.dataAvail() >= 12) { r.readFloat(); r.readFloat(); r.readInt() } else return@call null
+        val lat = FloatArray(5) { -1f }
+        for (i in 0 until 5) if (r.dataAvail() >= 4) lat[i] = r.readInt().toFloat()
+        lat } }.getOrNull()
     fun kxStat(): LongArray? = if (!liveOn) null else runCatching { call(InjectorService.TX_KX, { d -> d.writeInt(4) }) { r -> longArrayOf(r.readInt().toLong(), r.readLong(), r.readLong(), r.readInt().toLong()) } }.getOrNull()
 
     // ---- test13：调音台 / 伴奏（TX_MIX）----

@@ -61,6 +61,9 @@ class ConsoleFloatService : Service() {
         private const val OK = 0xFF3DBF6E.toInt()
     }
 
+    @Volatile private var lat: FloatArray? = null
+    private var latT = 0L
+
     private val h = Handler(Looper.getMainLooper())
     private val poll = HandlerThread("console-float-poll").apply { start() }
     private val ph = Handler(poll.looper)
@@ -277,7 +280,7 @@ class ConsoleFloatService : Service() {
                 s == null -> tr("请先打开 MicMask")
                 !s.liveOn -> tr("开始变声后生效；设置会保存")
                 mt == null -> tr("注入服务版本过旧，调音台不可用")
-                else -> if (s.accSrc != 0) tr("伴奏 +{0} ms", mt.delayMs) else tr("人声 / 音效 / 伴奏三路，发送（对方听到）与耳返（本机）两条总线")
+                else -> ConsoleQuick.infoLine(s, lat, mt)   // test17：模式 · 链路延迟 · 伴奏延后
             }
         }
         return col
@@ -303,6 +306,18 @@ class ConsoleFloatService : Service() {
     /** 第一页：通道条 */
     private fun mainPage(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // test17：快捷开关（虚拟声卡 / 耳返 / 降噪 / 音效包 / 回荡 / 闪避），与 App 内调音台卡同一套（ConsoleQuick）
+        val quick = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val qs = HashMap<Int, TextView>()
+        for (it in ConsoleQuick.items(st() ?: UiState())) {
+            val c = chip(it.label) { val v = vm(); if (v == null) needApp() else { ConsoleQuick.toggle(v, it.id, fromFloat = true); h.postDelayed({ refreshNow() }, 60) } }
+            c.textSize = 11f; c.setPadding(dp(7f), dp(4f), dp(7f), dp(4f))
+            qs[it.id] = c
+            quick.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (quick.childCount > 0) leftMargin = dp(4f) })
+        }
+        col.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(quick) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6f) })
+        refreshers += { val s = st(); if (s != null) for (it in ConsoleQuick.items(s)) qs[it.id]?.let { v -> setChipOn(v, it.on) } }
         val seg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val segs = listOf(tr("通道"), tr("送发送"), tr("送耳返")).mapIndexed { i, t -> chip(t) { edit = i; refreshNow() }.also { seg.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(4f) }) } }
         col.addView(seg)
@@ -542,7 +557,13 @@ class ConsoleFloatService : Service() {
     private val tick = object : Runnable { override fun run() {
         if (root == null) return
         if (expanded && screenOn && panel != null) {
-            ph.post { meter = runCatching { if (vm() != null) com.taocrypt.micmask.inject.MicInjector.mixMeter() else null }.getOrNull(); h.post { if (expanded) refreshNow() } }
+            ph.post {
+                meter = runCatching { if (vm() != null) com.taocrypt.micmask.inject.MicInjector.mixMeter() else null }.getOrNull()
+                // test17：链路延迟约每秒取一次（信息行用，与悬浮 kX 调音台同口径）
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - latT >= 1000L) { latT = now; lat = runCatching { if (vm() != null) com.taocrypt.micmask.inject.MicInjector.chainLatency() else null }.getOrNull() }
+                h.post { if (expanded) refreshNow() }
+            }
             h.postDelayed(this, 100L)
         } else h.postDelayed(this, 500L)
     } }

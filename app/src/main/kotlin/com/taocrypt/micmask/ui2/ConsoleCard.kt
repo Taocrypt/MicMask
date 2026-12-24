@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -97,11 +98,14 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
     val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val m = st.mix
     var meter by remember { mutableStateOf<MixMeter?>(null) }
-    // test15：折叠时也低频轮询（标题栏延迟胶囊要显示伴奏对齐延迟）
+    var lat by remember { mutableStateOf<FloatArray?>(null) }
+    // test15：折叠时也低频轮询（标题栏延迟胶囊要显示伴奏对齐延迟）；test17：展开时约每秒取一次链路延迟（信息行）
     LaunchedEffect(open, st.liveOn) {
-        meter = null
+        meter = null; lat = null
+        var k = 0
         while (st.liveOn) {
             meter = withContext(Dispatchers.IO) { runCatching { vm.mixMeter() }.getOrNull() }
+            if (open && k++ % 10 == 0) lat = withContext(Dispatchers.IO) { runCatching { com.taocrypt.micmask.inject.MicInjector.chainLatency() }.getOrNull() }
             delay(if (open) 100 else 1000)
         }
     }
@@ -140,6 +144,10 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             }
             Text(status, Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary, maxLines = 2)
             if (!open) return@Column
+            // test17：快捷开关 + 基本信息（模式 · 链路延迟 · 伴奏延后），与调音台悬浮窗同一套
+            QuickRow(vm, st)
+            Text(com.taocrypt.micmask.ConsoleQuick.infoLine(st, lat, mt), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
             var edit by remember { mutableIntStateOf(0) }
             Segmented(listOf(tr("通道"), tr("送发送"), tr("送耳返")), edit) { edit = it }
             val o = when (edit) { 1 -> ConsoleMix.O_SEND; 2 -> ConsoleMix.O_MON; else -> ConsoleMix.O_FADER }
@@ -335,6 +343,20 @@ private fun ParamRow(label: String, value: String, frac: Float, center: Boolean 
 private fun StepKey(t: String, onClick: () -> Unit) {
     Box(Modifier.size(22.dp).clip(RoundedCornerShape(11.dp)).background(MiuixTheme.colorScheme.secondaryContainer).clickable { onClick() }, contentAlignment = Alignment.Center) {
         Text(t, fontSize = 13.sp, color = MiuixTheme.colorScheme.onSecondaryContainer)
+    }
+}
+
+/** test17：快捷开关一行（横向可滑）：虚拟声卡 / 耳返 / 降噪 / 音效包 / 回荡 / 闪避（见 ConsoleQuick） */
+@Composable
+private fun QuickRow(vm: MainViewModel, st: UiState) {
+    val cs = MiuixTheme.colorScheme
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (q in com.taocrypt.micmask.ConsoleQuick.items(st)) {
+            Box(Modifier.clip(RoundedCornerShape(14.dp)).background(if (q.on) cs.primary else cs.secondaryContainer)
+                .clickable { com.taocrypt.micmask.ConsoleQuick.toggle(vm, q.id, fromFloat = false) }.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Text(q.label, fontSize = 13.sp, maxLines = 1, color = if (q.on) cs.onPrimary else cs.onSecondaryContainer, fontWeight = if (q.on) FontWeight.SemiBold else FontWeight.Normal)
+            }
+        }
     }
 }
 
