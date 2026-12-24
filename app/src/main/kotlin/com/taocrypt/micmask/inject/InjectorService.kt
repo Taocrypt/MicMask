@@ -242,7 +242,79 @@ class InjectorService : Binder {
                 reply?.writeByteArray(bytes(a))
             }
             8 -> { if (accTap.on) slog('I', "悬浮窗录音混入伴奏：关"); accTap.stop() }
+            // test19：9 = 「防止伴奏被打断」开关 on(int) → 当前改过的包数(int)。生效还要伴奏来源 = 抓取且在变声，见 [focusTick]
+            9 -> {
+                val on = data.readInt() == 1
+                if (on != focusOn) slog('I', "防止伴奏被打断 → ${if (on) "开" else "关"}${if (inApp) "（系统权限模式不支持，忽略）" else ""}")
+                focusOn = on
+                focusEnsure()
+                reply?.writeInt(synchronized(focusLedger) { focusLedger.orig.size })
+            }
         }
+    }
+
+    // ---- test19：防止伴奏被打断（TAKE_AUDIO_FOCUS → ignore，见 FocusGuard.kt）----
+    @Volatile private var focusOn = false
+    private val focusLedger = FocusLedger()
+    @Volatile private var focusThread: Thread? = null
+    @Volatile private var focusLoaded = false
+    private val focusBad = HashSet<String>()
+    private val focusFile get() = java.io.File(MODEL_DIR, FocusRules.FILE)
+    private fun focusSh(c: String): String = runCatching {
+        val p = ProcessBuilder("timeout", "4", "sh", "-c", c).redirectErrorStream(true).start()
+        p.inputStream.bufferedReader().readText().trim().take(400).also { p.waitFor() }
+    }.getOrElse { "ERR ${it.message}" }
+    private fun focusPersist() = runCatching {
+        val t = focusLedger.serialize()
+        if (t.isEmpty()) focusFile.delete() else focusFile.writeText(t + "\n")
+    }.onFailure { slog('W', "防止伴奏被打断：记录落盘失败", it) }
+    /** 起检查线程（每 2 s 一次）；首次先并入上次没还原完的落盘记录 */
+    private fun focusEnsure() {
+        if (inApp) return
+        if (!focusLoaded) {
+            focusLoaded = true
+            runCatching { if (focusFile.isFile) synchronized(focusLedger) { val n = focusLedger.merge(focusFile.readText()); if (n > 0) slog('W', "防止伴奏被打断：发现上次未还原的 $n 个记录（${focusLedger.serialize().replace('\n', ' ')}），按规则还原") } }
+        }
+        if (focusThread?.isAlive == true) return
+        focusThread = Thread({
+            while (!guardExiting.get()) {
+                runCatching { focusTick() }.onFailure { slog('W', "防止伴奏被打断：检查出错", it) }
+                if (!focusOn && synchronized(focusLedger) { focusLedger.orig.isEmpty() }) break
+                try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
+            }
+            focusThread = null
+        }, "focus-guard").apply { isDaemon = true; start() }
+    }
+    private fun focusTick(): Unit = synchronized(focusLedger) {
+        val active = focusOn && accSrc == 1 && running && !inApp
+        val rec = if (active) recordingTargets().map { it.second }.filter { it.isNotEmpty() && it !in focusBad } else emptyList()
+        val now = android.os.SystemClock.uptimeMillis()
+        val p = focusLedger.plan(active, rec, now)
+        if (p.empty) return
+        for (pkg in p.set) {
+            val out = focusSh(FocusRules.getCmd(pkg))
+            val m = FocusRules.parseMode(out)
+            if (m == null) { focusBad += pkg; slog('W', "防止伴奏被打断：读不到 $pkg 的 ${FocusRules.OP} 原值（$out），本次注入进程内不再改它"); continue }
+            // 先记账落盘再改，保证改了就一定有还原记录
+            focusLedger.applied(pkg, m, now); focusPersist()
+            val r = focusSh(FocusRules.setCmd(pkg, "ignore"))
+            slog('I', "防止伴奏被打断：$pkg ${FocusRules.OP} $m → ignore${if (r.isNotEmpty()) "（$r）" else ""}")
+        }
+        for ((pkg, m) in p.restore) {
+            val r = focusSh(FocusRules.setCmd(pkg, m))
+            slog('I', "防止伴奏被打断：还原 $pkg ${FocusRules.OP} → $m${if (r.isNotEmpty()) "（$r）" else ""}")
+            focusLedger.restored(pkg)
+        }
+        focusPersist()
+    }
+    /** 退出 / 自清理时：全部还原（同步，最多每包 4 s） */
+    private fun focusRestoreAll(why: String) {
+        if (inApp) return
+        val l = synchronized(focusLedger) { focusLedger.orig.map { it.key to it.value } }
+        if (l.isEmpty()) return
+        focusOn = false
+        for ((pkg, m) in l) { val r = focusSh(FocusRules.setCmd(pkg, m)); slog('I', "防止伴奏被打断：$why，还原 $pkg ${FocusRules.OP} → $m${if (r.isNotEmpty()) "（$r）" else ""}") }
+        synchronized(focusLedger) { l.forEach { focusLedger.restored(it.first) }; focusPersist() }
     }
 
     private fun accCapName(p: Int) = when (p) { AccCapPath.SCRCPY -> "scrcpy 方式"; AccCapPath.QUVE -> "Quve 方式"; else -> "无" }
@@ -2028,6 +2100,7 @@ class InjectorService : Binder {
 
     /** 注销注入、还原无障碍 uid / 蓝牙通信设备；disarm 卡住（锁被占）时 1.5 s 后直接注销策略 */
     private fun guardCleanup(why: String) {
+        runCatching { focusRestoreAll("注入进程清理（$why）") }
         val t = Thread({ runCatching { disarm("guard: $why") } }, "guard-disarm").apply { isDaemon = true; start() }
         runCatching { t.join(1500) }
         if (t.isAlive) {

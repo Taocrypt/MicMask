@@ -303,6 +303,8 @@ data class UiState(
     /** test13 调音台（ConsoleMix.P_*）与伴奏：来源 0 关 / 1 抓取 / 2 导入；导入文件显示名、时长；解码进度（-1 = 没在解码）；循环、音量；抓取目标包名（空 = 全部媒体） */
     val mix: List<Float> = com.taocrypt.micmask.inject.ConsoleMix.defaults().toList(),
     val accSrc: Int = 0,
+    /** test19：「防止伴奏被打断」（Prefs acc_focus_guard，默认关）：伴奏抓取时让开麦的目标 App 不再抢音频焦点 */
+    val accFocusGuard: Boolean = false,
     val accName: String = "",
     val accLenMs: Int = 0,
     val accDecoding: Float = -1f,
@@ -563,7 +565,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.value = _state.value.copy(toast = null)
             } }
         }
-        _state.value = _state.value.copy(liveAec = ctx.getSharedPreferences("live", 0).getBoolean("aec", true), liveBench = "",
+        _state.value = _state.value.copy(liveAec = ctx.getSharedPreferences("live", 0).getBoolean("aec", true), liveBench = "", accFocusGuard = prefs.getBoolean("acc_focus_guard", false),
             repos = loadRepos(ctx), repoUrl = loadRepos(ctx).firstOrNull { it.on }?.url ?: DEFAULT_REPO)
         refreshVoices()
         migrateRoutingOnce()
@@ -1776,6 +1778,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (accFile.isFile) { inj.accLoad(accFile); inj.accCtl(4, if (st.accLoopMode == AccLoop.REPEAT_ONE) 1f else 0f); inj.accCtl(5, st.accVol)
                     if (handPos != null && st.accSrc == 2) { inj.accCtl(3, handPos.toFloat()); inj.accCtl(1); accWasPlaying = true; L.i("伴奏预览 → 注入进程接着播（${handPos}ms）") } }
                 if (st.accSrc != 0) inj.accSource(st.accSrc, accCapUids(st.accCapPkgs), accCapMode())?.let { e -> L.w("伴奏来源下发失败：$e"); _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
+                // test19：开关状态每次开始变声都下发（注入进程据此 + 伴奏来源 = 抓取才生效）
+                inj.focusGuard(_state.value.accFocusGuard)
             }.onFailure { L.w("调音台下发失败：${it.message}") }
         }
     }
@@ -1804,6 +1808,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (!inj.liveOn) return@execute
             inj.accSource(st.accSrc, accCapUids(st.accCapPkgs), accCapMode())?.let { e -> _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
         }
+    }
+    /** test19：「防止伴奏被打断」开 / 关（设置 → 变声设置 与 调音台伴奏区同步）；变声中立即下发 */
+    fun setAccFocusGuard(on: Boolean) {
+        if (on == _state.value.accFocusGuard) return
+        _state.value = _state.value.copy(accFocusGuard = on); prefs.edit().putBoolean("acc_focus_guard", on).apply()
+        L.i("UI 防止伴奏被打断 → ${if (on) "开" else "关"}")
+        mixExec.execute { val inj = com.taocrypt.micmask.inject.MicInjector; if (inj.liveOn) inj.focusGuard(on) }
     }
     /** test14：伴奏抓取方式（AccCapMode：0 自动 / 1 scrcpy 方式 / 2 Quve 方式） */
     fun accCapMode(): Int = com.taocrypt.micmask.inject.AccCapMode.clamp(prefs.getInt("acc_cap_mode", 0))

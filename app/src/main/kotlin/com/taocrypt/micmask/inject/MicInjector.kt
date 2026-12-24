@@ -822,7 +822,8 @@ object MicInjector {
                 go.countDown()
             }
             go.await(2, java.util.concurrent.TimeUnit.SECONDS)
-            if (run) sweepInjectors(app, "App 启动时检查残留") else L.i("启动检查注入进程：已在连接注入服务，交给连接流程清理")
+            if (run) { sweepInjectors(app, "App 启动时检查残留"); runCatching { restoreFocusLeftovers() }.onFailure { L.w("防止伴奏被打断：启动检查还原失败：${it.message}") } }
+            else L.i("启动检查注入进程：已在连接注入服务，交给连接流程清理")
         }.start()
     }
 
@@ -1714,6 +1715,25 @@ object MicInjector {
             if (!mixOk(r)) tr("注入服务版本过旧，请在 设置 → 其他 点「停止注入」后重新开始") else if (r.readInt() == 1) null else r.readString() ?: "?"
         }
     }.getOrElse { it.message ?: it.javaClass.simpleName }
+
+    /** test19：「防止伴奏被打断」开关下发（TX_MIX op 9）；返回注入进程当前改过的包数，旧注入进程 / 没在变声 -1 */
+    fun focusGuard(on: Boolean): Int = if (!liveOn) -1 else runCatching {
+        call(InjectorService.TX_MIX, { d -> d.writeInt(9); d.writeInt(if (on) 1 else 0) }) { r -> if (mixOk(r) && r.dataAvail() >= 4) r.readInt() else -1 }
+    }.getOrDefault(-1)
+
+    /**
+     * test19：App 启动检查（注入进程已清理之后）：上次注入进程被强杀、没来得及还原的 TAKE_AUDIO_FOCUS 记录，以 shell 身份按原值还原并删记录。
+     */
+    private fun restoreFocusLeftovers() {
+        if (privMode) return
+        val path = "/data/local/tmp/micmask-models/" + FocusRules.FILE
+        val txt = shell("cat $path 2>/dev/null")
+        if (txt.isBlank() || txt.startsWith("ERR")) return
+        val l = FocusLedger.parse(txt)
+        if (l.isEmpty()) { shell("rm -f $path"); return }
+        for ((pkg, m) in l) { val r = shell(FocusRules.setCmd(pkg, m)); L.i("防止伴奏被打断：启动检查还原 $pkg ${FocusRules.OP} → $m${if (r.isNotEmpty()) "（$r）" else ""}") }
+        shell("rm -f $path")
+    }
 
     /** test15：悬浮窗录音混入伴奏：开回传取点（[withMic] = 同时回传原始麦克风）。返回 (伴奏延后估算 ms, 伴奏来源)；没在变声 / 旧注入进程 null */
     fun accRecStart(maxMs: Long, withMic: Boolean): Pair<Int, Int>? = if (!liveOn) null else runCatching {

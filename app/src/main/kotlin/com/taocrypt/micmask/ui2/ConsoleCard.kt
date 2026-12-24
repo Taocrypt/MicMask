@@ -271,6 +271,12 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                     val way = if (mt.capPath == com.taocrypt.micmask.inject.AccCapPath.QUVE) tr("Quve 方式") else tr("scrcpy 方式")
                     Text(if (mt.capMode == com.taocrypt.micmask.inject.AccCapMode.AUTO) tr("抓取方式：自动（当前 {0}）", way) else tr("抓取方式：{0}", way), fontSize = 12.sp, color = summary)
                 }
+                // test19：防止伴奏被打断（只在这里；紧挨「耳返也混入抓取的伴奏」上面），说明一行
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("防止伴奏被打断"), Modifier.weight(1f), fontSize = 13.sp)
+                    Switch(checked = st.accFocusGuard, onCheckedChange = { vm.setAccFocusGuard(it) }, modifier = Modifier.scale(0.85f))
+                }
+                Text(tr("开麦的 App 不再抢音频焦点，避免音乐 App 自动暂停；若音乐 App 因检测录音而暂停则无效"), fontSize = 12.sp, color = summary)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("耳返也混入抓取的伴奏"), Modifier.weight(1f), fontSize = 13.sp)
                     Switch(checked = m[ConsoleMix.P_CAP_MON] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_CAP_MON, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))

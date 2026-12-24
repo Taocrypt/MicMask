@@ -3035,5 +3035,7 @@
   "纯色": "Solid color",
   "背景按铺满裁切显示；动图 / 视频在面板收起或灭屏时暂停": "The background fills and crops to the panel; animations / videos pause when the panel is collapsed or the screen is off",
   "暗化": "Darken",
-  "预设": "preset"
+  "预设": "preset",
+  "防止伴奏被打断": "Keep backing track from being interrupted",
+  "开麦的 App 不再抢音频焦点，避免音乐 App 自动暂停；若音乐 App 因检测录音而暂停则无效": "Apps that open the mic no longer take audio focus, so music apps don't auto-pause; has no effect if the music app pauses because it detects recording"
 }
