@@ -401,7 +401,7 @@ private fun ColorField(label: String, v: Any?, onSet: (String?) -> Unit) {
 
 /** 色块：透明部分垫棋盘格；null = 斜线表示未设置 */
 @Composable
-private fun Swatch(argb: Int?, size: androidx.compose.ui.unit.Dp) {
+internal fun Swatch(argb: Int?, size: androidx.compose.ui.unit.Dp) {
     Box(Modifier.size(size).clip(RoundedCornerShape(8.dp)).border(1.dp, Color(0x55808080), RoundedCornerShape(8.dp))
         .drawBehind {
             val cs = 6.dp.toPx(); var y = 0f; var r = 0
@@ -438,7 +438,7 @@ private object RecentColors {
 
 /** 调色盘：饱和度 / 明度面板 + 色相条 + 透明度条 + HEX 输入 + 最近使用；「清除」= 去掉这项（回到默认） */
 @Composable
-private fun ColorPickerDialog(title: String, cur: String?, onDismiss: () -> Unit, onPick: (String?) -> Unit) {
+internal fun ColorPickerDialog(title: String, cur: String?, onDismiss: () -> Unit, onPick: (String?) -> Unit) {
     val ctx = LocalContext.current
     val init = cur?.let { parseHex(it) } ?: 0xFF3482FF.toInt()
     val hsv0 = FloatArray(3).also { android.graphics.Color.colorToHSV(init, it) }

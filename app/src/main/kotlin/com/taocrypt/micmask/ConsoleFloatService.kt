@@ -50,17 +50,26 @@ class ConsoleFloatService : Service() {
         fun toggle(ctx: Context, on: Boolean) {
             runCatching { ctx.startService(Intent(ctx, ConsoleFloatService::class.java).setAction(if (on) "show" else "hide")) }.onFailure { L.w("ConsoleFloatService：${it.message}") }
         }
-        /** 方块底色（青绿，区别于 kX 的深灰）与强调色 */
-        private const val BALL_COLOR = 0xE6127A70.toInt()
-        private const val ACCENT = 0xFF2EC4B6.toInt()
-        private const val PANEL_BG = 0xF21B1F22.toInt()
-        private const val TRACK = 0x33FFFFFF
-        private const val TXT = 0xFFFFFFFF.toInt()
-        private const val SUB = 0xB3FFFFFF.toInt()
+        /** test17：App 里换了调音台皮肤 → 在跑的悬浮窗重读并重画 */
+        fun skinChanged(ctx: Context) {
+            if (running) runCatching { ctx.startService(Intent(ctx, ConsoleFloatService::class.java).setAction("skin")) }
+        }
         private const val HOT = 0xFFE5533D.toInt()
         private const val OK = 0xFF3DBF6E.toInt()
     }
 
+    /**
+     * test17：调音台皮肤（.mkxs，见 [com.taocrypt.micmask.skin.ConsoleSkin]）：方块底色（内置皮肤都是青绿系，区别于 kX 的深灰）、强调色、面板底色等。
+     * 当前皮肤 id 记在 Prefs cm_skin；App 内调音台卡或面板标题栏的皮肤键切换后 [applySkin] 重建面板。
+     */
+    private var sk = com.taocrypt.micmask.skin.ConsoleSkin.BUILTIN[0]
+    private val BALL_COLOR get() = sk.ball
+    private val ACCENT get() = sk.accent
+    private val PANEL_BG get() = sk.panel
+    private val TRACK get() = sk.track
+    private val TXT get() = sk.text
+    private val SUB get() = sk.sub
+    private val ON_ACCENT get() = sk.onAccent
     /** test17：锁定（Prefs cm_locked）：面板标题栏与侧边方块都不能拖动，方块长按也不关闭（防误触）；控件照常可用 */
     private var locked = false
     @Volatile private var lat: FloatArray? = null
@@ -92,6 +101,7 @@ class ConsoleFloatService : Service() {
         if (intent == null) { stopSelf(); return START_NOT_STICKY }
         I18n.init(applicationContext)
         if (intent.action == "hide") { remove(); stopSelf(); return START_NOT_STICKY }
+        if (intent.action == "skin") { if (root != null) applySkin(); return START_NOT_STICKY }
         if (root == null) {
             if (!FloatingPlayService.canDraw(this, "悬浮调音台")) { stopSelf(); return START_NOT_STICKY }
             add()
@@ -113,6 +123,7 @@ class ConsoleFloatService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
             PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
         page = prefs.getInt("cm_page", 0).coerceIn(0, 1)
+        sk = ConsoleSkins.store(applicationContext).load(prefs.getString("cm_skin", "").orEmpty())
         locked = prefs.getBoolean("cm_locked", false)
         val r = FrameLayout(this); root = r
         val b = BallView(); ball = b
@@ -168,17 +179,17 @@ class ConsoleFloatService : Service() {
             path.reset(); path.addRoundRect(rf, rr, android.graphics.Path.Direction.CW)
             fill.color = BALL_COLOR; c.drawPath(path, fill)
             if (pressedNow) { fill.color = 0x33FFFFFF; c.drawPath(path, fill) }
-            line.strokeWidth = 1f * d; line.color = 0x55FFFFFF; c.drawPath(path, line)
+            line.strokeWidth = 1f * d; line.color = sk.ballStroke; c.drawPath(path, line)
             // 自绘图标：三根竖推子（竖线 + 不同高度的小横块），区别于 kX 方块的三道横线
             val cx = rf.centerX() + (if (ballSide == 0) 1f else -1f) * d
-            line.strokeWidth = 1.6f * d; line.color = TXT
+            line.strokeWidth = 1.6f * d; line.color = sk.ballIcon
             val top = rf.centerY() - 9f * d; val bot = rf.centerY() + 9f * d
             val knob = floatArrayOf(0.3f, 0.7f, 0.45f)
             for (k in 0..2) {
                 val x = cx + (k - 1) * 5f * d
                 c.drawLine(x, top, x, bot, line)
                 val y = top + (bot - top) * knob[k]
-                fill.color = TXT; c.drawRoundRect(x - 2.2f * d, y - 1.5f * d, x + 2.2f * d, y + 1.5f * d, 1f * d, 1f * d, fill)
+                fill.color = sk.ballIcon; c.drawRoundRect(x - 2.2f * d, y - 1.5f * d, x + 2.2f * d, y + 1.5f * d, 1f * d, 1f * d, fill)
             }
         }
     }
@@ -245,13 +256,13 @@ class ConsoleFloatService : Service() {
         gravity = Gravity.CENTER; setPadding(dp(9f), dp(4f), dp(9f), dp(4f)); setOnClickListener { onClick() }
         background = GradientDrawable().apply { cornerRadius = dp(8f).toFloat(); setColor(TRACK) }
     }
-    private fun setChipOn(v: TextView, on: Boolean) { (v.background as? GradientDrawable)?.setColor(if (on) ACCENT else TRACK); v.setTextColor(if (on) 0xFF0B1A19.toInt() else TXT) }
+    private fun setChipOn(v: TextView, on: Boolean) { (v.background as? GradientDrawable)?.setColor(if (on) ACCENT else TRACK); v.setTextColor(if (on) ON_ACCENT else TXT) }
 
     private fun buildPanel(): View {
         refreshers.clear()
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply { cornerRadius = dp(14f).toFloat(); setColor(PANEL_BG); setStroke(dp(1f), (ACCENT and 0xFFFFFF) or 0x66000000) }
+            background = GradientDrawable().apply { cornerRadius = dp(sk.radius).toFloat(); setColor(PANEL_BG); setStroke(dp(1f), sk.stroke) }
             setPadding(dp(10f), dp(8f), dp(10f), dp(10f))
         }
         // 标题栏：拖动移动面板；两页分段；收起
@@ -260,10 +271,12 @@ class ConsoleFloatService : Service() {
         val pMain = chip(tr("主控")) { setPage(0) }
         val pAcc = chip(tr("伴奏")) { setPage(1) }
         val min = chip("—") { expand(false) }
-        // test17：锁定（防拖动 / 防误触，状态持久化）
+        // test17：锁定（防拖动 / 防误触，状态持久化）与皮肤（点一下换下一套）
         val lockB = HeadIcon("@lock", tr("锁定位置")) { setLocked(!locked) }
+        val skinB = HeadIcon("@skin", tr("切换皮肤")) { nextSkin() }
         head.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         head.addView(lockB, LinearLayout.LayoutParams(dp(28f), dp(26f)).apply { leftMargin = dp(4f) })
+        head.addView(skinB, LinearLayout.LayoutParams(dp(28f), dp(26f)).apply { leftMargin = dp(2f) })
         head.addView(pMain, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6f) })
         head.addView(pAcc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(4f) })
         head.addView(min, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8f) })
@@ -299,7 +312,23 @@ class ConsoleFloatService : Service() {
         android.widget.Toast.makeText(this, if (v) tr("已锁定：面板和侧边方块不能拖动") else tr("已解锁"), android.widget.Toast.LENGTH_SHORT).show()
         refreshNow()
     }
-    /** test17：标题栏小图标键（锁头复用 kX 皮肤的矢量图标 @lock） */
+    private fun nextSkin() {
+        val all = ConsoleSkins.store(applicationContext).list()
+        val i = all.indexOfFirst { it.id == sk.id }
+        val n = all[(i + 1).mod(all.size)]
+        prefs.edit().putString("cm_skin", if (n.id == com.taocrypt.micmask.skin.ConsoleSkin.DEFAULT_ID) "" else n.id).apply()
+        applySkin()
+        android.widget.Toast.makeText(this, tr("皮肤：{0}", ConsoleSkins.label(n)), android.widget.Toast.LENGTH_SHORT).show()
+    }
+    /** 重读当前皮肤并重画（方块 + 面板） */
+    private fun applySkin() {
+        sk = ConsoleSkins.store(applicationContext).load(prefs.getString("cm_skin", "").orEmpty())
+        ball?.invalidate()
+        val r = root ?: return
+        if (expanded) { panel?.let { r.removeView(it) }; val p = buildPanel(); panel = p; r.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)); refreshNow() }
+    }
+
+    /** test17：标题栏小图标键（锁头复用 kX 皮肤的矢量图标 @lock；@skin = 自绘调色板） */
     private inner class HeadIcon(val name: String, desc: String, val onTap: () -> Unit) : View(this@ConsoleFloatService) {
         var on = false
         private val pt = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -310,8 +339,16 @@ class ConsoleFloatService : Service() {
             rf.set(0f, 0f, width.toFloat(), height.toFloat())
             pt.style = Paint.Style.FILL; pt.color = if (on) ACCENT else TRACK
             c.drawRoundRect(rf, 8f * d, 8f * d, pt)
-            val fg = if (on) 0xFF0B1A19.toInt() else TXT
-            com.taocrypt.micmask.skin.SkinIcons.draw(c, name, rf, fg, on, 0.62f)
+            val fg = if (on) ON_ACCENT else TXT
+            if (name == "@skin") {
+                // 调色板：外圈 + 三个色点（强调色 / 方块色 / 文字色）
+                pt.style = Paint.Style.STROKE; pt.strokeWidth = 1.4f * d; pt.color = fg
+                val cx = rf.centerX(); val cy = rf.centerY(); val r = minOf(rf.width(), rf.height()) * 0.3f
+                c.drawCircle(cx, cy, r, pt)
+                pt.style = Paint.Style.FILL
+                val dots = intArrayOf(ACCENT or 0xFF000000.toInt(), BALL_COLOR or 0xFF000000.toInt(), fg)
+                for (k in 0..2) { val a = Math.toRadians(-90.0 + k * 120.0); pt.color = dots[k]; c.drawCircle(cx + (r * 0.5f * Math.cos(a)).toFloat(), cy + (r * 0.5f * Math.sin(a)).toFloat(), 1.8f * d, pt) }
+            } else com.taocrypt.micmask.skin.SkinIcons.draw(c, name, rf, fg, on, 0.62f)
         }
     }
     private fun setPage(p: Int) { page = p; prefs.edit().putInt("cm_page", p).apply(); pageApply(); refreshNow() }
@@ -549,7 +586,7 @@ class ConsoleFloatService : Service() {
             val r = minOf(width, height) / 2f
             bg.color = if (primary) ACCENT else if (isPressed) 0x55FFFFFF else TRACK
             c.drawCircle(width / 2f, height / 2f, r, bg)
-            val fg = if (primary) 0xFF0B1A19.toInt() else if (on) ACCENT else TXT
+            val fg = if (primary) ON_ACCENT else if (on) ACCENT else TXT
             com.taocrypt.micmask.ui2.AccIcons.draw(c, kind, width / 2f, height / 2f, r * 2f * 0.62f, fg)
         }
         override fun drawableStateChanged() { super.drawableStateChanged(); invalidate() }

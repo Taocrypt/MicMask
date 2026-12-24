@@ -166,6 +166,7 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
                 Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary)
             DuckSection(vm, st)
             AccSection(vm, st, mt)
+            ConsoleSkinSection(vm)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.End) {
                 MiniBtn(tr("恢复默认")) { vm.resetMix() }
             }
