@@ -195,7 +195,7 @@ class AccCaptureQuve(private val sr: Int, private val log: (Char, String) -> Uni
             var trackOk = t != null
             while (running) {
                 val k = r.read(st, 0, st.size)
-                if (k < 0) { status = AccCapture.ST_FAIL; note = "read=$k"; log('W', "伴奏抓取（Quve 方式）：read 返回 $k，停止"); break }
+                if (k < 0) { status = AccCapture.ST_FAIL; note = "read=$k"; log('W', "伴奏抓取（Quve 方式）：read 返回 $k，停止"); if (k == AudioRecord.ERROR_INVALID_OPERATION) AccCapture.diagStartFail(r, "伴奏抓取（Quve 方式）", log); break }
                 if (k == 0) continue
                 if (trackOk) {
                     val w = t!!.write(st, 0, k, AudioTrack.WRITE_NON_BLOCKING)

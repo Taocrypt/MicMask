@@ -19,6 +19,25 @@ import android.os.Build
 class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) : AccSource {
     companion object {
         const val ST_IDLE = 0; const val ST_RUN = 1; const val ST_SILENT = 2; const val ST_FAIL = 3
+
+        /** startRecording 后没进录音态（read 立刻 -3）时调用：记录录音状态，并从系统日志里捞最近几秒音频服务的相关行（注入进程是 shell，能读全部 logcat） */
+        @Volatile private var lastDumpNs = 0L
+        fun diagStartFail(r: AudioRecord, tag: String, log: (Char, String) -> Unit) {
+            val st = runCatching { r.recordingState }.getOrDefault(-1)
+            val src = runCatching { r.audioSource }.getOrDefault(-1)
+            val sess = runCatching { r.audioSessionId }.getOrDefault(-1)
+            log('W', "$tag：startRecording 后录音态=$st（3=录音中）source=$src session=$sess")
+            val now = System.nanoTime()
+            if (now - lastDumpNs < 30_000_000_000L) return      // 30 s 内只捞一次
+            lastDumpNs = now
+            runCatching {
+                val p = ProcessBuilder("logcat", "-d", "-t", "400", "-v", "time").redirectErrorStream(true).start()
+                val keys = Regex("AudioFlinger|AudioPolicy|APM_|AudioRecord|RecordThread|submix|Submix|record|Record|AppOps|permission|oplus.*[Aa]udio", RegexOption.IGNORE_CASE)
+                val lines = p.inputStream.bufferedReader().readLines().filter { keys.containsMatchIn(it) }.takeLast(60)
+                p.destroy()
+                log('W', "$tag：系统音频日志（最近 ${lines.size} 行）\n" + lines.joinToString("\n") { it.take(300) })
+            }.onFailure { log('W', "$tag：读系统日志失败 ${it.javaClass.simpleName}: ${it.message}") }
+        }
     }
     override val path = AccCapPath.SCRCPY
     private val ring = FloatSpsc(sr)
@@ -123,7 +142,7 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) :
             var silentLogged = false
             while (running) {
                 val k = r.read(st, 0, st.size)
-                if (k < 0) { status = ST_FAIL; note = "read=$k"; log('W', "伴奏抓取：read 返回 $k，停止"); break }
+                if (k < 0) { status = ST_FAIL; note = "read=$k"; log('W', "伴奏抓取：read 返回 $k，停止"); if (k == AudioRecord.ERROR_INVALID_OPERATION) diagStartFail(r, "伴奏抓取（scrcpy 方式）", log); break }
                 val f = k / 2
                 var any = false
                 for (i in 0 until f) { val v = (st[2 * i] + st[2 * i + 1]) / 65536f; mono[i] = v; if (st[2 * i].toInt() != 0 || st[2 * i + 1].toInt() != 0) any = true }
