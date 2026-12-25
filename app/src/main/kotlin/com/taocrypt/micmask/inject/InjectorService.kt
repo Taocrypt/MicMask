@@ -151,7 +151,19 @@ class InjectorService : Binder {
      * 效果链 + 调音台：人声（[buf]）→ FxChain → kX（可带伴奏 FX 总线）→ JamesDSP → 与音效 / 伴奏混成发送（写回 [buf]）与耳返（tap）。
      * test20：回荡单元可插在 FxChain 后 / kX 后 / JamesDSP 后（默认）/ 混音后（console.mix 里，发送 + 可选耳返），见 EchoRack。
      */
+    // 3.0.x 延迟定位：每块效果链 + 混音耗时（耳返/s 行里输出并清零）
+    @Volatile private var chainNsMax = 0L
+    @Volatile private var chainNsSum = 0L
+    @Volatile private var chainN = 0
     private fun chainAndMix(buf: FloatArray, n: Int) {
+        val c0 = System.nanoTime()
+        try { chainAndMix0(buf, n) } finally {
+            val d = System.nanoTime() - c0
+            chainNsSum += d; chainN++; if (d > chainNsMax) chainNsMax = d
+        }
+    }
+
+    private fun chainAndMix0(buf: FloatArray, n: Int) {
         val src = accSrc
         val accOn = when (src) { 2 -> accPlayer.read(accIn, n); 1 -> accCap?.read(accIn, n) == true; else -> false }
         lastAccOn = accOn
@@ -526,6 +538,32 @@ class InjectorService : Binder {
         accCap = null; console.capMonForce = false
         accCapLastErr = errs.joinToString("；")
         return accCapLastErr
+    }
+
+    private val latTs = android.media.AudioTimestamp()
+    /**
+     * 3.0.x 延迟定位：耳返/s 行里的各段（ms）——采集缓冲（录音对象缓冲容量）、麦克风积压、效果链+混音（每块平均/最大）、
+     * 耳返输出（时间戳实测：已写入轨道但还没从扬声器/耳机出来的帧 = 轨道缓冲 + 系统混音 + HAL），以及轨道缓冲容量、实际性能模式、系统统计的欠载
+     */
+    private fun latDiag(t: AudioTrack): String {
+        val sb = StringBuilder(" | 延迟")
+        val rec = curRec
+        if (rec != null) runCatching { sb.append(" 采集缓冲=").append(rec.bufferSizeInFrames * 1000 / SR).append("ms") }
+        runCatching { sb.append(" 积压mic=").append(micRing.size() * 1000 / SR).append("ms") }
+        val n = chainN; val sum = chainNsSum; val mx = chainNsMax
+        chainN = 0; chainNsSum = 0L; chainNsMax = 0L
+        if (n > 0) sb.append(" 效果链=").append("%.1f".format(sum / n / 1e6)).append("/").append("%.1f".format(mx / 1e6)).append("ms")
+        runCatching {
+            if (t.getTimestamp(latTs)) {
+                val ageMs = (System.nanoTime() - latTs.nanoTime) / 1e6
+                val pendMs = (aecAlign.written - latTs.framePosition) * 1000.0 / SR - ageMs
+                sb.append(" 耳返输出=").append("%.0f".format(pendMs)).append("ms")
+            } else sb.append(" 耳返输出=无时间戳")
+        }
+        runCatching { sb.append(" 轨道缓冲=").append(t.bufferSizeInFrames * 1000 / SR).append("ms") }
+        if (Build.VERSION.SDK_INT >= 26) runCatching { sb.append(" 模式=").append(when (t.performanceMode) { AudioTrack.PERFORMANCE_MODE_LOW_LATENCY -> "低延迟"; AudioTrack.PERFORMANCE_MODE_POWER_SAVING -> "省电"; else -> "普通" }) }
+        if (Build.VERSION.SDK_INT >= 24) runCatching { sb.append(" 系统欠载=").append(t.underrunCount) }
+        return sb.toString()
     }
 
     /** 3.0.x 诊断：耳返/s 行末尾的伴奏状态（来源、抓取状态、原声保留/接走、伴奏电平、进耳返增益）；没有伴奏来源时为空 */
@@ -3713,7 +3751,7 @@ class InjectorService : Binder {
         val out = monitorOutput
         slog('M', "耳返/s 路由=$route 播放=${runCatching { t.playState }.getOrDefault(-1)} 播放头=$head 累计写=$w(+${w - monDiagWritten}) " +
             "排队=${if (queued >= 0) queued * 1000 / SR else -1}ms 欠载=$ur 写法=${if (out != null && !monOutOff) "骁龙" else "通用"}" +
-            (if (out != null) " 丢=${out.dropped} 短写=${out.partialWrites} 待写=${out.pending}" else "") + " 音量=${monVolPct()}%" + accDiag())
+            (if (out != null) " 丢=${out.dropped} 短写=${out.partialWrites} 待写=${out.pending}" else "") + " 音量=${monVolPct()}%" + latDiag(t) + accDiag())
         monDiagWritten = w
     }
 
@@ -3753,7 +3791,7 @@ class InjectorService : Binder {
                 val route = runCatching { t.routedDevice?.type }.getOrNull()
                 if (monKickN <= 2) {
                     val outs = runCatching { am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList() }.getOrNull().orEmpty()
-                    val pref = intArrayOf(android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+                    val pref = listOf(android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
                         android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET)
                     val cands = pref.mapNotNull { ty -> outs.firstOrNull { it.type == ty && it.type != route } }
                     val dev = cands.getOrNull(monKickN - 1) ?: cands.firstOrNull()
