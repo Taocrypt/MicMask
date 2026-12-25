@@ -107,7 +107,7 @@ class MeanVc2Live(private val threads: Int) {
         private val win = FloatArray(4096); private val hist = FloatArray(4096); private var fresh = true
         private var q = FloatArray(4096); private var qn = 0; private var pad = 0
         private var mode = 0   // 0 关 1 谱门限 2 GTCRN
-        private var nsAcc = 0L
+        val pin = GtPin("MeanVC2 输入降噪")
         fun reset() { tg.reset(); win.fill(0f); fresh = true; qn = 0; pad = 0; gt?.reset(); dnInLatMs = 0 }
         fun process(x: FloatArray): FloatArray {
             val d = dn ?: return x.also { mode = 0; dnInLatMs = 0 }
@@ -120,6 +120,7 @@ class MeanVc2Live(private val threads: Int) {
                 if (want != 2) dnInLatMs = 0
                 mode = want
             }
+            pin.want(mode == 2)
             if (x.isEmpty() || mode == 0) return x
             if (mode == 1) return gate(x)
             val g = gt ?: runCatching { micmask.core.GtcrnStream(d.gtModel()) }

@@ -64,6 +64,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile private var gtFailed = false
     private val gtIn = LiveInputDenoise { micmask.core.GtcrnOrt(env, micmask.core.GtcrnStream.readModel()) }
     private var gtNs = 0L
+    /** live-pump 用 GTCRN 时绑中核（只在 live-pump 线程上读写） */
+    private val pumpPin = GtPin("live 输入降噪")
     @Volatile var denoiseOut = false
     /** 输出降噪算法：[DN_OUT_GATE] = 谱门限（TorchGate，每块）/ [DN_OUT_DF3] = DeepFilterNet3（实验，交叉淡化后的连续流，+30 ms；模型下载过才有，否则按谱门限） */
     @Volatile var denoiseOutAlgo = DN_OUT_GATE
@@ -1536,7 +1538,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         L.i("live 开始，semis=$semis inputBackpressure=${if (io is BufferedIo) "source-fifo" else "caller-paced"}" +
             if (spk.active) "，声纹门限 放行阈值=${"%.2f".format(spk.threshold)} 拦截阈值=${"%.2f".format(spk.blockThreshold)}" else "")
         pump = Thread({
-            try { boost(); pumpLoop() }
+            try { boost(); try { pumpLoop() } finally { runCatching { pumpPin.release() } } }
             catch (_: InterruptedException) { /* stop interrupts an idle reader */ }
             catch (e: Exception) { L.e("live 音频泵", e); profileFault("音频泵失败：${e.message}"); running = false }
             finally { synchronized(trouble) { tierBoundary?.captureReady?.complete(null) } }
@@ -2132,7 +2134,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             if (pullMs > 30) L.w("live 拉取慢：${pullMs}ms")
             if (tp - pumpStatT > 5_000_000_000L) {
                 if (pumpStatT != 0L) L.m("live 拉取/5s 次数=$pulls 样本=${pullSamples * 1000 / SR}ms 最大间隔=${pullGapMax}ms 在途=${blockOrder.pending}" +
-                    if (gtIn.active || gtNs > 0) " GTCRN 采集线程耗时=${gtNs / 1_000_000}ms/5s 帧=${gtIn.frames} 非有限=${gtIn.badFrames}" else "")
+                    if (gtIn.active || gtNs > 0) " GTCRN 采集线程耗时=${gtNs / 1_000_000}ms/5s 帧=${gtIn.frames} 非有限=${gtIn.badFrames} 核=cpu${pumpPin.cpu}" else "")
                 pumpStatT = tp; pulls = 0; pullSamples = 0; pullGapMax = 0; gtNs = 0
             }
             if (raw.isEmpty()) { try { Thread.sleep(15) } catch (_: InterruptedException) { return }; continue }
@@ -2151,6 +2153,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 // 超时自动旁路：连续超预算 → 本次改用轻量算法（与加载 / 推理失败同一条退路），声音不断
                 if (gtGuard.rearmIfAsked()) L.i("输入降噪 GTCRN：超时旁路已清零，重新启用")
                 val useGt = denoiseIn && denoiseAlgo == DN_GTCRN && !gtFailed && !gtGuard.bypassed
+                pumpPin.want(useGt)
                 if (useGt || gtIn.active) {
                     val tg0 = System.nanoTime()
                     try { gtIn.append(got, pos, take, useGt, denoiseDry) }
