@@ -36,6 +36,11 @@ data class RvcConfig(
      * 文件变声默认关，保持与官方 RVC 输出一致；实时默认开（LiveRvc.f0Cleanup）
      */
     val f0Cleanup: Boolean = false,
+    /**
+     * 检索按瞬态自适应（[TransientIndex]，「辅音少用检索」）：字头 / 擦音 / 突变帧的检索比例降到最低 25%。
+     * 默认关，保持与官方 RVC 一致
+     */
+    val indexTransient: Boolean = false,
 )
 
 /**
@@ -124,7 +129,9 @@ class RvcPipeline(
         if (index != null && cfg.indexRate > 0f) {
             onProgress("音色检索", 0.25f)
             t = System.nanoTime()
-            cur = index.mix(cur, cfg.indexRate, cfg.topK)
+            cur = if (cfg.indexTransient)
+                index.mix(cur, TransientIndex.rates(TransientIndex.hubertRowWeights(audio16k, cur.size), cfg.indexRate), cfg.topK)
+            else index.mix(cur, cfg.indexRate, cfg.topK)
             timings["index"] = (System.nanoTime() - t) / 1_000_000
             if (cap) debug["feat_after_index"] = flatten(cur)
         }

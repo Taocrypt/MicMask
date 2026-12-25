@@ -82,6 +82,7 @@ fun main(args: Array<String>) {
     var indexRate = 0.3f
     var skipNetG = false
     var f0Clean = false
+    var idxTransient = false
 
     var i = 0
     while (i < args.size) {
@@ -95,6 +96,7 @@ fun main(args: Array<String>) {
             "--random-rnd" -> useRefRnd = false
             "--skip-netg" -> skipNetG = true
             "--f0-clean" -> f0Clean = true
+            "--index-transient" -> idxTransient = true
             else -> error("未知参数 ${args[i]}")
         }
         i++
@@ -164,6 +166,7 @@ fun main(args: Array<String>) {
         seed = 1234L,
         captureDebug = true,
         f0Cleanup = f0Clean,
+        indexTransient = idxTransient,
     )
 
     if (skipNetG) {

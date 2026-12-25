@@ -47,6 +47,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
      * 音高、静音门限、响度跟随仍用原始输入。默认 0 = 关，即时生效
      */
     @Volatile var onsetBoost = 0f
+    /**
+     * 辅音少用检索（core TransientIndex）：字头 / 擦音 / 突变处按 20 ms 行把检索比例降到最低 25%，元音照常。
+     * 只在检索开着（index_rate > 0）时起作用；默认关，即时生效
+     */
+    @Volatile var indexTransient = false
     /** 响度跟随 0..1（RVC rms_mix_rate 取 1-x）：输出音量包络向原声靠 */
     @Volatile var rmsFollow = 0f
     /** 共振峰偏移（半音，-6..6）：音高不变，只移音色的共振峰 */
@@ -2355,7 +2360,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 // 咬字增强：只改 HuBERT 输入副本（a16 原样留给下面的音高）
                 val ob = onsetBoost
                 val hubIn = if (ob > 0f) micmask.core.OnsetBoost.apply(a16, ob) else a16
-                val hub = runHubert(hubIn, index, indexRate, keepRaw = keepRaw, liveBlockMs = BLOCK * 10)
+                val hub = runHubert(hubIn, index, indexRate, keepRaw = keepRaw, liveBlockMs = BLOCK * 10,
+                    transientSrc = if (indexTransient) a16 else null)
                 val phone = hub.phone; val idxMs = hub.indexMs
                 val tR = System.nanoTime()
                 val f0All = runF0(a16, if (adv % 3 == 0) adv / 3 else 0, inEnd, liveBlockMs = BLOCK * 10)
@@ -2811,7 +2817,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private class HubertOut(val phone: FloatArray, val indexMs: Long, val raw: FloatArray?) { val first get() = phone }
 
     private fun runHubert(x: FloatArray, ix: micmask.core.FaissIvfIndex? = null, rate: Float = 0f,
-                          s: OrtSession = hubert!!, dimension: Int = emb, keepRaw: Boolean = false, liveBlockMs: Int = 0): HubertOut {
+                          s: OrtSession = hubert!!, dimension: Int = emb, keepRaw: Boolean = false, liveBlockMs: Int = 0,
+                          transientSrc: FloatArray? = null): HubertOut {
         // alpha.7：天玑 NPU HuBERT（只在「HuBERT 用 NPU」打开且编译、校验都过时有）
         // alpha.8：单次出错只这一块走 CPU，下一块照常试 NPU；连续 NPU_FAIL_MAX 次出错才关掉、本次改用 CPU
         //（12-13 小米 MT6991：切到 QQ 限频时偶发一次 invoke 失败，整场回落 CPU 后跟不上，1748 ms/丢块 35）
@@ -2840,7 +2847,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val mixed = if (ix != null && rate > 0.01f) {
             val rows = Array(t) { i -> flat.copyOfRange(i * d, (i + 1) * d) }
             val started = System.nanoTime()
-            ix.mix(rows, rate).also { indexMs = (System.nanoTime() - started) / 1_000_000 }
+            // 辅音少用检索：瞬态权重用原始输入（不经咬字增强）按 HuBERT 行算
+            val m = if (transientSrc != null)
+                ix.mix(rows, micmask.core.TransientIndex.rates(micmask.core.TransientIndex.hubertRowWeights(transientSrc, t), rate))
+            else ix.mix(rows, rate)
+            m.also { indexMs = (System.nanoTime() - started) / 1_000_000 }
         } else null
         val raw = if (keepRaw && mixed != null) packHubertPhone(flat, d, T, dimension) else null
         return HubertOut(packHubertPhone(flat, d, T, dimension, mixed), indexMs, raw)

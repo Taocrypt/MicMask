@@ -128,7 +128,18 @@ class FaissIvfIndex private constructor(
      * numpy 的 `big_npy[ix]` 在 ix=-1 时会取最后一行，这里保持一致。
      * @return 混合后的特征 (T, d)
      */
-    fun mix(feats: Array<FloatArray>, indexRate: Float, k: Int = 8): Array<FloatArray> {
+    fun mix(feats: Array<FloatArray>, indexRate: Float, k: Int = 8): Array<FloatArray> = mixImpl(feats, k) { indexRate }
+
+    /**
+     * 同 [mix]，但每帧用自己的混合比例 [rates]（长度 ≥ feats.size；见 [TransientIndex]）。
+     * 所有比例相同时与 [mix] 逐位一致。
+     */
+    fun mix(feats: Array<FloatArray>, rates: FloatArray, k: Int = 8): Array<FloatArray> {
+        require(rates.size >= feats.size) { "rates 长度不足" }
+        return mixImpl(feats, k) { rates[it] }
+    }
+
+    private inline fun mixImpl(feats: Array<FloatArray>, k: Int, rateOf: (Int) -> Float): Array<FloatArray> {
         val t = feats.size
         val out = Array(t) { FloatArray(d) }
         val w = FloatArray(k)
@@ -153,6 +164,7 @@ class FaissIvfIndex private constructor(
             }
             val src = feats[f]
             val dst = out[f]
+            val indexRate = rateOf(f)
             for (j in 0 until d) dst[j] = blended[j] * indexRate + (1f - indexRate) * src[j]
         }
         return out

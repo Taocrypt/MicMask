@@ -3359,5 +3359,7 @@
   "轻声、气声处不再突然掉到低八度，修补 30 ms 内的音高断点和单帧跳八度；真正的清辅音保持不变。默认开，即时生效": "Stops soft or breathy syllables from dropping an octave, patches pitch dropouts under 30 ms and single-frame octave jumps; real voiceless consonants are left alone. On by default, applies immediately",
   "修补气声处掉八度、短断点和单帧跳八度。默认关，与官方 RVC 输出一致": "Fixes octave drops on breathy sounds, short pitch dropouts and single-frame octave jumps. Off by default, matching official RVC output",
   "咬字增强": "Articulation boost",
-  "快读、轻声时字头（送气、鼻音、短促辅音）容易被吞或发糊时调高：只加强送进内容模型的弱字头，不改音高和音量。默认关，可边说边对比": "Raise it if syllable onsets (aspiration, nasals, short consonants) get swallowed or blurred when you speak fast or softly: it only strengthens weak onsets fed to the content model and leaves pitch and volume alone. Off by default, adjustable while speaking"
+  "快读、轻声时字头（送气、鼻音、短促辅音）容易被吞或发糊时调高：只加强送进内容模型的弱字头，不改音高和音量。默认关，可边说边对比": "Raise it if syllable onsets (aspiration, nasals, short consonants) get swallowed or blurred when you speak fast or softly: it only strengthens weak onsets fed to the content model and leaves pitch and volume alone. Off by default, adjustable while speaking",
+  "辅音少用检索": "Less retrieval on consonants",
+  "快读时字音发糊可以试试：字头、擦音这些短促处临时少用检索，元音照常，更清楚但这几处略少一点目标音色。检索开着才起作用。默认关，即时生效": "Try this if words blur when you speak fast: short spots like syllable onsets and fricatives briefly use less retrieval while vowels stay the same — clearer, with slightly less target timbre in those spots. Only works with retrieval on. Off by default, applies immediately"
 }

@@ -1523,7 +1523,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         e.pickCache = File(ctx.filesDir, "pick_node_$voice.txt")
         e.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); e.setVocoder(aiTuneVoc())
         e.indexRate = aiIndex(); e.protect = aiProtect(); e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo(); e.phaseLock = aiPhaseLock()
-        e.f0Cleanup = aiF0Clean(); e.onsetBoost = aiOnsetBoost() / 100f
+        e.f0Cleanup = aiF0Clean(); e.onsetBoost = aiOnsetBoost() / 100f; e.indexTransient = aiIndexTransient()
         e.semis = prefs.getFloat("ai_semis", 0f)
         return object : com.taocrypt.micmask.link.LinkHub.VcEngine {
             private val inq = java.util.ArrayDeque<ShortArray>()
@@ -1662,6 +1662,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         e.indexRate = aiIndex(); e.protect = aiProtect(); e.setVocoder(aiTuneVoc())
                         e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo(); e.f0Cleanup = aiF0Clean(); e.onsetBoost = aiOnsetBoost() / 100f
+                        e.indexTransient = aiIndexTransient()
                         if (e.phaseLock != aiPhaseLock()) { e.phaseLock = aiPhaseLock(); e.release() }
                         e.semis = prefs.getFloat("ai_semis", 0f)
                         // 高频补全（默认关）：声纹音色录播转换时整段补到 48 kHz 全频带
@@ -2937,6 +2938,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneBwe = BweSr.liveMode(ctx)
         inj.tuneF0Clean = aiF0Clean()
         inj.tuneOnset = aiOnsetBoost()
+        inj.tuneIdxTransient = aiIndexTransient()
         inj.tuneAec = aecMode()
         inj.tuneCallRecycle = callRecycle()
         syncVp()
@@ -3197,6 +3199,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val p = v.coerceIn(0, 100)
         prefs.edit().putInt("ai_onset_boost", p).apply()
         com.taocrypt.micmask.inject.MicInjector.tuneOnset = p; clipEngine?.onsetBoost = p / 100f
+    }
+    /**
+     * 辅音少用检索（pref ai_index_transient，默认关）：字头 / 擦音 / 突变处临时降低检索比例（最低到 25%），
+     * 减轻快读时检索把辅音「抹」成元音。只在检索开着时起作用。全局项，不进音色独立配置；即时生效
+     */
+    fun aiIndexTransient(): Boolean = prefs.getBoolean("ai_index_transient", false)
+    fun setAiIndexTransient(on: Boolean) {
+        prefs.edit().putBoolean("ai_index_transient", on).apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneIdxTransient = on; clipEngine?.indexTransient = on
+        L.i("UI 辅音少用检索 → ${if (on) "开" else "关"}")
+        commitAiTune()
     }
     fun aiF0Clean(): Boolean = prefs.getBoolean("ai_f0_clean", true)
     fun setAiF0Clean(on: Boolean) {
@@ -4181,6 +4194,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().remove("ai_f0_clean").apply(); com.taocrypt.micmask.inject.MicInjector.tuneF0Clean = true; clipEngine?.f0Cleanup = true
         // 咬字增强：清掉键 = 关
         prefs.edit().remove("ai_onset_boost").apply(); com.taocrypt.micmask.inject.MicInjector.tuneOnset = 0; clipEngine?.onsetBoost = 0f
+        // 辅音少用检索：清掉键 = 关
+        prefs.edit().remove("ai_index_transient").apply(); com.taocrypt.micmask.inject.MicInjector.tuneIdxTransient = false; clipEngine?.indexTransient = false
         setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).remove("ai_dn_algo").remove("ai_dn_dry").remove("ai_dn_out_algo").remove("ai_dn_out_lim").apply()
         com.taocrypt.micmask.inject.MicInjector.tuneDnOutAlgo = 0; com.taocrypt.micmask.inject.MicInjector.tuneDnOutLim = 0
