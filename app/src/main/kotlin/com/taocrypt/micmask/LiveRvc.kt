@@ -67,6 +67,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile var denoiseOut = false
     private val tgIn = TorchGate(SR)
     private val tgOut = TorchGate(SR)
+    /** 3.0.x 输出降噪掩码保留比例（原 0.9，降低以减少 musical noise） */
+    private val OUT_DN_PROP = 0.75f
     /** 降噪后的输入窗口（只在特征线程里读写），与 history 同长同对齐 */
     private val dnHist = FloatArray(WIN48)
     /** [denoiseWindow] 的输入段 / 输出段（特征线程复用） */
@@ -2345,7 +2347,18 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         post(y, win48raw, pitchf)
                         val cleanOutput = denoiseOut
                         val beforeDenoise = if (trace && cleanOutput) System.nanoTime() else 0L
-                        if (cleanOutput) runCatching { tgOut.process(y, output = y) }.onFailure { L.e("输出降噪失败", it); denoiseOut = false }
+                        if (cleanOutput) runCatching {
+                            // 3.0.x：噪声谱只在输入静音处学（输入窗尾部与 y 对齐，同 post() 的响度跟随），掩码保留比例 0.75
+                            val base = win48raw.size - y.size
+                            val thr = Math.pow(10.0, gateDb / 20.0).toFloat()
+                            tgOut.propNow = OUT_DN_PROP
+                            tgOut.quietAt = if (base < 0) null else { c ->
+                                val a = (base + c - 256).coerceIn(0, win48raw.size); val b = (base + c + 256).coerceIn(0, win48raw.size)
+                                var e = 0.0; for (i in a until b) e += win48raw[i] * win48raw[i]
+                                b <= a || kotlin.math.sqrt(e / (b - a)) < thr
+                            }
+                            tgOut.process(y, output = y)
+                        }.onFailure { L.e("输出降噪失败", it); denoiseOut = false }
                         val outputDenoiseUs = if (trace && cleanOutput) (System.nanoTime() - beforeDenoise) / 1000 else 0L
                         applyGain(y, if (vpLow) attenGain else 1f)
                         if (warm) java.util.Arrays.fill(y, 0f)

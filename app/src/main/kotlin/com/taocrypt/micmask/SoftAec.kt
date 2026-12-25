@@ -32,9 +32,22 @@ class SoftAec(private val log: (Char, String) -> Unit) {
     companion object {
         const val SR = 48000
         const val FRAME = SR / 100
-        /** AEC3 实际运行的采样率（见类注释） */
+        /** 旧桥接模式下 AEC3 运行的采样率（见类注释） */
         const val CORE_SR = 16000
+        /**
+         * 3.0.x：绑定库 1.0.4-rolling 修了 32/48 kHz 分频带（上游提交 b493670），AEC3 直接跑 48 kHz（0–8 kHz 线性滤波，以上上游按增益压）。
+         * 跑满 [FB_CHECK_FRAMES] 帧有参考信号仍 ERLE < [FB_MIN_ERLE] 且估计延迟一直没变 = 像 1.0.3 那样不收敛 → 本进程内退回 16 kHz 桥接
+         */
+        @Volatile var fullBandBroken = false
+        const val FB_CHECK_FRAMES = 1000
+        const val FB_MIN_ERLE = 1.0f
     }
+
+    /** 本实例 AEC3 的运行采样率：48000 = 全频带，16000 = 旧桥接 */
+    private var coreSr = SR
+    private val fullBand get() = coreSr == SR
+    private var fbRefFrames = 0
+    private var fbDelays = HashSet<Int>()
 
     /** 出错原因（null = 正常）；一旦出错本实例不再工作，直到 [release] 后重建 */
     @Volatile var failed: String? = null; private set
@@ -64,6 +77,7 @@ class SoftAec(private val log: (Char, String) -> Unit) {
     private var nRef = 0L; private var nCap = 0L
 
     val ready: Boolean get() = ec != null && failed == null
+    private var needRebuild = false
 
     private fun ensure(): Boolean {
         if (failed != null) return false
@@ -73,12 +87,15 @@ class SoftAec(private val log: (Char, String) -> Unit) {
             cfg = c
             env = createAec3Environment()
             factory = createAec3FactoryWithConfig(c)
-            ec = createAec3EchoControl(factory!!, env!!, CORE_SR, 1, 1)
-            rBuf = createAec3AudioBuffer(CORE_SR, 1)
-            cBuf = createAec3AudioBuffer(CORE_SR, 1)
+            coreSr = if (fullBandBroken) CORE_SR else SR
+            fbRefFrames = 0; fbDelays.clear()
+            ec = createAec3EchoControl(factory!!, env!!, coreSr, 1, 1)
+            rBuf = createAec3AudioBuffer(coreSr, 1)
+            cBuf = createAec3AudioBuffer(coreSr, 1)
             bridge.reset()
-            log('I', "AEC：已初始化（WebRTC AEC3，内部 ${CORE_SR / 1000} kHz + 高频带跟随，对外 ${SR / 1000} kHz 单声道 10 ms 帧，" +
-                "麦克风多 ${bridge.latency48 * 1000 / SR} ms 延迟；1.0.3 在 48 kHz 下不分频带、不会收敛，故改 16 kHz）")
+            if (fullBand) log('I', "AEC：已初始化（WebRTC AEC3 全频带 48 kHz，0–8 kHz 线性滤波、以上按增益压；单声道 10 ms 帧，不加额外延迟）")
+            else log('I', "AEC：已初始化（WebRTC AEC3，内部 ${CORE_SR / 1000} kHz + 高频带跟随，对外 ${SR / 1000} kHz 单声道 10 ms 帧，" +
+                "麦克风多 ${bridge.latency48 * 1000 / SR} ms 延迟；全频带不收敛，退回 16 kHz）")
             // 2.1.1-alpha.6：记录默认配置里和延迟相关的值（只记录，不改默认），排查外放大延迟时对照
             runCatching {
                 val j = org.json.JSONObject(c.toJson())
@@ -100,7 +117,8 @@ class SoftAec(private val log: (Char, String) -> Unit) {
             var e = 0.0
             for (i in 0 until FRAME) { val v = if (i < n) pcm[i].toFloat() else 0f; rf[i] = v; e += v.toDouble() * v }
             refE += e; nRef += FRAME
-            rBuf!!.writeChannel(0, bridge.render48(rf))
+            rBuf!!.writeChannel(0, if (fullBand) rf else bridge.render48(rf))
+            if (fullBand && e > FRAME * 100.0 * 100.0) fbRefFrames++   // 参考电平高于约 -50 dBFS 才算有参考
             ec!!.analyzeRender(rBuf!!)
         }
         pendingRenderNs += System.nanoTime() - t0
@@ -115,18 +133,33 @@ class SoftAec(private val log: (Char, String) -> Unit) {
             var ei = 0.0
             for (i in 0 until FRAME) { val v = inp[i].toFloat(); cf[i] = v; ei += v.toDouble() * v }
             val b = cBuf!!
-            b.writeChannel(0, bridge.capture48(cf))
+            b.writeChannel(0, if (fullBand) cf else bridge.capture48(cf))
             ec!!.analyzeCapture(b)
             ec!!.processCapture(b, false)
             val y = b.readChannel(0)
-            check(y.size == AecBandBridge.N16) { "AEC3 输出 ${y.size} 样本（应为 ${AecBandBridge.N16}）" }
-            bridge.merge(y, of)
+            if (fullBand) {
+                check(y.size == FRAME) { "AEC3 输出 ${y.size} 样本（应为 $FRAME）" }
+                System.arraycopy(y, 0, of, 0, FRAME)
+            } else {
+                check(y.size == AecBandBridge.N16) { "AEC3 输出 ${y.size} 样本（应为 ${AecBandBridge.N16}）" }
+                bridge.merge(y, of)
+            }
             for (i in 0 until FRAME) { val v = of[i]; out[i] = (if (v >= 32767f) 32767 else if (v <= -32768f) -32768 else v.toInt()).toShort() }
             if (++metricTick >= 10) {
                 metricTick = 0
                 val m = ec!!.getMetrics()
                 lastErle = m.echoReturnLossEnhancement.toFloat(); lastDelayMs = m.delayMs
                 metricSeq++
+                if (fullBand && !fullBandBroken) {
+                    if (fbDelays.size < 8) fbDelays.add(m.delayMs)
+                    if (fbRefFrames >= FB_CHECK_FRAMES) {
+                        if (lastErle < FB_MIN_ERLE && fbDelays.size <= 1) {
+                            fullBandBroken = true
+                            log('W', "AEC：全频带 48 kHz 跑了 ${fbRefFrames / 100} s 有参考的帧，ERLE=${"%.1f".format(lastErle)} 估计延迟一直=${m.delayMs} ms，像是不收敛 → 退回 16 kHz 桥接（本进程内）")
+                            needRebuild = true
+                        } else { fbRefFrames = Int.MIN_VALUE / 2; log('I', "AEC：全频带 48 kHz 已收敛（ERLE=${"%.1f".format(lastErle)}，估计延迟变化 ${fbDelays.size} 种）") }
+                    }
+                }
             }
             var eo = 0.0
             for (i in 0 until FRAME) eo += out[i].toDouble() * out[i]
@@ -134,6 +167,7 @@ class SoftAec(private val log: (Char, String) -> Unit) {
         }
         val dt = System.nanoTime() - t0 + pendingRenderNs
         pendingRenderNs = 0
+        if (needRebuild) { needRebuild = false; release() }   // 下一帧 ensure() 按 16 kHz 重建
         if (ok) { if (nCost < costs.size) costs[nCost++] = dt; if (dt > maxCost) maxCost = dt }
         return ok
     }
@@ -149,7 +183,7 @@ class SoftAec(private val log: (Char, String) -> Unit) {
             val m = e.getMetrics()
             val a = costs.copyOf(nCost); a.sort()
             val p50 = a[a.size / 2]
-            line = "ERL=${"%.1f".format(m.echoReturnLoss)} ERLE=${"%.1f".format(m.echoReturnLossEnhancement)} AEC估计延迟=${m.delayMs} ms（内部 ${CORE_SR / 1000}k，高频带增益 ${"%.2f".format(bridge.hiGain)}） " +
+            line = "ERL=${"%.1f".format(m.echoReturnLoss)} ERLE=${"%.1f".format(m.echoReturnLossEnhancement)} AEC估计延迟=${m.delayMs} ms（内部 ${coreSr / 1000}k${if (fullBand) "，全频带" else "，高频带增益 ${"%.2f".format(bridge.hiGain)}"}） " +
                 "参考电平=${db(refE, nRef)}dB 麦克风 处理前=${db(inE, nCap)}dB 处理后=${db(outE, nCap)}dB " +
                 "耗时 p50/最大=${"%.2f".format(p50 / 1e6)}/${"%.2f".format(maxCost / 1e6)} ms（${nCost} 帧）"
         }

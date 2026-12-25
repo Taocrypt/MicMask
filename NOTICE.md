@@ -234,7 +234,7 @@ Apache-2.0 全文见 notices/Apache-2.0.txt。
 
 ### WebRTC AEC3 / webrtc-aec3-kmp（软件回声消除，MIT + BSD-3-Clause）
 
-可选功能「软件回声消除（实验）」（`SoftAec.kt`，默认关闭）通过 Maven 依赖 `cn.enaium.webrtc.aec3:webrtc-aec3-kmp-android:1.0.3`
+可选功能「软件回声消除（实验）」（`SoftAec.kt`，默认关闭）通过 Maven 依赖 `cn.enaium.webrtc:webrtc-aec3-kmp-android:1.0.4-rolling.pRJneQThJ`（3.0.x 起；之前为 `cn.enaium.webrtc.aec3:...:1.0.3`）
 调用 WebRTC 的 AEC3 回声消除器，APK 中包含其原生库 `libwebrtc_aec3_jni.so`（仅 arm64-v8a）。
 
 > webrtc-aec3-kmp（Kotlin 绑定与 JNI 层）— https://github.com/Enaium/webrtc-aec3-kmp
