@@ -1282,15 +1282,15 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         }
         if (dnAlgo == 0 && st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_GTCRN != 0)
             AutoOffHint(tr("GTCRN 已因超时自动关闭：本机处理不过来，本次改用谱门限，声音不断。关掉再打开输入降噪可重试。"))
-        Text(if (dnAlgo == 0) tr("GTCRN：AI 降噪模型，对风扇、电流嗡、键盘声都有效。RVC 音色不加延迟，声纹音色约多 16 ms；在录音线程上算，不挤变声线程，但同样占用 CPU，处理不过来会自动改用谱门限")
-            else tr("谱门限：只对持续的底噪（风扇、电流声）有效。不加延迟，在变声线程上算"),
+        Text(if (dnAlgo == 0) tr("GTCRN：AI 降噪，风扇、电流嗡、键盘声都能降。RVC 音色不加延迟，声纹音色多约 16 ms；较吃 CPU，跟不上会自动改用谱门限")
+            else tr("谱门限：只降持续底噪（风扇、电流声），不加延迟"),
             fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
         if (dnAlgo == 0) {
             var dry by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiDnDry()) }
             Row(Modifier.padding(top = 10.dp)) { Text(tr("保留原声"), Modifier.weight(1f), fontSize = 14.sp); Text("$dry%", color = Summary) }
             Slider(value = dry.toFloat(), onValueChange = { dry = (it / 5).roundToInt() * 5; vm.setAiDnDry(dry) }, valueRange = 0f..60f, steps = 11,
                 onValueChangeFinished = { vm.commitAiTune() })
-            Text(tr("把没降噪的声音按这个比例混回去。越多，s / sh 等擦音和气声保得越完整，底噪也留得越多；多人说话的背景里建议不低于 20%。默认 25%"),
+            Text(tr("越多，擦音和气声越完整，底噪也留得越多。默认 25%"),
                 fontSize = 12.sp, color = Summary)
         }
     }
@@ -1320,8 +1320,8 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         Text(when {
             dfBusy -> dfProg ?: tr("准备下载…")
             dfProg != null -> dfProg!!
-            dfAlgo == 1 -> tr("DeepFilterNet3：AI 降噪模型，对静音时的残留底噪和合成嘶声都有效。约多 30 ms 延迟，在变声线程上算，多占一些算力")
-            else -> tr("谱门限：只对持续的底噪和合成嘶声有效，噪声只在你不说话时学。不加延迟，在变声线程上算")
+            dfAlgo == 1 -> tr("DeepFilterNet3：AI 降噪，静音时的底噪和合成嘶声都能降。多约 30 ms 延迟，较吃 CPU")
+            else -> tr("谱门限：只降持续底噪和合成嘶声，不加延迟")
         }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
         if (dfAlgo == 1 && !dfBusy && dfProg == null) {
             // DeepFilterNet3 的 atten_lim_db：0 = 不限
@@ -1331,7 +1331,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             Row(Modifier.padding(top = 10.dp)) { Text(tr("最多降噪"), Modifier.weight(1f), fontSize = 14.sp); Text(if (lim == 0) tr("不限") else "$lim dB", color = Summary) }
             Slider(value = li.toFloat(), onValueChange = { lim = lims[it.roundToInt().coerceIn(0, lims.lastIndex)]; vm.setAiDnOutLim(lim) }, valueRange = 0f..lims.lastIndex.toFloat(), steps = lims.size - 2,
                 onValueChangeFinished = { vm.commitAiTune() })
-            Text(tr("噪声最多压低这么多，压不完的留下；人声不受影响。越小声音越自然、底噪留得越多；不限 = 尽量压干净。默认不限"),
+            Text(tr("越小越自然，底噪也留得越多。默认不限"),
                 fontSize = 12.sp, color = Summary)
         }
         if (dfHave && !dfBusy) Text(tr("删除 DeepFilterNet3 模型"), Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).clickable {
