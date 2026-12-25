@@ -65,6 +65,21 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private val gtIn = LiveInputDenoise { micmask.core.GtcrnOrt(env, micmask.core.GtcrnStream.readModel()) }
     private var gtNs = 0L
     @Volatile var denoiseOut = false
+    /** 输出降噪算法：[DN_OUT_GATE] = 谱门限（TorchGate，每块）/ [DN_OUT_DF3] = DeepFilterNet3（实验，交叉淡化后的连续流，+30 ms；模型下载过才有，否则按谱门限） */
+    @Volatile var denoiseOutAlgo = DN_OUT_GATE
+    private var df3: micmask.core.Df3Stream? = null
+    @Volatile private var df3Failed = false
+    private var df3Was = false
+    @Volatile private var df3LatMs = 0
+    private val stDf3 = ArrayList<Long>()
+    /** 这一刻输出降噪是否走 DeepFilterNet3（合成线程、emit 都读它） */
+    private fun df3Wanted(): Boolean = denoiseOut && denoiseOutAlgo == DN_OUT_DF3 && !df3Failed && (df3 != null || open0(micmask.core.Df3Stream.FILE) is File)
+    private fun df3Get(): micmask.core.Df3Stream? {
+        df3?.let { return it }
+        val f = open0(micmask.core.Df3Stream.FILE) as? File ?: return null
+        return runCatching { micmask.core.Df3Stream(env, f) }.onSuccess { L.i("live 输出降噪=DeepFilterNet3（实验）已加载：${f.length() / 1024} KB，图延迟 ${micmask.core.Df3Stream.GRAPH_DELAY * 1000 / micmask.core.Df3Stream.SR} ms") }
+            .onFailure { L.e("live DeepFilterNet3 加载失败，输出降噪改用谱门限", it); df3Failed = true }.getOrNull().also { df3 = it }
+    }
     private val tgIn = TorchGate(SR)
     private val tgOut = TorchGate(SR)
     /** 3.0.x 输出降噪掩码保留比例（原 0.9，降低以减少 musical noise） */
@@ -181,6 +196,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
         const val FORMANT_PSOLA = 0
         const val FORMANT_ENV = 1
         const val DN_GTCRN = 0
+        /** 输出降噪算法（TX_LIVE_TUNE 里仍是原来的 dnOut int：0 关、1 谱门限、2 DeepFilterNet3；旧版 shell 非 0 即按谱门限开） */
+        const val DN_OUT_GATE = 0
+        const val DN_OUT_DF3 = 1
         const val DN_LIGHT = 1
         const val DN_DRY_DEFAULT = 0.25f
         fun denoiseLabel(algo: Int, dry: Float) = if (algo == DN_LIGHT) "轻量（谱门限）" else "GTCRN（保留原声 ${Math.round(dry * 100)}%）"
@@ -685,7 +703,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             // 2.1.4-alpha.2：27 版调度最近 30 次放行中处理 / 在途满丢弃的块数（App 据此修正实时率：丢块说明已饱和）
             ";wn:${wAdm.count { !it }};wdrop:${wAdm.count { it }}" +
             // 共振峰「包络（实验）」的算法延迟（旁路时 0，不报）
-            (if (fenvLatMs > 0) ";fmLat:$fenvLatMs" else "")
+            (if (fenvLatMs > 0) ";fmLat:$fenvLatMs" else "") + (if (df3LatMs > 0) ";dnLat:$df3LatMs" else "")
     }
     /** 2.1.4-alpha.2：27 版调度最近 [W_ADM] 次放行结果（false = 处理，true = 在途满丢弃）；PR #3 调度只有 false */
     private val wAdm = ArrayDeque<Boolean>()
@@ -1488,7 +1506,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if ((tier == 3 || autoCut) && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
         lastFcpeEnd = 0L; streamFcpe.reset()
-        history.clear(); gtIn.reset(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; fenv.reset(); fenvLatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
+        history.clear(); gtIn.reset(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; fenv.reset(); fenvLatMs = 0; df3?.reset(); df3Was = false; df3LatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
             stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
             stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0; wAdm.clear(); twDrop0 = 0; twGated0 = 0 }
         runStartNs = System.nanoTime()
@@ -2345,7 +2363,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         val afterModel = if (trace) System.nanoTime() else 0L
                         if (pl) { var a = phAcc.toDouble(); val o = T - y.size / UPP; for (j in 0 until block.samples / UPP) { val r = pitchf[o + j] / 100.0 + 0.5; a += r - Math.floor(r) - 0.5 }; phAcc = (a - Math.floor(a)).toFloat() }
                         post(y, win48raw, pitchf)
-                        val cleanOutput = denoiseOut
+                        val cleanOutput = denoiseOut && !df3Wanted()
                         val beforeDenoise = if (trace && cleanOutput) System.nanoTime() else 0L
                         if (cleanOutput) runCatching {
                             // 3.0.x：噪声谱只在输入静音处学（输入窗尾部与 y 对齐，同 post() 的响度跟随），掩码保留比例 0.75
@@ -2473,7 +2491,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val out = ShortArray(samples)
         val tail = prevTail
         val env = formantAlgo == FORMANT_ENV
-        if (env || fenv.active) {
+        val dfOn = df3Wanted()
+        if (env || fenv.active || dfOn) {
             // 共振峰「包络（实验）」：交叉淡化后的连续流 → 流式真包络 warp（切回 PSOLA / 0 时移相器自己找安静点退回旁路）
             if (fenvBuf.size < samples) fenvBuf = FloatArray(samples)
             val b = fenvBuf
@@ -2482,6 +2501,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 if (i < XF) { val p = tail?.get(i) ?: 0f; v = p * (1f - fadeIn[i]) + v * fadeIn[i] }
                 b[i] = v
             }
+            if (env || fenv.active) {
             fenv.setSemitones(if (env) formant else 0f)
             val t0 = System.nanoTime()
             fenv.process(b, 0, samples)
@@ -2491,14 +2511,32 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 synchronized(stFenv) { stFenv.add(us) }
                 if (!fenvLogged) { fenvLogged = true; L.i("live 共振峰算法=包络（实验）启用：${"%+.1f".format(formant)} 半音，n_fft ${fenv.nFft} / 帧移 ${fenv.hop} / lifter ${fenv.lifter} / 真包络 ${fenv.iters} 轮，算法延迟 ${fenvLatMs}ms，首块 ${us / 1000.0}ms") }
             } else fenvLogged = false
+            }
+            // DeepFilterNet3 输出降噪（实验）：连续流上做，状态跨块保留；从关到开时清状态重新开始
+            if (dfOn) {
+                val d = df3Get()
+                if (d != null) {
+                    if (!df3Was) { d.reset(); df3Was = true }
+                    val t1 = System.nanoTime()
+                    runCatching { d.process(b, 0, samples) }.onFailure { L.e("live DeepFilterNet3 推理失败，输出降噪改用谱门限", it); df3Failed = true }
+                    synchronized(stDf3) {
+                        stDf3.add((System.nanoTime() - t1) / 1000)
+                        if (stDf3.size >= 100) { L.i("live DeepFilterNet3 每块 p50=${"%.1f".format(RvcReplayClock.percentile(stDf3, .5) / 1000.0)} max=${"%.1f".format(stDf3.max() / 1000.0)}ms 延迟 ${d.delayMs}ms 已做 ${d.frames} 帧 lsnr=${"%.1f".format(d.lsnr)}"); stDf3.clear() }
+                    }
+                    df3LatMs = d.delayMs
+                }
+            } else if (df3Was) { df3Was = false; df3LatMs = 0 }
             for (i in 0 until samples) out[i] = (b[i] * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-        } else for (i in out.indices) {
+        } else {
+            if (df3Was) { df3Was = false; df3LatMs = 0 }
+            for (i in out.indices) {
             var v = y[i]
             if (i < XF) {
                 val p = tail?.get(i) ?: 0f
                 v = p * (1f - fadeIn[i]) + v * fadeIn[i]
             }
             out[i] = (v * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+            }
         }
         // 尾巴复用同一个缓冲：本块开头已把上一块的尾巴读完（上面的交叉淡化），这里再覆盖
         val tl = y.size - samples

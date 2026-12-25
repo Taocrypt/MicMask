@@ -3072,5 +3072,15 @@
   "插着外接麦克风（USB 耳机、USB 声卡、有线耳机）时优先使用，否则用机身麦": "Prefer an external mic (USB headset, USB audio interface, wired headset) when connected, otherwise the phone mic",
   "伴奏只进耳返（不外放）": "Backing track to monitor only (no speaker)",
   "耳返开着时，抓到的音乐不再外放、只送进耳返；关掉耳返、关掉这个开关或停止抓取就恢复外放。切换时音乐会断一下": "While monitoring is on, captured music stops playing out loud and goes only to the monitor; turning off monitoring, this switch, or capture restores normal playback. Music drops out briefly when switching",
-  "耳返没开：伴奏仍会外放，打开耳返后才只进耳返。": "Monitoring is off: the backing track still plays out loud. Turn on monitoring to send it to the monitor only."
+  "耳返没开：伴奏仍会外放，打开耳返后才只进耳返。": "Monitoring is off: the backing track still plays out loud. Turn on monitoring to send it to the monitor only.",
+  "已添加的模型仓库里没有 DeepFilterNet3 模型": "None of the added model repositories has the DeepFilterNet3 model",
+  "DeepFilterNet3 降噪模型": "DeepFilterNet3 denoise model",
+  "谱门限": "Spectral gate",
+  "DeepFilterNet3（实验）": "DeepFilterNet3 (experimental)",
+  "DeepFilterNet3：48 kHz 全频带的 AI 降噪，对静音时的残留底噪和合成嘶声更干净，但会多 30 ms 延迟，并多占一些算力。只对 RVC 音色生效。不满意就切回谱门限": "DeepFilterNet3: full-band 48 kHz AI denoising. Cleaner on residual noise during silence and synthesis hiss, but adds 30 ms latency and uses more CPU. RVC voices only. Switch back to Spectral gate if you don't like it",
+  "谱门限：原来的算法，不加延迟；噪声只在你不说话时学": "Spectral gate: the original algorithm, no added latency; it learns the noise only while you're not talking",
+  "删除 DeepFilterNet3 模型": "Delete DeepFilterNet3 model",
+  "下载 DeepFilterNet3 模型": "Download DeepFilterNet3 model",
+  "需要从已添加的模型仓库额外下载约 8.4 MB 的模型（MIT / Apache-2.0，来自 Rikorose/DeepFilterNet，由 MicMask 转成 ONNX），下载后校验完整性，只存在本机。": "This downloads an extra ~8.4 MB model from your added model repositories (MIT / Apache-2.0, from Rikorose/DeepFilterNet, converted to ONNX by MicMask). It is verified after download and stays on this device.",
+  "DeepFilterNet3 输出降噪延迟 {0} ms，已计入延迟约": "DeepFilterNet3 output denoise latency {0} ms, included in the latency estimate"
 }

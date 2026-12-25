@@ -1298,6 +1298,46 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     var dnOut by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiDnOut()) }
     SwitchPreference(checked = dnOut, onCheckedChange = { dnOut = it; vm.setAiDnOut(it) }, title = tr("输出降噪"),
         summary = tr("对变声后的声音再降一次噪，去掉合成出来的嘶声。可能让声音略发闷。实验功能，默认关"))
+    if (dnOut) {
+        val dfProg by vm.df3Progress.collectAsStateWithLifecycle()
+        var dfAlgo by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiDnOutAlgo()) }
+        var dfHave by remember { mutableStateOf(vm.df3Ready()) }
+        var dfBusy by remember { mutableStateOf(false) }
+        var dfAsk by remember { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to tr("谱门限"), 1 to tr("DeepFilterNet3（实验）")).forEach { (v, t) ->
+                val on = dfAlgo == v
+                Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
+                    .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
+                    .clickable {
+                        if (v == 1 && !vm.df3Ready()) { if (!dfBusy) dfAsk = true; return@clickable }
+                        dfAlgo = v; vm.setAiDnOutAlgo(v)
+                    }, contentAlignment = Alignment.Center) {
+                    Text(t, fontSize = 13.sp, maxLines = 1,
+                        color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+                }
+            }
+        }
+        Text(when {
+            dfBusy -> dfProg ?: tr("准备下载…")
+            dfProg != null -> dfProg!!
+            dfAlgo == 1 -> tr("DeepFilterNet3：48 kHz 全频带的 AI 降噪，对静音时的残留底噪和合成嘶声更干净，但会多 30 ms 延迟，并多占一些算力。只对 RVC 音色生效。不满意就切回谱门限")
+            else -> tr("谱门限：原来的算法，不加延迟；噪声只在你不说话时学")
+        }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+        if (dfHave && !dfBusy) Text(tr("删除 DeepFilterNet3 模型"), Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).clickable {
+            vm.df3Delete(); dfHave = false; dfAlgo = 0
+        }.padding(vertical = 4.dp), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
+        if (dfAsk) top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("下载 DeepFilterNet3 模型"), onDismissRequest = { dfAsk = false }) {
+            Text(tr("需要从已添加的模型仓库额外下载约 8.4 MB 的模型（MIT / Apache-2.0，来自 Rikorose/DeepFilterNet，由 MicMask 转成 ONNX），下载后校验完整性，只存在本机。"), fontSize = 14.sp)
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                top.yukonga.miuix.kmp.basic.TextButton(tr("取消"), onClick = { dfAsk = false }, modifier = Modifier.weight(1f))
+                top.yukonga.miuix.kmp.basic.TextButton(tr("下载"), onClick = {
+                    dfAsk = false; dfBusy = true
+                    vm.df3Download { ok -> dfBusy = false; dfHave = ok; if (ok) { dfAlgo = 1; vm.setAiDnOutAlgo(1) } }
+                }, modifier = Modifier.weight(1f), colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
+            }
+        }
+    }
     // 导入 .index 时保留多少条检索向量：1 万（默认，与旧版一致）/ 3 万 / 全部（按本机内存自动限制）
     if (!mv2) {
     var icap by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.indexCap()) }
