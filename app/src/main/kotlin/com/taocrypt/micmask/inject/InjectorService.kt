@@ -224,7 +224,7 @@ class InjectorService : Binder {
                         val ex = accExcludeUids(listOf(Process.myUid(), ShellAudioRecord.REC_UID, callerUid), targetUids.toList())
                         err = accCapBegin(c, m, inc, ex, mode)
                     }
-                } else synchronized(accCapLock) { accCap?.stop(); accCap = null; accSw = null; console.capMonForce = false }
+                } else synchronized(accCapLock) { accCap?.stop(); accCap = null; accSw = null; console.capMonForce = false; AccMonOnly.on = false }
                 if (src != accSrc) slog('I', "伴奏来源 → ${when (src) { 1 -> "抓取"; 2 -> "导入"; else -> "关" }}")
                 accSrc = if (src == 1 && err != null) 0 else src
                 // test19：抓取伴奏 → 起预处理诊断（目标录音会话挂了哪些系统效果）
@@ -260,6 +260,13 @@ class InjectorService : Binder {
                 focusOn = on
                 focusEnsure()
                 reply?.writeInt(synchronized(focusLedger) { focusLedger.orig.size })
+            }
+            // 3.0.x：11 = 「伴奏只进耳返」开关 on(int)；实际生效还要耳返开着且在出声，见 accMonOnlyTick
+            11 -> {
+                val on = data.readInt() == 1
+                if (on != accMonOnlyPref) slog('I', "伴奏只进耳返 → ${if (on) "开" else "关"}")
+                accMonOnlyPref = on
+                reply?.writeInt(1)
             }
             // test19：10 = 实验「关闭对方录音的系统降噪 / 回声消除」开关 on(int)；诊断日志在伴奏来源 = 抓取时总是记录
             10 -> {
@@ -521,6 +528,29 @@ class InjectorService : Binder {
         return accCapLastErr
     }
 
+    // ---- 3.0.x：伴奏只进耳返 ----
+    @Volatile private var accMonOnlyPref = false
+    private var accMonOnlyAt = 0L
+    /**
+     * 控制线程每 100 ms：「伴奏只进耳返」开着、耳返开着且没被判定「系统不启动耳返轨道」（monKickN < 4）时，抓取改为只接走不外放；
+     * 条件不满足（关开关 / 关耳返 / 耳返不出声）就恢复外放。条件变了重新注册一次抓取（音乐会断一下），两次之间至少隔 1.5 s
+     */
+    private fun accMonOnlyTick() {
+        val want = accMonOnlyPref && monTrack != null && monKickN < 4
+        if (want == AccMonOnly.on) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - accMonOnlyAt < 1500L) return
+        val c = shellCtx ?: ctx ?: return; val m = am ?: return
+        synchronized(accCapLock) {
+            val sw = accSw ?: return
+            val (inc, ex) = accCapArgs ?: return
+            accMonOnlyAt = now
+            AccMonOnly.on = want
+            slog('I', "伴奏只进耳返：${if (want) "耳返已开，伴奏改为只进耳返（本机不外放）" else "恢复本机外放（${if (!accMonOnlyPref) "开关已关" else if (monTrack == null) "耳返已关" else "耳返轨道没出声"}）"}，重新开始抓取")
+            accCapBegin(c, m, inc, ex, sw.mode)?.let { e -> slog('W', "伴奏只进耳返：重新抓取失败 $e") }
+        }
+    }
+
     /** 控制线程每 100 ms：自动模式下「有媒体在播却 3 s 全 0」或运行中出错 → 切另一条；抓到声音就记成下次优先 */
     private fun accCapWatch() {
         val cap = accCap ?: return
@@ -557,6 +587,7 @@ class InjectorService : Binder {
             val win = IntArray(10); var wn = 0; var wi = 0
             while (accSrc != 0) {
                 if (accSrc == 1) runCatching { accCapWatch() }.onFailure { slog('W', "伴奏抓取方式切换出错", it) }
+                if (accSrc == 1) runCatching { accMonOnlyTick() }.onFailure { slog('W', "伴奏只进耳返切换出错", it) }
                 val parts = runCatching { latencyParts() }.getOrNull()
                 if (parts != null && accTap.on) accRecDelayS = accRecDelayMs(parts) * SR / 1000
                 if (parts != null) {

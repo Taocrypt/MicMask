@@ -47,3 +47,9 @@ object AccPlayWatch {
         }
     }.getOrNull()
 }
+
+/**
+ * 3.0.x「伴奏只进耳返」：为 true 时抓取只接走不外放（scrcpy 方式只用 LOOP_BACK、Quve 方式不建本进程回放轨道），
+ * 抓到的伴奏由调音台混进耳返（capMonForce）。注入进程按「开关开 + 耳返开着且在出声」决定，见 InjectorService.accMonOnlyTick
+ */
+object AccMonOnly { @Volatile var on = false }

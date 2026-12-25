@@ -102,7 +102,8 @@ class AccCaptureQuve(private val sr: Int, private val log: (Char, String) -> Uni
         val r = rec
         if (r == null) { status = AccCapture.ST_FAIL; note = errs.joinToString("；"); log('W', "伴奏抓取（Quve 方式）：注册失败（$note）"); return note }
         // 回放：本进程 uid 已被排除，回放不会再被抓回来
-        val t = runCatching { newTrack(ctx) }.onFailure { log('W', "伴奏抓取（Quve 方式）：回放 AudioTrack 创建失败 ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
+        // 3.0.x「伴奏只进耳返」：不建回放轨道，原声只由调音台混进耳返
+        val t = if (AccMonOnly.on) null else runCatching { newTrack(ctx) }.onFailure { log('W', "伴奏抓取（Quve 方式）：回放 AudioTrack 创建失败 ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
         if (t != null && t.state == AudioTrack.STATE_INITIALIZED) { track = t; renderKept = true }
         else { runCatching { t?.release() }; track = null; renderKept = false }
         log('I', "伴奏抓取（Quve 方式）：$note，本机原声${if (renderKept) "由本进程回放（约 ${TRACK_TARGET_MS} ms 缓冲）" else "被接走，改由耳返播放"}" +
