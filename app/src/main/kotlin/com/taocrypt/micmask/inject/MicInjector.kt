@@ -1725,6 +1725,11 @@ object MicInjector {
         call(InjectorService.TX_MIX, { d -> d.writeInt(9); d.writeInt(if (on) 1 else 0) }) { r -> if (mixOk(r) && r.dataAvail() >= 4) r.readInt() else -1 }
     }.getOrDefault(-1)
 
+    /** 3.0.x：「伴奏只进耳返」开关下发（TX_MIX op 11）；旧注入进程 / 没在变声返回 false */
+    fun accMonOnly(on: Boolean): Boolean = liveOn && runCatching {
+        call(InjectorService.TX_MIX, { d -> d.writeInt(11); d.writeInt(if (on) 1 else 0) }) { r -> mixOk(r) }
+    }.getOrDefault(false)
+
     /** test19：实验「关闭对方录音的系统降噪 / 回声消除」开关下发（TX_MIX op 10）；旧注入进程 / 没在变声返回 false */
     fun preprocOff(on: Boolean): Boolean = liveOn && runCatching {
         call(InjectorService.TX_MIX, { d -> d.writeInt(10); d.writeInt(if (on) 1 else 0) }) { r -> mixOk(r) }

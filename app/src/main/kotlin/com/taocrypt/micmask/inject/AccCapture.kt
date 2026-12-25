@@ -67,8 +67,9 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) :
         // 1) LOOP_BACK|RENDER 不指定设备（Android 13+）；2) 指定当前媒体输出设备；3) 只 LOOP_BACK
         val outDev = runCatching { pickOutput(audioManager) }.getOrNull()
         val ways = ArrayList<Pair<String, Int>>()
-        if (Build.VERSION.SDK_INT >= 33) ways += "loopback+render" to (loop or render)
-        if (outDev != null) ways += "loopback+render@dev" to (loop or render)
+        val monOnly = AccMonOnly.on
+        if (!monOnly && Build.VERSION.SDK_INT >= 33) ways += "loopback+render" to (loop or render)
+        if (!monOnly && outDev != null) ways += "loopback+render@dev" to (loop or render)
         ways += "loopback" to loop
         for ((name, flags) in ways) {
             try {

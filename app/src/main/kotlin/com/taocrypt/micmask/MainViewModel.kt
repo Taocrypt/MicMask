@@ -307,6 +307,8 @@ data class UiState(
     val accFocusGuard: Boolean = false,
     /** test19：实验「关闭对方录音的系统降噪 / 回声消除」（Prefs acc_preproc_off，默认关） */
     val accPreprocOff: Boolean = false,
+    /** 3.0.x：伴奏只进耳返（抓取的伴奏不外放，只混进耳返；关耳返 / 关开关 / 停止抓取恢复外放） */
+    val accMonOnly: Boolean = false,
     val accName: String = "",
     val accLenMs: Int = 0,
     val accDecoding: Float = -1f,
@@ -569,7 +571,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.value = _state.value.copy(toast = null)
             } }
         }
-        _state.value = _state.value.copy(liveAec = ctx.getSharedPreferences("live", 0).getBoolean("aec", true), liveBench = "", accFocusGuard = prefs.getBoolean("acc_focus_guard", false), accPreprocOff = prefs.getBoolean("acc_preproc_off", false),
+        _state.value = _state.value.copy(liveAec = ctx.getSharedPreferences("live", 0).getBoolean("aec", true), liveBench = "", accFocusGuard = prefs.getBoolean("acc_focus_guard", false), accPreprocOff = prefs.getBoolean("acc_preproc_off", false), accMonOnly = prefs.getBoolean("acc_mon_only", false),
             repos = loadRepos(ctx), repoUrl = loadRepos(ctx).firstOrNull { it.on }?.url ?: DEFAULT_REPO)
         refreshVoices()
         migrateRoutingOnce()
@@ -1814,6 +1816,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // test19：开关状态每次开始变声都下发（注入进程据此 + 伴奏来源 = 抓取才生效）
                 inj.focusGuard(_state.value.accFocusGuard)
                 inj.preprocOff(_state.value.accPreprocOff)
+                inj.accMonOnly(_state.value.accMonOnly)
             }.onFailure { L.w("调音台下发失败：${it.message}") }
         }
     }
@@ -1853,6 +1856,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(accFocusGuard = on); prefs.edit().putBoolean("acc_focus_guard", on).apply()
         L.i("UI 防止伴奏被打断 → ${if (on) "开" else "关"}")
         mixExec.execute { val inj = com.taocrypt.micmask.inject.MicInjector; if (inj.liveOn) inj.focusGuard(on) }
+    }
+    fun setAccMonOnly(on: Boolean) {
+        if (on == _state.value.accMonOnly) return
+        _state.value = _state.value.copy(accMonOnly = on); prefs.edit().putBoolean("acc_mon_only", on).apply()
+        L.i("UI 伴奏只进耳返 → ${if (on) "开" else "关"}")
+        mixExec.execute { val inj = com.taocrypt.micmask.inject.MicInjector; if (inj.liveOn) inj.accMonOnly(on) }
     }
     fun setAccPreprocOff(on: Boolean) {
         if (on == _state.value.accPreprocOff) return
