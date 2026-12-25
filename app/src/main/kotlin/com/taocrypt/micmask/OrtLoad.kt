@@ -23,6 +23,7 @@ object OrtLoad {
         try {
             create(options).also { session -> synchronized(keep) { keep[session] = Inputs(options, modelBytes) } }
         } catch (t: Throwable) {
+            // 关闭 options 自身出错时挂到原异常上，不能盖掉真正的加载失败原因（损坏识别靠它）
             try { options.close() } catch (closing: Throwable) { t.addSuppressed(closing) }
             throw t
         }
