@@ -56,6 +56,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile var linearPhone = false
     /** 清辅音保护增强（pref ai_protect_fric，默认关）：protect 的清音权重 = max(f0 = 0, 擦音强度)（core Protect.unvoicedWeights，移植自 RVC Studio），清浊判定用 F0 后处理之前的音高，浊擦音也少用检索。全局项，不进音色独立配置；即时生效 */
     @Volatile var protectFric = false
+    /** SOLA 拼接（pref ai_sola，默认关）：块与块交叉淡化前先在 20 ms 内搜索波形对齐（core Sola，移植自 RVC Studio），交叉淡化 50→30 ms；相位锁定开着时不起作用。不增加延迟（接缝处时间轴伸缩 ≤20 ms）。全局项，不进音色独立配置；即时生效 */
+    @Volatile var sola = false
     /** 响度跟随 0..1（RVC rms_mix_rate 取 1-x）：输出音量包络向原声靠 */
     @Volatile var rmsFollow = 0f
     /** 共振峰偏移（半音，-6..6）：音高不变，只移音色的共振峰 */
@@ -235,6 +237,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
         const val UPP = SR / 100          // 480
         const val XF_FR = 5               // 交叉淡化帧数（50 ms），LEN = BLOCK + XF_FR
+        /** SOLA 拼接（core Sola）：搜索 20 ms、交叉淡化 30 ms（= 重叠 50 ms − 搜索），不加合成长度、不增加延迟 */
+        const val SOLA_SEARCH = SR / 50
+        const val SOLA_FADE = XF_FR * UPP - SOLA_SEARCH
         const val WIN48 = (T * UPP) + 960 // 1.02 s @48k（让 HuBERT 正好出 50 帧）
         const val GATE_DB = -60f
         /** 手动门限上限：再高就会把正常音量的说话也当成静音（2604FRK1EC 设 -30 后 206 块静音 205） */
@@ -785,6 +790,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private val streamFcpe = FcpeMel.Sliding()
     private var lastFcpeEnd = 0L
     private val fadeIn = FloatArray(XF_FR * UPP) { i -> (0.5 - 0.5 * cos(PI * (i + 0.5) / (XF_FR * UPP))).toFloat() }
+    /** SOLA 拼接状态（合成线程独占）：锚点偏移 + 30 ms 淡化曲线 */
+    private val solaSplice = micmask.core.Sola(SOLA_SEARCH, SOLA_FADE, SR)
+    private var solaLogged = false
 
     /** 选择缓存键：模型文件 + 系统指纹 + ORT 版本 + CPU 拓扑 + 设置。v4 起不含 versionCode（升级 App 不再重测；改选择口径时手动改 v 号） */
     private fun pickKey() = (NETG_FILES + listOf(ModelStore.HUBERT, ModelStore.RMVPE, ModelStore.LIVE_INDEX)).joinToString(",") { n ->
@@ -1537,7 +1545,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if ((tier == 3 || autoCut) && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
         lastFcpeEnd = 0L; streamFcpe.reset()
-        history.clear(); gtIn.reset(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; fenv.reset(); fenvLatMs = 0; df3?.reset(); df3Was = false; df3LatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
+        history.clear(); gtIn.reset(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; solaSplice.reset(); fenv.reset(); fenvLatMs = 0; df3?.reset(); df3Was = false; df3LatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
             stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
             stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0; wAdm.clear(); twDrop0 = 0; twGated0 = 0 }
         runStartNs = System.nanoTime()
@@ -2429,7 +2437,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         if (warm) java.util.Arrays.fill(y, 0f)
                         val t2 = System.nanoTime()
                         lastSynMs = (t2 - t1) / 1_000_000
-                        val emitted = emit(y)
+                        // SOLA 拼接：拼接处（y 开头 30 ms + 2 帧）的平均浊音 F0，收窄搜索半径
+                        val seamF0 = if (sola && !pl) micmask.core.Sola.seamF0(pitchf, T - y.size / UPP, SOLA_FADE / UPP + 2) else -1f
+                        val emitted = emit(y, seamF0)
                         val t3 = System.nanoTime()
                         blockTrace?.let { cb -> runCatching { cb(inEnd, block.samples, tAvail, t0, t3, warm) } }
                         val lag = (t3 - tAvail) / 1_000_000
@@ -2531,12 +2541,29 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
     }
 
-    /** Input includes the overlap. Its emitted duration belongs to the captured block. */
-    private fun emit(y: FloatArray): ShortArray? {
+    /**
+     * Input includes the overlap. Its emitted duration belongs to the captured block.
+     * SOLA 拼接（[sola] 开且相位锁定关）：送出 y[so, so+samples)，so 由 core Sola 在 [0, 20 ms] 里按波形对齐找，
+     * 前 30 ms 与尾巴交叉淡化，尾巴 = y[so+samples, so+samples+30 ms)；关时 so = 0、淡化 50 ms，与原来逐位一致。
+     * [seamF0] = 拼接处平均浊音 F0（Hz，0 = 清音，< 0 = 不知道），收窄搜索半径用。
+     */
+    private fun emit(y: FloatArray, seamF0: Float = -1f): ShortArray? {
         if (!running) return null
         val samples = y.size - XF
         val out = ShortArray(samples)
         val tail = prevTail
+        val solaMode = sola && !phaseLock
+        val so: Int; val cf: Int; val fade: FloatArray
+        if (solaMode) {
+            so = solaSplice.offset(tail, y, seamF0).coerceIn(0, XF - SOLA_FADE)
+            cf = SOLA_FADE; fade = solaSplice.fadeIn
+            if (!solaLogged) { solaLogged = true; L.i("live SOLA 拼接启用：搜索 ${SOLA_SEARCH * 1000 / SR}ms、交叉淡化 ${SOLA_FADE * 1000 / SR}ms（原 ${XF * 1000 / SR}ms），不增加延迟，接缝处时间轴伸缩 ≤${SOLA_SEARCH * 1000 / SR}ms") }
+        } else {
+            so = 0
+            // 刚从 SOLA 切回：上一块尾巴只有 30 ms，按 30 ms 淡化一次
+            if (tail != null && tail.size < XF) { cf = tail.size; fade = solaSplice.fadeIn } else { cf = XF; fade = fadeIn }
+            if (solaLogged) { solaLogged = false; solaSplice.reset(); L.i("live SOLA 拼接关闭") }
+        }
         val env = formantAlgo == FORMANT_ENV
         val dfOn = df3Wanted()
         if (env || fenv.active || dfOn) {
@@ -2544,8 +2571,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
             if (fenvBuf.size < samples) fenvBuf = FloatArray(samples)
             val b = fenvBuf
             for (i in 0 until samples) {
-                var v = y[i]
-                if (i < XF) { val p = tail?.get(i) ?: 0f; v = p * (1f - fadeIn[i]) + v * fadeIn[i] }
+                var v = y[so + i]
+                if (i < cf) { val p = tail?.get(i) ?: 0f; v = p * (1f - fade[i]) + v * fade[i] }
                 b[i] = v
             }
             if (env || fenv.active) {
@@ -2578,18 +2605,18 @@ class LiveRvc(private val open0: (String) -> Any?) {
         } else {
             if (df3Was) { df3Was = false; df3LatMs = 0 }
             for (i in out.indices) {
-            var v = y[i]
-            if (i < XF) {
+            var v = y[so + i]
+            if (i < cf) {
                 val p = tail?.get(i) ?: 0f
-                v = p * (1f - fadeIn[i]) + v * fadeIn[i]
+                v = p * (1f - fade[i]) + v * fade[i]
             }
             out[i] = (v * 32767f).toInt().coerceIn(-32768, 32767).toShort()
             }
         }
         // 尾巴复用同一个缓冲：本块开头已把上一块的尾巴读完（上面的交叉淡化），这里再覆盖
-        val tl = y.size - samples
+        val tl = if (solaMode) SOLA_FADE else y.size - samples
         if (tailBuf.size != tl) tailBuf = FloatArray(tl)
-        System.arraycopy(y, samples, tailBuf, 0, tl)
+        System.arraycopy(y, so + samples, tailBuf, 0, tl)
         prevTail = tailBuf
         io?.push(out)
         return out
