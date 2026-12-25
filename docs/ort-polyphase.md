@@ -160,11 +160,11 @@ controls passed, not new 40k35 runtime/device qualification. The current importe
 source is Algorithm's accepted **71,701-byte** working file, with
 `GEOMETRY-LIMITED-RESULTS.md`. It adds the separate metadata-absent geometry
 contract and removes the research receipt callback. This current stage had
-**zero ORT runs**; old host results do not qualify the new geometry, options,
+**zero ORT runs at its static handoff**; old host results do not qualify the new geometry, options,
 loading or call-site paths. The old review ZIP and repository HEAD do not identify
 these later uncommitted authority files. The source was imported unchanged,
-not independently reimplemented. The frozen phone source/path has not yet been
-executed through this new route.
+not independently reimplemented. The later bounded Android execution of the frozen
+phone source through this route is recorded separately below.
 
 Two explicitly authorized existing L55 originals were tested once each using the
 actual App policy/graph/source/owner/session classes, desktop ORT **1.19.2**, Java25,
@@ -212,8 +212,8 @@ No qualification or benchmark was rerun to replace those numbers. On each device
 the revised gate must pass anew. The gate still does not measure full feature,
 mixing, Binder, capture/playback or startup/memory cost as synthesis savings.
 
-Known-ineligible backends/tiers retain the original file loader. If an experimental
-byte load fails (including relative-external-data limitations or allocation failure),
+Known-ineligible backends/tiers retain the original file loader. If experimental
+source preparation or loading fails (including external-data or allocation failure),
 the original file loader is tried once. Only failure of that original loader can
 reach the existing corruption/isolation handling. Cause-chain cancellation is
 propagated instead, never retried as a source native run or classified as corruption.
@@ -227,15 +227,17 @@ source/context, cancellation during a borrowed native resource and close-once
 ownership, wrapped/interrupted cancellation without recomputation, byte-load failure
 returning to the original loader, and original-error propagation after one attempt.
 The host additionally checked that an original-path exception propagates
-after exactly one fallback invocation. Forced native/OOM faults, actual Android
-Binder/UI service roundtrips, device timing/memory and listening are untested.
+after exactly one fallback invocation. Forced native faults, actual Android
+Binder/UI service roundtrips and listening remain untested. The Android stages below
+retain the observed fixture OOM and corrected-environment timing/memory separately.
 
 Preserved first failures: the initial offline Gradle cache lacked AGP; the existing
 project toolchain cache built successfully. The first host source was refused
 before creating any ORT session because its Random contract exposed missing helper
 coverage. Subsequent Algorithm static review also identified undeclared export
-metadata on that original. It remains an unsupported `MISSING_METADATA` negative,
-not a corrupt model or failed numeric run. No metadata was invented or gate relaxed;
+metadata on that original. That ordinary metadata-route `MISSING_METADATA` remains
+a historical negative, not a corrupt model or failed numeric run. The later explicit
+geometry route is a separate contract. No metadata was invented or gate relaxed;
 the controller froze a separate already-registered, metadata-qualified positive
 before any runtime execution. Earlier attrs/consumer/opset refusals and static
 driver failures remain in the Algorithm evidence. No weights, captured random arrays,
@@ -251,7 +253,7 @@ and zero placeholder mismatches; 138 unused entries predate this feature.
 resource measurement, release, upload or PR creation was performed by this writer.
 
 
-## Author-review follow-up (local work, not new device evidence)
+## Author-review follow-up (implementation and local controls)
 
 The local feature branch merged official main 19774ec3 at 9d484bc8. Main's #39
 OrtLoad addSuppressed fix is already upstream and is not counted again here.
@@ -325,14 +327,13 @@ actual candidate/source call route/time, slow qualification values and output ta
 accounting. This is digital engine under shell UID, not UI/Binder/physical injection.
 Normal UI capability/START still needs a separate representative authorized check.
 
-Proposed device execution is one predetermined OFF/ON/ON/OFF sequence of fresh
+The device execution plan was one predetermined OFF/ON/ON/OFF sequence of fresh
 processes, one full public stream per arm, no success-seeking retries. An ON refusal
-is retained as a refusal, not an active candidate result. The observer should read
-VmHWM for each worker's lifecycle RSS high-water mark if allowed, and low-frequency
-meminfo sampling maxima for PSS/native/Java with interval and observer cost stated.
-Those samples are not instantaneous PSS peaks or isolated DSP energy. Only an
-SM8350 is currently available to coordinate; no MTK hardware is scheduled/verified.
-No device command or slot has been requested by this writer.
+is retained as a refusal, not an active candidate result. The separate Test operator
+collected worker VmHWM and low-frequency meminfo samples as detailed below, with
+interval and observer cost stated. Those samples are not instantaneous PSS peaks
+or isolated DSP energy. Only SM8350 hardware was exercised; no MTK hardware was
+scheduled or verified. This writer did not operate or book the device.
 
 New local checks (in ignored build/ort-polyphase): review2-controls (tail + watch),
 review2-l35 (frame/Qualcomm/output contract), review2-file-source (exact file content
@@ -355,10 +356,9 @@ or math matrices were not rerun. Actual hot/clip/link Android execution is pendi
 
 The controller froze the next single device source to the existing internal
 40k/L55 `speech-55.onnx` object (historical 37114883 bytes), not a fallback model
-chosen after a failed qualification. It will cover the new geometry route and
-Qualcomm options with OFF/ON/ON/OFF under the same public dim48 input. Earlier
-metadata rejection is retained as historical, not retroactively called a pass.
-No device session, new source forward or performance run has occurred here.
+chosen after a failed qualification. The Android stages below cover the new geometry
+route and Qualcomm options with OFF/ON/ON/OFF under the same public dim48 input.
+Earlier metadata rejection is retained as historical, not retroactively called a pass.
 Final handoff controls: `review3-handoff-controls-fixed.log` passed debug/release
 compilation and four queue/installation controls: both executors reject, proof or
 pre-transfer install throws, post-transfer callback throws, and timeout before
@@ -380,3 +380,94 @@ binds cleanup to that old source's actual close result, not a null/new-source
 close. Main's OFF onConfig -> st -> done notification order is preserved; only
 the experimental branch records resource transfer before callbacks. These
 correctness controls do not establish device performance or NPU behavior.
+
+## Bounded Android evidence: retained fixture failure and production-heap alignment
+
+Two distinct debug-fixture stages were executed once each on the same SM8350
+with Android ORT 1.29.0, shell UID2000, one frozen internal 40k/L55 original,
+ORT500 / feature3-synthesis4 / SYSTEM and the complete public CC0 dim48 input.
+Each used fresh processes in the predetermined OFF/ON/ON/OFF order. No model
+replacement, parameter sweep, cache clearing or success-seeking retry was used.
+Model identifiers, weights, audio, random arrays and full device logs remain local.
+
+### First fixture: ea6ce429, default 256 MiB growth limit
+
+Both ON arms encountered a Java allocation OOM while preparing the experiment,
+opened zero alternative sessions, and completed using the original source. All
+four arms delivered 24 blocks / 576000 samples and exited after release. Candidate
+numeric, formal-output and benefit checks were not reached. The historical
+`byte_session_OutOfMemoryError` label covered graph construction, materialization
+and path-session creation together; it does not locate the failing allocation or
+prove a byte-array session failure. The captured growth limit was 268435456 bytes.
+
+After return, source review found that this worker omitted the existing production
+InjectorService heap initialization. Production calls hiddenApiOnce followed by
+VMRuntime.clearGrowthLimit; the debug worker does not construct that service.
+This makes the first OOM a retained negative for that exact fixture, not evidence
+of OOM in the normal production-service environment. Its original outputs, errors
+and measurements are preserved unchanged. No numerical or performance pass is
+retroactively assigned to it.
+
+### Corrected fixture: 2665a0ec, prodheap-v1
+
+The debug-only correction mirrors that existing initialization without creating
+InjectorService, starting injection, setting Xmx or changing production VM options.
+It also records actual setup phases and best-effort exception details, uses a
+separate fixed prodheap-v1 output directory, and reads terminal process memory
+after release. The code and internal APK have a distinct identity from ea6ce429.
+
+All four workers recorded successful hidden-API exemption and clearGrowthLimit,
+with Runtime.maxMemory changing from 268435456 to 536870912 bytes, matching the
+device's existing growth-limit/heapsize properties. This confirms the initializer
+and observed limit, not normal UI/Binder/InjectorService lifecycle equivalence.
+
+Both ON arms passed two actual-three-Random-array raw-bit comparison cases,
+two formal unseeded FLOAT[1,1,26400]/fullfinite checks, and nine alternating
+production-callback timing pairs. Each then made 24 live candidate calls; both
+OFF arms made 24 source_off calls. Every arm produced 576000 samples, with zero
+drops, underruns or clipped samples. There was no observed OOM, fallback or watch
+retirement in this bounded run. Each ON alternative owner reported four resources
+opened, four closed and zero close failures; this is not a count of every model
+resource in the process. Four processes released and exited naturally, with their
+absence checked before formal device return.
+
+| Arm | Qualification source median / max ms | Candidate median / max ms |
+| --- | --- | --- |
+| 02 ON | 202.630 / 203.775 | 189.578 / 190.477 |
+| 03 ON | 202.810 / 204.080 | 189.784 / 192.901 |
+
+The approximately 6.4% median difference is the local nine-pair qualification
+observation. It is not a whole-device, all-model or long-session speedup claim.
+All measured pairs, warmups and slow samples were retained.
+
+| Arm | Load ms | First push from worker start ms | Live median / P95 / max ms | Terminal VmHWM KiB | Sample maximum PSS KiB |
+| --- | --- | --- | --- | --- | --- |
+| 01 OFF | 2618.552 | 3631.925 | 231.132 / 234.400 / 234.967 | 970908 | 890629 |
+| 02 ON | 14730.114 | 15706.744 | 199.021 / 202.950 / 203.246 | 1403468 | 1259065 |
+| 03 ON | 14633.040 | 15614.622 | 199.053 / 201.049 / 201.347 | 1403496 | 1259001 |
+| 04 OFF | 2567.709 | 3578.120 | 217.165 / 233.003 / 233.623 | 969552 | 890964 |
+
+The cost is substantial: ON added about 12 seconds before first output in this
+configuration. Load includes source loading, rewriting, diagnostic capture,
+numeric checks and benefit screening. Worker timing excludes preceding launcher/
+classloader bootstrap. ON lifecycle RSS high-water was approximately 422–424 MiB
+above OFF. A faster qualified synthesis callback does not remove these startup
+and memory costs, and the experiment does not restore .ort cache reuse.
+
+VmHWM is the kernel's cumulative process RSS high-water read by the worker after
+release, covering startup/qualification/live through that read. It is not a PSS,
+native-allocation or Java-allocation peak, nor a guarantee about allocations after
+the read. PSS and native/Java breakdowns are separate low-frequency sample maxima,
+not simultaneous quantities to sum. Sampling median intervals were about
+1.05–1.07 seconds, with 17/28/28/17 samples. Observer wall time was recorded and
+overlapped inference; it is not worker CPU time or a quantity subtracted from it.
+OS native/Dalvik Size/Alloc/Free fields of zero leave actual allocated-heap peaks
+UNKNOWN; terminal Runtime Java used/max values are point-in-time readings only.
+
+The lower ON live medians have qualification-prewarm, JIT, order, thermal,
+frequency, RNG and observer confounders. Cross-arm audio and timing are not a
+strict same-wet causal comparison. No listening, energy, long-run watch/fault,
+normal UI-to-Binder, physical injection, hot/clip/link execution or MTK hardware
+qualification follows from this shell digital-engine run. The device was formally
+returned at 23:50:33, at 27 C / thermal status 0; no further device commands or
+additional experiments were performed for this documentation update.
