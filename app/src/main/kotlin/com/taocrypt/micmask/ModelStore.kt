@@ -50,14 +50,16 @@ object ModelStore {
         // MeanVC2 声纹音色（feat/meanvc2）：送 MeanVC2 套装 + 声纹文件（shell 侧统一叫 mv2_voice.emb），不送 RVC 合成器
         if (isMv2(ctx, v)) {
             // 套装没下载时 locate 找不到 → 不送；shell 加载时报「缺 MeanVC2 模型」显示在状态行
-            return listOf(HUBERT, RMVPE) + MeanVc2Stream.SHELL.values + mv2Emb(v) + voiceprintNames(ctx) + focusNames(ctx) + fcpeNames(ctx) + BweSr.liveNames(ctx)
+            return listOf(HUBERT, RMVPE) + MeanVc2Stream.SHELL.values + mv2Emb(v) + voiceprintNames(ctx) + focusNames(ctx) + fcpeNames(ctx) + df3Names(ctx) + BweSr.liveNames(ctx)
         }
         val netg = LIVE_NETG_ALL.map { voiceFile(v, it) }.filter { locate(ctx, it) != null }
             .let { l -> if (l.size > 1) l.filterNot { it.endsWith("_d8.onnx") } else l }
-        return listOf(HUBERT, RMVPE) + netg + listOfNotNull(voiceFile(v, LIVE_INDEX).takeIf { locate(ctx, it) != null }) + voiceprintNames(ctx) + focusNames(ctx) + fcpeNames(ctx)
+        return listOf(HUBERT, RMVPE) + netg + listOfNotNull(voiceFile(v, LIVE_INDEX).takeIf { locate(ctx, it) != null }) + voiceprintNames(ctx) + focusNames(ctx) + fcpeNames(ctx) + df3Names(ctx)
     }
     /** FCPE 音高模型：下载过就一起交给 shell（不管选没选），变声中切换音高算法不用重传模型 */
     private fun fcpeNames(ctx: Context): List<String> = listOfNotNull(FCPE.takeIf { FcpeStore.ready(ctx) })
+    /** DeepFilterNet3 输出降噪模型：下载过就一起交给 shell（不管选没选），变声中切换即时生效 */
+    private fun df3Names(ctx: Context): List<String> = listOfNotNull(Df3Store.FILE.takeIf { Df3Store.ready(ctx) })
     /** 声纹门限模型：下载过就一起交给 shell（不管开关），变声中开关声纹门限即时生效，不用重传模型 */
     private fun voiceprintNames(ctx: Context): List<String> = listOfNotNull(SpeakerEmbedder.MODEL.takeIf { Voiceprint.modelReady(ctx) })
     /** 声纹聚焦（Alkove）模型：三个都下载齐了就一起交给 shell（不管模式），变声中切到聚焦即时生效 */

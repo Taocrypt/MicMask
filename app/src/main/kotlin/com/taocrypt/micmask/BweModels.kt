@@ -35,9 +35,10 @@ class NovaModel(private val env: OrtEnvironment, private val s: OrtSession) : Bw
         const val SHORT = 4
         /**
          * NovaSR 输出相对 Resample3.Up 那一路的超前量（48 kHz 样本，正数 = NovaSR 早）。
-         * 沙箱实测（src_male16 前 4 s，低频段互相关峰）见 BweSr 提交说明；对齐后 8 kHz 附近两路相位才一致。
+         * 沙箱实测（src_male16 前 4 s，低频段互相关峰）：旧 72 抽头 Up 时为 35 = 其群延迟取整，NovaSR 自身与输入对齐；
+         * 所以跟着 Up 的群延迟走（192 抽头时 95）。对齐后 8 kHz 附近两路相位才一致。
          */
-        const val LEAD = 35
+        const val LEAD = Resample3.GD
     }
     override fun run(win48: FloatArray, win16: FloatArray): FloatArray {
         OnnxTensor.createTensor(env, FloatBuffer.wrap(win16), longArrayOf(1, 1, win16.size.toLong())).use { x ->

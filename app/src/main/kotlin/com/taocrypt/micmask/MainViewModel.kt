@@ -2504,7 +2504,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneAdpf = aiAdpfTight()
         inj.tuneSched = com.taocrypt.micmask.RvcSched.pack(aiSchedMode(), aiBacklog(), aiNpuGrey())
         inj.tuneVoc = aiTuneVoc()
-        inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnAlgo = aiDnAlgo(); inj.tuneDnDry = aiDnDry(); inj.tuneDnOut = aiDnOut()
+        inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnAlgo = aiDnAlgo(); inj.tuneDnDry = aiDnDry(); inj.tuneDnOut = aiDnOut(); inj.tuneDnOutAlgo = aiDnOutAlgo()
         inj.tuneMic = aiMic()
         inj.tuneMicDev = if (aiMic() == 4) aiMicDev() else ""
         inj.tuneBtLazy = btLazy()
@@ -2778,6 +2778,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAiDnAlgo(v: Int) { prefs.edit().putInt("ai_dn_algo", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnAlgo = v; commitAiTune() }
     fun setAiDnDry(v: Int) { prefs.edit().putInt("ai_dn_dry", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnDry = v }
     fun setAiDnOut(v: Boolean) { prefs.edit().putBoolean("ai_dn_out", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnOut = v; commitAiTune() }
+    /** 输出降噪算法：0 = 谱门限（默认），1 = DeepFilterNet3（实验，模型没下载时按谱门限） */
+    fun aiDnOutAlgo(): Int = prefs.getInt("ai_dn_out_algo", 0).coerceIn(0, 1).let { if (it == 1 && !Df3Store.ready(ctx)) 0 else it }
+    fun setAiDnOutAlgo(v: Int) {
+        prefs.edit().putInt("ai_dn_out_algo", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnOutAlgo = aiDnOutAlgo()
+        L.i("输出降噪算法 → ${if (v == 1) "DeepFilterNet3（实验）" else "谱门限"}")
+        if (v == 1 && _state.value.liveOn && _state.value.liveMode == 0) Thread {
+            com.taocrypt.micmask.inject.MicInjector.sendLiveModels(ctx, ModelStore.liveNames(ctx))?.let { L.w("DeepFilterNet3 模型交给注入进程失败：$it") }
+            com.taocrypt.micmask.inject.MicInjector.pushTune()
+        }.start() else commitAiTune()
+    }
+    fun df3Ready(): Boolean = Df3Store.ready(ctx)
+    val df3Progress = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    private var df3Job: kotlinx.coroutines.Job? = null
+    /** 从已添加的模型仓库下载 DeepFilterNet3 模型（约 8.4 MB，清单 pitch 段）；[onDone] 主线程回调是否成功 */
+    fun df3Download(onDone: (Boolean) -> Unit) {
+        if (df3Job?.isActive == true) return
+        df3Job = viewModelScope.launch(Dispatchers.IO) {
+            com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("DeepFilterNet3 降噪模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_FCPE)
+            val ok = try {
+                df3Progress.value = tr("准备下载…")
+                val urls = _state.value.repos.filter { it.on }.map { it.url }
+                val man = when {
+                    urls.isEmpty() -> null
+                    repoManifest?.pitch?.any { it.name == Df3Store.FILE } == true -> repoManifest
+                    else -> com.taocrypt.micmask.repo.ModelRepo.fetchAll(urls).also { m -> if (m.errors.isEmpty()) repoManifest = m }
+                }
+                Df3Store.download(ctx, man) { p ->
+                    df3Progress.value = tr("下载中 {0}%", (p * 100).toInt()); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, Df3Store.FILE)
+                }
+                L.i("DeepFilterNet3 降噪模型已下载"); df3Progress.value = null; true
+            } catch (t: Throwable) {
+                L.e("DeepFilterNet3 降噪模型下载失败", t)
+                df3Progress.value = tr("下载失败：{0}", t.message ?: t.javaClass.simpleName); false
+            } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
+            withContext(Dispatchers.Main) { onDone(ok) }
+        }
+    }
+    fun df3Delete() {
+        Df3Store.delete(ctx); df3Progress.value = null
+        com.taocrypt.micmask.inject.MicInjector.tuneDnOutAlgo = 0; commitAiTune()
+        L.i("DeepFilterNet3 降噪模型已删除")
+    }
     /** 响度跟随 / 共振峰：不重载，松手后 commitAiTune 推给运行中的引擎；相位锁定会重载合成器 */
     fun setAiRms(v: Float) { prefs.edit().putFloat("ai_rms", v).apply(); vcfgTouch(); com.taocrypt.micmask.inject.MicInjector.tuneRms = v; clipEngine?.rmsFollow = v }
     fun setAiFormant(v: Float) { prefs.edit().putFloat("ai_formant", v).apply(); vcfgTouch(); com.taocrypt.micmask.inject.MicInjector.tuneFormant = v; clipEngine?.formant = v }

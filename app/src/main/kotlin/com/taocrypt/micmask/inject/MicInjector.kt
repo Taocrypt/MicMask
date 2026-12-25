@@ -1330,7 +1330,9 @@ object MicInjector {
         // 热切换后 generation 对不上退回输出缓冲口径显示 700 多，看起来像「热切换降延迟」）。统一按 块长 + 就绪至推送 + 输出缓冲，冷启动与热切换同口径
         // 共振峰「包络（实验）」在推送前多 30 ms 算法延迟（fmLat，旁路时不报 = 0）
         val fmLat = p["fmLat"] ?: 0L
-        val est = blk + lag + ob.toLong() + fmLat
+        // DeepFilterNet3 输出降噪（实验）同样在推送前多约 30 ms（dnLat，旁路时不报）
+        val dnLat = p["dnLat"] ?: 0L
+        val est = blk + lag + ob.toLong() + fmLat + dnLat
         latFeed(blk, est, rtf, p, kv)
         perfLine = tr("延迟约 {0} ms · 实时率 {1}", est, "%.2f".format(rtf)) + (if (rtf > 0.9f) " ⚠" else "") + slowTail
         perfDetail = listOf(
@@ -1340,6 +1342,7 @@ object MicInjector {
             tr("合成 {0} / {1} ms（中位/p95）", syn, p["sp95"]),
             tr("块就绪至推送 {0} / {1} ms（中位/p95）· 块长 {2} ms", lag, p["lp95"], blk),
             if (fmLat > 0L) tr("共振峰（包络）算法延迟 {0} ms，已计入延迟约", fmLat) else "",
+            if (dnLat > 0L) tr("DeepFilterNet3 输出降噪延迟 {0} ms，已计入延迟约", dnLat) else "",
             tr("超预算 {0}/{1} 块 · 丢块 {2} · 静音块 {3}", p["over"], p["n"], p["drop"], p["gated"]),
             if ((p["wdrop"] ?: 0L) > 0L) tr("最近 {0} 次放行丢了 {1} 块，实时率按处理不过来的比例计", (p["wn"] ?: 0L) + (p["wdrop"] ?: 0L), p["wdrop"] ?: 0L) else "",
             tr("输出缓冲 {0} ms · 断流 {1} · 麦电平 {2} · 目标在录 {3}", ob, kv["under"], kv["live"], kv["recs"]),
@@ -1524,6 +1527,8 @@ object MicInjector {
     @Volatile var tuneDnAlgo = 0
     @Volatile var tuneDnDry = 25
     @Volatile var tuneDnOut = false
+    /** 输出降噪算法：0 = 谱门限，1 = DeepFilterNet3（实验）；tune 包里并进 dnOut：0 关、1 谱门限、2 DF3 */
+    @Volatile var tuneDnOutAlgo = 0
     /** 输入麦克风 0=自动（有耳机麦用耳机麦）1=机身麦 2=耳机麦（USB/有线） */
     @Volatile var tuneMic = 0
     /** 3.0.x：输入通道 = 指定设备（tuneMic 4）时的设备「类型|名称」，见 MicPick */
@@ -1551,7 +1556,7 @@ object MicInjector {
     @Volatile var tuneBwe = 0
     /** 输入降噪在 tune 包里仍占原来那个 int：0 = 关，1 = 轻量（旧版 shell 读到非 0 就按 TorchGate 开），2 + 保留原声% = GTCRN */
     private fun dnInCode(): Int = if (!tuneDnIn) 0 else if (tuneDnAlgo == 1) 1 else 2 + tuneDnDry.coerceIn(0, 100)
-    private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(dnInCode()); d.writeInt(if (tuneDnOut) 1 else 0); d.writeInt(tuneMic)
+    private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(dnInCode()); d.writeInt(if (!tuneDnOut) 0 else if (tuneDnOutAlgo == 1) 2 else 1); d.writeInt(tuneMic)
         // 声纹门限（追加在末尾，旧版 shell 读到 tuneMic 就停，兼容）
         val e = tuneVpEmb
         d.writeInt(if (tuneVpOn) 1 else 0); d.writeFloat(tuneVpThr); d.writeInt(e?.size ?: 0); e?.forEach { d.writeFloat(it) }
