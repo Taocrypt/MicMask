@@ -3599,7 +3599,7 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
                 summary = tr("录音失败时自动启用，打开则始终使用"))
             // 12-20 用户要求：「实时耳返」连同「耳返音量」挪到「兼容录音」正下方（只改位置）
             SwitchPreference(checked = st.liveMonitor, onCheckedChange = { vm.requestLiveMonitor(it) }, title = tr("实时耳返"),
-                summary = tr("变声后的声音送到耳机"))
+                summary = tr("将变声后的声音实时送入耳机"))
             // 耳返音量（0–100%，1% 一档，默认 100%）：只在耳返开着时显示；不在「恢复默认」范围里。拖动时约 100 ms 下发一次，松手补发
             if (st.liveMonitor) {
                 var mv by remember { mutableFloatStateOf(vm.monVolume()) }
