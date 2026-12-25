@@ -815,7 +815,7 @@ class LiveFloatService : Service() {
         val rss = ss?.rssMb?.takeIf { it > 0 }?.let { "${it}M" } ?: "—"
         // 一行显示：段内不断行（不换行空格），宽度不够时才在段与段之间换行
         val segs = mutableListOf("CPU $cpu", temp, tr("内存 %.1f/%.1fG").format(avail / 1024f, total / 1024f) + if (mi.lowMemory) " ⚠" else "")
-        if (ss != null) { segs += tr("进程 {0}", rss); segs += tr("断流 {0}", ss.underruns) } else segs += tr("未开始变声")
+        if (ss != null) { segs += tr("进程 {0}", rss); segs += if (ss.devUnderruns < 0) tr("断流 {0}", ss.underruns) else tr("断流 应用 {0} / 设备 {1}", ss.underruns, ss.devUnderruns) } else segs += tr("未开始变声")
         // 每段内部用不换行空格 + 词连接符（U+2060）粘住，只在段与段之间换行，避免「进/程624M」这种拆字
         return segs.joinToString("  ") { seg -> seg.replace(' ', '\u00A0').toList().joinToString("\u2060") }
     }

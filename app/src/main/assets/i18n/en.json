@@ -3356,7 +3356,6 @@
   "取消导出": "Cancel export",
   "音高后处理": "Pitch cleanup",
   "轻声、气声处不再突然掉到低八度，修补 30 ms 内的音高断点和单帧跳八度；真正的清辅音保持不变。默认开，即时生效": "Stops soft or breathy syllables from dropping an octave, patches pitch dropouts under 30 ms and single-frame octave jumps; real voiceless consonants are left alone. On by default, applies immediately",
-  "轻声、气声处不再突然掉到低八度，修补 30 ms 内的音高断点和单帧跳八度；真正的清辅音保持不变。默认开，即时生效": "Stops soft or breathy syllables from dropping an octave, patches pitch dropouts under 30 ms and single-frame octave jumps; real voiceless consonants are left alone. On by default, applies immediately",
   "修补气声处掉八度、短断点和单帧跳八度。默认关，与官方 RVC 输出一致": "Fixes octave drops on breathy sounds, short pitch dropouts and single-frame octave jumps. Off by default, matching official RVC output",
   "咬字增强": "Articulation boost",
   "快读、轻声时字头（送气、鼻音、短促辅音）容易被吞或发糊时调高：只加强送进内容模型的弱字头，不改音高和音量。默认关，可边说边对比": "Raise it if syllable onsets (aspiration, nasals, short consonants) get swallowed or blurred when you speak fast or softly: it only strengthens weak onsets fed to the content model and leaves pitch and volume alone. Off by default, adjustable while speaking",
@@ -3365,5 +3364,6 @@
   "特征平滑过渡": "Smooth feature transitions",
   "相邻的字音之间过渡更平滑，快读时少一点「一格一格」的生硬感；几乎不耗电。默认关，与原版一致，即时生效": "Smoother transitions between neighbouring sounds, less of a stepped, choppy feel when speaking fast; almost no extra power. Off by default (same as the original), applies immediately",
   "清辅音保护增强": "Stronger consonant protection",
-  "「s、sh、f」这类擦音也按清辅音保护，少用检索、保留原来的咬字；音高后处理只改音高、不再影响清浊判断。检索开着且「保护」小于 0.5 才起作用。默认关，即时生效": "Also protects fricatives such as s, sh and f like unvoiced consonants, so they use less retrieval and keep your original articulation; pitch post-processing then only changes pitch, not the voiced/unvoiced decision. Only works with retrieval on and Protect below 0.5. Off by default, applies immediately"
+  "「s、sh、f」这类擦音也按清辅音保护，少用检索、保留原来的咬字；音高后处理只改音高、不再影响清浊判断。检索开着且「保护」小于 0.5 才起作用。默认关，即时生效": "Also protects fricatives such as s, sh and f like unvoiced consonants, so they use less retrieval and keep your original articulation; pitch post-processing then only changes pitch, not the voiced/unvoiced decision. Only works with retrieval on and Protect below 0.5. Off by default, applies immediately",
+  "断流 应用 {0} / 设备 {1}": "Underruns app {0} / device {1}"
 }

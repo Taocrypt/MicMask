@@ -683,7 +683,7 @@ class InjectorService : Binder {
         const val TX_LIVE_CAPTURE = 18
         /** 效果链参数：int n, n×float（FxChain.P_*） */
         const val TX_LIVE_FX = 19
-        /** 性能信息：返回 cpu%(float) cpuTemp(float, -1=未知) selfRssMb(int) underruns(long) */
+        /** 性能信息：返回 cpu%(float) cpuTemp(float, -1=未知) selfRssMb(int) underruns(long，应用欠载) devUnderruns(long，设备欠载，-1=未知) */
         const val TX_SYS_STAT = 20
         /** 语音包：fd(48k mono s16le) + gain + loop；22 停止 */
         const val TX_SFX_PLAY = 21
@@ -1356,6 +1356,8 @@ class InjectorService : Binder {
                     reply?.writeNoException()
                     reply?.writeFloat(cpuPct()); reply?.writeFloat(cpuTemp())
                     reply?.writeInt(selfRssMb()); reply?.writeLong(underruns)
+                    // 断流分计：追加设备欠载（-1 = 未知）；旧版 App 读完应用欠载就停
+                    reply?.writeLong(xrun.device)
                     return true
                 }
                 TX_STATUS -> {
@@ -3313,7 +3315,13 @@ class InjectorService : Binder {
     private val VOICED_PEAK = 1000
     /** after-211：积压裁剪时视为「安静」的峰值上限（约 -40 dBFS，远低于有声判定 VOICED_PEAK ≈ -30 dBFS） */
     private val QUIET_TRIM_PEAK = 330
-    @Volatile private var underruns = 0L
+    /**
+     * 断流分计（core UnderrunCounter）：应用欠载 = 输出环取空、交给注入轨道的帧不满（连续缺帧算一次）；
+     * 设备欠载 = 注入轨道 AudioTrack.getUnderrunCount（API 24+，每秒读一次取差；走共享通道时没有轨道 = 未知）
+     */
+    private val xrun = micmask.core.UnderrunCounter()
+    /** 应用欠载次数（原来的「断流」计数，口径不变） */
+    private val underruns: Long get() = xrun.app
     // ---- 2.1.4-alpha.2（快手隔字吞 F1）：目标录音窗口小结（只在看门狗线程里读写；slowApps 线程安全，状态行读）
     private val slowApps = SlowAppTracker()
     private var twStartNs = 0L; private var twPkg = ""; private var twUnder0 = 0L
@@ -4570,7 +4578,7 @@ class InjectorService : Binder {
             var openAggrNs = 0L; var openAggrOff = false
             val tapBuf = ShortArray(hop)
             var statT = System.nanoTime(); var rdMax = 0L; var wrMax = 0L; var obMin = Int.MAX_VALUE; var obMax = 0
-            var lastUnder = 0L; var lastRec = -1; var liveDrop0 = liveDropSamples
+            var lastUnder = 0L; var lastDevUnder = 0L; var lastRec = -1; var liveDrop0 = liveDropSamples
             var lastRecDet = ""   // fb-0038：上次记下的录音会话列表（目标数不变时会话增减也记一行）
             // 输出积压裁剪（alpha.9）：当前 1 s 窗口内 / 上一个完整窗口的输出缓冲最小值（-1 = 还没有完整窗口）
             var trimWinMin = Int.MAX_VALUE; var trimLastMin = -1; var trimWinT = System.nanoTime()
@@ -4610,9 +4618,15 @@ class InjectorService : Binder {
                 // test6：kX 机架每 5 s 一行（on / 运行块数 / 句柄 / 指令数 / 单块耗时 / 峰值 in→out / NaN 拦截），真机据此确认是否生效
                 if (now - kxDiagT >= 5_000_000_000L) { kxDiagT = now; kxs.diag()?.let { slog('I', it) } }
                 val rc = recCount()
+                // 设备欠载：注入轨道的系统累计欠载数，每秒读一次（共享通道 / 没有轨道时记为断开）
+                val injTk = track
+                if (injTk != null && !shmActive && Build.VERSION.SDK_INT >= 24)
+                    xrun.deviceSample(System.identityHashCode(injTk), runCatching { injTk.underrunCount.toLong() }.getOrDefault(-1L))
+                else xrun.deviceGone()
+                val devNow = xrun.device
                 val rs = if (liveExternal && linkRx) rxRate.takeStats() else null
                 slog('M', (if (liveExternal) "live/s" else "live/s(普通)") + " mic=${"%.0f".format(liveLevelDb)}dB readMax=${rdMax / 1_000_000}ms writeMax=${wrMax / 1_000_000}ms " +
-                    (if (liveExternal) "outBuf=${obMin * 1000 / SR}~${obMax * 1000 / SR}ms 断流+${underruns - lastUnder} 积压mic=${micRing.size() * 1000 / SR}ms " else "半音=$liveSemis ") +
+                    (if (liveExternal) "outBuf=${obMin * 1000 / SR}~${obMax * 1000 / SR}ms 断流+${underruns - lastUnder} 设备欠载${if (devNow < 0) "=—" else "+${devNow - lastDevUnder}"} 积压mic=${micRing.size() * 1000 / SR}ms " else "半音=$liveSemis ") +
                     "目标在录=$rc" + (if (rec == null) " 本机麦=关（仅接收）" else "") +
                     // alpha.18：mic= 是这一刻 10 ms 的快照（源 7 字间降噪常为 -120），micPk= 是上一整秒的原始峰值；src= 本机录音源；增益= 自动增益（开着才有）
                     (if (rec != null) " micPk=${lvlHist.lastOrNull()?.let { "%.0f".format(it) } ?: "?"}dB src=$liveSource" + (if (agc.enabled) " 增益=+${"%.0f".format(agc.gainNowDb())}dB" else "") else "") +
@@ -4632,9 +4646,9 @@ class InjectorService : Binder {
                     slog('M', "RVC_QUEUE mark=window session=$armGen gen=$engGen engineBuild=${BuildConfig.VERSION_CODE} " +
                         "micQueuedSamples=${mic.queued} outQueuedSamples=${out.queued} micOverwriteSamples=${mic.overwritten} " +
                         "micTrimSamples=${mic.trimmed} outOverwriteSamples=${out.overwritten} outTrimSamples=${out.trimmed} " +
-                        "pendingAudioSamples=${pendingAtMixer(mic, out)} underruns=$underruns")
+                        "pendingAudioSamples=${pendingAtMixer(mic, out)} underruns=$underruns appMissingFrames=${xrun.appMissingFrames} deviceUnderruns=$devNow")
                 }
-                statT = now; rdMax = 0; wrMax = 0; obMin = Int.MAX_VALUE; obMax = 0; lastUnder = underruns
+                statT = now; rdMax = 0; wrMax = 0; obMin = Int.MAX_VALUE; obMax = 0; lastUnder = underruns; if (devNow >= 0) lastDevUnder = devNow
             }
             while (running) {
                 // ---- 传音：按「仅接收 / 双向」开关本机麦（发送取点 = 真麦 在 TX_LIVE_START 之后才由 App 打开，所以要在循环里跟）
@@ -5337,8 +5351,10 @@ class InjectorService : Binder {
                         slog('I', "RVC_START_PLAYOUT session=$armGen atMs=${System.nanoTime() / 1_000_000} " +
                             "primeMs=${prime * 1000 / SR} outRemainingMs=${ob * 1000 / SR} buffered=$bufferedAi")
                     }
-                    if (under) { underruns++; val nearRb = System.nanoTime() - lastRecRebuildNs < 1_500_000_000L
-                        slog('W', "断流#$underruns：输出缓冲只剩 ${k * 1000 / SR}ms" + if (nearRb) "（重建录音后 1.5 s 内，不计入自动降档）" else "")
+                    // 断流分计：断流后重新预缓冲期间的缺帧并入同一次应用欠载
+                    val newUnder = xrun.appFrame(under || (xrun.inRun && k < hop))
+                    if (newUnder) { val nearRb = System.nanoTime() - lastRecRebuildNs < 1_500_000_000L
+                        slog('W', "断流#$underruns（应用欠载）：输出缓冲只剩 ${k * 1000 / SR}ms，设备欠载累计 ${if (xrun.device < 0) "—" else xrun.device.toString()}" + if (nearRb) "（重建录音后 1.5 s 内，不计入自动降档）" else "")
                         if (openAggrNs != 0L && !openAggrOff && nowRd - openAggrNs < TargetOpenRules.QUIET_GUARD_MS * 1_000_000L) {
                             openAggrOff = true
                             slog('W', "目标开麦：积极裁剪后 ${(nowRd - openAggrNs) / 1_000_000}ms 断流，本次变声开麦裁剪改回原口径（预缓冲 + 余量）")
@@ -6360,6 +6376,7 @@ class InjectorService : Binder {
             "ext=${if (liveExternal) 1 else 0}",
             "outBuf=${outRing.size()}",
             "under=$underruns",
+            "devUnder=${xrun.device}",
             "eng=${engine?.takeIf { engineState == "运行" }?.stats() ?: engineState}",
             "bench=${engine?.benchSummary ?: ""}",
             "perf=${engine?.takeIf { engineState == "运行" }?.perf() ?: ""}",

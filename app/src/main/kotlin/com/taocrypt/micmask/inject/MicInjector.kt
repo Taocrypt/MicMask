@@ -1500,10 +1500,11 @@ object MicInjector {
         call(InjectorService.TX_OUT_STATE) { r -> r.readInt() to r.readInt() }
     }.getOrNull()
 
-    class SysStat(val cpu: Float, val temp: Float, val rssMb: Int, val underruns: Long)
+    /** [underruns] = 应用欠载（输出环取空，连续缺帧算一次）；[devUnderruns] = 设备欠载（注入轨道系统计数，-1 = 未知 / 旧版 shell） */
+    class SysStat(val cpu: Float, val temp: Float, val rssMb: Int, val underruns: Long, val devUnderruns: Long = -1L)
     /** 需要注入服务已连接（实时变声开着或刚停）；失败返回 null */
     fun sysStat(): SysStat? = runCatching {
-        call(InjectorService.TX_SYS_STAT) { r -> SysStat(r.readFloat(), r.readFloat(), r.readInt(), r.readLong()) }
+        call(InjectorService.TX_SYS_STAT) { r -> SysStat(r.readFloat(), r.readFloat(), r.readInt(), r.readLong(), if (r.dataAvail() >= 8) r.readLong() else -1L) }
     }.getOrNull()
 
     /** 实时 AI 高级参数（由 MainViewModel 从 prefs 设置） */
