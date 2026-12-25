@@ -532,11 +532,11 @@ class InjectorService : Binder {
     @Volatile private var accMonOnlyPref = false
     private var accMonOnlyAt = 0L
     /**
-     * 控制线程每 100 ms：「伴奏只进耳返」开着、耳返开着且没被判定「系统不启动耳返轨道」（monKickN < 4）时，抓取改为只接走不外放；
+     * 控制线程每 100 ms：「伴奏只进耳返」开着、耳返开着且没被判定「系统不启动耳返轨道」（monKickN < 3）时，抓取改为只接走不外放；
      * 条件不满足（关开关 / 关耳返 / 耳返不出声）就恢复外放。条件变了重新注册一次抓取（音乐会断一下），两次之间至少隔 1.5 s
      */
     private fun accMonOnlyTick() {
-        val want = accMonOnlyPref && monTrack != null && monKickN < 4
+        val want = accMonOnlyPref && monTrack != null && monKickN < 3
         if (want == AccMonOnly.on) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - accMonOnlyAt < 1500L) return
@@ -3685,6 +3685,8 @@ class InjectorService : Binder {
     private var monKicked = false
     /** 本条耳返轨道因播放头不走做过几次处理（1、2 = 原地重启，3 = 重开改通用写法，4 = 放弃） */
     private var monKickN = 0
+    /** 临时切到别的输出后，到这个时刻（elapsedRealtime ms）切回；0 = 没在切 */
+    private var monToggleBackAt = 0L
     /** 本机骁龙写法（MonitorOutput）耳返不出声，之后的耳返从一开始就用通用写法；注入进程内有效 */
     @Volatile private var monOutBroken = false
     private var monKickRestored = false
@@ -3711,7 +3713,7 @@ class InjectorService : Binder {
         monTrack?.let { t ->
             if (t !== monSeen) {
                 monSeen = t
-                monOutOff = monOutBroken; monKicked = false; monKickN = 0; monKickRestored = false; monDiagAt = 0L; monDiagWritten = 0L; monStartAt = android.os.SystemClock.elapsedRealtime()
+                monOutOff = monOutBroken; monKicked = false; monKickN = 0; monToggleBackAt = 0L; monKickRestored = false; monDiagAt = 0L; monDiagWritten = 0L; monStartAt = android.os.SystemClock.elapsedRealtime()
                 if (monitorOutput != null) monitorOutput.reset() else { aecAlign.reset(); monQ.reset() }
                 monTsFrame = -1L; monTsPoll = 0
                 monUnderLast = if (Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
@@ -3726,27 +3728,32 @@ class InjectorService : Binder {
             if (ur >= 0) monUnderLast = ur
             // 3.0.x：骁龙专用写法（MonitorOutput，758be3a）在 vivo V2403A + USB 耳机上耳返无声（alpha.13 旧写法正常）。
             // 耳返打开 0.8 s 后播放头还没走 → 本次耳返改用旧写法；每秒记一行耳返状态，定位是哪一步没出声
-            // test/earback 第 4 轮：第 3 轮真机（16:46）通用写法的新轨道播放头一样不走 → 不是写法问题；20 s 后 vivo 录屏一开始录音，
-            // 同一时刻播放头就走了，之后一直正常（实测）。推断是系统没把这条轨道真正启动（策略里 Inactive），有别的音频事件触发重新路由才起来。
-            // 处理：播放头 0.8 s 不走 → 原地重启轨道（pause → flush → play，让系统再走一遍启动），每 0.8 s 一次最多 2 次；
-            // 仍不走 → 重开耳返并改用通用写法（本次运行内记住）；都不行就记一行，等系统自己恢复
-            if (head <= 0L && monKickN < 4 && android.os.SystemClock.elapsedRealtime() - monStartAt > 800L * (monKickN + 1)) {
+            // test/earback 第 5 轮：第 4 轮真机（fb-1749，17:37–17:43）原地重启、重开改通用写法都没用，扬声器也一样卡；
+            // 5 次恢复里 3 次紧跟输出设备变化（拔 / 插耳机），用户也反馈「拔了重插就好」（实测）。推断系统要重新算一次路由才启动这条轨道。
+            // 处理：播放头 0.8 s 不走 → 静音并把轨道临时指定到另一个输出（优先听筒，免得外放出声），0.4 s 后指定回原来的（null = 跟系统），
+            // 恢复音量；仍不走就换一个备选设备再来一次，最多 2 轮，之后只记日志
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (monToggleBackAt > 0L && nowMs >= monToggleBackAt) {
+                monToggleBackAt = 0L
+                val r = runCatching { t.setPreferredDevice(null); t.setVolume(monVol); "ok" }.getOrElse { describe(it) }
+                slog('I', "耳返：指定回系统默认输出 → $r（路由=${runCatching { t.routedDevice?.type }.getOrNull()}）")
+            }
+            if (head <= 0L && monToggleBackAt == 0L && monKickN < 3 && nowMs - monStartAt > 800L * (monKickN + 1)) {
                 monKicked = true; monKickN++
                 val route = runCatching { t.routedDevice?.type }.getOrNull()
-                when {
-                    monKickN <= 2 -> {
-                        val r = runCatching { t.pause(); t.flush(); t.play(); "ok" }.getOrElse { describe(it) }
-                        if (monitorOutput != null) monitorOutput.reset() else { aecAlign.reset(); monQ.reset() }
-                        slog('W', "耳返：播放头 ${monKickN * 0.8} s 仍为 0（路由=$route），原地重启轨道（第 $monKickN 次）→ $r")
+                if (monKickN <= 2) {
+                    val outs = runCatching { am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList() }.getOrNull().orEmpty()
+                    val pref = intArrayOf(android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+                        android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET)
+                    val cands = pref.mapNotNull { ty -> outs.firstOrNull { it.type == ty && it.type != route } }
+                    val dev = cands.getOrNull(monKickN - 1) ?: cands.firstOrNull()
+                    if (dev == null) { monKickN = 3; slog('W', "耳返：播放头 0.8 s 仍为 0（路由=$route），找不到别的输出设备可切，放弃") }
+                    else {
+                        val r = runCatching { t.setVolume(0f); t.setPreferredDevice(dev) }.getOrElse { false }
+                        monToggleBackAt = nowMs + 400L
+                        slog('W', "耳返：播放头 ${"%.1f".format((nowMs - monStartAt) / 1000.0)} s 仍为 0（路由=$route），临时切到 ${dev.type}/${dev.productName} 再切回，模拟拔插（第 $monKickN 次）→ $r")
                     }
-                    monKickN == 3 && monitorOutput != null && !monOutBroken -> {
-                        monOutBroken = true
-                        slog('W', "耳返：重启 2 次播放头仍为 0（骁龙写法，路由=$route），重开耳返并改用通用写法")
-                        setMonitor(false); setMonitor(true)
-                        return@let
-                    }
-                    else -> { monKickN = 4; slog('W', "耳返：重启后播放头仍为 0（${aecAlign.written} 帧已写，路由=$route），系统没有启动耳返轨道") }
-                }
+                } else slog('W', "耳返：切换输出 2 次后播放头仍为 0（${aecAlign.written} 帧已写，路由=$route），系统没有启动耳返轨道")
             }
             if (head > 0L && monKicked && !monKickRestored) {
                 monKickRestored = true
