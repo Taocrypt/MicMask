@@ -414,24 +414,24 @@ data class UiState(
     /** 文件变声 SVC / 人声分离的状态单独成组：UiState 构造参数超过 255 个寄存器时 D8 生成的 copy/构造调用会被 ART 拒绝（VerifyError） */
     val fv: FileVcUi = FileVcUi(),
 ) {
-    val fileSvcSel: String? get() = fv.fileSvcSel
-    val fileSvcSpk: Int get() = fv.fileSvcSpk
-    val fileSvcNoise: Float get() = fv.fileSvcNoise
-    val fileSvcMix: Float get() = fv.fileSvcMix
-    val fileSvcMixMode: String get() = fv.fileSvcMixMode
-    val fileSvcThreads: Int get() = fv.fileSvcThreads
-    val fileSvcNpu: Boolean get() = fv.fileSvcNpu
-    val fileSep: Boolean get() = fv.fileSep
-    val fileSepKeep: Boolean get() = fv.fileSepKeep
-    val fileSepVolV: Float get() = fv.fileSepVolV
-    val fileSepVolA: Float get() = fv.fileSepVolA
-    val vsepReady: Boolean get() = fv.vsepReady
-    val vsepBusy: String? get() = fv.vsepBusy
-    val svcAuxRev: Int get() = fv.svcAuxRev
-    val svcModels: List<String> get() = fv.svcModels
-    val svcImporting: Boolean get() = fv.svcImporting
-    val svcImportName: String get() = fv.svcImportName
-    val svcHintDialog: Boolean get() = fv.svcHintDialog
+    val fileSvcSel: String? = fv.fileSvcSel
+    val fileSvcSpk: Int = fv.fileSvcSpk
+    val fileSvcNoise: Float = fv.fileSvcNoise
+    val fileSvcMix: Float = fv.fileSvcMix
+    val fileSvcMixMode: String = fv.fileSvcMixMode
+    val fileSvcThreads: Int = fv.fileSvcThreads
+    val fileSvcNpu: Boolean = fv.fileSvcNpu
+    val fileSep: Boolean = fv.fileSep
+    val fileSepKeep: Boolean = fv.fileSepKeep
+    val fileSepVolV: Float = fv.fileSepVolV
+    val fileSepVolA: Float = fv.fileSepVolA
+    val vsepReady: Boolean = fv.vsepReady
+    val vsepBusy: String? = fv.vsepBusy
+    val svcAuxRev: Int = fv.svcAuxRev
+    val svcModels: List<String> = fv.svcModels
+    val svcImporting: Boolean = fv.svcImporting
+    val svcImportName: String = fv.svcImportName
+    val svcHintDialog: Boolean = fv.svcHintDialog
 
     /** 引擎是 SVC 模型 */
     val fileSvc: Boolean get() = fileEngine == micmask.core.FileVcPick.SVC
