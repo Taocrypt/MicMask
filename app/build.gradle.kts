@@ -79,7 +79,7 @@ android {
 
     buildFeatures {
         compose = true
-        // 调试通路（AUTORUN 自动跑）依赖 BuildConfig.DEBUG
+        // 调试通路（TTS 无人值守等）依赖 BuildConfig.DEBUG
         buildConfig = true
     }
 

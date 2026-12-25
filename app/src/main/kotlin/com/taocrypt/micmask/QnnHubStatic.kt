@@ -116,7 +116,7 @@ object QnnHubStatic {
         n
     }
 
-    private fun opts(dir: File, gen: File?): OrtSession.SessionOptions = OrtSession.SessionOptions().apply {
+    internal fun opts(dir: File, gen: File?): OrtSession.SessionOptions = OrtSession.SessionOptions().apply {
         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         setIntraOpNumThreads(2); setInterOpNumThreads(1)
         addQnn(mapOf(

@@ -54,8 +54,6 @@ object ModelRepo {
     /** TTS（GPT-SoVITS）文件：清单 "tts":[{"name":"bert.onnx","path":"bert.onnx"|"ref/ref_joy.refbin","url":"tts/…","sha256":"…","size":1}] */
     data class RTts(val path: String, val url: String, val sha256: String, val size: Long, val parts: List<String> = emptyList())
     data class Manifest(val base: List<RFile>, val models: List<RModel>, val sounds: List<RSound> = emptyList(), val tts: List<RTts> = emptyList(),
-                        /** 文件变声（句级）：完整合成器 + 检索索引，清单 "file":[…] */
-                        val file: List<RFile> = emptyList(),
                         /** 可选音高模型（FCPE），清单 "pitch":[…]；fetchAll 不去重，按仓库顺序保留各仓库的条目，下载时依次回退 */
                         val pitch: List<RFile> = emptyList(),
                         /** fetchAll：拿不到的仓库及原因 */
@@ -176,7 +174,7 @@ object ModelRepo {
         val srcs = ok.mapNotNull { it.previewSource }
         val previewSource = srcs.firstOrNull()?.let { s -> s.copy(clips = s.clips.mapValues { (k, c) -> VoicePreview.withMirrors(c, srcs.mapNotNull { it.clips[k] }) }) }
         return Manifest(base = merge({ it.base }, { it.name }), models = models,
-            sounds = merge({ it.sounds }, { it.id }), tts = merge({ it.tts }, { it.path }), file = merge({ it.file }, { it.name }),
+            sounds = merge({ it.sounds }, { it.id }), tts = merge({ it.tts }, { it.path }),
             pitch = ok.flatMap { it.pitch }, errors = err, previewSource = previewSource)
     }
 
@@ -210,13 +208,13 @@ object ModelRepo {
         if (t.startsWith("version https://git-lfs")) return Check(mu, tr("models.json 是 LFS 指针，请不要用 LFS 存清单"))
         val root = try { JSONObject(t) } catch (e: Exception) { return Check(mu, tr("models.json 不是合法的 JSON：{0}", e.message ?: "")) }
         val m = try { parse(mu, t) } catch (e: Exception) { return Check(mu, tr("清单字段缺失或类型不对：{0}", e.message ?: "")) }
-        val total = m.models.size + m.sounds.size + m.base.size + m.tts.size + m.file.size + m.pitch.size
+        val total = m.models.size + m.sounds.size + m.base.size + m.tts.size + m.pitch.size
         if (total == 0) return Check(mu, tr("清单里没有任何内容（models、sounds、base 等都为空或缺失）"))
         val w = ArrayList<String>()
         val ids = m.models.groupBy { it.id }.filter { it.value.size > 1 }.keys
         if (ids.isNotEmpty()) w += tr("音色 id 重复：{0}（只会显示第一个）", ids.take(3).joinToString("、"))
         m.models.filter { it.files.isEmpty() }.takeIf { it.isNotEmpty() }?.let { l -> w += tr("{0} 个音色没有 files，下不了：{1}", l.size, l.take(3).joinToString("、") { it.id }) }
-        val all = m.models.flatMap { it.files } + m.base + m.file + m.pitch
+        val all = m.models.flatMap { it.files } + m.base + m.pitch
         all.filter { it.sha256.isEmpty() }.takeIf { it.isNotEmpty() }?.let { l -> w += tr("{0} 个文件没写 sha256，下载后无法校验：{1}", l.size, l.take(3).joinToString("、") { it.name }) }
         all.filter { it.size <= 0L }.takeIf { it.isNotEmpty() }?.let { l -> w += tr("{0} 个文件没写 size，进度和完整性无法判断：{1}", l.size, l.take(3).joinToString("、") { it.name }) }
         val sum = tr("{0} 个音色，{1} 个素材，基础文件 {2} 个", m.models.size, m.sounds.size, m.base.size)
@@ -267,7 +265,7 @@ object ModelRepo {
             VoicePreview.Source(o.optString("text", ""), o.optString("license", ""), o.optString("tts", ""), clips(o))
         }?.takeIf { it.clips.isNotEmpty() }
         L.i("模型仓库 $mu：${models.size} 个音色，基础文件 ${root.optJSONArray("base")?.length() ?: 0} 个，素材 ${sounds.size} 个，TTS ${tts.size} 个，音高模型 ${pitch.size} 个，试听 ${models.count { it.preview.isNotEmpty() }} 个")
-        return Manifest(files(root.optJSONArray("base")), models, sounds, tts, files(root.optJSONArray("file")), pitch, previewSource = previewSource)
+        return Manifest(files(root.optJSONArray("base")), models, sounds, tts, pitch = pitch, previewSource = previewSource)
     }
 
     /** 本地是否已装该音色（至少一个合成器文件在） */
@@ -313,12 +311,6 @@ object ModelRepo {
             L.i("仓库下载完成 ${f.name} ${dst.length() / 1048576}MB")
         }
         progress(1f, "")
-    }
-
-    /** 下载文件变声（句级）模型：合成器 + 索引 + 缺失的基础文件 */
-    fun downloadFileModel(ctx: Context, man: Manifest, progress: (Float, String) -> Unit) {
-        require(man.file.isNotEmpty()) { tr("仓库里没有句级模型") }
-        download(ctx, man, RModel("file", tr("句级模型"), "", "", "", man.file), progress = progress)
     }
 
     /** TTS 文件名白名单（含 ref/ 子目录），防止清单写出奇怪路径 */

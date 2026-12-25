@@ -2350,7 +2350,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val tE = System.nanoTime()
                 lastFeatT = tE
                 val f0 = FloatArray(T) { i -> f0All[minOf(i + 1, f0All.size - 1)] }
-                // phone 第 i 帧与 f0[i]（= f0All[i+1]）对应；清音帧按 protect 混回未检索的原特征（与文件变声 RvcPipeline 同口径）
+                // phone 第 i 帧与 f0[i]（= f0All[i+1]）对应；清音帧按 protect 混回未检索的原特征（与文件变声 RvcFilePipeline 同口径）
                 val nProt = hub.raw?.let { micmask.core.Protect.applyFlat(phone, it, emb, T, f0, pr) } ?: -1
                 val (pitch, pitchf) = Rmvpe.f0ToPitch(f0, sh)
                 lastFeatMs = (System.nanoTime() - t0) / 1_000_000

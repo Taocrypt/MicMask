@@ -15,7 +15,34 @@ object DownloadNetRules {
         "PortUnreachableException", "HttpRetryException")
     private val NET_WORDS = listOf("timeout", "timed out", "unable to resolve host", "connection reset", "connection refused", "connection abort",
         "failed to connect", "end of stream", "network is unreachable", "broken pipe", "socketexception", "eofexception", "ssl",
+        // 阶段 B13（真机 ph-1610：CNB / 魔搭报 EOFException「connection closed」，包了一层 IOException 后类名丢了，被当成非网络）
+        "connection closed", "unexpected end of stream",
         "提前结束", "下载中断", "http 5", "http 429", "http 408")
+
+    /**
+     * 阶段 B14（真机 ph-1706：人声分离魔搭 UnknownHost → SSLHandshakeException，弹窗走的是网络那套，但日志写「下载失败 IOException（tag 类别 11）」，
+     * 看起来像没认出网络问题）：日志里写真正的网络异常类名（顺着 cause 找第一个像网络问题的），不是外面包的那层 IOException。
+     * 不是网络问题返回 null。
+     */
+    fun netCauseName(t: Throwable?): String? {
+        var e = t; var depth = 0
+        while (e != null && depth < 6) {
+            if (e is InterruptedException) return null
+            val n = e.javaClass.simpleName
+            if (NET_TYPES.any { n == it }) return n
+            e = e.cause; depth++
+        }
+        return if (isNetwork(t)) (t?.cause ?: t)?.javaClass?.simpleName else null
+    }
+
+    /**
+     * 阶段 B14：下载入口（DownloadNetHint.TOPIC_*，只决定弹窗打开资源下载页的哪个锚点）在日志里的名字。
+     * 以前日志写「tag 类别 11」，容易被读成「错误类别」；11 其实是「人声分离」这个入口。
+     */
+    fun topicName(t: Int): String = when (t) {
+        0 -> "通用"; 1 -> "声纹音色 MeanVC2"; 2 -> "音效包"; 3 -> "模型"; 5 -> "文字转语音"; 6 -> "RVC 基础模型"; 7 -> "RVC 音色"
+        8 -> "文字转语音基础模型"; 9 -> "文字转语音音色"; 10 -> "FCPE"; 11 -> "人声分离"; else -> "未知"
+    }
 
     /** 是否像网络问题（断线、超时、DNS、连接被重置、5xx…）；校验失败、LFS 指针、清单错误等不算 */
     fun isNetwork(t: Throwable?): Boolean {
@@ -29,6 +56,19 @@ object DownloadNetRules {
             e = e.cause; depth++
         }
         return false
+    }
+}
+
+/**
+ * 阶段 B13：多个仓库依次试都失败时合成一个异常。只要有一个仓库是网络问题（断线、超时、SSL…），整体就算网络问题
+ * （cause 指向第一个网络错误，[DownloadNetRules.isNetwork] 顺着 cause 能认出来，弹「下载慢或中断？」）；
+ * 全是「仓库里没有 / 校验不一致」这类才算非网络（cause 指向第一个错误，弹「模型下载失败」）。
+ */
+object RepoFailures {
+    fun combine(errs: List<Pair<String, Throwable>>): java.io.IOException {
+        val msg = errs.joinToString("；") { (repo, e) -> repo + "：" + (e.message ?: e.javaClass.simpleName) }
+        val net = errs.firstOrNull { DownloadNetRules.isNetwork(it.second) }?.second
+        return java.io.IOException(msg, net ?: errs.firstOrNull()?.second)
     }
 }
 
@@ -57,7 +97,7 @@ class SlowDownloadDetector(private val windowMs: Long = DownloadNetRules.SLOW_WI
 
 /**
  * round7：下载入口细化（round8 起用于选官网资源下载页锚点，原为腾讯频道搜索 tag）（纯逻辑，不碰 Android / Compose）。[entry] = 入口 DownloadNetHint.TOPIC_*，[item] = 正在下的文件名 / TTS 路径（空 = 还没开始下文件）。
- * AI 变声 / 文件变声：hubert / rmvpe / fcpe → #RVC基础模型（TOPIC_RVC_BASE），其余（音色合成器、索引、句级模型）→ #RVC音色模型（TOPIC_RVC_VOICE）；
+ * AI 变声 / 文件变声：hubert / rmvpe / fcpe → #RVC基础模型（TOPIC_RVC_BASE），其余（音色合成器、索引）→ #RVC音色模型（TOPIC_RVC_VOICE）；
  * 文字转语音：ref/ 下的参考音色 → #GPT-SoVITS音色模型（TOPIC_TTS_VOICE），其余 → #GPT-SoVITS基础模型（TOPIC_TTS_BASE）；其它入口不变。
  */
 object DownloadTopic {
@@ -67,7 +107,7 @@ object DownloadTopic {
 
     fun refine(entry: Int, item: String): Int = when {
         item.isBlank() -> entry
-        entry == DownloadNetHint.TOPIC_MODEL || entry == DownloadNetHint.TOPIC_FILE ->
+        entry == DownloadNetHint.TOPIC_MODEL ->
             if (isRvcBase(item)) DownloadNetHint.TOPIC_RVC_BASE else DownloadNetHint.TOPIC_RVC_VOICE
         entry == DownloadNetHint.TOPIC_TTS -> if (item.startsWith("ref/")) DownloadNetHint.TOPIC_TTS_VOICE else DownloadNetHint.TOPIC_TTS_BASE
         else -> entry
@@ -94,7 +134,10 @@ object ResourcePage {
     const val SHIZUKU = "shizuku"
     /** test13：虚拟声卡（kX 机架 / 皮肤 / 场景预设），导入时没选文件的提示跳这里 */
     const val VSC = "vsc"
-    val ALL = listOf(RVC_BASE, RVC_VOICE, MV2_BASE, MV2_VOICE, TTS_BASE, TTS_VOICE, SOUNDPACK, SHIZUKU)
+    /** 阶段 B13：文件变声的人声分离模型 nvs-m-v1、SVC 音色模型（官网资源页 12-23 加的两张卡片，#vocal-sep / #svc-voice） */
+    const val VOCAL_SEP = "vocal-sep"
+    const val SVC_VOICE = "svc-voice"
+    val ALL = listOf(RVC_BASE, RVC_VOICE, MV2_BASE, MV2_VOICE, TTS_BASE, TTS_VOICE, SOUNDPACK, SHIZUKU, VOCAL_SEP, SVC_VOICE)
 
     /** 带锚点的资源页地址；[anchor] 为空 = 页面顶部 */
     fun url(anchor: String? = null): String = if (anchor.isNullOrEmpty()) URL else "$URL?r=$anchor#$anchor"
@@ -111,7 +154,8 @@ object ResourcePage {
         DownloadNetHint.TOPIC_RVC_VOICE -> listOf(RVC_VOICE)
         DownloadNetHint.TOPIC_TTS_BASE -> listOf(TTS_BASE)
         DownloadNetHint.TOPIC_TTS_VOICE -> listOf(TTS_VOICE)
-        DownloadNetHint.TOPIC_MODEL, DownloadNetHint.TOPIC_FILE -> when (rvcBaseReady) {
+        DownloadNetHint.TOPIC_VOCALSEP -> listOf(VOCAL_SEP)
+        DownloadNetHint.TOPIC_MODEL -> when (rvcBaseReady) {
             true -> listOf(RVC_VOICE)
             false -> listOf(RVC_BASE, RVC_VOICE)
             null -> listOf(RVC_VOICE, RVC_BASE)

@@ -34,30 +34,53 @@ internal fun fmtSigned(v: Float): String {
     return if (r > 0f) "+$s" else s
 }
 
+/** 无符号的数值显示：[decimals] 位小数（0 = 整数） */
+internal fun fmtPlain(v: Float, decimals: Int): String = if (decimals <= 0) v.roundToInt().toString() else "%.${decimals}f".format(v)
+
+/** 输入框里的文字转数值：允许全角逗号、逗号小数点、前导 +；不是数字返回 null */
+internal fun parseNum(s: String): Float? = s.trim().replace('，', '.').replace(',', '.').removePrefix("+").toFloatOrNull()?.takeIf { !it.isNaN() && !it.isInfinite() }
+
 /**
- * 点数值直接输入（第 6 轮）：音高、音调、文件变调、音量增益共用。输入按 [step] 取整并限制在 [min]..[max]；
- * 非法输入不关闭对话框，提示范围。
+ * 点数值直接输入（第 6 轮）：音高、音调、文件变调、音量增益共用；阶段 B8 起文件变声页所有数字滑块也用它。
+ * 输入按 [step] 取整（从 [min] 起算）；[clamp]=false（原有调用）时超出范围提示、不关闭；
+ * [clamp]=true（文件变声页的滑块）时超出范围夹到 [min]..[max]。不是数字时提示「请输入数字」、不关闭。
+ * [signed]=false 时显示不带正号，按 [decimals] 位小数。
  */
 @Composable
-internal fun NumberInputDialog(title: String, unit: String, value: Float, min: Float, max: Float, step: Float, onDismiss: () -> Unit, onOk: (Float) -> Unit) {
-    var text by remember { mutableStateOf(fmtSigned(value).removePrefix("+")) }
-    var err by remember { mutableStateOf(false) }
+internal fun NumberInputDialog(title: String, unit: String, value: Float, min: Float, max: Float, step: Float, onDismiss: () -> Unit,
+                               signed: Boolean = true, decimals: Int = 1, clamp: Boolean = false, onOk: (Float) -> Unit) {
+    fun show(v: Float) = if (signed) fmtSigned(v) else fmtPlain(v, decimals)
+    var text by remember { mutableStateOf(show(value).removePrefix("+")) }
+    var err by remember { mutableStateOf<String?>(null) }
     WindowDialog(show = true, title = title, onDismissRequest = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            TextField(value = text, onValueChange = { text = it.take(8); err = false }, label = tr("数值（{0}）", unit), singleLine = true, modifier = Modifier.fillMaxWidth(),
+            TextField(value = text, onValueChange = { text = it.take(8); err = null }, label = tr("数值（{0}）", unit), singleLine = true, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-            Text(tr("范围 {0} ~ {1}，步长 {2}", fmtSigned(min), fmtSigned(max), if (step < 1f) "%.1f".format(step) else step.roundToInt().toString()), fontSize = 13.sp,
-                color = if (err) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            val stepTxt = if (signed) (if (step < 1f) "%.1f".format(step) else step.roundToInt().toString()) else fmtPlain(step, if (step < 1f) decimals else 0)
+            Text(tr("范围 {0} ~ {1}，步长 {2}", show(min), show(max), stepTxt), fontSize = 13.sp,
+                color = if (err != null) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            err?.let { Text(it, fontSize = 13.sp, color = MiuixTheme.colorScheme.error) }
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TextButton(tr("取消"), onClick = onDismiss, modifier = Modifier.weight(1f))
                 TextButton(tr("确定"), onClick = {
-                    val v = text.trim().replace('，', '.').replace(',', '.').removePrefix("+").toFloatOrNull()
-                    if (v == null || v.isNaN() || v < min - 1e-4f || v > max + 1e-4f) err = true
-                    else { onOk(snapTo(v.coerceIn(min, max), step)); onDismiss() }
+                    val v = parseNum(text)
+                    when {
+                        v == null -> err = tr("请输入数字")
+                        !clamp && (v < min - 1e-4f || v > max + 1e-4f) -> err = tr("超出范围")
+                        else -> { onOk(clampSnap(v, min, max, step)); onDismiss() }
+                    }
                 }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
     }
+}
+
+/** 夹到 [min]..[max]，再从 [min] 起按 [step] 取整（分段上限 10..60 步长 5 → 10、15、…；不会越出范围） */
+internal fun clampSnap(v: Float, min: Float, max: Float, step: Float): Float {
+    val c = v.coerceIn(min, max)
+    if (step <= 0f) return c
+    val k = ((c - min) / step).roundToInt()
+    return (min + k * step).let { (it * 1000f).roundToInt() / 1000f }.coerceIn(min, max)
 }
 
 /** 整数输入：只留数字（最多 [maxLen] 位）；空串返回 null；超出范围钳到 [min]..[max] */

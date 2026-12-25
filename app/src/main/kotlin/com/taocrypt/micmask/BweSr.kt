@@ -130,7 +130,8 @@ object BweSr {
         override fun close() { sessions.forEach { runCatching { it.closeOwned() } } }
     }
 
-    fun open(lava: File?, nova: File?): Models {
+    /** [fileMode] = 文件变声用（阶段 B5）：关内存池（[micmask.core.FileVcOrt]），补完一段中间内存就还 */
+    fun open(lava: File?, nova: File?, fileMode: Boolean = false): Models {
         val env = OrtEnvironment.getEnvironment()
         val ss = ArrayList<OrtSession>()
         fun mk(f: File): OrtSession = OrtLoad.create(env, f) {
@@ -138,6 +139,7 @@ object BweSr {
                 setIntraOpNumThreads(1); setInterOpNumThreads(1)
                 setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
                 setOptimizationLevel(if (f.name.contains("fp16")) OrtSession.SessionOptions.OptLevel.BASIC_OPT else OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                if (fileMode) micmask.core.FileVcOrt.applyFileMode(this)
             }
         }.also { ss += it }
         val t0 = System.nanoTime()
@@ -157,15 +159,17 @@ object BweSr {
         waitPad = WAIT_PAD_MS, waitMin = WAIT_MIN_MS, waitMax = WAIT_MAX_MS, choice = choice, log = log)
 
     /** 整段（16 kHz → 48 kHz）；[m] 为 null 或没模型时普通重采样。LavaSR 出错时退到 NovaSR，再退到普通重采样 */
-    fun process(pcm16k: FloatArray, m: Models?, progress: (Float) -> Unit = {}): FloatArray {
+    fun process(pcm16k: FloatArray, m: Models?, block: Int = BweOffline.BLOCK, progress: (Float) -> Unit = {}): FloatArray {
         val order = listOfNotNull(m?.lava, m?.nova)
         for (model in order) {
-            val r = runCatching { BweOffline.process(pcm16k, model, progress) }
+            // 文件变声的小块：NovaSR 再小一档（中间激活大）
+            val blk = if (block == BweOffline.BLOCK_FILE && model === m?.nova) BweOffline.BLOCK_FILE_NOVA else block
+            val r = runCatching { BweOffline.process(pcm16k, model, progress, blk) }
             r.getOrNull()?.let { return it }
             val e = r.exceptionOrNull()
             if (e is InterruptedException) throw e
             L.e("高频补全（整段）：${if (model === m?.lava) "LavaSR" else "NovaSR"} 失败，降一级", e)
         }
-        return BweOffline.process(pcm16k, null, progress)
+        return BweOffline.process(pcm16k, null, progress, block)
     }
 }

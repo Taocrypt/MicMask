@@ -141,6 +141,10 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 - [WavLM](https://github.com/microsoft/unilm/tree/master/wavlm)：说话人编码器的语音表征模型 WavLM-Large（Copyright (c) Microsoft Corporation，MIT）
 - [说话人编码器（UniSpeech）](https://github.com/microsoft/UniSpeech/tree/main/downstreams/speaker_verification)：提取音色用的 WavLM-Large + ECAPA-TDNN 说话人验证模型（Microsoft，CC BY-SA 3.0；kiarina 导出为 ONNX 并 int8 量化），按需下载，不随 APK 分发
 
+**文件变声**
+- [so-vits-svc](https://github.com/svc-develop-team/so-vits-svc)：文件变声的 SVC 模型（4.0 / 4.1，vec768l12 / vec256l9）；手机直接导入 .pth 用的模型结构模板由其 4.1-Stable 代码导出，只含结构、不含权重（AGPL-3.0，模板与生成脚本按 AGPL-3.0，声明见 NOTICE.md 和 app/src/main/assets/svckit/NOTICE.md）
+- [NeriPlayer 人声分离（neri-vocal-separation）](https://github.com/cwuom/neri-vocal-separation)：文件变声「分离人声和伴奏」的前后处理照其代码用 Kotlin 重写，APK 里的 ONNX 模板（只含结构、不含权重）由其模型代码导出（GPL-3.0）；模型 nvs-m-v1 由 [NeriPlayer](https://github.com/cwuom/NeriPlayer) 作者 cwuom 发布，仅限非商用，按需下载或导入，不随 APK 分发
+
 **文字转语音**
 - [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS)：文本转语音
 

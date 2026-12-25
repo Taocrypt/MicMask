@@ -82,5 +82,29 @@ class MiniZip(f: File) : AutoCloseable {
         }
     }
 
+    /**
+     * 阶段 B4：按流读一个条目（不整条读进内存）。kmeans_10000.pt 的 data.pkl 里内联着 numpy 数组，
+     * 每个说话人约 30 MB，多说话人时整条读会很大。读的过程中不要再用本对象的其它方法（共用同一个文件指针）。
+     */
+    fun open(e: Entry): java.io.InputStream {
+        val h = buf(e.lho, 30)
+        require(h.getInt(0) == 0x04034b50) { "zip 数据头损坏：${e.name}" }
+        val start = e.lho + 30 + (h.getShort(26).toInt() and 0xffff) + (h.getShort(28).toInt() and 0xffff)
+        raf.seek(start)
+        val raw = object : java.io.InputStream() {
+            var left = e.csize
+            override fun read(): Int { if (left <= 0) return -1; val r = raf.read(); if (r >= 0) left--; return r }
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (left <= 0) return -1
+                val r = raf.read(b, off, minOf(len.toLong(), left).toInt()); if (r > 0) left -= r; return r
+            }
+        }
+        return when (e.method) {
+            0 -> java.io.BufferedInputStream(raw, 1 shl 16)
+            8 -> java.io.BufferedInputStream(java.util.zip.InflaterInputStream(raw, Inflater(true), 1 shl 16), 1 shl 16)
+            else -> throw IllegalArgumentException("不支持的 zip 压缩方式 ${e.method}")
+        }
+    }
+
     override fun close() = raf.close()
 }

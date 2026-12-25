@@ -485,6 +485,15 @@ fun V2App(vm: MainViewModel) {
                     colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
             }
         }
+        // 阶段 B1：「导入模型」里选了 SVC 文件 → 提示去文件变声页导入（这里不导入）
+        if (st.svcHintDialog && !st.importing) {
+            WindowDialog(show = true, title = tr("这是 SVC 模型"), onDismissRequest = { vm.dismissSvcHint() }) {
+                Text(tr("so-vits-svc 4.1 导出的模型（<名字>_SoVits.onnx 和 <名字>.json）只用于文件变声，不能用于实时变声。请到「文件变声」页面，变声引擎选「SVC 模型」，再点「导入 SVC 模型」，两个文件一起选。"), fontSize = 14.sp)
+                top.yukonga.miuix.kmp.basic.TextButton(tr("去文件变声"), onClick = { vm.dismissSvcHint(); vm.setFileSvc(); openSub("file") }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
+                top.yukonga.miuix.kmp.basic.TextButton(tr("知道了"), onClick = { vm.dismissSvcHint() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+        }
         // 音色独立配置：导入包带的配置与本机已有的不同，问覆盖还是保留
         st.vcfgImportAsk.firstOrNull()?.takeIf { !st.importing }?.let { vid ->
             WindowDialog(show = true, title = tr("导入的音色带有配置"), onDismissRequest = { vm.vcfgImportAnswer(vid, false) }) {
@@ -1702,9 +1711,9 @@ private fun F0Algo(vm: MainViewModel) {
     }
 }
 
-/** 骁龙 NPU 组件：同意高通许可后从官方 Maven 仓库下载，本项目不托管 */
+/** 骁龙 NPU 组件：同意高通许可后从官方 Maven 仓库下载，本项目不托管。阶段 B14：文件变声页也用这一个（internal） */
 @Composable
-private fun NpuPack(vm: MainViewModel, arch: String, have: Boolean, setHave: (Boolean) -> Unit) {
+internal fun NpuPack(vm: MainViewModel, arch: String, have: Boolean, setHave: (Boolean) -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val prog by vm.npuProgress.collectAsStateWithLifecycle()
     var busy by remember { mutableStateOf(false) }
@@ -1904,9 +1913,9 @@ private fun LazyListScope.aiPage(vm: MainViewModel, st: UiState, open: (String) 
     item { SmallTitle(tr("更多")) }
     item {
         Card(Modifier.fillMaxWidth().padding(PagePad)) {
-            ArrowPreference(title = tr("提取音色"), summary = tr("录音或选音频提取声纹，基于 MeanVC2"), onClick = { open("mv2extract") })
-            ArrowPreference(title = tr("文件变声"), summary = tr("导入或录制音频整段转换，基于 RVC 合成"), onClick = { open("file") })
-            ArrowPreference(title = tr("文字转语音"), summary = tr("输入文字合成语音，基于 GPT-SoVITS 合成"), onClick = { open("tts") })
+            ArrowPreference(title = tr("提取音色"), summary = tr("录音或选音频提取声纹，存成声纹音色，实时和文件变声都能用，基于 MeanVC2"), onClick = { open("mv2extract") })
+            ArrowPreference(title = tr("文件变声"), summary = tr("导入或录制音频整段转换，可用 RVC 音色、声纹音色或 SVC 模型"), onClick = { open("file") })
+            ArrowPreference(title = tr("文字转语音"), summary = tr("输入中文合成语音，可选语气和语速，能试听、送麦，基于 GPT-SoVITS"), onClick = { open("tts") })
         }
     }
 }

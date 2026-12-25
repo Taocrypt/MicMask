@@ -8,15 +8,15 @@ import org.junit.Test
 /** round7：腾讯频道搜索 tag 按正在下的文件细化成基础 / 音色 */
 class DownloadTopicTest {
     @Test fun blankItemKeepsEntry() {
-        for (t in listOf(DownloadNetHint.TOPIC_MODEL, DownloadNetHint.TOPIC_FILE, DownloadNetHint.TOPIC_TTS, DownloadNetHint.TOPIC_MV2))
+        for (t in listOf(DownloadNetHint.TOPIC_MODEL, DownloadNetHint.TOPIC_TTS, DownloadNetHint.TOPIC_MV2))
             assertEquals(t, DownloadTopic.refine(t, ""))
     }
 
     @Test fun rvcBaseVsVoice() {
         assertEquals(DownloadNetHint.TOPIC_RVC_BASE, DownloadTopic.refine(DownloadNetHint.TOPIC_MODEL, "hubert_dyn8.onnx"))
-        assertEquals(DownloadNetHint.TOPIC_RVC_BASE, DownloadTopic.refine(DownloadNetHint.TOPIC_FILE, "rmvpe_q8.onnx"))
+        assertEquals(DownloadNetHint.TOPIC_RVC_BASE, DownloadTopic.refine(DownloadNetHint.TOPIC_MODEL, "rmvpe_q8.onnx"))
         assertEquals(DownloadNetHint.TOPIC_RVC_VOICE, DownloadTopic.refine(DownloadNetHint.TOPIC_MODEL, "myvoice_stream_b50_qdq.onnx"))
-        assertEquals(DownloadNetHint.TOPIC_RVC_VOICE, DownloadTopic.refine(DownloadNetHint.TOPIC_FILE, "atri_net_g_t1024_q8.onnx"))
+        assertEquals(DownloadNetHint.TOPIC_RVC_VOICE, DownloadTopic.refine(DownloadNetHint.TOPIC_MODEL, "myvoice_stream_index.bin"))
         assertTrue(DownloadTopic.isRvcBase("fcpe_q8.onnx"))
         assertFalse(DownloadTopic.isRvcBase("myvoice.index.bin"))
     }

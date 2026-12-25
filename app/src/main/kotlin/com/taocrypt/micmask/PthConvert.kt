@@ -39,6 +39,8 @@ object PthConvert {
             val pthFile = File(work, "in.pth")
             ctx.contentResolver.openInputStream(uri)!!.use { i -> pthFile.outputStream().use { i.copyTo(it, 1 shl 20) } }
             PthImport.openPth(pthFile).use { p ->
+                // 阶段 B3：so-vits-svc 的 G_xxx.pth 不在这里转，交给「导入模型」弹窗指去文件变声页
+                if (micmask.core.SvcPthImport.isSvcPth(p)) { L.i("pth 导入 $displayName：是 SVC（so-vits-svc）模型，不按 RVC 转"); throw SvcModels.SvcPthHere() }
                 val inf = PthImport.info(p)
                 L.i("pth 导入 $displayName：version=${inf.version} sr=${inf.sr} f0=${inf.f0} ups=${inf.upsample} vocoder=${inf.vocoder ?: "-"} 说话人=${inf.speakers}；堆上限 ${PthImport.heapMaxMb()}MB")
                 if (!PthImport.vocoderSupported(inf.vocoder))
@@ -63,6 +65,10 @@ object PthConvert {
                 mem.mark("模板就绪")
                 // 两档配方相同（现有模板都是）时只算一次权重；fp32 权重写临时文件、量化时按张量 mmap 读回，不整表常驻 Java 堆
                 var w: PthImport.FileWeights? = null; var wPlan: PthImport.Plan? = null
+                // 文件模式 fp32 合成器（feat/file-vc）：省电档量化完、权重还在时顺手拼一份（不另外算权重）；失败不影响导入
+                val wantFp32 = FileVcModels.enabled(ctx)
+                val fp32Tmp = File(dir, ".file-fp32-$vid.tmp")
+                var fp32Note: FileVcModels.GenNote = if (wantFp32) FileVcModels.GenNote(false, tr("未生成")) else FileVcModels.GenNote(false, "", off = true)
                 try {
                     for ((l, suffix) in listOf("L35", "L55").zip(PthInstall.suffixes)) {
                         val tier = if (l == "L35") tr("标准档") else tr("省电档")
@@ -85,11 +91,20 @@ object PthConvert {
                             File(work, "tmp_f32.onnx"), dst, threads) { s, _ -> mem.sample(); progress("$tier · ${trStep(s)}") }
                         mem.mark("$l 完成")
                         L.i("pth 导入 → ${dst.name} ${dst.length() shr 20}MB，用时 ${System.currentTimeMillis() - t0}ms")
+                        if (wantFp32 && l == FileVcModels.TIER) {
+                            progress(tr("文件模式 fp32 模型"))
+                            fp32Note = FileVcModels.genFromWeights(plan, cur, File(work, "${base}_${l}_f32.onnx"), fp32Tmp, vid) { mem.sample() }
+                            mem.mark("fp32 文件模型")
+                        }
                     }
                     w?.close(); w = null
                     PthInstall.publish(dir, ModelStore.externalDir(ctx), staged, vid)
+                    if (fp32Note.ok) fp32Note = FileVcModels.install(ctx, fp32Tmp, vid, fp32Note)
+                    // 同名音色重新导入：这次没生成（开关关 / 失败）就删掉旧的 fp32 文件，免得文件变声用上旧权重
+                    if (!fp32Note.ok) FileVcModels.dropStale(ctx, vid)
+                    FileVcModels.importNotes[vid] = fp32Note
                     return vid
-                } finally { w?.close(); staged.deleteRecursively() }
+                } finally { w?.close(); staged.deleteRecursively(); fp32Tmp.delete() }
             }
         } finally { work.deleteRecursively() }
     }

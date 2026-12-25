@@ -104,7 +104,7 @@ object MtkVocoder {
         }
 
         /** 普通 Conv（ONNX 布局 [co][ci][k]）；只接受 SAME 等价的对称填充 */
-        fun conv(x: Int, c: QnnVocoder.Conv, p: String): Int {
+        fun conv(x: Int, c: micmask.core.DecOnnx.Conv, p: String): Int {
             val co = c.dims[0].toInt(); val ci = c.dims[1].toInt(); val k = c.k
             require(c.stride == 1 && (k - 1) * c.dil % 2 == 0 && c.pad == (k - 1) * c.dil / 2) { "$p：卷积填充 ${c.pad}（k=$k d=${c.dil}）不是 SAME" }
             require(ci == ch(x)) { "$p：输入通道 ${ch(x)} ≠ $ci" }
@@ -112,7 +112,7 @@ object MtkVocoder {
         }
 
         /** ConvTranspose（ONNX 布局 [ci][co][k]）→ TRANSPOSE_CONV SAME（要求 k - stride = 2·pad，输出 = 输入 × stride） */
-        fun tconv(x: Int, c: QnnVocoder.Conv, p: String): Int {
+        fun tconv(x: Int, c: micmask.core.DecOnnx.Conv, p: String): Int {
             val ci = c.dims[0].toInt(); val co = c.dims[1].toInt(); val k = c.k; val s = c.stride
             require(k - s == 2 * c.pad) { "$p：反卷积 k=$k stride=$s pad=${c.pad} 不是 SAME" }
             require(ci == ch(x)) { "$p：输入通道 ${ch(x)} ≠ $ci" }
@@ -151,7 +151,7 @@ object MtkVocoder {
     }
 
     /** 写 dec 图（不含 48k 尾巴）；返回 算子数 */
-    fun writeTflite(sp: QnnVocoder.Spec, t: Int, hasCond: Boolean, out: File): Int {
+    fun writeTflite(sp: micmask.core.DecOnnx.Spec, t: Int, hasCond: Boolean, out: File): Int {
         val g = G()
         val z = g.input("z", intArrayOf(1, 1, t, sp.cin))
         var x = g.conv(z, sp.pre, "pre")
@@ -202,7 +202,7 @@ object MtkVocoder {
      * 写 .tflite。图大（HuBERT 约 380 MB）时 FlatBuffer 不放 Java 堆：建在临时文件的内存映射上（shell 进程堆上限常只有 256–512 MB），
      * 写完再拷到目标文件。
      */
-    internal fun write(g: G, y: Int, out: File, graphName: String = "micmask_dec") {
+    internal fun write(g: G, y: Int, out: File, graphName: String = "micmask_dec", extra: List<Pair<Int, String>> = emptyList()) {
         val total = g.ts.sumOf { it.bytes.toLong() + 64 } + g.ts.size * 256L + g.ops.size * 256L + (8L shl 20)
         require(total < Int.MAX_VALUE) { "图太大 ${total shr 20} MB" }
         val scratch = File(out.path + ".build")
@@ -216,10 +216,13 @@ object MtkVocoder {
                 return ch.map(java.nio.channels.FileChannel.MapMode.READ_WRITE, 0, capacity.toLong()).order(ByteOrder.LITTLE_ENDIAN)
             }
         })
-        try { writeInto(b, g, y, out, graphName) } finally { runCatching { scratchCh?.close() }; scratch.delete() }
+        try { writeInto(b, g, y, out, graphName, extra) } finally { runCatching { scratchCh?.close() }; scratch.delete() }
     }
 
-    private fun writeInto(b: FlatBufferBuilder, g: G, y: Int, out: File, graphName: String) {
+    /** [extra]：文件变声 SVC 分级诊断（[MtkSvcGraph] taps）多出的输出（张量序号 → 输出名），排在 y 后面；为空时与原来逐字节相同 */
+    private fun writeInto(b: FlatBufferBuilder, g: G, y: Int, out: File, graphName: String, extra: List<Pair<Int, String>> = emptyList()) {
+        val outName = HashMap<Int, String>().apply { for ((i, n) in extra) put(i, n); put(y, "y") }
+        val outs = listOf(y) + extra.map { it.first }
         fun ints(xs: IntArray): Int { b.startVector(4, xs.size, 4); for (i in xs.indices.reversed()) b.addInt(xs[i]); return b.endVector() }
         fun offs(xs: List<Int>): Int { b.startVector(4, xs.size, 4); for (i in xs.indices.reversed()) b.addOffset(xs[i]); return b.endVector() }
         // buffers：0 号为空（规范要求）
@@ -234,7 +237,7 @@ object MtkVocoder {
             b.startTable(3); b.addOffset(0, vo, 0); bufs += b.endTable(); tbuf[i] = bufs.size - 1
         }
         val toffs = g.ts.mapIndexed { i, t ->
-            val nm = b.createString(if (i == y) "y" else t.name); val sh = ints(t.shape)
+            val nm = b.createString(outName[i] ?: t.name); val sh = ints(t.shape)
             b.startTable(11); b.addOffset(0, sh, 0); b.addByte(1, t.type, 0); b.addInt(2, tbuf[i], 0); b.addOffset(3, nm, 0); b.endTable()
         }
         val codes = g.ops.map { it.code }.distinct().sorted(); val cidx = codes.withIndex().associate { it.value to it.index }
@@ -247,11 +250,11 @@ object MtkVocoder {
             if (opt != null) { b.addByte(3, op.optType.toByte(), 0); b.addOffset(4, opt, 0) }
             b.endTable()
         }
-        val tv = offs(toffs); val iv = ints(g.ins.toIntArray()); val ov = ints(intArrayOf(y)); val opv = offs(ooffs); val sn = b.createString(graphName)
+        val tv = offs(toffs); val iv = ints(g.ins.toIntArray()); val ov = ints(outs.toIntArray()); val opv = offs(ooffs); val sn = b.createString(graphName)
         b.startTable(6); b.addOffset(0, tv, 0); b.addOffset(1, iv, 0); b.addOffset(2, ov, 0); b.addOffset(3, opv, 0); b.addOffset(4, sn, 0)
         val sg = b.endTable()
-        fun tmap(i: Int): Int { val nm = b.createString(if (i == y) "y" else g.ts[i].name); b.startTable(2); b.addOffset(0, nm, 0); b.addInt(1, i, 0); return b.endTable() }
-        val si = offs(g.ins.map { tmap(it) }); val so = offs(listOf(tmap(y))); val sk = b.createString("serving_default")
+        fun tmap(i: Int): Int { val nm = b.createString(outName[i] ?: g.ts[i].name); b.startTable(2); b.addOffset(0, nm, 0); b.addInt(1, i, 0); return b.endTable() }
+        val si = offs(g.ins.map { tmap(it) }); val so = offs(outs.map { tmap(it) }); val sk = b.createString("serving_default")
         b.startTable(5); b.addOffset(0, si, 0); b.addOffset(1, so, 0); b.addOffset(2, sk, 0); b.addInt(4, 0, 0)
         val sig = b.endTable()
         val sigv = offs(listOf(sig)); val cv = offs(coffs); val sgv = offs(listOf(sg)); val bv = offs(bufs); val desc = b.createString("MicMask $graphName $VERSION")
@@ -267,12 +270,12 @@ object MtkVocoder {
     // ------------------------------------------------------------ 运行
 
     /** 只覆盖 getCacheDir 的 Context：Environment.create(context, …, enableCompilerCache=true) 只用它取缓存目录（perftest 同法） */
-    private class CacheCtx(private val dir: File) : android.content.ContextWrapper(null) {
+    internal class CacheCtx(private val dir: File) : android.content.ContextWrapper(null) {
         override fun getCacheDir(): File = dir
     }
 
     class Dec internal constructor(
-        private val env: Environment, private val m: CompiledModel, private val sp: QnnVocoder.Spec, val t: Int, private val hasCond: Boolean,
+        private val env: Environment, private val m: CompiledModel, private val sp: micmask.core.DecOnnx.Spec, val t: Int, private val hasCond: Boolean,
         var desc: String,
     ) : java.io.Closeable {
         private val ins = m.createInputBuffers()
@@ -302,7 +305,7 @@ object MtkVocoder {
             val raw = outs[0].readFloat()
             // 只校验：偏短（tail48 会补零掩盖截断）、多出一帧以上、出现非有限值时抛出；余量交给 tail48 照旧处理
             if (checkRaw) fitVocoderWave(raw, vocoderSamples(t, sp.upp), sp.upp, "NPU 原始输出")
-            return QnnVocoder.tail48(sp, t, raw)
+            return micmask.core.DecOnnx.tail48(sp, t, raw)
         }
 
         override fun close() {
@@ -405,7 +408,7 @@ object MtkVocoder {
         runCatching { t.javaClass.getDeclaredField("status").apply { isAccessible = true }.get(t)?.toString() }.getOrNull()
 
     /** 各输入 / 输出：我们写图时的形状（NWC）、LiteRT 报的张量类型、缓冲要求（字节）。试跑失败时写进日志 */
-    private fun shapeLine(m: CompiledModel, sp: QnnVocoder.Spec, t: Int, hasCond: Boolean): String {
+    private fun shapeLine(m: CompiledModel, sp: micmask.core.DecOnnx.Spec, t: Int, hasCond: Boolean): String {
         val want = ArrayList<Pair<String, IntArray>>()
         want += "z" to intArrayOf(1, 1, t, sp.cin)
         if (hasCond) want += "cond" to intArrayOf(1, 1, 1, sp.c0)
@@ -460,7 +463,7 @@ object MtkVocoder {
         val hasCond = split.cond != null
         var writeMs = 0L
         // 运行只要结构；权重只在写 tflite 时读（热切换省 Java 堆）
-        var sp = QnnVocoder.parse(split.blob, weights = !tfl.isFile || tfl.length() == 0L)
+        var sp = micmask.core.DecOnnx.parse(split.blob, weights = !tfl.isFile || tfl.length() == 0L)
         if (!tfl.isFile || tfl.length() == 0L) {
             val t0 = System.nanoTime()
             try {
@@ -474,7 +477,7 @@ object MtkVocoder {
                 failWhy.set("write"); return null
             }
             cache.deleteRecursively()
-            sp = QnnVocoder.parse(split.blob, weights = false)   // 写完就丢掉权重，Dec 只留结构
+            sp = micmask.core.DecOnnx.parse(split.blob, weights = false)   // 写完就丢掉权重，Dec 只留结构
         }
         cacheGuard(cache, "天玑 NPU 声码器")
         cache.mkdirs()

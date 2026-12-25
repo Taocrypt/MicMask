@@ -34,6 +34,8 @@ object VocoderSplit {
         val z: String, val har: String, val cond: String?,
         val blob: ByteArray, val summary: String,
         internal val model: Model, internal val keepPre: BooleanArray,
+        /** 阶段 B6（SVC）：每帧采样点数（512）；正弦源 l_linear 的权重 [9] 与偏置（RVC 拆分为 null） */
+        val upp: Int = 0, val nsfW: FloatArray? = null, val nsfB: Float = 0f,
     )
 
     class Unsupported(msg: String) : Exception(msg)
@@ -257,6 +259,7 @@ object VocoderSplit {
             return t.floats() to t.dims
         }
         val dq = producer[name] ?: throw Unsupported("找不到权重 $name")
+        if (dq.op == "Mul") return weightNorm(dq, name, shape)
         if (dq.op != "DequantizeLinear") throw Unsupported("权重 $name 来自 ${dq.op}")
         val q = const(dq.inputs[0]) ?: throw Unsupported("量化权重 ${dq.inputs[0]} 不是常量")
         val sc = const(dq.inputs[1]) ?: throw Unsupported("scale 不是常量")
@@ -272,6 +275,33 @@ object VocoderSplit {
             val n = dims[axis].toInt(); if (sv.size != n) throw Unsupported("逐通道 scale 长度不符 $name")
             val inner = dims.drop(axis + 1).fold(1L) { a, d -> a * d }.toInt()
             for (i in out.indices) { val c = (i / inner) % n; out[i] = ((out[i] - (zv?.get(c) ?: 0.0)) * sv[c]).toFloat() }
+        }
+        if (shape != null && shape != dims) throw Unsupported("权重 $name 形状 $dims ≠ $shape")
+        return out to dims
+    }
+
+    /**
+     * 阶段 B6：电脑 onnx_export 导出的 SVC 模型带 weight norm 子图：w = Mul(Div(v, ReduceL2(v, axes, keepdims=1)), g)
+     * （torch weight_norm(dim=0)，axes = 除第 0 维外的全部），这里在 Kotlin 里折叠成普通权重：w = g · v / ‖v‖。
+     */
+    private fun Model.weightNorm(mul: Node, name: String, shape: List<Long>?): Pair<FloatArray, List<Long>> {
+        val div = mul.inputs.mapNotNull { producer[it] }.firstOrNull { it.op == "Div" } ?: throw Unsupported("权重 $name 来自 Mul（不是 weight norm）")
+        val gName = mul.inputs.first { producer[it] !== div }
+        val vName = div.inputs[0]
+        val red = producer[div.inputs[1]]?.takeIf { it.op == "ReduceL2" && it.inputs[0] == vName } ?: throw Unsupported("权重 $name 的 weight norm 结构不认识")
+        val v = const(vName) ?: throw Unsupported("weight norm 的 v 不是常量（$name）")
+        val g = const(gName) ?: throw Unsupported("weight norm 的 g 不是常量（$name）")
+        val dims = v.dims
+        val axes = red.ints("axes").map { if (it < 0) it + dims.size else it }.sorted()
+        need(red.int("keepdims", 1) == 1L && axes == (1 until dims.size).toList()) { "weight norm 的 axes=$axes 不是按第 0 维（$name）" }
+        val vv = v.floats(); val gg = g.floats()
+        val n0 = dims[0].toInt(); need(gg.size == n0) { "weight norm 的 g 长度 ${gg.size} ≠ $n0（$name）" }
+        val inner = vv.size / n0
+        val out = FloatArray(vv.size)
+        for (o in 0 until n0) {
+            var ss = 0.0; for (i in 0 until inner) { val x = vv[o * inner + i].toDouble(); ss += x * x }
+            val k = gg[o] / kotlin.math.sqrt(ss).toFloat()
+            for (i in 0 until inner) out[o * inner + i] = vv[o * inner + i] * k
         }
         if (shape != null && shape != dims) throw Unsupported("权重 $name 形状 $dims ≠ $shape")
         return out to dims
@@ -316,10 +346,20 @@ object VocoderSplit {
      */
     fun plan(buf: ByteBuffer, blobOut: File? = null): Plan {
         val o = Out(blobOut)
-        try { return plan0(buf, o) } finally { o.close() }
+        try { return plan0(buf, o, svc = false) } finally { o.close() }
     }
 
-    private fun plan0(buf: ByteBuffer, o: Out): Plan {
+    /**
+     * 阶段 B6：拆 so-vits-svc 4.x 合成器（官方 onnx_export 导出或手机 svckit 模板生成）。
+     * 前半图只留 z 与 cond 的祖先（enc_p / flow / 说话人条件，没有随机算子）；NSF 正弦源不进前半图，由 [SvcNsfSource] 在图外算，
+     * l_linear 权重放在 [Plan.nsfW] / [Plan.nsfB]。dec 写进 MMVOC16（没有重采样尾巴，up = dn = 1，每帧 upp 个采样点）。
+     */
+    fun planSvc(buf: ByteBuffer, blobOut: File? = null): Plan {
+        val o = Out(blobOut)
+        try { return plan0(buf, o, svc = true) } finally { o.close() }
+    }
+
+    private fun plan0(buf: ByteBuffer, o: Out, svc: Boolean): Plan {
         val m = parse(buf)
         val pre = m.node("/dec/conv_pre/Conv") ?: throw Unsupported("没找到 dec/conv_pre（不是 RVC 流式合成器？）")
         val post = m.node("/dec/conv_post/Conv") ?: throw Unsupported("没找到 dec/conv_post")
@@ -420,18 +460,31 @@ object VocoderSplit {
             }
             need(cur in m.graphOutputs) { "没走到图输出" }
         }
-        need((upp.toLong() * up) % dn == 0L && upp * up / dn == 480) { "输出不是 48k（upp=$upp up=$up dn=$dn）" }
-        o.i32(up); o.i32(dn); o.i32(h.size); o.i32(off); o.i32(480); o.f32(h)
+        if (svc) {
+            need(up == 1 && dn == 1) { "SVC 合成器 dec 之后不应有重采样（up=$up dn=$dn）" }
+            o.i32(1); o.i32(1); o.i32(0); o.i32(0); o.i32(upp)
+        } else {
+            need((upp.toLong() * up) % dn == 0L && upp * up / dn == 480) { "输出不是 48k（upp=$upp up=$up dn=$dn）" }
+            o.i32(up); o.i32(dn); o.i32(h.size); o.i32(off); o.i32(480); o.f32(h)
+        }
         o.raw("MMEN")
         val harName = har ?: throw Unsupported("没找到谐波源")
-        // 前半图：z / har / cond 的全部祖先
-        val keep = ancestors(m, listOfNotNull(z, harName, cond))
+        var nsfW: FloatArray? = null; var nsfB = 0f
+        if (svc) {
+            val (w, wd) = m.weight("dec.m_source.l_linear.weight")
+            val (b, _) = m.weight("dec.m_source.l_linear.bias")
+            need(wd.size == 2 && wd[0] == 1L && b.size == 1) { "正弦源 l_linear 形状 $wd 不符" }
+            nsfW = w; nsfB = b[0]
+        }
+        // 前半图：z / har / cond 的全部祖先（SVC 不要 har：正弦源在图外算）
+        val keep = ancestors(m, if (svc) listOfNotNull(z, cond) else listOfNotNull(z, harName, cond))
         val kept = keep.count { it }
         val sr = 48000 * dn / up
         val blob = o.bytes()
         val summary = "dec ${ups.size} 级 rates=$rates upp=$upp ${if (rb1) "ResBlock1" else "ResBlock2"}×$nk（$nconvTotal 卷积）cin=$cin c0=$c0 " +
-            "sr=${sr / 1000}k${if (up != dn) "→48k" else ""} cond=${if (cond != null) "外置" else "已并入"} 前半图 $kept/${m.nodes.size} 节点 blob=${o.size shr 10}KB"
-        return Plan(z, harName, cond, blob, summary, m, keep)
+            (if (svc) "SVC 无尾巴" else "sr=${sr / 1000}k${if (up != dn) "→48k" else ""}") +
+            " cond=${if (cond != null) "外置" else "已并入"} 前半图 $kept/${m.nodes.size} 节点 blob=${o.size shr 10}KB"
+        return Plan(z, harName, cond, blob, summary, m, keep, upp, nsfW, nsfB)
     }
 
     private fun ancestors(m: Model, outputs: List<String>): BooleanArray {
@@ -466,7 +519,8 @@ object VocoderSplit {
      * pruned=false：原图原样，额外追加 z/har/cond 输出（校验用）。
      */
     fun write(plan: Plan, out: File, pruned: Boolean) {
-        val outs = listOfNotNull(plan.z, plan.har, plan.cond)
+        // SVC 拆分（nsfW != null）的前半图不含 har
+        val outs = if (pruned && plan.nsfW != null) listOfNotNull(plan.z, plan.cond) else listOfNotNull(plan.z, plan.har, plan.cond)
         writeGraph(plan.model, out, if (pruned) plan.keepPre else null, outs)
     }
 

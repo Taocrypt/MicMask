@@ -58,12 +58,20 @@ object BweOffline {
     const val BLOCK = 1536 * 312
     const val CTX = 1536 * 10       // 320 ms
     const val XFADE = 1536          // 32 ms
+    /**
+     * 文件变声（阶段 B5）用的小块 ≈ 2.98 s：中间激活随块长涨（沙箱 30 s 语音：LavaSR fp16 10 s 块原生堆 +212 MB，NovaSR 10 s 块 +1.1 GB），
+     * 文件变声一段最长 60 s、可能连着做很多段，用小块把峰值压下来；LavaSR 3 s 块与 10 s 块结果几乎相同（fp16 SNR 170 dB，int8 31 dB，
+     * 同样 320 ms 上下文 + 32 ms 淡化），还略快。NovaSR 再小一档，见 [BLOCK_FILE_NOVA]。
+     */
+    const val BLOCK_FILE = 1536 * 93
+    /** 文件变声里 NovaSR 的块 ≈ 0.99 s（沙箱 3 s 块原生堆仍 +0.54 GB；与 3 s 块结果 SNR 67 dB） */
+    const val BLOCK_FILE_NOVA = 1536 * 31
 
-    /** [model] 为 null = 普通重采样。返回 3 × 输入个样本 */
-    fun process(pcm16k: FloatArray, model: BweModel?, progress: (Float) -> Unit = {}): FloatArray {
+    /** [model] 为 null = 普通重采样。返回 3 × 输入个样本。[block] 块长（48 kHz 样本，1536 的倍数），默认 [BLOCK] */
+    fun process(pcm16k: FloatArray, model: BweModel?, progress: (Float) -> Unit = {}, block: Int = BLOCK): FloatArray {
         val up = Resample3.Up().process(pcm16k)
         if (model == null) return up
-        val geo = BweBlocks(BLOCK, CTX, XFADE)
+        val geo = BweBlocks(block, CTX, XFADE)
         val hf = geo.runAll(up, { s0, w48 ->
             val w16 = FloatArray(w48.size / 3) { i -> val j = s0 / 3 + i; if (j in 0 until pcm16k.size) pcm16k[j.toInt()] else 0f }
             model.run(w48, w16)

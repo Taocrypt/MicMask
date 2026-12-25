@@ -414,11 +414,7 @@ object PthImport {
         val dims = plan.recipe.associate { it.name to it.dims }
         // 1) fp32 + 中间输出
         progress("拼装 fp32", 0f)
-        tmp.outputStream().buffered(1 shl 20).use { o ->
-            o.write(tplF32.readBytes())
-            for (r in plan.recipe) writeInit(o, r.name, FLOAT, r.dims, w.bytes(r.name)) { w.writeRaw(r.name, it) }
-            for (a in plan.acts) o.write(outputMsg(a))
-        }
+        writeF32(plan, w, tplF32, tmp, withActs = true)
         val mn = HashMap<String, Float>(); val mx = HashMap<String, Float>()
         OrtSession.SessionOptions().use { so ->
             so.setIntraOpNumThreads(threads)
@@ -483,6 +479,19 @@ object PthImport {
             }
         }
         progress("完成", 1f)
+    }
+
+    /**
+     * 拼一个 fp32 合成器：模板图 + 全部权重（fp32 initializer）。[withActs] = 把校准要看的中间激活也加成图输出（只给量化校准用）。
+     * 权重从 [w] 逐个张量直接写出（FileWeights 时按张量 mmap），不在堆上拼整个模型。
+     * 文件模式 fp32 合成器（<音色>_file_fp32.onnx）就是 withActs = false 的结果：输入输出与流式合成器完全相同。
+     */
+    fun writeF32(plan: Plan, w: Weights, tplF32: File, out: File, withActs: Boolean = false) {
+        out.outputStream().buffered(1 shl 20).use { o ->
+            o.write(tplF32.readBytes())
+            for (r in plan.recipe) writeInit(o, r.name, FLOAT, r.dims, w.bytes(r.name)) { w.writeRaw(r.name, it) }
+            if (withActs) for (a in plan.acts) o.write(outputMsg(a))
+        }
     }
 
     @Suppress("unused") private fun writeAll(o: OutputStream, vararg b: ByteArray) = b.forEach { o.write(it) }

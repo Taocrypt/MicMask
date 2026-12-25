@@ -354,6 +354,53 @@ object QnnPack {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
+    // ------------------------------------------------------------ App 进程侧（文件变声，阶段 B7）
+
+    /** App 进程加载用的根目录（App 内部 no_backup 下，与 Shizuku / ROOT 注入进程的 /data/local/tmp 互不相干） */
+    fun appLoadRoot(ctx: android.content.Context) = File(ctx.noBackupFilesDir, "qnn-load")
+
+    /** 本进程里已按 SHA-256 核对过的加载目录（同一进程只核对一次） */
+    private val localChecked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * App 进程（文件变声）用的 QNN 加载目录。App 进程的类加载器命名空间（clns-N）不允许从外部存储 dlopen，
+     * 下载在 Android/data/<包名>/files/qnn-… 的组件直接 System.load 会报 not accessible for the namespace。
+     * 所以先复制到 [root]/qnn-<版本>-<架构>/ 再加载：已有且每个文件大小都和源一致就直接用（本进程第一次用时按 SHA-256 核对一次，
+     * 不符就重新复制）；大小不同、缺文件或版本目录不同才复制，复制后逐个校验 SHA-256。同根下其它版本 / 架构的旧目录删掉。
+     * [inUse] = 这个目录已被本进程加载（库已映射，不能覆盖）。返回 (目录, 说明)，说明写日志。
+     */
+    fun localCopy(src: File, root: File, arch: String, hashes: Map<String, String?> = SHA256, inUse: (File) -> Boolean = { false }): Pair<File, String> {
+        val dst = File(root, dirName(arch))
+        val names = files(arch)
+        if (inUse(dst)) return dst to "本进程已从这里加载"
+        root.listFiles()?.forEach { d -> if (d.isDirectory && d.name.startsWith("qnn-") && d.name != dst.name && !inUse(d)) d.deleteRecursively() }
+        var why = ""
+        val sameSize = File(dst, MARK).isFile && names.all { n -> File(dst, n).let { it.isFile && it.length() == File(src, n).length() } }
+        if (sameSize) {
+            if (dst.absolutePath in localChecked) return dst to "沿用 App 内部副本"
+            val bad = verifyFiles(dst, names, hashes)
+            if (bad == null) { localChecked += dst.absolutePath; return dst to "沿用 App 内部副本（SHA-256 已核对）" }
+            why = "内部副本校验不符（$bad），"
+        }
+        val t0 = System.nanoTime()
+        Dirs.mkdirsWhy(dst)?.let { throw IllegalStateException("建不出 ${dst.path}：$it") }
+        File(dst, MARK).delete()
+        var bytes = 0L
+        for (n in names) {
+            val from = File(src, n); val to = File(dst, n); val tmp = File(dst, "$n.tmp")
+            if (!from.isFile) throw IllegalStateException("源目录缺少 $n")
+            from.copyTo(tmp, overwrite = true)
+            val h = sha256(tmp)
+            if (h != hashes[n]) { tmp.delete(); throw SecurityException("$n 复制后校验不符（$h）") }
+            to.delete()
+            if (!tmp.renameTo(to)) { tmp.delete(); throw IllegalStateException("$n 改名失败") }
+            bytes += to.length()
+        }
+        File(src, MARK).takeIf { it.isFile }?.copyTo(File(dst, MARK), overwrite = true) ?: File(dst, MARK).writeText("copied")
+        localChecked += dst.absolutePath
+        return dst to "${why}已从 ${src.path} 复制 ${names.size} 个文件 ${bytes shr 20}MB 并校验 SHA-256，用时 ${(System.nanoTime() - t0) / 1_000_000}ms"
+    }
+
     // ------------------------------------------------------------ shell 侧
 
     const val SHELL_ROOT = "/data/local/tmp/micmask-models"

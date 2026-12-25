@@ -3,12 +3,10 @@ package com.taocrypt.micmask
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import micmask.core.DecDiag
+import micmask.core.DecOnnx
 import micmask.core.VocoderSplit
-import java.io.DataOutputStream
 import java.io.File
-import java.io.OutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
 /**
@@ -45,6 +43,8 @@ object QnnVocoder {
     }
 
     @Volatile private var loadedDir: String? = null
+    /** 本进程已从哪个目录加载了 QNN 库（没加载为 null） */
+    val loaded: String? get() = loadedDir
 
     /** 本线程最近一次 [open] 因校验 SNR 不够而返回 null 时的 SNR（其他原因或通过时为 null）。调用方据此判断灰区（rt-overload） */
     private val rejectSnr = ThreadLocal<Double?>()
@@ -80,207 +80,12 @@ object QnnVocoder {
         return true
     }
 
-    // ------------------------------------------------------------ MMVOC16 解析
-
-    class Conv(val w: FloatArray, val dims: LongArray, val b: FloatArray?, val k: Int, val pad: Int, val stride: Int = 1, val dil: Int = 1)
-    class Stage(val rate: Int, val up: Conv, val noise: Conv, val noiseS: Int, val res: List<List<Conv>>)
-    class Spec(
-        val cin: Int, val c0: Int, val nk: Int, val rb1: Boolean, val upp: Int,
-        val pre: Conv, val stages: List<Stage>, val post: Conv,
-        val up: Int, val dn: Int, val off: Int, val perFrame: Int, val h: FloatArray,
-    )
-
-    private val NO_W = FloatArray(0)
-
-    /**
-     * 解析 MMVOC16。[weights]=false 时只读结构（形状、步长、48k 尾巴），卷积权重留空：
-     * 已有 QNN / 天玑缓存时运行只用这些，不再把整份 fp32 权重放进 Java 堆
-     * （注入进程堆上限 512 MB，热切换时新旧音色并存会 OOM，12-13 iQOO Neo9 Pro 实测）。
-     * 文件用 mmap 读，不再 readBytes 整份进堆。
-     */
-    fun parse(blob: File, weights: Boolean = true): Spec {
-        val b = VocoderSplit.map(blob).order(ByteOrder.LITTLE_ENDIAN)
-        val magic = ByteArray(8).also { b.get(it) }
-        require(String(magic, Charsets.ISO_8859_1) == "MMVOC16\u0000") { "不是 MMVOC16" }
-        require(b.int == VocoderSplit.FORMAT) { "MMVOC16 版本不符" }
-        fun i() = b.int
-        fun f16(n: Int): FloatArray {
-            if (!weights) { b.position(b.position() + 2 * n); return NO_W }
-            return FloatArray(n) { VocoderSplit.halfToFloat(b.short.toInt() and 0xffff) }
-        }
-        fun f32(n: Int) = FloatArray(n) { b.float }
-        val cin = i(); val c0 = i(); val ns = i(); val nk = i(); val rb1 = i() == 1; val upp = i()
-        val pk = i(); val ppad = i()
-        val pre = Conv(f16(c0 * cin * pk), longArrayOf(c0.toLong(), cin.toLong(), pk.toLong()), f32(c0), pk, ppad)
-        val stages = ArrayList<Stage>()
-        var cumul = 1
-        for (s in 0 until ns) {
-            val rate = i(); val k = i(); val pad = i(); val ci = i(); val co = i()
-            val up = Conv(f16(ci * co * k), longArrayOf(ci.toLong(), co.toLong(), k.toLong()), f32(co), k, pad, rate)
-            val kn = i(); val st = i(); val np = i()
-            val noise = Conv(f16(co * kn), longArrayOf(co.toLong(), 1, kn.toLong()), f32(co), kn, np, st)
-            val res = ArrayList<List<Conv>>()
-            for (j in 0 until nk) {
-                val nc = i()
-                res += (0 until nc).map {
-                    val kk = i(); val dil = i(); val pp = i()
-                    Conv(f16(co * co * kk), longArrayOf(co.toLong(), co.toLong(), kk.toLong()), f32(co), kk, pp, 1, dil)
-                }
-            }
-            cumul *= rate
-            stages += Stage(rate, up, noise, st, res)
-        }
-        val ch = stages.last().up.dims[1].toInt()
-        val qk = i(); val qp = i(); val hasB = i() == 1
-        val post = Conv(f16(ch * qk), longArrayOf(1, ch.toLong(), qk.toLong()), null, qk, qp).let { c -> if (hasB) Conv(c.w, c.dims, f32(1), c.k, c.pad) else c }
-        val up = i(); val dn = i(); val taps = i(); val off = i(); val per = i(); val h = f32(taps)
-        return Spec(cin, c0, nk, rb1, upp, pre, stages, post, up, dn, off, per, h)
-    }
-
-    // ------------------------------------------------------------ ONNX 写出（手写 protobuf，流式）
-
-    private sealed class P {
-        abstract fun size(): Long
-        abstract fun write(o: DataOutputStream)
-    }
-    private class Varint(val num: Int, val v: Long) : P() {
-        override fun size() = vlen(tag(num, 0)) + vlen(v)
-        override fun write(o: DataOutputStream) { wv(o, tag(num, 0)); wv(o, v) }
-    }
-    private class Fixed32(val num: Int, val v: Float) : P() {
-        override fun size() = vlen(tag(num, 5)) + 4L
-        override fun write(o: DataOutputStream) { wv(o, tag(num, 5)); o.writeInt(Integer.reverseBytes(java.lang.Float.floatToRawIntBits(v))) }
-    }
-    private class Bytes(val num: Int, val b: ByteArray) : P() {
-        override fun size() = vlen(tag(num, 2)) + vlen(b.size.toLong()) + b.size
-        override fun write(o: DataOutputStream) { wv(o, tag(num, 2)); wv(o, b.size.toLong()); o.write(b) }
-    }
-    private class Floats(val num: Int, val f: FloatArray) : P() {
-        override fun size() = vlen(tag(num, 2)) + vlen(f.size * 4L) + f.size * 4L
-        override fun write(o: DataOutputStream) {
-            wv(o, tag(num, 2)); wv(o, f.size * 4L)
-            val bb = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN)
-            for (x in f) { if (!bb.hasRemaining()) { o.write(bb.array(), 0, bb.position()); bb.clear() }; bb.putFloat(x) }
-            o.write(bb.array(), 0, bb.position())
-        }
-    }
-    private class Msg(val num: Int, val parts: List<P>) : P() {
-        private var cached = -1L
-        fun body(): Long { if (cached < 0) cached = parts.sumOf { it.size() }; return cached }
-        override fun size() = vlen(tag(num, 2)) + vlen(body()) + body()
-        override fun write(o: DataOutputStream) { wv(o, tag(num, 2)); wv(o, body()); parts.forEach { it.write(o) } }
-    }
-    private fun tag(num: Int, w: Int) = ((num shl 3) or w).toLong()
-    private fun vlen(v: Long): Long { var x = v; var n = 1L; while (x and 0x7fL.inv() != 0L) { x = x ushr 7; n++ }; return n }
-    private fun wv(o: DataOutputStream, v: Long) { var x = v; while (x and 0x7fL.inv() != 0L) { o.write(((x and 0x7f) or 0x80).toInt()); x = x ushr 7 }; o.write(x.toInt()) }
-    private fun s(num: Int, v: String) = Bytes(num, v.toByteArray(Charsets.UTF_8))
-
-    private class G {
-        val nodes = ArrayList<P>(); val inits = ArrayList<P>(); val ins = ArrayList<P>(); val outs = ArrayList<P>()
-        var n = 0
-        fun t(p: String) = "${p}_${n++}"
-        fun init(name: String, dims: LongArray, f: FloatArray): String {
-            inits += Msg(5, dims.map { Varint(1, it) } + listOf(Varint(2, 1), s(8, name), Floats(9, f))); return name
-        }
-        fun vi(num: Int, name: String, dims: LongArray) = Msg(num, listOf(s(1, name), Msg(2, listOf(Msg(1, listOf(Varint(1, 1), Msg(2, dims.map { Msg(1, listOf(Varint(1, it)))})))))))
-        fun attrI(name: String, v: Long) = Msg(5, listOf(s(1, name), Varint(3, v), Varint(20, 2)))
-        fun attrF(name: String, v: Float) = Msg(5, listOf(s(1, name), Fixed32(2, v), Varint(20, 1)))
-        fun attrIs(name: String, v: List<Long>) = Msg(5, listOf(s(1, name)) + v.map { Varint(8, it) } + listOf(Varint(20, 7)))
-        fun node(op: String, inputs: List<String>, attrs: List<P> = emptyList()): String {
-            val out = t(op.lowercase())
-            nodes += Msg(1, inputs.map { s(1, it) } + listOf(s(2, out), s(3, out), s(4, op)) + attrs); return out
-        }
-        fun conv(x: String, c: Conv, pfx: String, transpose: Boolean = false): String {
-            val w = init("${pfx}_w", c.dims, c.w)
-            val ins = mutableListOf(x, w); c.b?.let { ins += init("${pfx}_b", longArrayOf(it.size.toLong()), it) }
-            val a = mutableListOf(attrIs("kernel_shape", listOf(c.k.toLong())), attrIs("pads", listOf(c.pad.toLong(), c.pad.toLong())), attrIs("strides", listOf(c.stride.toLong())))
-            if (!transpose) a += attrIs("dilations", listOf(c.dil.toLong()))
-            return node(if (transpose) "ConvTranspose" else "Conv", ins, a)
-        }
-        fun lrelu(x: String, a: Float) = node("LeakyRelu", listOf(x), listOf(attrF("alpha", a)))
-    }
-
-    /** 多相改写后的 noise_conv 权重 [co][s][3] */
-    private fun noiseW(c: Conv, s: Int): FloatArray {
-        val co = c.dims[0].toInt(); val k = c.k
-        val w = FloatArray(co * s * 3)
-        for (ch in 0 until co) for (p in 0 until s) for (j in 0 until 3) {
-            val kk = (j - 1) * s + p + s / 2
-            if (kk in 0 until k) w[(ch * s + p) * 3 + j] = c.w[ch * k + kk]
-        }
-        return w
-    }
-
-    /** 写 dec 图：输入 z[1,cin,T]、(cond[1,c0,1])、h<i>[1,s_i,T·∏rate]；输出 y[1,1,T·upp]（tanh 之后，不含 48k 尾巴） */
-    fun writeGraph(sp: Spec, t: Int, hasCond: Boolean, out: File) {
-        val g = G()
-        g.ins += g.vi(11, "z", longArrayOf(1, sp.cin.toLong(), t.toLong()))
-        var x = g.conv("z", sp.pre, "pre")
-        if (hasCond) { g.ins += g.vi(11, "cond", longArrayOf(1, sp.c0.toLong(), 1)); x = g.node("Add", listOf(x, "cond")) }
-        var len = t
-        val invNk = g.init("inv_nk", LongArray(0), floatArrayOf(1f / sp.nk))
-        for ((i, st) in sp.stages.withIndex()) {
-            len *= st.rate
-            val co = st.up.dims[1]
-            val u = g.conv(g.lrelu(x, 0.1f), st.up, "up$i", transpose = true)
-            val hn = "h$i"
-            g.ins += g.vi(11, hn, longArrayOf(1, st.noiseS.toLong(), len.toLong()))
-            val nc = Conv(noiseW(st.noise, st.noiseS), longArrayOf(co, st.noiseS.toLong(), 3), st.noise.b, 3, 1)
-            val xn = g.node("Add", listOf(u, g.conv(hn, nc, "noise$i")))
-            val a1 = g.lrelu(xn, 0.1f)
-            var xs: String? = null
-            for ((j, convs) in st.res.withIndex()) {
-                var r = xn
-                if (sp.rb1) {
-                    var m = 0
-                    while (m + 1 < convs.size) {
-                        val a = if (m == 0) a1 else g.lrelu(r, 0.1f)
-                        val c1 = g.conv(a, convs[m], "r${i}_${j}_$m")
-                        val c2 = g.conv(g.lrelu(c1, 0.1f), convs[m + 1], "r${i}_${j}_${m + 1}")
-                        r = g.node("Add", listOf(c2, r)); m += 2
-                    }
-                } else for ((m, c) in convs.withIndex()) {
-                    val a = if (m == 0) a1 else g.lrelu(r, 0.1f)
-                    r = g.node("Add", listOf(g.conv(a, c, "r${i}_${j}_$m"), r))
-                }
-                xs = if (xs == null) r else g.node("Add", listOf(xs, r))
-            }
-            x = if (sp.nk == 1) xs!! else g.node("Mul", listOf(xs!!, invNk))
-        }
-        val y = g.node("Tanh", listOf(g.conv(g.lrelu(x, 0.01f), sp.post, "post")))
-        val yo = g.node("Identity", listOf(y))
-        // 把最后一个节点的输出名改成 "y"：直接再加一个 Identity 命名 y
-        g.nodes += Msg(1, listOf(s(1, yo), s(2, "y"), s(3, "y_out"), s(4, "Identity")))
-        g.outs += g.vi(12, "y", longArrayOf(1, 1, (t * sp.upp).toLong()))
-        val graph = Msg(7, g.nodes + listOf(s(2, "micmask_dec")) + g.inits + g.ins + g.outs)
-        val model = listOf(Varint(1, 8), s(2, "micmask"), Msg(8, listOf(s(1, ""), Varint(2, 17))), graph)
-        val tmp = File(out.path + ".tmp")
-        DataOutputStream(tmp.outputStream().buffered(1 shl 20)).use { o -> model.forEach { it.write(o) } }
-        out.delete(); require(tmp.renameTo(out)) { "写 ${out.name} 失败" }
-    }
-
-    /** 48k 尾巴（ConvTranspose(stride=up) + Slice(off::dn)），与原生声码器同一写法；天玑 NPU 声码器（MtkVocoder）共用 */
-    internal fun tail48(sp: Spec, t: Int, o: FloatArray): FloatArray {
-        val nout = t * sp.perFrame
-        if (sp.up == sp.dn) return if (o.size == nout) o else o.copyOf(nout)
-        val taps = sp.h.size; val h = sp.h; val up = sp.up.toLong(); val L = o.size
-        val out = FloatArray(nout)
-        for (j in 0 until nout) {
-            val pos = sp.off + j.toLong() * sp.dn
-            val mlo = if (pos - taps + 1 <= 0) 0L else (pos - taps + 1 + up - 1) / up
-            val mhi = minOf(L - 1L, pos / up)
-            var acc = 0f
-            var m = mlo
-            while (m <= mhi) { acc += o[m.toInt()] * h[(pos - m * up).toInt()]; m++ }
-            out[j] = acc
-        }
-        return out
-    }
+    // ------------------------------------------------------------ MMVOC16 解析与 ONNX 写出：阶段 B6 移到 core（[DecOnnx]），SVC 文件变声共用
 
     // ------------------------------------------------------------ 运行
 
     class Dec internal constructor(
-        private val env: OrtEnvironment, private val s: OrtSession, private val sp: Spec, val t: Int, private val hasCond: Boolean,
+        private val env: OrtEnvironment, private val s: OrtSession, private val sp: DecOnnx.Spec, val t: Int, private val hasCond: Boolean,
         val desc: String,
     ) : java.io.Closeable {
         private val lens = IntArray(sp.stages.size).also { var l = t; for ((i, st) in sp.stages.withIndex()) { l *= st.rate; it[i] = l } }
@@ -306,7 +111,7 @@ object QnnVocoder {
             } finally { ins.values.forEach { runCatching { it.close() } } }
         }
 
-        private fun tail(o: FloatArray): FloatArray = tail48(sp, t, o)
+        private fun tail(o: FloatArray): FloatArray = DecOnnx.tail48(sp, t, o)
 
         override fun close() { runCatching { s.close() } }
     }
@@ -358,7 +163,7 @@ object QnnVocoder {
         if (!ctx.isFile || ctx.length() == 0L) {
             val g = File(base.path + ".dec.onnx")
             try {
-                writeGraph(parse(split.blob, weights = true), t, hasCond, g)
+                DecOnnx.writeGraph(DecOnnx.parse(split.blob, weights = true), t, hasCond, g)
                 env.createSession(g.absolutePath, qnnOpts(dir, ctx)).close()
             } catch (e: Throwable) {
                 ctx.delete()
@@ -369,7 +174,7 @@ object QnnVocoder {
             genMs = (System.nanoTime() - t0) / 1_000_000
             L.i("NPU 声码器：已生成 QNN 上下文 ${ctx.name}（${ctx.length() shr 10} KB，${genMs}ms）")
         }
-        val sp = parse(split.blob, weights = false)   // 运行只要结构，权重已在 QNN 上下文里
+        val sp = DecOnnx.parse(split.blob, weights = false)   // 运行只要结构，权重已在 QNN 上下文里
         val t1 = System.nanoTime()
         val s = try { env.createSession(ctx.absolutePath, qnnOpts(dir, null)) } catch (e: Throwable) {
             L.e("NPU 声码器：从缓存加载失败，删缓存下次重建", e); ctx.delete(); return null
@@ -401,5 +206,181 @@ object QnnVocoder {
         }
         verdicts.putIfAbsent(base.path, true)
         return dec
+    }
+
+    // ------------------------------------------------------------ 文件变声 SVC（阶段 B6 / S3，B8 改）
+
+    /** 最近一次 [openSvc] 返回 null 的原因 / 成功时的说明（日志、界面用） */
+    @Volatile var lastSvcWhy: String? = null; private set
+    @Volatile var lastSvcDesc: String = ""; private set
+
+    /**
+     * SVC dec 图的版本（阶段 B8）：写进上下文缓存和判定文件名。图或块长改了就加 1，旧缓存、旧的「不通过」判定自然失效。
+     * 1 = B6/B7（T=256，最长一维 131072，真机 SNR 5.4 dB）；2 = B8（T 由 [micmask.core.SvcSplit.npuWin] 定，最长一维 < 65536，真机 SNR 5.2 dB，
+     * 和 T=256 几乎一样，所以「≥65536 越界」的推断不成立）；3 = B9（conv_post 前的 LeakyRelu(0.01) 改写成 Max(x, 0.01·x)，见 [DecOnnx.writeGraph] lastMax）。
+     */
+    const val SVC_GRAPH = 3
+
+    /** SVC 图用 Max 写最后一个激活（g3 起） */
+    private const val SVC_LAST_MAX = true
+
+    /** 缓存 / 判定文件名前缀：<拆分目录>/dec.g<图版本>.qnn<T>_<架构>_<QNN 版本>（拆分目录名已含模型名、大小、修改时间和 MMVOC16 格式） */
+    fun svcBase(blob: File, t: Int, arch: String): File = File(blob.parentFile, "dec.g${SVC_GRAPH}.qnn${t}_${arch}_${QnnPack.VERSION}")
+
+    /** 上次判定为不通过时返回原因（「失败记忆」，下次直接用 CPU，不再编译）；没有判定或通过时 null */
+    fun svcPrevFail(blob: File, t: Int, arch: String): String? {
+        val meta = File(svcBase(blob, t, arch).path + ".json")
+        val mj = if (meta.isFile) runCatching { org.json.JSONObject(meta.readText()) }.getOrNull() else null
+        return if (mj != null && !mj.optBoolean("ok", true)) mj.optString("why").ifEmpty { "?" } else null
+    }
+
+    private fun heap(): String = "原生堆 ${android.os.Debug.getNativeHeapAllocatedSize() shr 20}MB VmRSS ${vmRssMb()}MB"
+    private fun vmRssMb(): Long = runCatching {
+        File("/proc/self/status").readLines().firstOrNull { it.startsWith("VmRSS:") }?.split(Regex("\\s+"))?.getOrNull(1)?.toLong()?.let { it shr 10 } ?: -1L
+    }.getOrDefault(-1L)
+
+    /**
+     * SVC 合成器的 dec 上 HTP（fp16，整图禁回退）。图：[DecOnnx.writeGraph]（cond 按帧给），固定 [t] 帧。
+     * 缓存：[svcBase].ctx.onnx；判定 .json（ok / snr / rule / diag）。
+     * 首次（没有判定）用 [samples] 和同一张图的 ORT CPU fp32 比 SNR，规则同实时声码器（≥20 dB 启用，<15 dB 禁用，灰区沿用上次）。
+     *
+     * 阶段 B8 内存：先用 CPU 会话把参考输出算完并关掉，再编译 QNN（以前编译时 CPU 参考图、前半图、整图会话同时驻留，
+     * 真机原生堆峰值 1.9 GB）；编译前后在日志里写原生堆和 VmRSS。
+     * 校验不通过时日志写 [DecDiag] 诊断（输出统计、互相关延迟、增益比、分段 SNR 和归类），也写进判定文件。
+     */
+    fun openSvc(env: OrtEnvironment, dir: File, blob: File, t: Int, hasCond: Boolean,
+                samples: List<Triple<FloatArray, FloatArray, FloatArray?>>, onStage: (String) -> Unit = {}): DecOnnx.Runner? {
+        lastSvcWhy = null; lastSvcDesc = ""
+        val arch = QnnPack.deviceArch() ?: run { lastSvcWhy = tr("本机不是支持的骁龙芯片"); return null }
+        val base = svcBase(blob, t, arch)
+        val ctx = File(base.path + ".ctx.onnx"); val meta = File(base.path + ".json")
+        val mj = if (meta.isFile) runCatching { org.json.JSONObject(meta.readText()) }.getOrNull() else null
+        val prevOk: Boolean? = mj?.optBoolean("ok", true)
+        if (prevOk == false || verdicts[base.path] == false) {
+            lastSvcWhy = tr("这个模型上次 NPU 校验不通过，直接用 CPU")
+            L.w("SVC NPU 合成器：之前判定不可用（${mj?.optString("why")}）"); return null
+        }
+        val needCheck = mj == null && verdicts[base.path] == null
+        val needGen = !ctx.isFile || ctx.length() == 0L
+        val g = File(base.path + ".dec.onnx")
+        var genMs = 0L
+        try {
+            if (needGen || needCheck) DecOnnx.writeGraph(DecOnnx.parse(blob, weights = true), t, hasCond, g, condFrames = true, lastMax = SVC_LAST_MAX)
+            // 1. CPU 参考：先算完、关会话，再编译 QNN
+            val refs: List<FloatArray>? = if (!needCheck) null else runCatching {
+                OrtSession.SessionOptions().use { so ->
+                    so.setIntraOpNumThreads(2)
+                    // Runner 关会话（不要再套 use，会重复关闭报错）
+                    DecOnnx.Runner(env, env.createSession(g.absolutePath, so), DecOnnx.parse(blob, weights = false), t, hasCond, true).use { ref ->
+                        samples.map { (z, har, cond) -> ref.run(z, har, cond) }
+                    }
+                }
+            }.onFailure { L.e("SVC NPU 合成器：CPU 参考出错", it) }.getOrNull()
+            if (needCheck && refs == null) { lastSvcWhy = tr("NPU 合成器校验出错"); return null }
+            // 2. 编译 QNN 上下文
+            if (needGen) {
+                onStage(tr("首次准备 NPU，大约需要 1 分钟"))
+                L.i("SVC NPU 合成器：开始编译 QNN 上下文（T=$t，图 ${g.length() shr 20}MB），编译前 ${heap()}")
+                val t0 = System.nanoTime()
+                try { env.createSession(g.absolutePath, qnnOpts(dir, ctx)).close() } catch (e: Throwable) {
+                    ctx.delete()
+                    L.e("SVC NPU 合成器：生成 QNN 上下文失败", e)
+                    meta.writeText(org.json.JSONObject().put("ok", false).put("why", "生成失败：${e.message?.take(160)}").toString())
+                    lastSvcWhy = tr("生成 NPU 图失败：{0}", e.message?.take(80) ?: ""); return null
+                }
+                genMs = (System.nanoTime() - t0) / 1_000_000
+                L.i("SVC NPU 合成器：已生成 QNN 上下文 ${ctx.name}（${ctx.length() shr 10} KB，${genMs}ms），编译后 ${heap()}")
+            }
+            g.delete()
+            val t1 = System.nanoTime()
+            val s = try { env.createSession(ctx.absolutePath, qnnOpts(dir, null)) } catch (e: Throwable) {
+                L.e("SVC NPU 合成器：从缓存加载失败，删缓存下次重建", e); ctx.delete()
+                lastSvcWhy = tr("加载 NPU 图失败：{0}", e.message?.take(80) ?: ""); return null
+            }
+            val loadMs = (System.nanoTime() - t1) / 1_000_000
+            val dec = DecOnnx.Runner(env, s, DecOnnx.parse(blob, weights = false), t, hasCond, true)
+            var snrDesc = mj?.optDouble("snr")?.takeIf { !it.isNaN() }?.let { "SNR ${"%.1f".format(it)}dB" } ?: ""
+            if (needCheck) {
+                onStage(tr("校验 NPU 结果"))
+                val each = ArrayList<String>(); val diags = ArrayList<String>()
+                val snr = runCatching {
+                    var sig = 0.0; var err = 0.0
+                    for ((k, smp) in samples.withIndex()) {
+                        val (z, har, cond) = smp
+                        val a = refs!![k]; val b = dec.run(z, har, cond)
+                        var s1 = 0.0; var e1 = 0.0
+                        for (i in 0 until minOf(a.size, b.size)) { val d = (a[i] - b[i]).toDouble(); s1 += a[i].toDouble() * a[i]; e1 += d * d }
+                        each += "%.1f".format(10 * kotlin.math.log10(s1 / maxOf(e1, 1e-30)))
+                        sig += s1; err += e1
+                        val dg = DecDiag.compare(a, b)
+                        diags += dg.toString()
+                        L.i("SVC NPU 合成器诊断 样本${k + 1}：$dg")
+                    }
+                    10 * kotlin.math.log10(sig / maxOf(err, 1e-30))
+                }.onFailure { L.e("SVC NPU 合成器校验出错", it) }.getOrNull()
+                if (snr == null || snr.isNaN()) { dec.close(); lastSvcWhy = tr("NPU 合成器校验出错"); return null }
+                val ok = verdict(snr, prevOk)
+                val why = "与 CPU fp32 同图 SNR ${"%.1f".format(snr)} dB（${samples.size} 组固定样本 ${each.joinToString("/")}；启用 ≥$CHECK_SNR_DB，禁用 <$FAIL_SNR_DB；T=$t 图 g$SVC_GRAPH）"
+                L.i("SVC NPU 合成器校验：$why → ${if (ok) "通过" else "不通过（已记住，下次这个模型直接用 CPU，不再编译）"}")
+                meta.writeText(org.json.JSONObject().put("ok", ok).put("why", why).put("snr", snr).put("rule", RULE)
+                    .put("arch", arch).put("qnn", QnnPack.VERSION).put("graph", SVC_GRAPH).put("t", t)
+                    .put("diag", org.json.JSONArray(diags)).toString())
+                verdicts[base.path] = ok
+                if (!ok) {
+                    dec.close(); ctx.delete()
+                    // 阶段 B9：不通过时逐级诊断一次（多输出图编译一次，NPU / CPU 各跑一次），结果写日志和判定文件；
+                    // 判定文件里已记 ok=false，下次失败记忆直接回 CPU，不会重跑
+                    val st = runCatching { svcStageDiag(env, dir, blob, t, hasCond, samples.first(), base, onStage) }
+                        .onFailure { L.e("SVC NPU 分级诊断出错", it) }.getOrNull()
+                    if (st != null) runCatching { meta.writeText(org.json.JSONObject(meta.readText()).put("stages", org.json.JSONArray(st)).toString()) }
+                    lastSvcWhy = tr("NPU 精度不够（SNR {0} dB）", "%.1f".format(snr)); return null
+                }
+                snrDesc = "SNR ${"%.1f".format(snr)}dB"
+            }
+            verdicts.putIfAbsent(base.path, true)
+            lastSvcDesc = listOf("加载 ${loadMs}ms", if (genMs > 0) "首次编译 ${genMs}ms" else "", snrDesc).filter { it.isNotEmpty() }.joinToString(" ")
+            return dec
+        } finally { g.delete() }
+    }
+
+    /**
+     * 阶段 B9：SVC dec 分级诊断。把 dec 图各级中间结果都作为输出（[DecOnnx.writeGraph] taps=true），
+     * 只编译一次：CPU fp32 先跑完关会话，再在 HTP 上编译、跑同一组样本，逐级比 SNR、增益比、均值差，写日志。
+     * 级：pre（conv_pre + cond）、s<i>.up（上采样 ConvTranspose 后）、s<i>.src（加谐波源后）、s<i>.rb<j>（每个 ResBlock 后）、
+     * s<i>.out（÷num_kernels 后）、post.act（conv_post 前的激活）、post.lrelu（同一位置的原 LeakyRelu(0.01)，对照用）、
+     * post.conv（tanh 前）、y（tanh 后）。返回每级一行（写进判定文件 stages）。
+     */
+    private fun svcStageDiag(env: OrtEnvironment, dir: File, blob: File, t: Int, hasCond: Boolean,
+                             smp: Triple<FloatArray, FloatArray, FloatArray?>, base: File, onStage: (String) -> Unit): List<String> {
+        onStage(tr("NPU 校验没通过，逐级诊断一次（约 1 分钟，以后不再做）"))
+        val t0 = System.nanoTime()
+        val g = File(base.path + ".diag.onnx")
+        try {
+            val sp = DecOnnx.parse(blob, weights = true)
+            DecOnnx.writeGraph(sp, t, hasCond, g, condFrames = true, lastMax = SVC_LAST_MAX, taps = true)
+            val spS = DecOnnx.parse(blob, weights = false)
+            val (z, har, cond) = smp
+            val ref = OrtSession.SessionOptions().use { so ->
+                so.setIntraOpNumThreads(2)
+                DecOnnx.Runner(env, env.createSession(g.absolutePath, so), spS, t, hasCond, true).use { it.runAll(z, har, cond) }
+            }
+            val t1 = System.nanoTime()
+            val got = DecOnnx.Runner(env, env.createSession(g.absolutePath, qnnOpts(dir, null)), spS, t, hasCond, true).use { it.runAll(z, har, cond) }
+            val npuMs = (System.nanoTime() - t1) / 1_000_000
+            val order = DecOnnx.tapNames(sp, hasCond, SVC_LAST_MAX).map { "tap_$it" } + "y"
+            val stages = order.mapNotNull { n ->
+                val a = ref[n]; val b = got[n]
+                if (a == null || b == null) null else DecDiag.stage(n.removePrefix("tap_"), a, b)
+            }
+            val lines = stages.map { it.toString() }
+            for ((k, l) in lines.withIndex()) L.i("SVC NPU 分级诊断 ${k + 1}/${lines.size} $l")
+            val bad = DecDiag.firstBad(stages)
+            val prev = bad?.let { b -> stages.getOrNull(stages.indexOf(b) - 1) }
+            val sum = if (bad == null) "各级 SNR 都 ≥${DecDiag.STAGE_OK_DB.toInt()} dB（单独看每一级都正常）"
+                else if (prev == null) "第一级 ${bad.label} 就变差（SNR %.1f dB）".format(bad.snr)
+                else "最先变差的是 ${bad.label}（SNR %.1f dB，上一级 ${prev.label} %.1f dB）".format(bad.snr, prev.snr)
+            L.i("SVC NPU 分级诊断：$sum；共 ${stages.size} 级，HTP 编译 + 运行 ${npuMs}ms，总用时 ${(System.nanoTime() - t0) / 1_000_000}ms，图 g$SVC_GRAPH T=$t")
+            return lines + sum
+        } finally { g.delete() }
     }
 }

@@ -29,6 +29,8 @@ data class RvcConfig(
     val seed: Long = 1234L,
     /** 记录中间产物（逐级对齐验证用），正式运行请关掉 */
     val captureDebug: Boolean = false,
+    /** 输出峰值归一化到 0.95（默认，与以前相同）；文件变声分段拼接时关掉，由调用方整段统一归一化，避免段与段音量跳变 */
+    val normalize: Boolean = true,
 )
 
 /**
@@ -354,8 +356,10 @@ class RvcPipeline(
             val a = abs(v)
             if (a > maxAbs) maxAbs = a
         }
-        val gain = 0.95f / maxAbs
-        for (i in 0 until total) out[i] *= gain
+        if (cfg.normalize) {
+            val gain = 0.95f / maxAbs
+            for (i in 0 until total) out[i] *= gain
+        }
         return out
     }
 

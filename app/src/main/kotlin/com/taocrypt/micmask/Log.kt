@@ -53,7 +53,7 @@ object L {
     private fun catOf(cls: String): String = catCache.getOrPut(cls) {
         val n = cls.substringAfterLast('.').substringBefore('$')
         when {
-            n in setOf("LiveRvc", "VcEngine", "Recorder", "RvcEngine") || n.startsWith("Rvc") -> "变声"
+            n in setOf("LiveRvc", "Recorder", "RvcEngine") || n.startsWith("Rvc") -> "变声"
             n in setOf("MicInjector", "InjectorService", "ShellMain") -> "注入"
             n.startsWith("Tts") || n == "RefFeatureStore" -> "TTS"
             n in setOf("SoundBoard", "SpeakerSfx", "HeadsetLoopTest", "VoiceSender", "FloatingPlayService") || n.contains("Audio") -> "音频"
@@ -111,7 +111,7 @@ object L {
             runCatching {
                 val crash = setOf(android.app.ApplicationExitInfo.REASON_CRASH, android.app.ApplicationExitInfo.REASON_CRASH_NATIVE, android.app.ApplicationExitInfo.REASON_ANR)
                 val pids = exits.filter { it.reason !in crash }.map { it.pid }.toSet()
-                MtkVocoder.clearStaleMarks(listOfNotNull(java.io.File(ctx.filesDir, "models"), ctx.getExternalFilesDir(null)?.let { java.io.File(it, "models") }), pids, "正常结束（用户结束 / 系统回收）")
+                MtkVocoder.clearStaleMarks(listOfNotNull(java.io.File(ctx.filesDir, "models"), ctx.getExternalFilesDir(null)?.let { java.io.File(it, "models") }, java.io.File(ctx.filesDir, "svcnpu")), pids, "正常结束（用户结束 / 系统回收）")
             }
             exits.forEach { r ->
                 if (r.timestamp > System.currentTimeMillis() - 3 * 86400_000L)

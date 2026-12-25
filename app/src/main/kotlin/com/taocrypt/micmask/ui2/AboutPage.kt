@@ -110,7 +110,7 @@ object AboutLinks {
     )
 
     /**
-     * 参考项目按功能分组（用户 12-15 16:33 定序）：实时变声 → 虚拟声卡（test4 新增）→ 声纹变声 → 文字转语音 → 音高提取与人声处理 →
+     * 参考项目按功能分组（用户 12-15 16:33 定序）：实时变声 → 虚拟声卡（test4 新增）→ 声纹变声 → 文件变声（12-21 加）→ 文字转语音 → 音高提取与人声处理 →
      * 推理运行时 → 系统权限与注入 → 界面组件；组内顺序同样按用户给定。关于页摘要、参考项目页共用；README 致谢列表同分组同序。
      */
     val REF_GROUPS get() = listOf(
@@ -139,6 +139,10 @@ object AboutLinks {
             Triple("NovaSR", tr("MeanVC2 高频补全的轻量模型（Yatharth Sharma，Apache-2.0），由 MicMask 转换为 ONNX，按需下载"), "https://github.com/ysharma3501/NovaSR"),
             Triple("WavLM", tr("说话人编码器的语音表征模型 WavLM-Large（Copyright (c) Microsoft Corporation，MIT）"), "https://github.com/microsoft/unilm/tree/master/wavlm"),
             Triple(tr("说话人编码器（UniSpeech）"), tr("提取音色用的 WavLM-Large + ECAPA-TDNN 说话人验证模型（Microsoft，CC BY-SA 3.0；kiarina 导出为 ONNX 并 int8 量化），按需下载，不随 APK 分发"), "https://github.com/microsoft/UniSpeech/tree/main/downstreams/speaker_verification"),
+        ),
+        tr("文件变声") to listOf(
+            Triple("so-vits-svc", tr("文件变声的 SVC 模型（4.0 / 4.1，vec768l12 / vec256l9）；手机直接导入 .pth 用的模型结构模板由其代码导出，只含结构、不含权重（AGPL-3.0，模板部分按 AGPL-3.0 分发）"), "https://github.com/svc-develop-team/so-vits-svc"),
+            Triple(tr("NeriPlayer 人声分离（neri-vocal-separation）"), tr("文件变声「分离人声和伴奏」：分离前后处理照其代码用 Kotlin 重写，APK 里的 ONNX 模板由其模型代码导出，只含结构、不含权重（GPL-3.0）；模型 nvs-m-v1 由 NeriPlayer 作者 cwuom 发布，仅限非商用，按需下载或导入，不随 APK 分发"), "https://github.com/cwuom/neri-vocal-separation"),
         ),
         tr("文字转语音") to listOf(
             Triple("GPT-SoVITS", tr("文本转语音与语气参考"), "https://github.com/RVC-Boss/GPT-SoVITS"),

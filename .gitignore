@@ -28,6 +28,8 @@ model_assets/
 *.pt
 *.safetensors
 *.index
+# 例外：人声分离的 ONNX 模板只有计算图、不含权重（GPL-3.0，见 tools/vocalsep_template/README.md）
+!app/src/main/assets/vocalsep/nvs-m-v1.onnx
 
 # IDE / 系统
 .idea/

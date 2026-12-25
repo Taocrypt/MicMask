@@ -20,7 +20,9 @@ import java.nio.LongBuffer
  * 缓存（ASR att/cnn、DiT KV）每步拷回 FloatArray 再喂下一步：KV 最长 36 帧，拷贝开销可忽略，省掉张量生命周期管理。
  */
 class MeanVc2Stream private constructor(private val env: OrtEnvironment, private val s: Map<String, OrtSession>,
-                                        var steps: Int, val loadMs: Long, val threads: Int) : AutoCloseable {
+                                        var steps: Int, val loadMs: Long, val threads: Int,
+                                        /** false = [fork] 出来的副本：共用会话，不负责关闭 */
+                                        private val owner: Boolean = true) : AutoCloseable {
     companion object {
         const val CHUNK = 2560          // 160 ms @ 16 kHz
         const val SR = 16000
@@ -47,8 +49,11 @@ class MeanVc2Stream private constructor(private val env: OrtEnvironment, private
 
         fun load(dir: File, threads: Int, steps: Int = 3): MeanVc2Stream = load({ g -> File(dir, FILES.getValue(g)) }, threads, steps)
 
-        /** [file] 图名（fbank/asr/gtm/dit/vocos）→ 文件 */
-        fun load(file: (String) -> File?, threads: Int, steps: Int = 3): MeanVc2Stream {
+        /**
+         * [file] 图名（fbank/asr/gtm/dit/vocos）→ 文件。
+         * [fileMode] = 文件变声用（阶段 B5）：关内存池与内存规划（[micmask.core.FileVcOrt]），中间内存每次 run 完就还；实时不用。
+         */
+        fun load(file: (String) -> File?, threads: Int, steps: Int = 3, fileMode: Boolean = false): MeanVc2Stream {
             val env = OrtEnvironment.getEnvironment()
             val t0 = System.nanoTime()
             val out = LinkedHashMap<String, OrtSession>()
@@ -58,11 +63,20 @@ class MeanVc2Stream private constructor(private val env: OrtEnvironment, private
                         setIntraOpNumThreads(threads); setInterOpNumThreads(1)
                         setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
                         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                        if (fileMode) micmask.core.FileVcOrt.applyFileMode(this)
                     }
                 }
             } catch (t: Throwable) { out.values.forEach { runCatching { it.closeOwned() } }; throw t }
             return MeanVc2Stream(env, out, steps, (System.nanoTime() - t0) / 1_000_000, threads)
         }
+    }
+
+    /**
+     * 文件变声几段并发用（阶段 B5）：共用同一组会话（ORT 会话可多线程同时 run），流式状态各自一份；目标声纹照抄，不再跑 gtm。
+     * 副本 close() 不关会话，原件关了副本就不能再用。
+     */
+    fun fork(): MeanVc2Stream = MeanVc2Stream(env, s, steps, 0, threads, owner = false).also { c ->
+        c.spk = spk?.copyOf(); c.kMem = kMem?.copyOf(); c.vMem = vMem?.copyOf()
     }
 
     /** 各图累计耗时（ms）：fbank、asr、dit、vocos */
@@ -266,5 +280,5 @@ class MeanVc2Stream private constructor(private val env: OrtEnvironment, private
         return out
     }
 
-    override fun close() { s.values.forEach { runCatching { it.closeOwned() } } }
+    override fun close() { if (owner) s.values.forEach { runCatching { it.closeOwned() } } }
 }

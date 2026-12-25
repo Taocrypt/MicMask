@@ -143,6 +143,36 @@ AI 变声页「高级 → 实验功能 → 高频补全」（选中声纹音色�
 
 原作者不为本应用背书。
 
+## 第三方组件 · 文件变声
+
+### so-vits-svc（AGPL-3.0）
+
+文件变声「SVC 模型」在手机上直接导入 so-vits-svc 4.1 的 `G_xxx.pth` 时，用到模板包 `app/src/main/assets/svckit/svckit.zip`：
+4 份只有图结构、**不含任何权重**的 ONNX 模板及权重配方，由 `tools/svc_template/make_svckit.py` 从
+[svc-develop-team/so-vits-svc](https://github.com/svc-develop-team/so-vits-svc) 分支 4.1-Stable 提交 `730930d337d171479eadf305f96cbed4bb393e77`
+的代码（运行时 import 用户自己 clone 的仓库，本仓库不含其 Python 代码）以随机权重导出，再剥离全部权重（2026-12-21；导出前去掉 weight norm，
+多说话人模板的 speaker_map 改为初始化器、sid 说话人维改为符号维）。这些模板与 `tools/svc_template/` 下的脚本按 **AGPL-3.0** 分发，
+全文见 `app/src/main/assets/svckit/LICENSE-AGPL-3.0.txt`，来源与修改说明见同目录 `NOTICE.md`。MicMask 其余部分仍为 GPL-3.0；
+GPL-3.0 与 AGPL-3.0 第 13 条允许二者合成一个作品分发，各部分保持各自的许可。手机端读取 .pth、填权重、推理的代码为本项目自写。
+
+### NeriPlayer 人声分离：neri-vocal-separation（GPL-3.0）与模型 nvs-m-v1（仅限非商用，不随 APK 分发）
+
+文件变声「分离人声和伴奏」（阶段 B11）：
+
+- **前后处理**（每窗响度归一、STFT / iSTFT、去 Nyquist、窗间线性交叉淡化）照
+  [cwuom/neri-vocal-separation](https://github.com/cwuom/neri-vocal-separation)（GPL-3.0，提交 `f957f88fba3b3e789ac2c6dadb175dfec78dadcb`）的
+  `nvs/infer.py`、`nvs/separator.py`、`nvs/stft.py` 和 `android/stft/vocalsep/neri_vocalsep_stft.cpp` 用 Kotlin 重写（`core/VocalSep.kt`）。
+- **ONNX 模板** `app/src/main/assets/vocalsep/nvs-m-v1.onnx`（1,056,969 字节，sha256 `6138cfd9ea92a829b7984e62326e63712adbaca96f9a09aefa8e5740854e79de`）：
+  由其 `nvs/model.py`（标准档 M，`attn_norm="ln_manual"`）用 `tools/vocalsep_template/` 下的脚本导出（opset 17），**只含计算图，不含训练权重**
+  （留在图里的只有 BatchNorm 恒等值、LayerNorm 求均值行和 RoPE 表这类由代码决定的常量）。226 个权重张量以 ONNX 外部数据的形式按偏移指向原版
+  `nvs-m-v1.pte`，运行时直接从用户下载或导入的原文件读，不生成、不分发转换后的权重。模板与脚本按 GPL-3.0 分发。
+- **模型 nvs-m-v1.pte**（26,636,672 字节，sha256 `ec4d847ff9dd4ec3f5d56d9dcb8f80bfca0de9ff04e52a5d8a39749a9a28e756`）由
+  [NeriPlayer](https://github.com/cwuom/NeriPlayer) 作者 cwuom 发布（发布页 vocal-separation-v4）。原作者文档写明**仅限非商业用途**，没有单独的许可证。
+  它不在本仓库、不进 APK：用户在文件变声页从自己启用的模型仓库下载（MicMask 官方模型仓库原样转载，附 NOTICE.txt），或自己导入，导入和下载都校验 SHA-256。
+  权利归原作者所有；原作者要求时，官方模型仓库里的副本会立即删除。
+
+原作者不为本应用背书。
+
 ## 第三方组件 · 音高提取与人声处理
 
 ### FCPE 音高模型（MIT，按需下载，不随 APK 分发）

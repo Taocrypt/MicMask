@@ -17,20 +17,18 @@ import java.io.FileOutputStream
  *  - 而 `run-as` 进程的 SELinux 域是 runas_app，过不了 /sdcard 的 FUSE，写不进去。
  *  所以真机/模拟器灌模型时，走「adb push 到 /data/local/tmp → run-as cp 到内部目录」最稳。
  *
- * 三件套：
- *  - atri_net_g_t1024_q8.onnx   45.4MB  合成器（INT8 静态量化）
+ * 基础模型（实时、文件变声共用）：
  *  - hubert_dyn8.onnx          116.8MB  内容特征（INT8 动态量化）
  *  - rmvpe_q8.onnx              94.0MB  音高（INT8 静态量化）
- *  - index_mobile.bin           30.1MB  faiss IVF 检索结构（可选）
+ * 原来文件变声「亚托莉句级」用的 atri_net_g_t1024_q8.onnx 与 index_mobile.bin 已随该引擎移除（阶段 B5），
+ * 升级后第一次启动删一次已下载的副本，见 [cleanupSentenceOnce]。
  */
 object ModelStore {
 
-    const val NET_G = "atri_net_g_t1024_q8.onnx"
     const val HUBERT = "hubert_dyn8.onnx"
     const val RMVPE = "rmvpe_q8.onnx"
     /** FCPE 音高模型（可选，按需下载，见 FcpeStore）；不放进 [optional]，文件变声的模型列表里不显示 */
     const val FCPE = "fcpe_q8.onnx"
-    const val INDEX = "index_mobile.bin"
     /** 实时变声用的流式合成器（48k，可选）。标准名（见 [SynthNames]），手机上的文件名用 [voiceFile] 换算 */
     const val LIVE_NETG = "micmask_stream_qdq.onnx"
     /** 兼容模式：直接导入的 w-okada voice-changer 导出 ONNX（整段动态长度、fp32），存成 <音色>_stream_compat.onnx */
@@ -40,9 +38,9 @@ object ModelStore {
     /** 默认音色在手机上的合成器文件名（atri48_stream_*.onnx，文件名不变） */
     val DEFAULT_VOICE_NETG get() = LIVE_NETG_ALL.map { voiceFile(DEFAULT_VOICE, it) }
 
-    val required = listOf(NET_G, HUBERT, RMVPE)
+    val required = listOf(HUBERT, RMVPE)
     /** 磁盘上的文件名（模型状态、导入识别、清单校验用）：默认音色的合成器按它的实际文件名 */
-    val optional get() = listOf(INDEX) + DEFAULT_VOICE_NETG
+    val optional get() = DEFAULT_VOICE_NETG
 
     /** 实时变声要交给 shell 的模型：特征 + 本机有的合成器（有量化版时不传 d8，ARM 上它最慢） */
     fun liveNames(ctx: Context): List<String> {
@@ -96,7 +94,7 @@ object ModelStore {
     fun voiceLabel(v: String) = if (v == DEFAULT_VOICE) tr("默认音色") else v
     /** 该音色只有兼容模式模型（w-okada 导出，没转流式版） */
     fun isCompatOnly(ctx: Context, v: String): Boolean {
-        val fs = voiceFiles(ctx, v).map { it.name }.filter { it.endsWith(".onnx") }
+        val fs = voiceFiles(ctx, v).map { it.name }.filter { it.endsWith(".onnx") && !FileVcModels.FILE_RE.matches(it) }
         return fs.isNotEmpty() && fs.all { it.endsWith("_stream_compat.onnx") }
     }
 
@@ -104,10 +102,14 @@ object ModelStore {
      * 检查一个 ONNX 是不是 w-okada voice-changer 导出的 RVC 模型（输入 feats/p_len/pitch/pitchf/sid）。
      * 返回 null 表示可以作为兼容模式导入，否则返回不能导入的原因。
      */
+    /** [checkCompatOnnx] 认出 SVC 合成器时返回的标记 */
+    const val SVC_ONNX = "\u0000svc"
     fun checkCompatOnnx(f: File): String? = runCatching {
         val env = ai.onnxruntime.OrtEnvironment.getEnvironment()
         env.createSession(f.absolutePath, ai.onnxruntime.OrtSession.SessionOptions()).use { s ->
             val ins = s.inputInfo
+            // SVC（so-vits-svc 4.1）合成器：交给调用方弹窗提示去文件变声页
+            if ("mel2ph" in ins && "noise" in ins && "c" in ins) return SVC_ONNX
             if ("feats" !in ins || "p_len" !in ins) return tr("不是 RVC 模型（缺 feats/p_len 输入）")
             if ("pitch" !in ins || "pitchf" !in ins) return tr("只支持带音高（f0）的模型")
             val ft = (ins["feats"]!!.info as? ai.onnxruntime.TensorInfo)
@@ -129,7 +131,7 @@ object ModelStore {
     }
     /** 某音色的全部文件（两个目录） */
     fun voiceFiles(ctx: Context, v: String): List<File> = candidateDirs(ctx).flatMap { d ->
-        d.listFiles()?.filter { it.isFile && (VOICE_RE.matchEntire(it.name) ?: INDEX_RE.matchEntire(it.name) ?: MV2_RE.matchEntire(it.name))?.groupValues?.get(1) == v } ?: emptyList()
+        d.listFiles()?.filter { it.isFile && (VOICE_RE.matchEntire(it.name) ?: INDEX_RE.matchEntire(it.name) ?: MV2_RE.matchEntire(it.name) ?: FileVcModels.FILE_RE.matchEntire(it.name))?.groupValues?.get(1) == v } ?: emptyList()
     }.let { fs -> staleExternal(ctx).let { st -> if (st.isEmpty()) fs else fs.filterNot { it.parentFile == externalDir(ctx) && it.name in st } } }
     fun hasIndex(ctx: Context, v: String) = locate(ctx, voiceFile(v, LIVE_INDEX)) != null
     fun voiceSize(ctx: Context, v: String): Long = voiceFiles(ctx, v).sumOf { it.length() }
@@ -140,17 +142,17 @@ object ModelStore {
         ctx.getSharedPreferences("live", 0).edit().remove("bench_$v").remove("alias_$v").apply()
         return fs.size
     }
-    /** 只有文件变声用的模型（合成器 + 检索索引）；hubert/rmvpe 实时也要用，不在这里删 */
-    val FILE_ONLY = listOf(NET_G, INDEX)
-    fun fileOnlyBytes(ctx: Context): Long = FILE_ONLY.sumOf { n -> candidateDirs(ctx).sumOf { File(it, n).takeIf { f -> f.isFile }?.length() ?: 0L } }
-    /** 删除文件变声模型，返回释放的字节数 */
-    fun deleteFileModels(ctx: Context): Long {
-        var b = 0L
-        for (d in candidateDirs(ctx)) for (n in FILE_ONLY) {
-            val f = File(d, n)
-            if (f.isFile) { b += f.length(); OrtLoad.dropCache(f); NeonVocoder.dropCache(f); f.delete() }
-        }
-        return b
+    /**
+     * 升级后第一次启动删除已移除的句级模型（atri_net_g_t1024_q8.onnx、index_mobile.bin，两个目录都看），只做一次，结果写日志。
+     * index_mobile.bin 只有原句级引擎用（RVC 音色的检索是各音色自己的 <音色>_stream_index.bin），见 [micmask.core.SentenceCleanup]。
+     */
+    fun cleanupSentenceOnce(ctx: Context) {
+        val p = Prefs.main(ctx)
+        if (p.getBoolean(micmask.core.SentenceCleanup.PREF_DONE, false)) return
+        val items = runCatching { micmask.core.SentenceCleanup.run(listOf(externalDir(ctx), internalDir(ctx))) { f -> OrtLoad.dropCache(f); NeonVocoder.dropCache(f) } }
+            .onFailure { L.e("升级清理句级模型失败", it) }.getOrNull()
+        p.edit().putBoolean(micmask.core.SentenceCleanup.PREF_DONE, true).apply()
+        if (items != null) L.i("升级清理（亚托莉句级已移除，只做一次）：" + micmask.core.SentenceCleanup.describe(items))
     }
     fun voices(ctx: Context): List<String> = candidateDirs(ctx)
         .flatMap { d -> d.listFiles()?.filter { it.isFile && it.length() > 1024 }?.mapNotNull { (VOICE_RE.matchEntire(it.name) ?: MV2_RE.matchEntire(it.name))?.groupValues?.get(1) } ?: emptyList() }

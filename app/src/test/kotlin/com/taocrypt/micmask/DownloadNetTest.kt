@@ -53,4 +53,16 @@ class DownloadNetTest {
         assertFalse(DownloadNetRules.isNetwork(InterruptedException("已取消")))
         assertFalse(DownloadNetRules.isNetwork(null))
     }
+
+    /** 阶段 B14（ph-1706）：魔搭 SSLHandshakeException 被 RepoFailures 包成 IOException 后，日志写真正的网络异常类名和入口名 */
+    @Test fun netCauseAndTopicNameForLog() {
+        val ssl = javax.net.ssl.SSLHandshakeException("connection closed").apply { initCause(java.io.EOFException("connection closed")) }
+        val wrapped = com.taocrypt.micmask.repo.RepoFailures.combine(listOf("www.modelscope.ai/models/Taocrypt/MicMask" to ssl))
+        assertTrue(DownloadNetRules.isNetwork(wrapped))
+        assertEquals("SSLHandshakeException", DownloadNetRules.netCauseName(wrapped))
+        assertEquals("UnknownHostException", DownloadNetRules.netCauseName(java.io.IOException("x", java.net.UnknownHostException("modelscope.ai"))))
+        assertEquals(null, DownloadNetRules.netCauseName(java.io.IOException("a.onnx 校验不一致")))
+        assertEquals("人声分离", DownloadNetRules.topicName(11))
+        for (t in listOf(0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11)) assertTrue("topic $t 应有名字", DownloadNetRules.topicName(t) != "未知")
+    }
 }

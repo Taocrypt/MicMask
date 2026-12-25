@@ -20,7 +20,7 @@ class SynthNamesTest {
         assertEquals("atri48_stream_d8.onnx", SynthNames.legacyName("micmask_stream_d8.onnx"))
         assertEquals("mv2_voice.emb", SynthNames.legacyName("mv2_voice.emb"))
         assertEquals("micmask_stream_index.bin", SynthNames.fromLegacy("atri48_stream_index.bin"))
-        assertEquals("atri_net_g_t1024_q8.onnx", SynthNames.fromLegacy("atri_net_g_t1024_q8.onnx"))   // 句级合成器不动
+        assertEquals("atri_net_g_t1024_q8.onnx", SynthNames.fromLegacy("atri_net_g_t1024_q8.onnx"))   // 已移除的句级合成器旧文件名（升级清理前可能还在）不被当成音色改名
         assertTrue(SynthNames.isCanon("micmask_stream_qdq.onnx"))
         assertFalse(SynthNames.isCanon("atri48_stream_qdq.onnx"))
         assertTrue(SynthNames.LEGACY_FILE.matches("atri48_stream_b50_qdq.onnx.part"))

@@ -4,7 +4,6 @@ import com.taocrypt.micmask.ui2.chrome.FoldContent
 import com.taocrypt.micmask.tr
 
 import android.content.Context
-import android.media.MediaPlayer
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -66,26 +65,57 @@ import kotlin.math.roundToInt
 internal val Pad2 = PaddingValues(horizontal = 12.dp)
 internal val Dim @Composable get() = MiuixTheme.colorScheme.onSurfaceVariantSummary
 
-/** 单实例试听播放器：同时只有一条在响 */
-internal class ClipPlayer {
-    var playingKey: String? by mutableStateOf(null)
-        private set
-    private var mp: MediaPlayer? = null
-    fun toggle(ctx: Context, key: String, file: File) {
-        if (playingKey == key) { stop(); return }
-        stop()
-        try {
-            val p = MediaPlayer()
-            p.setDataSource(file.absolutePath); p.prepare()
-            p.setOnCompletionListener { if (playingKey == key) playingKey = null }
-            p.start(); mp = p; playingKey = key
-        } catch (t: Throwable) {
-            Toast.makeText(ctx, tr("播放失败：{0}", t.message), Toast.LENGTH_SHORT).show()
+// 试听播放器 ClipPlayer 移到 ClipPlayer.kt（阶段 B13：全 App 一个）
+
+/** 03:07；超过一小时 1:02:03 */
+internal fun fmtClock(ms: Int): String {
+    val s = (ms.coerceAtLeast(0) + 500) / 1000
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60)
+}
+
+/**
+ * 试听进度条（阶段 B6，文件变声的最新结果和历史结果）：显示已播 / 总长。
+ * 拖动时不再跟着播放进度刷新，松手后跳到新位置；没在播时松手就从那里开始播。
+ */
+@Composable
+internal fun ClipSeekBar(clip: ClipPlayer, key: String, file: File, totalMs: Int, modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val playing = clip.isPlaying(key)
+    var drag by remember(key, file) { mutableStateOf<Float?>(null) }
+    var pos by remember(key, file) { mutableStateOf(0) }
+    LaunchedEffect(playing, key, file) {
+        if (!playing) { if (drag == null) pos = 0; return@LaunchedEffect }
+        while (true) {
+            if (drag == null) pos = clip.positionMs()
+            kotlinx.coroutines.delay(200)
         }
     }
-    fun isPlaying(key: String) = playingKey == key
-    fun stop() { runCatching { mp?.release() }; mp = null; playingKey = null }
+    val dur = (if (playing) clip.durationMs() else 0).takeIf { it > 0 } ?: totalMs.coerceAtLeast(0)
+    val top = dur.coerceAtLeast(1).toFloat()
+    val shown = (drag ?: pos.toFloat()).coerceIn(0f, top)
+    Column(modifier) {
+        Slider(value = shown, onValueChange = { drag = it }, valueRange = 0f..top,
+            onValueChangeFinished = {
+                val t = (drag ?: return@Slider).roundToInt()
+                pos = t; drag = null
+                if (clip.isPlaying(key)) clip.seekTo(t) else clip.play(ctx, key, file, t)
+            })
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+            Text(fmtClock(shown.roundToInt()), fontSize = 12.sp, color = Dim)
+            Spacer(Modifier.weight(1f))
+            Text(fmtClock(dur), fontSize = 12.sp, color = Dim)
+        }
+    }
 }
+
+/** wav 时长（毫秒，读 44 字节头的 byteRate）；读不到为 0 */
+internal fun wavMs(f: File): Int = runCatching {
+    java.io.RandomAccessFile(f, "r").use { r ->
+        val h = ByteArray(44); r.readFully(h)
+        val br = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(28)
+        if (br > 0) ((f.length() - 44) * 1000L / br).toInt() else 0
+    }
+}.getOrDefault(0)
 
 /** 带标题、数值和说明的滑块 */
 @Composable
@@ -106,8 +136,12 @@ internal fun LabeledSlider(title: String, value: String, hint: String?, v: Float
 @Composable
 internal fun TtsPage(vm: MainViewModel, st: UiState) {
     val ctx = LocalContext.current
-    val clip = remember { ClipPlayer() }
-    DisposableEffect(Unit) { onDispose { clip.stop() } }
+    val clip = ClipPlayer.app
+    // 阶段 B13：全 App 一个播放器；离开本页只停本页的（转场时别的页已开始播的不停）
+    DisposableEffect(Unit) { onDispose { clip.stopIf { it.startsWith(ClipKeys.TTS) } } }
+    // 页面上已经没有的条目（结果换了、常用语音删了）还在播就停
+    val ttsKeys = listOfNotNull(st.ttsResultFile?.let { ClipKeys.ttsResult(it) }) + st.library.map { ClipKeys.ttsLib(it.file) }
+    LaunchedEffect(ttsKeys) { clip.keepOnly(ClipKeys.TTS, ttsKeys) }
     LaunchedEffect(Unit) { vm.refreshTtsModels(); vm.refreshLibrary(); if (st.repoTtsSize == 0L && st.repoUrl.isNotBlank()) vm.refreshRepo() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.importTtsFiles(it) }
     var delOpen by remember { mutableStateOf(false) }
@@ -240,7 +274,7 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                     Text(tr("已加入常用语音"), fontSize = 12.sp, color = Dim)
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(if (clip.isPlaying("res")) tr("停止") else tr("试听"), onClick = { clip.toggle(ctx, "res", f) }, modifier = Modifier.weight(1f))
+                        TextButton(if (clip.isPlaying(ClipKeys.ttsResult(f))) tr("停止") else tr("试听"), onClick = { clip.toggle(ctx, ClipKeys.ttsResult(f), f) }, modifier = Modifier.weight(1f))
                         TextButton(tr("送麦"), onClick = { clip.stop(); vm.sendFileToMic(f, st.ttsText) }, modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.textButtonColorsPrimary())
                     }
@@ -256,7 +290,7 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
             if (st.library.isEmpty()) Text(tr("合成一条就会出现在这里。用得多的一直留着，少用的自动清掉。"),
                 Modifier.padding(16.dp), fontSize = 13.sp, color = Dim)
             st.library.forEach { e ->
-                val key = "lib:" + e.file.name
+                val key = ClipKeys.ttsLib(e.file)
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(e.preview, fontSize = 14.sp, maxLines = 2)
