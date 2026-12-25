@@ -22,7 +22,7 @@ import java.io.File
  *    运行中更新则 Live.setVoiceprint（在下一段静音处生效）。读不出（另一版 Timbre 的声纹）按就近人声运行。
  *  - 2.1.1-alpha.6：处理移到独立线程 alkove-focus（[process] 只入队、取已处理结果，live-pump 不再同步等待）；
  *    最早一段待处理音频超过 [TIMEOUT_MS] 还没处理完 → 这些音频改用原始声音（顺序不乱，记「超时旁路」）。
- *  - 负载分级、可恢复（防抖）：已注册 [LV_FULL] → 跟不上（处理占音频时长 > [RT_LIMIT] 或超时旁路 > 20%）先降为
+ *  - 负载分级、可恢复（防抖）：已注册 [LV_FULL] → 跟不上（处理占音频时长连续 [RT_WINDOWS] 窗 > [RT_LIMIT]，或超时旁路 > 20%）先降为
  *    未注册（就近人声）[LV_NEAR] → 再跟不上降为全旁路 [LV_BYPASS]；降级后冷却 [COOL0_S] 秒再试着升一级
  *    （旁路时直接试；未注册升已注册要占用 < [UP_LIMIT]），升级后 30 s 内又跟不上则冷却时间翻倍（最多 [COOL_MAX_S] 秒）。
  *    跟不上时 [note] 给出「本机性能不足」提示（App 状态行显示）。
@@ -37,8 +37,10 @@ class AlkoveFocus(private val dir: File) {
         const val SR = 48000
         val NAMES = listOf("focus", "cue", "timbre")
         private const val STAT_NS = 10_000_000_000L
-        /** 一个统计窗内处理耗时占音频时长超过这个比例 → 判定跟不上实时，降一级 */
-        private const val RT_LIMIT = 0.5
+        /** 处理耗时占音频时长超过这个比例、连续 [RT_WINDOWS] 个统计窗 → 判定跟不上实时，降一级。
+         *  3.0.1：0.5 → 0.85 且要连续 2 窗（聚焦在独立线程，真跟不上要到 100%；用户反馈旧值降级太激进，去掉降级后无影响） */
+        private const val RT_LIMIT = 0.85
+        private const val RT_WINDOWS = 2
         /** 未注册 → 已注册 的试升条件：未注册时占用低于它（已注册约是未注册的 2–3 倍） */
         private const val UP_LIMIT = 0.2
         /** 一个统计窗内超时旁路的音频占比超过它也算跟不上 */
@@ -103,6 +105,8 @@ class AlkoveFocus(private val dir: File) {
     private var lvChangeT = 0L
     private var lastUpT = 0L
     private var coolS = COOL0_S
+    /** 连续占用超线的统计窗数（超时旁路超线不需要连续，立即降） */
+    private var overWin = 0
 
     val printFile: File get() = File(File(dir, "alkove"), "voiceprint.json")
 
@@ -136,7 +140,7 @@ class AlkoveFocus(private val dir: File) {
         synchronized(lock) { live?.let { runCatching { it.close() } }; live = null; liveLevel = -1; fail = null }
         if (loadErr != null && models == null) loadErr = null
         statT = 0L; lastReason = null
-        level = LV_FULL; lvChangeT = 0L; lastUpT = 0L; coolS = COOL0_S; note = ""; perfDrops = 0
+        level = LV_FULL; lvChangeT = 0L; lastUpT = 0L; coolS = COOL0_S; note = ""; perfDrops = 0; overWin = 0
         if (enabled) { preload(); ensureWorker() }
     }
 
@@ -307,15 +311,17 @@ class AlkoveFocus(private val dir: File) {
         val lv0 = level
         // ---- 分级：跟不上降一级；冷却后试着升一级（防抖：升级后很快又跟不上，冷却翻倍）
         if (fail == null && models != null) {
-            val over = (n > 0 && load > RT_LIMIT) || tFrac > TIMEOUT_FRAC
+            val loadOver = n > 0 && load > RT_LIMIT
+            overWin = if (loadOver) overWin + 1 else 0
+            val over = (loadOver && overWin >= RT_WINDOWS) || tFrac > TIMEOUT_FRAC
             if (lv0 > maxLv) level = maxLv
             if (over && lv0 > LV_BYPASS) {
                 val to = if (lv0 == LV_FULL && maxLv == LV_FULL) LV_NEAR else LV_BYPASS
                 if (lastUpT != 0L && now - lastUpT < 30_000_000_000L) coolS = minOf(coolS * 2, COOL_MAX_S)
-                level = to; lvChangeT = now; perfDrops++
+                level = to; lvChangeT = now; perfDrops++; overWin = 0
                 note = "声纹聚焦：本机性能不足，已降级"
                 L.w("聚焦：跟不上实时（处理占音频时长 ${(load * 100).toInt()}%，超时旁路 ${(tFrac * 100).toInt()}%）→ ${lvName(to)}；${coolS}s 后再试（本机性能不足）")
-            } else if (!over && level < maxLv && lvChangeT != 0L && now - lvChangeT >= coolS * 1_000_000_000L &&
+            } else if (!over && !loadOver && level < maxLv && lvChangeT != 0L && now - lvChangeT >= coolS * 1_000_000_000L &&
                 (level == LV_BYPASS || load < UP_LIMIT)) {
                 val to = level + 1
                 L.i("聚焦：负载回落（${if (level == LV_BYPASS) "旁路 ${coolS}s" else "占用 ${(load * 100).toInt()}%"}）→ 试着恢复为 ${lvName(to)}")
