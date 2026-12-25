@@ -125,6 +125,7 @@ Grouped by function, most important first within each group (same as "About → 
 - [atri-vc](https://github.com/spider996/atri-vc): where this project started — a real-time RVC implementation for Android
 - [mobile-rvc](https://github.com/nasuiyile/mobile-rvc): reference for real-time voice changing on phones; the native NEON fp16 vocoder kernel is ported from this project, and the loudness follow, formant shift and phase lock parameters also follow its implementation (MIT, see NOTICE.md)
 - [RVC-Android](https://github.com/ouor/RVC-Android): reference for RVC inference on Android
+- [rvc-ui-](https://github.com/Mavic-png/rvc-ui-): RVC Studio; the real-time pitch post-processing, articulation boost, less retrieval on consonants, stronger consonant protection and SOLA splicing are ported from this project (MIT, see NOTICE.md)
 
 **Virtual sound card**
 - [MicUp](https://github.com/papergray/MicUp): reference for ideas such as automatically bypassing heavy modules that time out (papergray, MIT); code written independently
