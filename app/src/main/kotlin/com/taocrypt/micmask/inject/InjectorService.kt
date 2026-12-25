@@ -528,6 +528,16 @@ class InjectorService : Binder {
         return accCapLastErr
     }
 
+    /** 3.0.x 诊断：耳返/s 行末尾的伴奏状态（来源、抓取状态、原声保留/接走、伴奏电平、进耳返增益）；没有伴奏来源时为空 */
+    private fun accDiag(): String {
+        val src = accSrc
+        if (src == 0) return ""
+        fun db(v: Float) = if (v <= 1e-6f) "-inf" else "%.0f".format(20 * kotlin.math.log10(v.toDouble()))
+        val cap = accCap
+        val capS = if (src == 1) (if (cap == null) " 抓取=无" else " 抓取=${accCapName(cap.path)}/状态${cap.status}/${if (cap.renderKept) "原声保留" else "原声接走"}${if (cap.heard) "/有声" else ""}") else ""
+        return " | 伴奏=${if (src == 1) "抓取" else "导入"}$capS 电平=${db(console.meters[2])}dB 进耳返=${db(console.accMonGain())}dB 只进耳返=${if (AccMonOnly.on) "是" else "否"}"
+    }
+
     // ---- 3.0.x：伴奏只进耳返 ----
     @Volatile private var accMonOnlyPref = false
     private var accMonOnlyAt = 0L
@@ -3703,7 +3713,7 @@ class InjectorService : Binder {
         val out = monitorOutput
         slog('M', "耳返/s 路由=$route 播放=${runCatching { t.playState }.getOrDefault(-1)} 播放头=$head 累计写=$w(+${w - monDiagWritten}) " +
             "排队=${if (queued >= 0) queued * 1000 / SR else -1}ms 欠载=$ur 写法=${if (out != null && !monOutOff) "骁龙" else "通用"}" +
-            (if (out != null) " 丢=${out.dropped} 短写=${out.partialWrites} 待写=${out.pending}" else "") + " 音量=${monVolPct()}%")
+            (if (out != null) " 丢=${out.dropped} 短写=${out.partialWrites} 待写=${out.pending}" else "") + " 音量=${monVolPct()}%" + accDiag())
         monDiagWritten = w
     }
 
