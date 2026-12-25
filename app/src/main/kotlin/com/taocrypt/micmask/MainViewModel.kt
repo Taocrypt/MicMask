@@ -2497,6 +2497,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneVoc = aiTuneVoc()
         inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnAlgo = aiDnAlgo(); inj.tuneDnDry = aiDnDry(); inj.tuneDnOut = aiDnOut()
         inj.tuneMic = aiMic()
+        inj.tuneMicDev = if (aiMic() == 4) aiMicDev() else ""
         inj.tuneBtLazy = btLazy()
         inj.tuneFirstSpeechGuard = aiFirstSpeechGuard()
         inj.tuneBwe = BweSr.liveMode(ctx)
@@ -3514,13 +3515,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.liveOn && _state.value.liveMode == 0) commitAiTune()
         else if (_state.value.liveOn) Thread { com.taocrypt.micmask.inject.MicInjector.pushTune() }.start()
     }
-    /** 输入麦克风 0=自动 1=机身麦 2=耳机麦 3=蓝牙耳机（phone15）；变声中改了即推给 shell（每 1 s 重选时生效） */
-    fun aiMic(): Int = prefs.getInt("ai_mic", 0).coerceIn(0, 3)
-    fun setAiMic(v: Int) {
-        val n = v.coerceIn(0, 3)
-        prefs.edit().putInt("ai_mic", n).apply()
+    /** 输入麦克风 0=自动 1=机身麦 2=耳机麦（旧选项）3=蓝牙耳机（phone15）4=指定设备（3.0.x，[aiMicDev] 记「类型|名称」，见 MicPick）；变声中改了即推给 shell（每 1 s 重选时生效） */
+    fun aiMic(): Int = prefs.getInt("ai_mic", 0).coerceIn(0, 4)
+    fun aiMicDev(): String = prefs.getString("ai_mic_dev", "") ?: ""
+    /** 当前接着的外接输入设备（「类型|名称」→ 名称），界面列出来供选择 */
+    fun extInputs(): List<Pair<String, String>> = runCatching {
+        val am = ctx.getSystemService(android.media.AudioManager::class.java)
+        MicPick.ext(am.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS).toList())
+            .map { MicPick.key(it) to it.productName.toString().ifBlank { MicPick.typeLabel(it.type) } }
+    }.getOrDefault(emptyList())
+    /** 有没有连着蓝牙耳机（输出侧看，蓝牙麦要建立通话链路后才出现在输入列表里） */
+    fun btConnected(): Boolean = runCatching {
+        val am = ctx.getSystemService(android.media.AudioManager::class.java)
+        am.getDevices(android.media.AudioManager.GET_DEVICES_ALL).any { it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == 26 || it.type == 27 }
+    }.getOrDefault(false)
+    fun setAiMic(v: Int, dev: String = "") {
+        val n = v.coerceIn(0, 4)
+        val d = if (n == 4) dev else ""
+        prefs.edit().putInt("ai_mic", n).putString("ai_mic_dev", d).apply()
         com.taocrypt.micmask.inject.MicInjector.tuneMic = n
-        L.i("输入麦克风 → ${listOf("自动", "机身麦", "耳机麦", "蓝牙耳机")[n]}" + if (n == 3) "（已连接的蓝牙耳机麦：${btInputNames().ifEmpty { "无" }}）" else "")
+        com.taocrypt.micmask.inject.MicInjector.tuneMicDev = d
+        L.i("输入麦克风 → ${MicPick.modeLabel(n, d)}" + if (n == 3) "（已连接的蓝牙耳机麦：${btInputNames().ifEmpty { "无" }}）" else "")
         // round7 N9：注入进程只为传音（接收注入 / 发送取点）在跑时也下发；App 自己录音的传音发送下次开麦生效
         if (_state.value.liveOn) Thread { com.taocrypt.micmask.inject.MicInjector.pushTune() }.start()
         else Thread { com.taocrypt.micmask.inject.MicInjector.pushTuneIfAlive() }.start()

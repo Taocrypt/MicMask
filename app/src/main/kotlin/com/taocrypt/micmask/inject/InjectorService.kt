@@ -2534,6 +2534,8 @@ class InjectorService : Binder {
     @Volatile private var tuneDnOut = false
     /** 输入麦克风 0=自动 1=机身麦 2=耳机麦 3=蓝牙耳机（phone15；旧版 App 不传 → 自动）；开始变声时生效，变声中每 1 s 重选 */
     @Volatile private var tuneMic = 0
+    /** 输入通道 = 指定设备（tuneMic 4）时的「类型|名称」，见 MicPick */
+    @Volatile private var tuneMicDev = ""
     /** 声纹门限：开关、阈值、录入的声纹嵌入（旧版 App 不传 → 关）；即时生效 */
     @Volatile private var tuneVpOn = false
     @Volatile private var tuneVpThr = com.taocrypt.micmask.SpeakerGate.DEFAULT_THR
@@ -2551,14 +2553,11 @@ class InjectorService : Binder {
     /** 按「输入麦克风」设置选设备：1=机身麦 2=耳机麦（没插就退回机身麦）0=自动，有 USB/有线耳机麦优先 */
     private fun pickMic(warn: Boolean): android.media.AudioDeviceInfo? {
         val mics = am?.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS) ?: return null
-        // 3.0.x：外接 USB 声卡（OTG，如普拉坦 UP2）的输入多报 TYPE_USB_DEVICE(11)，以前只认 USB 耳机(22)/有线耳机(3)，自动就落回机身麦。
-        // 现在外接优先级：USB 耳机 > USB 设备（声卡）> USB 配件 > 有线耳机；每次选麦把全部输入设备记一行，方便看系统报了什么
+        // 3.0.x：外接输入按 MicPick（USB 耳机 > USB 设备（OTG 声卡）> USB 配件 > 有线耳机 > 线路输入）；每次开始选麦把全部输入设备记一行
         if (warn) slog('I', "可用输入设备：" + mics.joinToString("；") { "${it.id}/${it.type}/${it.productName}" })
-        val head = listOf(android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
-            android.media.AudioDeviceInfo.TYPE_USB_ACCESSORY, android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET)
-            .firstNotNullOfOrNull { t -> mics.firstOrNull { it.type == t } }
+        val head = com.taocrypt.micmask.MicPick.auto(mics.toList())
         val builtin = mics.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC }
-        if (warn && tuneMic == 2 && head == null) slog('W', "输入麦克风选了耳机麦，但没找到 USB 耳机 / USB 声卡 / 有线耳机麦 → 用机身麦")
+        if (warn && tuneMic == 2 && head == null) slog('W', "输入麦克风选了耳机麦，但没找到外接麦（USB 耳机 / USB 声卡 / 有线耳机）→ 用机身麦")
         // phone15：蓝牙耳机（SCO / LE Audio）。没连上就回退「自动」（有线/USB 耳机麦优先，否则机身麦）；「自动」不主动选蓝牙（行为不变）
         // round11 P0：本次变声里蓝牙耳机麦已判定全 0 并回退 → 按「自动」选
         // 2.1.4-alpha.2 B2：按需占用时，目标停录后（btParked）和重新建链中（btPendingNs）按「自动」选，机身麦顶上
@@ -2567,6 +2566,16 @@ class InjectorService : Binder {
         if (warn && tuneMic == 3 && btFellBack) slog('W', "输入麦克风选了蓝牙耳机，但本次变声里蓝牙耳机麦只录到全 0，已回退自动")
         else if (warn && tuneMic == 3 && btHold) slog('I', "输入麦克风选了蓝牙耳机，按需占用：${if (btParked) "目标未在录音，蓝牙通话链路已释放" else "通话链路建立中"}，暂用自动")
         else if (warn && tuneMic == 3 && bt == null) slog('W', "输入麦克风选了蓝牙耳机，但没找到蓝牙耳机麦（SCO/LE）→ 回退自动")
+        // 3.0.x：指定设备（4）——按「类型|名称」找，拔掉时暂用自动（保存的选择不变），插回来下一次每秒重选时自动切回
+        if (tuneMic == 4) {
+            val key = tuneMicDev
+            val d = com.taocrypt.micmask.MicPick.find(mics.toList(), key)
+            val miss = "${com.taocrypt.micmask.MicPick.describe(key)} 未连接，暂用自动"
+            if (d == null) {
+                if (micHint != miss) { micHint = miss; slog('W', "输入麦克风选了指定设备，但 $miss") }
+            } else if (micHint == miss) { micHint = ""; slog('I', "输入麦克风：指定设备 ${com.taocrypt.micmask.MicPick.describe(key)} 已连接，切回") }
+            return d ?: head ?: builtin
+        }
         return when (tuneMic) { 1 -> builtin ?: head; 3 -> bt ?: head ?: builtin; else -> head ?: builtin }
     }
     /** round11 P0：本次变声中蓝牙耳机麦重建后仍全 0 → 回退自动（开始变声 / 改「输入麦克风」设置时清除） */
@@ -2631,7 +2640,7 @@ class InjectorService : Binder {
             tuneDnAlgo = if (c >= 2) com.taocrypt.micmask.LiveRvc.DN_GTCRN else com.taocrypt.micmask.LiveRvc.DN_LIGHT
             tuneDnDry = if (c >= 2) (c - 2).coerceIn(0, 100) / 100f else com.taocrypt.micmask.LiveRvc.DN_DRY_DEFAULT }
         if (d.dataAvail() >= 4) tuneDnOut = d.readInt() != 0
-        if (d.dataAvail() >= 4) { val m = d.readInt().coerceIn(0, 3); if (m != tuneMic) btFellBack = false; tuneMic = m }
+        if (d.dataAvail() >= 4) { val m = d.readInt().coerceIn(0, 4); if (m != tuneMic) btFellBack = false; tuneMic = m }
         if (d.dataAvail() >= 12) {
             tuneVpOn = d.readInt() != 0; tuneVpThr = d.readFloat()
             val n = d.readInt()
@@ -2682,6 +2691,8 @@ class InjectorService : Binder {
                                     if (bm != tuneBwe) slog('I', "高频补全 → ${com.taocrypt.micmask.LiveRvc.bweModeLabel(bm)}${if (engine?.mv2Active == true) "（变声中，下一块切换）" else ""}")
                                     tuneBwe = bm
                                 }
+                                // 输入通道「指定设备」（3.0.x）：旧版 App 不传 → 空，mode 4 按自动
+                                if (d.dataAvail() > 0) tuneMicDev = d.readString() ?: ""
                             }
                         }
                     }
@@ -3641,6 +3652,8 @@ class InjectorService : Binder {
     private var monOutOff = false
     /** 本条耳返轨道已因播放头不走做过「调小有效缓冲」处理 / 播放头走后已恢复 */
     private var monKicked = false
+    /** 本条耳返轨道因播放头不走做过几次处理（1、2 = 原地重启，3 = 重开改通用写法，4 = 放弃） */
+    private var monKickN = 0
     /** 本机骁龙写法（MonitorOutput）耳返不出声，之后的耳返从一开始就用通用写法；注入进程内有效 */
     @Volatile private var monOutBroken = false
     private var monKickRestored = false
@@ -3667,7 +3680,7 @@ class InjectorService : Binder {
         monTrack?.let { t ->
             if (t !== monSeen) {
                 monSeen = t
-                monOutOff = monOutBroken; monKicked = false; monKickRestored = false; monDiagAt = 0L; monDiagWritten = 0L; monStartAt = android.os.SystemClock.elapsedRealtime()
+                monOutOff = monOutBroken; monKicked = false; monKickN = 0; monKickRestored = false; monDiagAt = 0L; monDiagWritten = 0L; monStartAt = android.os.SystemClock.elapsedRealtime()
                 if (monitorOutput != null) monitorOutput.reset() else { aecAlign.reset(); monQ.reset() }
                 monTsFrame = -1L; monTsPoll = 0
                 monUnderLast = if (Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
@@ -3682,20 +3695,27 @@ class InjectorService : Binder {
             if (ur >= 0) monUnderLast = ur
             // 3.0.x：骁龙专用写法（MonitorOutput，758be3a）在 vivo V2403A + USB 耳机上耳返无声（alpha.13 旧写法正常）。
             // 耳返打开 0.8 s 后播放头还没走 → 本次耳返改用旧写法；每秒记一行耳返状态，定位是哪一步没出声
-            // test/earback 第 3 轮（耳返开着导出的系统状态，vivo V2403A + USB）：耳返轨道 1 s 内被系统移出活动列表（Inactive），之后再写也不会自己恢复。
-            // 骁龙写法（MonitorOutput，alpha.13 没有）在播放头没走前一帧都不写 → 新轨道开头一直没数据 → 被系统撤下（inferred）。
-            // 第 1 轮只换写法没重开轨道、第 2 轮重开了轨道但又先走骁龙写法，所以都没好。
-            // 处理：0.8 s 播放头仍为 0 → 记住「本机骁龙写法不出声」（注入进程内），重开轨道并从一开始就用通用写法（= alpha.13 的写法）
-            if (head <= 0L && !monKicked && android.os.SystemClock.elapsedRealtime() - monStartAt > 800L) {
-                monKicked = true
+            // test/earback 第 4 轮：第 3 轮真机（16:46）通用写法的新轨道播放头一样不走 → 不是写法问题；20 s 后 vivo 录屏一开始录音，
+            // 同一时刻播放头就走了，之后一直正常（实测）。推断是系统没把这条轨道真正启动（策略里 Inactive），有别的音频事件触发重新路由才起来。
+            // 处理：播放头 0.8 s 不走 → 原地重启轨道（pause → flush → play，让系统再走一遍启动），每 0.8 s 一次最多 2 次；
+            // 仍不走 → 重开耳返并改用通用写法（本次运行内记住）；都不行就记一行，等系统自己恢复
+            if (head <= 0L && monKickN < 4 && android.os.SystemClock.elapsedRealtime() - monStartAt > 800L * (monKickN + 1)) {
+                monKicked = true; monKickN++
                 val route = runCatching { t.routedDevice?.type }.getOrNull()
-                if (monitorOutput != null && !monOutBroken) {
-                    monOutBroken = true
-                    slog('W', "耳返：打开 0.8 s 播放头仍为 0（骁龙写法，已写 ${aecAlign.written} 帧，路由=$route），重开耳返并改用通用写法")
-                    setMonitor(false); setMonitor(true)
-                    return@let
+                when {
+                    monKickN <= 2 -> {
+                        val r = runCatching { t.pause(); t.flush(); t.play(); "ok" }.getOrElse { describe(it) }
+                        if (monitorOutput != null) monitorOutput.reset() else { aecAlign.reset(); monQ.reset() }
+                        slog('W', "耳返：播放头 ${monKickN * 0.8} s 仍为 0（路由=$route），原地重启轨道（第 $monKickN 次）→ $r")
+                    }
+                    monKickN == 3 && monitorOutput != null && !monOutBroken -> {
+                        monOutBroken = true
+                        slog('W', "耳返：重启 2 次播放头仍为 0（骁龙写法，路由=$route），重开耳返并改用通用写法")
+                        setMonitor(false); setMonitor(true)
+                        return@let
+                    }
+                    else -> { monKickN = 4; slog('W', "耳返：重启后播放头仍为 0（${aecAlign.written} 帧已写，路由=$route），系统没有启动耳返轨道") }
                 }
-                slog('W', "耳返：通用写法下打开 0.8 s 播放头仍为 0（已写 ${aecAlign.written} 帧，路由=$route）")
             }
             if (head > 0L && monKicked && !monKickRestored) {
                 monKickRestored = true
@@ -3883,7 +3903,7 @@ class InjectorService : Binder {
                 sysAecWarned = false
                 // 指定真麦：小米 A13 实测自己的录音被路由到注入通道（设备 25 remote submix），录到的是静音，还和目标应用抢通道
                 runCatching {
-                    slog('I', "输入麦克风选择=${listOf("自动", "机身麦", "耳机麦", "蓝牙耳机").getOrElse(tuneMic) { "?" }}")
+                    slog('I', "输入麦克风选择=${com.taocrypt.micmask.MicPick.modeLabel(tuneMic, tuneMicDev)}")
                     val want = pickMic(true)
                     curMicId = want?.id ?: -1
                     curMicBt = want != null && want.type in BT_IN_TYPES
@@ -4104,7 +4124,7 @@ class InjectorService : Binder {
                                         btRestore("蓝牙耳机已断开")
                                         micHint = "蓝牙耳机已断开，输入已回退自动"
                                         slog('W', "蓝牙耳机已断开 → 输入回退自动（${want.type}/${want.productName}）")
-                                    } else btRestore("输入通道改为${listOf("自动", "机身麦", "耳机麦").getOrElse(tuneMic) { "?" }}")
+                                    } else btRestore("输入通道改为${com.taocrypt.micmask.MicPick.modeLabel(tuneMic, tuneMicDev)}")
                                 }
                                 if (isBt) { btEnable(); if (micHint.startsWith("蓝牙耳机已断开")) micHint = "" }
                                 curMicId = id; curMicBt = isBt
