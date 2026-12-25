@@ -41,8 +41,10 @@ class AccCaptureQuve(private val sr: Int, private val log: (Char, String) -> Uni
     @Volatile private var running = false
     private var policy: Any? = null
     private var regStatic = false
-    private var rec: AudioRecord? = null
+    @Volatile private var rec: AudioRecord? = null
     private var track: AudioTrack? = null
+    private var sinkCtx: Context? = null
+    private var sinkMix: Any? = null
     private var thread: Thread? = null
     private var am: AudioManager? = null
     private var exUids = IntArray(0)
@@ -89,7 +91,7 @@ class AccCaptureQuve(private val sr: Int, private val log: (Char, String) -> Uni
                     runCatching { r?.release() }; unregister(pol); pol = null
                     continue
                 }
-                policy = pol; rec = r
+                policy = pol; rec = r; sinkCtx = ctx; sinkMix = mix
                 note = "$tag ${if (regStatic) "static" else "am"}"
                 log('I', "伴奏抓取（Quve 方式）：规则 $plan")
                 break
@@ -152,23 +154,10 @@ class AccCaptureQuve(private val sr: Int, private val log: (Char, String) -> Uni
         val direct = runCatching { polCls.getMethod("createAudioRecordSink", mixCls).invoke(pol, mix) as AudioRecord? }.getOrNull()
         if (direct != null && direct.state == AudioRecord.STATE_INITIALIZED) return direct
         runCatching { direct?.release() }
-        return runCatching {
-            val reg = mixCls.getMethod("getRegistration").invoke(mix) as String
-            val fixed = AudioRecord::class.java.getField("SUBMIX_FIXED_VOLUME").get(null) as String
-            val ab = AudioAttributes.Builder()
-            AudioAttributes.Builder::class.java.getMethod("setInternalCapturePreset", Integer.TYPE).invoke(ab, MediaRecorder.AudioSource.REMOTE_SUBMIX)
-            val addTag = AudioAttributes.Builder::class.java.getMethod("addTag", String::class.java)
-            addTag.invoke(ab, "addr=$reg"); addTag.invoke(ab, fixed)
-            val fmt = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
-            val min = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-            val bytes = maxOf(min, sr * BLOCK_FRAMES_MS / 1000 * 4 * 4)
-            val b = AudioRecord.Builder().setAudioFormat(fmt).setBufferSizeInBytes(bytes)
-            // ctx 是注入进程的 ShellContext（包名 / AttributionSource 已是 com.android.shell，对得上 uid 2000）
-            if (Build.VERSION.SDK_INT >= 31) runCatching { AudioRecord.Builder::class.java.getMethod("setContext", Context::class.java).invoke(b, ctx) }
-            AudioRecord.Builder::class.java.getMethod("setAudioAttributes", AudioAttributes::class.java).invoke(b, ab.build())
-            b.build()
-        }.onFailure { log('W', "伴奏抓取（Quve 方式）：自建 sink 失败 ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
+        // ctx 是注入进程的 ShellContext（包名 / AttributionSource 已是 com.android.shell，对得上 uid 2000）
+        return AccCapture.shellSink(ctx, mix, sr, sinkBytes(), "伴奏抓取（Quve 方式）", log)
     }
+    private fun sinkBytes() = maxOf(AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT), sr * BLOCK_FRAMES_MS / 1000 * 4 * 4)
 
     private fun newTrack(ctx: Context): AudioTrack {
         val min = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
@@ -184,12 +173,14 @@ class AccCaptureQuve(private val sr: Int, private val log: (Char, String) -> Uni
         return t
     }
 
-    private fun loop(r: AudioRecord, t: AudioTrack?) {
+    private fun loop(r0: AudioRecord, t: AudioTrack?) {
+        var r = r0
         val n = sr * BLOCK_FRAMES_MS / 1000
         val st = ShortArray(n * 2); val mono = FloatArray(n)
         try {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
             r.startRecording()
+            AccCapture.restartAsShell(r, sinkCtx, sinkMix, sr, "伴奏抓取（Quve 方式）", log)?.let { r = it; rec = it }
             t?.play()
             var silentLogged = false
             var trackOk = t != null

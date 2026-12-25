@@ -20,6 +20,43 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) :
     companion object {
         const val ST_IDLE = 0; const val ST_RUN = 1; const val ST_SILENT = 2; const val ST_FAIL = 3
 
+        /**
+         * 自建回环 sink：REMOTE_SUBMIX + "addr=<mix 注册地址>" + SUBMIX_FIXED_VOLUME，用 [ctx]（注入进程的 ShellContext，
+         * AttributionSource = uid 2000 / com.android.shell）做录音归属。
+         * 系统的 AudioPolicy.createAudioRecordSink 走 AudioRecord(attr, fmt, size, session) → ActivityThread.currentApplication()，
+         * 在 app_process(systemMain) 里归属是 uid 2000 + 包名 "android"，对不上：Android 16+ 的 AudioFlinger 建轨就拒（invalid attr，
+         * 参考 prototux/AARE PR #462），个别 ROM 建轨成功但 startRecording 不进录音态（fb-2014 ColorOS A15，read=-3，推断）。
+         * 失败返回 null 并记日志。
+         */
+        fun shellSink(ctx: Context, mix: Any, sr: Int, bytes: Int, tag: String, log: (Char, String) -> Unit): AudioRecord? = runCatching {
+            val mixCls = Class.forName("android.media.audiopolicy.AudioMix")
+            val reg = mixCls.getMethod("getRegistration").invoke(mix) as String
+            val fixed = AudioRecord::class.java.getField("SUBMIX_FIXED_VOLUME").get(null) as String
+            val ab = AudioAttributes.Builder()
+            AudioAttributes.Builder::class.java.getMethod("setInternalCapturePreset", Integer.TYPE).invoke(ab, android.media.MediaRecorder.AudioSource.REMOTE_SUBMIX)
+            val addTag = AudioAttributes.Builder::class.java.getMethod("addTag", String::class.java)
+            addTag.invoke(ab, "addr=$reg"); addTag.invoke(ab, fixed)
+            val fmt = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
+            val b = AudioRecord.Builder().setAudioFormat(fmt).setBufferSizeInBytes(bytes)
+            if (Build.VERSION.SDK_INT >= 31) runCatching { AudioRecord.Builder::class.java.getMethod("setContext", Context::class.java).invoke(b, ctx) }
+            AudioRecord.Builder::class.java.getMethod("setAudioAttributes", AudioAttributes::class.java).invoke(b, ab.build())
+            b.build().also { if (it.state != AudioRecord.STATE_INITIALIZED) { it.release(); throw IllegalStateException("state=${it.state}") } }
+        }.onFailure { log('W', "$tag：自建 sink（shell 归属）失败 ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
+
+        /** 系统 sink startRecording 后没进录音态：换成 shell 归属的自建 sink 再开一次；成功返回新 sink（旧的已释放），否则 null（旧的保留，按原逻辑报 -3） */
+        fun restartAsShell(old: AudioRecord, ctx: Context?, mix: Any?, sr: Int, tag: String, log: (Char, String) -> Unit): AudioRecord? {
+            if (ctx == null || mix == null) return null
+            if (runCatching { old.recordingState }.getOrDefault(-1) == AudioRecord.RECORDSTATE_RECORDING) return null
+            val bytes = maxOf(runCatching { old.bufferSizeInFrames * 4 }.getOrDefault(0),
+                AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT), sr / 25 * 4)
+            val n = shellSink(ctx, mix, sr, bytes, tag, log) ?: return null
+            runCatching { n.startRecording() }
+            if (n.recordingState != AudioRecord.RECORDSTATE_RECORDING) { log('W', "$tag：shell 归属的 sink 也没进录音态（${n.recordingState}）"); n.release(); return null }
+            runCatching { old.stop() }; runCatching { old.release() }
+            log('I', "$tag：系统 sink 没进录音态，已改用 shell 归属的自建 sink")
+            return n
+        }
+
         /** startRecording 后没进录音态（read 立刻 -3）时调用：记录录音状态，并从系统日志里捞最近几秒音频服务的相关行（注入进程是 shell，能读全部 logcat） */
         @Volatile private var lastDumpNs = 0L
         fun diagStartFail(r: AudioRecord, tag: String, log: (Char, String) -> Unit) {
@@ -49,9 +86,11 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) :
     private var incUids = IntArray(0)
     @Volatile private var running = false
     private var policy: Any? = null
-    private var rec: AudioRecord? = null
+    @Volatile private var rec: AudioRecord? = null
     private var thread: Thread? = null
     private var am: AudioManager? = null
+    private var sinkCtx: Context? = null
+    private var sinkMix: Any? = null
     /** 抓到的非零样本时刻（判断「App 禁止捕获 / DRM」用） */
     @Volatile private var lastSoundNs = 0L
 
@@ -102,14 +141,20 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) :
                 val pol = polB.getMethod("build").invoke(pb)
                 val rc = AudioManager::class.java.getMethod("registerAudioPolicy", polCls).invoke(audioManager, pol) as Int
                 if (rc != 0) { errs += "$name: registerAudioPolicy=$rc"; continue }
-                val r = runCatching { polCls.getMethod("createAudioRecordSink", mixCls).invoke(pol, mix) as AudioRecord? }.getOrNull()
+                var r = runCatching { polCls.getMethod("createAudioRecordSink", mixCls).invoke(pol, mix) as AudioRecord? }.getOrNull()
+                if (r == null || r.state != AudioRecord.STATE_INITIALIZED) {
+                    // Android 16+：系统 sink 归属 uid 2000 + "android" 会被 AudioFlinger 拒（见 [shellSink]），改用 shell 归属自建
+                    runCatching { r?.release() }
+                    r = shellSink(ctx, mix!!, sr, AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT) * 2, "伴奏抓取（scrcpy 方式）", log)
+                    if (r != null) log('I', "伴奏抓取（scrcpy 方式）：系统 sink 建不出来，改用 shell 归属的自建 sink")
+                }
                 if (r == null || r.state != AudioRecord.STATE_INITIALIZED) {
                     errs += "$name: createAudioRecordSink state=${r?.state}"
                     runCatching { r?.release() }
                     runCatching { AudioManager::class.java.getMethod("unregisterAudioPolicy", polCls).invoke(audioManager, pol) }
                     continue
                 }
-                policy = pol; rec = r; renderKept = flags and render != 0
+                policy = pol; rec = r; renderKept = flags and render != 0; sinkCtx = ctx; sinkMix = mix
                 note = name
                 break
             } catch (t: Throwable) {
@@ -134,11 +179,13 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) :
         return null
     }
 
-    private fun loop(r: AudioRecord) {
+    private fun loop(r0: AudioRecord) {
         val n = sr / 100
         val st = ShortArray(n * 2); val mono = FloatArray(n)
+        var r = r0
         try {
             r.startRecording()
+            restartAsShell(r, sinkCtx, sinkMix, sr, "伴奏抓取（scrcpy 方式）", log)?.let { r = it; rec = it }
             var silentLogged = false
             while (running) {
                 val k = r.read(st, 0, st.size)
