@@ -42,6 +42,18 @@ mobile-rvc 的解码器结构又移植自 RVC（mobile-rvc 的 THIRD_PARTY_NOTIC
 >
 > （许可条款与上文 MIT 相同）
 
+### RVC Studio（MIT）
+
+AI 实时变声的「音高后处理」（`core/.../F0Cleanup.kt`：RMVPE 置信度门控、≤30 ms 短断层桥接、孤立八度跳变清理）与「咬字增强」
+（`core/.../OnsetBoost.kt`：HuBERT 输入弱字头提升）移植自 [Mavic-png/rvc-ui-](https://github.com/Mavic-png/rvc-ui-)（RVC Studio v3.2.4）
+`tools/fast_rtrvc.py` 的 `_gate_rmvpe_f0_by_conf`、`_bridge_short_unvoiced`、`_clean_f0_spikes`、`_speech_onsets`，Kotlin 重写，阈值与原实现一致；
+源文件头部注明了出处。`tools/rvcstudio_*_golden.py` 逐行保留原函数，用来生成对齐单测的参考数据。全文见 `notices/RVC-Studio-MIT.txt`：
+
+> RVC Studio — https://github.com/Mavic-png/rvc-ui-
+> MIT License, Copyright (c) 2023 liujing04, Copyright (c) 2023 源文雨, Copyright (c) 2023 Ftps, Copyright (c) 2026 Mavic-png
+>
+> （许可条款与上文 MIT 相同）
+
 ## 第三方组件 · 虚拟声卡
 
 ### libjamesdsp（GPL-2.0，按「任一版本」以 GPL-3.0 随附）与 RootlessJamesDSP（GPL-3.0）
@@ -421,6 +433,7 @@ VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件
 | mobile-rvc：原生 NEON fp16 声码器内核（app/src/main/cpp/vocoder） | MIT（见上文） |
 | mobile-rvc：AI 实时「响度跟随」「共振峰」「相位锁定」的思路与默认值（LiveRvc.kt、PhaseLock.kt，Kotlin 重写，共振峰改为 PSOLA） | MIT（见上文） |
 | RVC WebUI：合成器 / 声码器结构（经 mobile-rvc） | MIT（见 notices/RVC-MIT.txt） |
+| RVC Studio（Mavic-png/rvc-ui-）：AI 实时「音高后处理」「咬字增强」（F0Cleanup.kt、OnsetBoost.kt，Kotlin 重写，阈值不变） | MIT（见 notices/RVC-Studio-MIT.txt） |
 | libjamesdsp（james34602/JamesDSPManager，经 JDSP4Linux）：声卡「高级」卡 JamesDSP 引擎（app/src/main/cpp/jamesdsp，libmicmask_jdsp.so） | GPL-2.0，按「任一版本」以 GPL-3.0 随附（个别文件 MIT / zlib 类等，见 README.micmask） |
 | RootlessJamesDSP（ThePBone）：JNI 封装接口与预设导入格式思路（jni_jamesdsp.c、JdspPresetImport.kt，自写） | GPL-3.0（见上文） |
 | RNNoise v0.1.1（xiph/rnnoise）：声卡降噪与语音判定（app/src/main/cpp/rnnoise） | BSD-3-Clause（见 notices/RNNoise-BSD-3.txt） |
