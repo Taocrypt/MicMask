@@ -170,6 +170,8 @@ class FxChain(private val sr: Int = 48000) {
     private var drvX1 = 0f; private var drvF1 = 0f; private var drvK = 1f; private var drvEnv = 0f
     private var bass = 0f; private var bassEnv = 0f; private var fullEnv = 0f; private var bassG = 0f
     private var limCeil = 0.9f; private var limRel = 0f
+    /** feat/airwindows：当前输出限幅天花板（线性），供链后的 airwindows 插槽再限一次幅用（音频线程读） */
+    val outCeil: Float get() = limCeil
     // ---- 降噪 ----
     private var dn = 0f; private var rn: RnNoise? = null
     private val dnIn = FloatArray(RnNoise.FRAME * 2); private var dnInN = 0

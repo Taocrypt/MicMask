@@ -1659,10 +1659,11 @@ object MicInjector {
         runCatching { call(InjectorService.TX_LIVE_TUNE, { d -> writeTune(d) }) { } }
     }
 
-    /** postFx：after-211 AI 后期来源（0 无 / 1 普通音色 / 2 声卡），-1 = 不是 AI 模式；追加在参数之后，注入进程只用来写日志 */
-    fun setFx(a: FloatArray, postFx: Int = -1, jdsp: JdspCfg? = null) {
+    /** postFx：after-211 AI 后期来源（0 无 / 1 普通音色 / 2 声卡），-1 = 不是 AI 模式；追加在参数之后，注入进程只用来写日志。
+     *  feat/airwindows：JamesDSP 段之后再追加 airwindows 插槽（null = 全关；旧注入进程读到 JamesDSP 段就停，忽略多出的数据） */
+    fun setFx(a: FloatArray, postFx: Int = -1, jdsp: JdspCfg? = null, aw: AwCfg? = null) {
         if (!liveOn) return
-        runCatching { call(InjectorService.TX_LIVE_FX, { d -> d.writeInt(a.size); a.forEach { d.writeFloat(it) }; d.writeInt(postFx); (jdsp ?: JdspCfg()).write(d) }) { } }
+        runCatching { call(InjectorService.TX_LIVE_FX, { d -> d.writeInt(a.size); a.forEach { d.writeFloat(it) }; d.writeInt(postFx); (jdsp ?: JdspCfg()).write(d); (aw ?: AwCfg.OFF).write(d) }) { } }
     }
 
     /** feat/kx-rack：最近一次成功载入注入进程的 kX 机架签名（注入重启 / 停止后清零，下次 sendFx 时重载） */

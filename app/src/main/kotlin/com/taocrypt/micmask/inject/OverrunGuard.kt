@@ -117,5 +117,7 @@ class OverrunGuard(
         const val BIT_JDSP = 4
         const val BIT_GTCRN = 8
         const val BIT_KX = 16
+        /** feat/airwindows：声卡 airwindows 插槽（AwStage） */
+        const val BIT_AW = 32
     }
 }

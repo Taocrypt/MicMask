@@ -134,6 +134,8 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 - [kX Project](https://github.com/kxproject/kx-audio-driver)：声卡「kX 机架」：FX8010 指令语义与 LOG/EXP 算法依据其头文件与文档，插件微码表抽取自其插件源码并保留各插件版权行（Eugene Gavrilov 等，GPL-2.0 或更高，以 GPL-3.0 随附）；解释器代码自写
 - [libjamesdsp](https://github.com/james34602/JamesDSPManager)：声卡「高级」卡的 JamesDSP 音效引擎（james34602，GPL-2.0，按「任一版本」以 GPL-3.0 随附），单独原生库，按需加载
 - [RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP)：JamesDSP 原生封装接口与预设导入格式参考（ThePBone，GPL-3.0），代码自写
+- [airwindows](https://github.com/airwindows/airwindows)：声卡「高级」卡的 airwindows 效果插槽：磁带、调音台、温暖、压缩、混响等人声效果的算法与源码（Chris Johnson，MIT），单独原生库，按需加载
+- [airwin2rack](https://github.com/baconpaul/airwin2rack)：airwindows 效果的统一接口改写版（AirwinConsolidated），MicMask 内置的效果源码取自此项目（baconpaul，MIT）
 
 **声纹变声**
 - [MeanVC2](https://github.com/ASLP-lab/MeanVC2)：实验性的声纹变声引擎，零样本流式音色转换（ASLP-lab，代码与权重 Apache-2.0），模型按需下载

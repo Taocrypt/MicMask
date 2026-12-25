@@ -6,7 +6,7 @@
 
 除 tr("…") 字面量外，还收集运行时才传给 tr() 的「数据型」中文键：
 声线/场景预设名（VoicePreset / cardPresets）、效果旋钮名（FxCtl）、TTS 语气名（RefFeatureStore.LABELS）、
-通知渠道名（CH_NAME）、模块卡标题（ModCard）、kX 插件说明（note / SKIP_NOTE / DEFAULTS_NOTE）、皮肤导入错误（SkinError("…")）以及 DYNAMIC 里手工列出的键。
+通知渠道名（CH_NAME）、模块卡标题（ModCard）、airwindows 效果中文名与说明（AwFx）、kX 插件说明（note / SKIP_NOTE / DEFAULTS_NOTE）、皮肤导入错误（SkinError("…")）以及 DYNAMIC 里手工列出的键。
 kX 插件参数名（kx/KxPlugins.kt 里的中文字面量）按界面同一规则收集：数字与 $it / ${…} 插值依次换成 {0}{1}…（见 KxUi.template）。
 """
 import json, os, re, sys
@@ -26,6 +26,9 @@ DATA = [
     re.compile(r'\boverride val note\s*=\s*' + LIT),                 # kX 插件移植说明（kx/KxPlugins.kt，界面 tr(note)）
     re.compile(r'\b(?:SKIP_NOTE|DEFAULTS_NOTE|VARIANT_NOTE)\s*=\s*' + LIT),
     re.compile(r'\bSkinError\(\s*' + LIT),                           # 皮肤导入失败原因（界面 tr(key, *args)）
+    # feat/airwindows：内置效果目录 AwFx("原名", 分类, "中文名", "说明")，界面 tr(zh) / tr(desc)
+    re.compile(r'\bAwFx\(\s*"[^"\\\n]*"\s*,\s*\w+\s*,\s*' + LIT),
+    re.compile(r'\bAwFx\(\s*"[^"\\\n]*"\s*,\s*\w+\s*,\s*"(?:[^"\\\n]|\\.)*"\s*,\s*' + LIT),
 ]
 KX_PLUGINS = os.path.join(SRC, 'com/taocrypt/micmask/kx/KxPlugins.kt')
 KX_INTERP = re.compile(r'\$\{[^}]*\}|\$[A-Za-z_]\w*|\d+')

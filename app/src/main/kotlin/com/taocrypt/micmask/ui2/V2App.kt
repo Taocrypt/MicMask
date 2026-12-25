@@ -2438,6 +2438,9 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
     val setOpen = { v: Boolean -> open = v; pf.edit().putBoolean("jdsp_card_open", v).apply() }
     val autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_JDSP != 0
     val subs = listOf(j.reverbOn, j.bassOn, j.tubeOn, j.liveOn)
+    // feat/airwindows：airwindows 插槽（单独 StateFlow，不进 UiState）；原生库加载失败时整组不显示
+    val aw by vm.aw.collectAsStateWithLifecycle()
+    val awOk = com.taocrypt.micmask.inject.Airwindows.available
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(start = 16.dp, end = ModHeadEnd), verticalAlignment = Alignment.CenterVertically) {
@@ -2447,7 +2450,9 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
                 LatencyChip(if (j.on) tr("约 +0 ms") else tr("0 ms"))
                 Switch(checked = j.on, onCheckedChange = { vm.setJdsp(j.copy(on = it)); if (it) setOpen(true) })
             }
-            val status = listOf(tr("已启用 {0} / {1} 个子效果", subs.count { it }, subs.size), tr("作用于发送（对方能听到）")).joinToString(" · ")
+            val status = (listOf(tr("已启用 {0} / {1} 个子效果", subs.count { it }, subs.size)) +
+                (if (awOk && aw.anyOn) listOf(tr("airwindows 已开 {0} 个插槽", aw.slots.count { it.active })) else emptyList()) +
+                listOf(tr("作用于发送（对方能听到）"))).joinToString(" · ")
             Text(status, Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary, maxLines = 2)
             if (j.on && autoOff) AutoOffHint(tr("已因超时自动关闭：本机处理不过来，为保证声音不断已跳过此模块。关掉再打开此卡可重试。"))
             if (!com.taocrypt.micmask.inject.JamesDsp.available) Text(tr("本机加载 JamesDSP 引擎失败，此卡不生效。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
@@ -2474,6 +2479,15 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
                     if (j.live.isNotBlank()) SmallBtn("×") { vm.setJdsp(j.copy(live = "", liveName = "", liveOn = false)) }
                 }
                 Text(tr("liveprog 是 EEL2 脚本（@init / @sample），部分立体声脚本在单声道下效果会不同。"), fontSize = 12.sp, color = Summary)
+            }
+            // feat/airwindows：airwindows 效果分组（接在 JamesDSP 之后，不受 JamesDSP 总开关影响）；组开关 = 打开 / 关闭所有已选效果的插槽
+            if (awOk) JdspGroup("aw", tr("airwindows 效果"), aw.slots.map { it.active }, { on ->
+                val c = vm.aw.value
+                if (!on || c.slots.any { it.fx.isNotEmpty() }) vm.setAw(com.taocrypt.micmask.inject.AwCfg(c.slots.map { it.copy(on = on && it.fx.isNotEmpty()) }))
+            }) {
+                if (aw.anyOn && st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_AW != 0)
+                    AutoOffHint(tr("airwindows 插槽已因超时自动跳过：本机处理不过来，为保证声音不断已跳过。关掉再打开任一插槽可重试。"))
+                AwSlots(vm, aw)
             }
             Text(tr("JamesDSP 引擎接在声卡链末端：单声道复制成立体声处理后取左声道。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
         }

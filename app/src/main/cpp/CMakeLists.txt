@@ -49,6 +49,16 @@ target_compile_options(micmask_jdsp PRIVATE -std=gnu11 -O2 -ffunction-sections -
 target_link_libraries(micmask_jdsp PRIVATE log m)
 target_link_options(micmask_jdsp PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
 
+# 虚拟声卡可选 airwindows 效果插槽：airwindows（Chris Johnson，MIT），取自 baconpaul/airwin2rack（MIT）的 AirwinConsolidated 改写版，
+# 只编选中的二十几个效果（见 airwindows/README.micmask）。单独一个 .so，加载失败时声卡照常工作、界面隐藏该分组。
+# 不加 -march / -ffast-math：保持 arm64-v8a 基线（armv8-a，无 SVE），并保留效果里依赖精确比较的防次正规数写法与 NaN 检查。
+file(GLOB MM_AW_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/airwindows/autogen_airwin/*.cpp)
+add_library(micmask_aw SHARED ${MM_AW_SRC} airwindows/airwin_consolidated_base.cpp airwindows/aw_core.cpp airwindows/jni_airwindows.cpp)
+target_include_directories(micmask_aw PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/airwindows)
+target_compile_options(micmask_aw PRIVATE -O2 -DNDEBUG -fvisibility=hidden -ffunction-sections -fdata-sections -w)
+target_link_libraries(micmask_aw PRIVATE log m)
+target_link_options(micmask_aw PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
+
 # 软件回声消除可选 LocalVQE 后端（实验）：localai-org/LocalVQE（Apache-2.0，ggml MIT），配置时按固定提交拉源码（含 ggml 子模块，
 # 其 CMake 会给 ggml 打 ggml_gru 补丁）；只编 C API + 依赖的静态库（EXCLUDE_FROM_ALL，测试程序不编）。
 # OpenMP 关掉（免得多带 libomp.so）；运行时 .so 或模型缺失时 App 自动退回 AEC3。

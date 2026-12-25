@@ -496,6 +496,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val bench = BenchOwnership()
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
+    /**
+     * feat/airwindows：声卡 airwindows 插槽设置。单独一个 StateFlow，不进 [UiState]：UiState 构造参数已到寄存器上限附近
+     * （超过 255 个寄存器时 D8 生成的 copy / 构造调用会被 ART 拒绝，见 [FileVcUi]），新状态一律放到分组里。
+     */
+    private val _aw = MutableStateFlow(com.taocrypt.micmask.inject.AwCfg.OFF)
+    val aw: StateFlow<com.taocrypt.micmask.inject.AwCfg> = _aw.asStateFlow()
 
     private var ttsEngine: TtsEngine? = null
     private var pendingSrc: Uri? = null
@@ -1932,6 +1938,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             applyFxPreset(p.mode, p.name, p.fx.toFloatArray())
             // test13：旧预设没有调音台 → 保持不变；test20：回荡是调音台自己的设置，不随预设变
             card.mix?.let { setMixAll(com.taocrypt.micmask.inject.ConsoleMix.keepEcho(it.toFloatArray(), _state.value.mix.toFloatArray()).toList()) }
+            // feat/airwindows：旧预设没有 airwindows 插槽 → 全部关闭
+            setAw(card.aw?.let { com.taocrypt.micmask.inject.AwCfg.fromJson(it) } ?: com.taocrypt.micmask.inject.AwCfg.OFF)
             Thread {
                 val missing = ArrayList<String>()
                 runCatching { applyCardJdsp(card, ext, missing) }.onFailure { L.e("套用预设：JamesDSP 失败", it) }
@@ -1969,7 +1977,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ref = KxRef(name, KxRef.rackSig(rj), path, KxRef.stateOf(rj), com.taocrypt.micmask.kx.KxPins.format(com.taocrypt.micmask.kx.KxPins.get(prefs, cur)))
             files += ExtFile(CardExtra.KIND_KX, path, name + com.taocrypt.micmask.kx.KxStore.RACK_EXT, sha, b.size.toLong())
         }
-        return CardExtra(bak, jdsp, kxStore.on && cur.isNotEmpty(), ref, files, st.mix)
+        return CardExtra(bak, jdsp, kxStore.on && cur.isNotEmpty(), ref, files, st.mix, _aw.value.toJson())
     }
 
     /** JamesDSP：v1 预设（没有 jdsp）= 关闭 JamesDSP、其余参数不动；Liveprog 正文缺失时按 sha256 找本机副本，找不到关掉 Liveprog */
@@ -2159,8 +2167,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     /** 送效果参数给注入进程；AI 模式顺带带上后期来源（注入进程据此写日志） */
     private fun sendFx(st: UiState = _state.value) {
+        val card = st.liveMode == 2 || (st.liveMode == 0 && st.aiPostFx == AiPostFx.CARD)
         com.taocrypt.micmask.inject.MicInjector.setFx(activeFx(st), if (st.liveMode == 0) st.aiPostFx else -1,
-            if (st.liveMode == 2 || (st.liveMode == 0 && st.aiPostFx == AiPostFx.CARD)) st.jdsp else null)
+            if (card) st.jdsp else null, if (card) _aw.value else null)
         syncKx(st)
         syncMix(st)
     }
@@ -2784,6 +2793,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }.start()
     }
 
+    /** 声卡 airwindows 插槽设置（保存并即时下发；拖滑块时每次都会走到这里，注入进程按控制速率下发参数） */
+    fun setAw(c: com.taocrypt.micmask.inject.AwCfg) {
+        val old = _aw.value
+        _aw.value = c; prefs.edit().putString("aw_card", c.toJson()).apply()
+        for (i in 0 until com.taocrypt.micmask.inject.AwCfg.SLOTS) {
+            val a = old.slot(i); val b = c.slot(i)
+            if (a.fx != b.fx || a.on != b.on) L.i("UI 声卡 airwindows 插槽${i + 1} → ${if (b.fx.isEmpty()) "未选" else b.fx} ${if (b.on) "开" else "关"}")
+        }
+        pushIfActive(2)
+    }
+    /** 插槽 [i] 换效果：参数取插件默认值（临时建一个实例读出后释放），选了效果就打开；[name] 空 = 清空插槽 */
+    fun setAwFx(i: Int, name: String) {
+        val d = if (name.isEmpty() || !com.taocrypt.micmask.inject.Airwindows.available) emptyList()
+            else runCatching { com.taocrypt.micmask.inject.Airwindows(name, 48000).let { a -> try { a.defaults().toList() } finally { a.release() } } }.getOrDefault(emptyList())
+        setAw(_aw.value.with(i, com.taocrypt.micmask.inject.AwSlot(name, name.isNotEmpty(), d)))
+    }
     /** 声卡 JamesDSP 设置（保存并即时下发） */
     fun setJdsp(c: com.taocrypt.micmask.inject.JdspCfg) {
         _state.value = _state.value.copy(jdsp = c); prefs.edit().putString("jdsp_card", c.toJson()).apply()
@@ -2903,6 +2928,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             aiGain = prefs.getFloat("ai_gain", 0f), pitchGain = prefs.getFloat("pitch_gain", 0f), liveMonitor = prefs.getBoolean("monitor", false), liveMode = prefs.getInt("live_mode", 0),
             aiTier = prefs.getInt("ai_tier", 0), aiGate = migrateGate(),
             aiFeatTh = prefs.getInt("ai_feat_th", 3), aiSynTh = prefs.getInt("ai_syn_th", 4), showLatNum = prefs.getBoolean(KEY_SHOW_LAT_NUM, true))
+        _aw.value = com.taocrypt.micmask.inject.AwCfg.fromJson(prefs.getString("aw_card", null))
         initKx()
         initMix()
         initSkins()

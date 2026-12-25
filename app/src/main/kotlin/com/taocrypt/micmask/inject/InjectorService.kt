@@ -61,6 +61,9 @@ class InjectorService : Binder {
     /** feat/kx-rack：声卡「kX 机架」（FX8010 解释器，逐样本、零延迟；FxChain 之后、JamesDSP 之前） */
     private val kxs = com.taocrypt.micmask.kx.KxStage()
     private var jdsLast: JdspCfg? = null
+    /** feat/airwindows：声卡 airwindows 三插槽（JamesDSP 之后、回荡「JamesDSP 后」之前；没开时不加载原生库、声音不变） */
+    private val aws = AwStage(SR)
+    private var awsLast: AwCfg? = null
     @Volatile private var fxLast: FloatArray? = null
     /** after-211：App 最近一次 TX_LIVE_FX 带来的 AI 后期来源（-1 非 AI 模式，-2 未收到 / 旧 App） */
     @Volatile private var fxPostSrc = -2
@@ -148,7 +151,7 @@ class InjectorService : Binder {
     }
 
     /**
-     * 效果链 + 调音台：人声（[buf]）→ FxChain → kX（可带伴奏 FX 总线）→ JamesDSP → 与音效 / 伴奏混成发送（写回 [buf]）与耳返（tap）。
+     * 效果链 + 调音台：人声（[buf]）→ FxChain → kX（可带伴奏 FX 总线）→ JamesDSP → airwindows 插槽（其后再限幅一次）→ 与音效 / 伴奏混成发送（写回 [buf]）与耳返（tap）。
      * test20：回荡单元可插在 FxChain 后 / kX 后 / JamesDSP 后（默认）/ 混音后（console.mix 里，发送 + 可选耳返），见 EchoRack。
      */
     // 3.0.x 延迟定位：每块效果链 + 混音耗时（耳返/s 行里输出并清零）
@@ -173,6 +176,7 @@ class InjectorService : Binder {
         kxs.process(buf, n, if (console.kxAcc && console.accSendLive) console.accSend else null)
         console.echoStage(EchoRack.POS_KX, buf, n)
         jds.process(buf, n)
+        aws.process(buf, n, fx.outCeil)
         console.echoStage(EchoRack.POS_JDSP, buf, n)
         val sfxOn = sfxRead(sfxF, n)
         console.mix(buf, sfxF, sfxOn, monF, n)
@@ -681,7 +685,8 @@ class InjectorService : Binder {
         const val TX_LIVE_MONITOR = 17
         /** 录制预览：录 N 秒变声结果（int sec），录完在本机回放 */
         const val TX_LIVE_CAPTURE = 18
-        /** 效果链参数：int n, n×float（FxChain.P_*） */
+        /** 效果链参数：int n, n×float（FxChain.P_*）；其后依次可带 postFx(int)、JamesDSP 段（JdspCfg.MAGIC 开头）、airwindows 段（AwCfg.MAGIC 开头，feat/airwindows）。
+         *  各段都是可选追加：旧注入进程读到哪段为止就停，旧 App 不带的段注入进程保持原状 */
         const val TX_LIVE_FX = 19
         /** 性能信息：返回 cpu%(float) cpuTemp(float, -1=未知) selfRssMb(int) underruns(long，应用欠载) devUnderruns(long，设备欠载，-1=未知) */
         const val TX_SYS_STAT = 20
@@ -1252,6 +1257,10 @@ class InjectorService : Binder {
                     val pf = if (data.dataAvail() >= 4) data.readInt() else -2
                     // feat/soundcard-dsp test2：其后可带 JamesDSP 设置（魔数开头；旧 App 不带 → 不变）
                     readJdspCfg(data)?.let { c -> jds.set(c); if (c.on && c != jdsLast) slog('I', "声卡 JamesDSP：混响=${if (c.reverbOn) c.reverbPreset else "关"} 低音=${if (c.bassOn) c.bassGain else "关"} 电子管=${if (c.tubeOn) c.tubeDb else "关"} liveprog=${if (c.liveOn) "开" else "关"}"); jdsLast = c }
+                    // feat/airwindows：JamesDSP 段之后可带 airwindows 插槽（魔数开头；旧 App 不带 → 保持上次状态，初始为关）
+                    readAwCfg(data)?.let { c -> aws.set(c); if (c != awsLast && (c.anyOn || awsLast?.anyOn == true)) slog('I', "声卡 airwindows：" +
+                        c.slots.mapIndexed { i, s -> "插槽${i + 1}=" + if (s.active) "${s.fx}(${s.p.joinToString(",") { "%.2f".format(it) }})" else "关" }.joinToString(" ") +
+                        if (c.anyOn && !Airwindows.available) "（原生库加载失败，不生效）" else ""); awsLast = c }
                     if (pf != fxPostSrc) {
                         fxPostSrc = pf
                         if (pf in 0..2) slog('I', "后期效果（AI）→ ${postFxLabel(pf)}" + if (pf != 0 && a.size > FxChain.P_GATE) {
@@ -6363,9 +6372,9 @@ class InjectorService : Binder {
     private fun fxAutoOffPoll(): Int {
         val e = engine
         // GTCRN 的触发日志由 LiveRvc 采集线程自己写
-        for (g in arrayOf(fx.guardRn, fx.guardEq, jds.guard, kxs.guard)) if (g.takeReport())
+        for (g in arrayOf(fx.guardRn, fx.guardEq, jds.guard, kxs.guard, aws.guard)) if (g.takeReport())
             slog('W', "超时自动旁路：${g.describeTrip()}；音频流不中断，界面重新打开该模块可恢复")
-        val bits = fx.autoOffBits() or jds.autoOffBits() or (if (e?.gtGuard?.bypassed == true) OverrunGuard.BIT_GTCRN else 0) or (if (kxs.guard.bypassed) OverrunGuard.BIT_KX else 0)
+        val bits = fx.autoOffBits() or jds.autoOffBits() or aws.autoOffBits() or (if (e?.gtGuard?.bypassed == true) OverrunGuard.BIT_GTCRN else 0) or (if (kxs.guard.bypassed) OverrunGuard.BIT_KX else 0)
         val cleared = fxOffLast and bits.inv()
         if (cleared != 0) slog('I', "超时自动旁路已清零恢复：位=$cleared（用户重新打开了模块）")
         fxOffLast = bits

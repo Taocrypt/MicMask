@@ -1,0 +1,27 @@
+airwindows 效果 — MicMask 随附副本
+
+来源
+- 效果算法：airwindows（Chris Johnson），https://github.com/airwindows/airwindows ，MIT。
+- 统一接口改写版：baconpaul/airwin2rack（AirwinConsolidated，Paul Walker 等），https://github.com/baconpaul/airwin2rack ，MIT，
+  取自提交 3117e4ac6f89dea46070b18054a5388c2239dc4f（2026-12-23）的 src/airwin_consolidated_base.h/.cpp 与
+  src/autogen_airwin/<名字>.h、<名字>.cpp、<名字>Proc.cpp。
+- 只带声卡插槽用到的 23 个效果：ToTape9、TapeHack2、ConsoleMCChannel、ConsoleLAChannel、PurestWarm3、Sweeten、Inflamer、
+  SingleEndedTriode、Tube2、Pyewacket、BeziComp、Air4、DeBess、kPlate140、VerbTiny、ClearCoat、kStation、Distance3、
+  AQuickVoiceClip、TakeCare、GlitchShifter、Pockey2、XBandpass。不带 AirwinRegistry / ModuleAdd.h（静态注册对象有初始化顺序问题，
+  且会把全部效果链接进来），由 aw_core.cpp 按名字直接实例化。
+
+对上游的修改（文件里均以「MicMask 修补」注释标出，其余文件原样未改，版权头保留）
+- autogen_airwin/GlitchShifterProc.cpp：(1) 写入整型环形缓冲前把 double 钳到 ±134213632（±16 倍 24 位满幅），避免 double→int 越界
+  （未定义行为）；(2) 「超出 24 位满幅时外推」那一式 lasttemp + (lasttemp - thirdtemp) 改用 64 位整数计算并钳回 ±8388352，
+  原式在反馈调大时会有符号整型溢出（UBSan 实测触发）；(3) 拼接平滑 (temp + 2·lasttemp − thirdtemp)/2 同理改 64 位并钳到 ±134213632（连续拼接时会逐次放大，
+  读码推断可能溢出，未实测触发）。float 与 double 两条处理路径同样修改。只有原来就会溢出 / 越界的情况下输出才与上游不同。
+- autogen_airwin/GlitchShifter.cpp：构造函数先把各整型数组整块清零（原循环少清末尾几个元素）。
+
+自写文件（GPL-3.0，随本项目）
+- aw_core.h / aw_core.cpp：效果工厂、单声道包装（L=R 送入，输出取 (L+R)/2，NaN / Inf 置零并计数）。
+- jni_airwindows.cpp：JNI（Kotlin 侧 app/src/main/kotlin/com/taocrypt/micmask/inject/Airwindows.kt）。
+
+编译
+- 单独的 libmicmask_aw.so（见 ../CMakeLists.txt），-O2，不加 -march（arm64-v8a 基线 armv8-a，无 SVE），不加 -ffast-math。
+- 关于「-O2 一跑就 Illegal instruction」：那是沙箱里用 zig c++ 不带 -mcpu 编译时按宿主 CPU（Neoverse V2）生成了 SVE/SVE2 指令，
+  而沙箱内核没开 SVE 所致，不是源码的未定义行为；按 armv8-a 基线（-mcpu=generic）编译 -O2 / -O3 均正常。

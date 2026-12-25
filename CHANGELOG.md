@@ -6,6 +6,8 @@
 
 ## [未发布]
 
+- 虚拟声卡「高级」卡新增「airwindows 效果」分组：3 个插槽按顺序串联，接在 JamesDSP 之后、其后再过一次输出限幅，内置 23 个 airwindows 人声效果（磁带 ToTape9 / TapeHack2、调音台 ConsoleMC / ConsoleLA、温暖 PurestWarm3 / Sweeten / Inflamer / SingleEndedTriode / Tube2、压缩 Pyewacket / BeziComp、空气感 Air4、去齿音 DeBess、混响 kPlate140 / VerbTiny / ClearCoat / kStation、距离感 Distance3、削波修复 AQuickVoiceClip、合唱 TakeCare、变调 GlitchShifter、低保真 Pockey2 / XBandpass），每个效果带中文说明，参数用插件自带的名称与数值；声卡预设和分享码会保存插槽设置，旧预设套用时插槽关闭。效果源码来自 airwindows（Chris Johnson，MIT）与 airwin2rack（baconpaul，MIT），编成单独的原生库，加载失败时这一组不显示、声卡照常工作。
+
 ## [3.0.1-alpha.3] - 2026-12-26
 
 - AI 变声咬字与拼接优化（参考 RVC Studio，Mavic-png/rvc-ui-，MIT；只对 RVC 音色，新开关都在「高级参数」或「实验功能」里，除音高后处理外默认关、即时生效）：
