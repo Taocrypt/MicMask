@@ -59,7 +59,7 @@ object ModelStore {
     /** FCPE 音高模型：下载过就一起交给 shell（不管选没选），变声中切换音高算法不用重传模型 */
     private fun fcpeNames(ctx: Context): List<String> = listOfNotNull(FCPE.takeIf { FcpeStore.ready(ctx) })
     /** DeepFilterNet3 输出降噪模型：下载过就一起交给 shell（不管选没选），变声中切换即时生效 */
-    private fun df3Names(ctx: Context): List<String> = listOfNotNull(Df3Store.FILE.takeIf { Df3Store.ready(ctx) })
+    private fun df3Names(ctx: Context): List<String> = listOfNotNull(Df3Store.FILE.takeIf { Df3Store.ready(ctx) }, LvqeStore.FILE.takeIf { LvqeStore.ready(ctx) })
     /** 声纹门限模型：下载过就一起交给 shell（不管开关），变声中开关声纹门限即时生效，不用重传模型 */
     private fun voiceprintNames(ctx: Context): List<String> = listOfNotNull(SpeakerEmbedder.MODEL.takeIf { Voiceprint.modelReady(ctx) })
     /** 声纹聚焦（Alkove）模型：三个都下载齐了就一起交给 shell（不管模式），变声中切到聚焦即时生效 */
