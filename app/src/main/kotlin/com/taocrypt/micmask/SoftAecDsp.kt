@@ -318,7 +318,19 @@ object TrackClock {
  * - 每秒统计一次排队最小值，若整秒都比目标多出 [excessMs] 以上，接下来几帧少写（丢最旧的几毫秒），把排队拉回目标。
  * 返回值写进 [prefill]（要先写的静音样本数）和 [skip]（这一帧开头要丢掉的样本数）。
  */
-class MonQueue(private val sr: Int = 48000, val targetMs: Int = 40, private val excessMs: Int = 25, private val statSkipMs: Int = 300) {
+class MonQueue(private val sr: Int = 48000, initialMs: Int = 40, private val excessMs: Int = 25, private val statSkipMs: Int = 300,
+               /** 3.0.x 自适应目标：整秒没欠载连续 [calmSec] 秒降 [stepDownMs]（不低于 [minMs] 和本次学到的下限），欠载立刻升 [stepUpMs]（不高于 [maxMs]）
+                *  并把下限抬到「出事时的目标 + stepDownMs」，一次会话最多试探出几次欠载。关时行为与以前相同 */
+               private val adaptive: Boolean = false, private val minMs: Int = 20, private val maxMs: Int = 60,
+               private val calmSec: Int = 5, private val stepDownMs: Int = 5, private val stepUpMs: Int = 10) {
+    /** 当前目标排队（ms）；自适应时会变 */
+    var targetMs = initialMs; private set
+    private val initial = initialMs
+    private var floorMs = minMs
+    private var calm = 0
+    private var winUnder = false
+    /** 自适应调整次数（统计，调用方读后自行清零） */
+    var adaptUps = 0; var adaptDowns = 0
     var prefill = 0; private set
     var skip = 0; private set
     private var started = false
@@ -335,7 +347,9 @@ class MonQueue(private val sr: Int = 48000, val targetMs: Int = 40, private val 
     var waitTrimmed = 0L
     var qSum = 0L; var qN = 0; var qMin = Long.MAX_VALUE; var qMax = 0L
 
-    fun reset() { started = false; winMin = Long.MAX_VALUE; winN = 0; pendingSkip = 0; sinceStart = 0 }
+    fun reset() { started = false; winMin = Long.MAX_VALUE; winN = 0; pendingSkip = 0; sinceStart = 0; winUnder = false; calm = 0 }
+    /** 新会话 / 换输出设备：目标与学到的下限回到初值 */
+    fun resetAdaptive() { targetMs = initial; floorMs = minMs; calm = 0; winUnder = false }
     fun clearStats() { prefills = 0; prefillSamples = 0; trimmedSamples = 0; waitTrimmed = 0; qSum = 0; qN = 0; qMin = Long.MAX_VALUE; qMax = 0 }
 
     /**
@@ -359,6 +373,13 @@ class MonQueue(private val sr: Int = 48000, val targetMs: Int = 40, private val 
         } else if (underran && queued < target / 2) {
             prefill = (target - queued).toInt()
         }
+        if (underran && started) {
+            winUnder = true
+            if (adaptive && targetMs < maxMs) {
+                floorMs = minOf(maxMs, maxOf(floorMs, targetMs + stepDownMs))
+                targetMs = minOf(maxMs, targetMs + stepUpMs); calm = 0; adaptUps++
+            }
+        }
         val counting = sinceStart >= statSkipMs * hopsPerSec / 1000
         if (sinceStart < Int.MAX_VALUE) sinceStart++
         if (counting) { qSum += queued; qN++; qMin = min(qMin, queued); qMax = max(qMax, queued) }
@@ -367,7 +388,17 @@ class MonQueue(private val sr: Int = 48000, val targetMs: Int = 40, private val 
         winMin = min(winMin, queued); winN++
         if (winN >= hopsPerSec) {
             val ex = winMin - target
-            if (ex > sr.toLong() * excessMs / 1000) pendingSkip = ex
+            val exMs = if (adaptive) minOf(excessMs, 10) else excessMs
+            if (ex > sr.toLong() * exMs / 1000) pendingSkip = ex
+            if (adaptive) {
+                if (winUnder) calm = 0
+                else if (++calm >= calmSec) {
+                    calm = 0
+                    val nt = maxOf(floorMs, targetMs - stepDownMs)
+                    if (nt < targetMs) { targetMs = nt; adaptDowns++ }
+                }
+            }
+            winUnder = false
             winMin = Long.MAX_VALUE; winN = 0
         }
         if (pendingSkip > 0) {
