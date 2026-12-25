@@ -145,10 +145,11 @@ dependencies {
     // 用户需要 NPU 时在 App 内同意许可后从官方 Maven 仓库按需下载（QnnPack.kt）。
     implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0") { exclude(group = "com.qualcomm.qti") }
 
-    // 软件回声消除（WebRTC AEC3，可选功能默认关）：Kotlin/JNI 绑定，钉死非滚动版本。
-    // 注意 README 写的 cn.enaium.webrtc:webrtc-aec3-kmp 坐标不存在；AAR 带 4 个 ABI 的 .so，上面 abiFilters 只留 arm64-v8a，
+    // 软件回声消除（WebRTC AEC3，可选功能默认关）：Kotlin/JNI 绑定。3.0.x 换到 groupId cn.enaium.webrtc 的 1.0.4-rolling.pRJneQThJ
+    // （修了 32/48 kHz 分频带，上游提交 b493670；Maven 上这个坐标目前只有这一个版本，钉死它）；旧坐标 cn.enaium.webrtc.aec3:1.0.3 不分频带。
+    // AAR 带 4 个 ABI 的 .so，上面 abiFilters 只留 arm64-v8a，
     // 发布的 .so 带调试段（约 12 MB），靠 CI 装了 NDK 时 AGP 的 strip 降到约 1.5 MB。许可见 NOTICE.md
-    implementation("cn.enaium.webrtc.aec3:webrtc-aec3-kmp-android:1.0.3")
+    implementation("cn.enaium.webrtc:webrtc-aec3-kmp-android:1.0.4-rolling.pRJneQThJ")
 
     // 天玑 NPU 声码器（2.1.4-alpha.7 起，测试中）：LiteRT CompiledModel + Google Maven 的联发科 NPU 运行时
     // （libLiteRtDispatch_MediaTek / libLiteRtCompilerPlugin_MediaTek，Apache-2.0；NeuronAdapter 用手机系统自带的，不随包）。

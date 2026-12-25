@@ -102,6 +102,14 @@ class TorchGate(
     fun process(x: FloatArray, learnFrom: Int = 0): FloatArray = process(x, learnFrom, FloatArray(x.size))
 
     /** All reads of x finish before reconstruction writes output, so the live synth can filter its owned wave in place. */
+    /**
+     * 3.0.x：输出降噪用。非 null 时，只有 quietAt(帧中心样本位置) = true（输入那一刻是静音）的帧才按「低于门限 / 宽带」更新噪声谱，
+     * 说话时的帧不再学（免得人声和跟着人声走的伪影混进噪声谱，门限偏高）；稳态音调噪声（嗡声）照旧随时学。调用方每次处理前设置
+     */
+    var quietAt: ((Int) -> Boolean)? = null
+    /** 3.0.x：掩码保留比例（原版 prop）；输出降噪用 0.75，减少 musical noise */
+    var propNow: Float = prop
+
     fun process(x: FloatArray, learnFrom: Int = 0, output: FloatArray): FloatArray {
         require(output.size == x.size)
         return processRange(x, 0, learnFrom, output, 0)
@@ -173,13 +181,15 @@ class TorchGate(
         }
         val f0 = ((learnFrom + pad - nFft / 2) / hop).coerceIn(0, nFr)
         if (!steadyInit && f0 < nFr) { mask[minOf(maxOf(f0, pad / hop), nFr - 1)].copyInto(steadyRef); steadyRun.fill(0); steadyInit = true }
+        val qa = quietAt
         for (f in 0 until nFr) {
             val row = mask[f]
             val interior = f * hop >= pad && f * hop + nFft <= pad + n
+            val quietFrame = qa == null || qa(start + f * hop)
             for (k in 0 until nBin) {
                 val d = row[k]
                 val th = mean[k] + nStd * sqrt(nVar[k])
-                row[k] = prop * ((if (d > th) 1f else 0f) - 1f) + 1f
+                row[k] = propNow * ((if (d > th) 1f else 0f) - 1f) + 1f
                 if (f < f0) continue
                 // 稳定性计数：只数新帧（上下文帧已在上次数过）；窗口碰到反射填充的段首尾帧幅度失真，不计数也不清零
                 if (interior) {
@@ -188,7 +198,7 @@ class TorchGate(
                     steadyRef[k] += 0.05f * dev
                 }
                 val steady = steadyRun[k] >= steadyFrames
-                if (d <= th || work.noiseLike[f] || steady) {
+                if (steady || (quietFrame && (d <= th || work.noiseLike[f]))) {
                     val e = d - mean[k]
                     // 帧长约 10.7 ms：下跟约 0.1 s，上涨约 5 s；已确认稳定的音调频点上涨约 0.5 s（稳定期本身就是等待）
                     val a = if (e < 0) 0.1f else if (steady && d > th) 0.02f else 0.002f
