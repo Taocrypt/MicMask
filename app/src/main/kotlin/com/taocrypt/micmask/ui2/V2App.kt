@@ -1282,7 +1282,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         }
         if (dnAlgo == 0 && st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_GTCRN != 0)
             AutoOffHint(tr("GTCRN 已因超时自动关闭：本机处理不过来，本次改用谱门限，声音不断。关掉再打开输入降噪可重试。"))
-        Text(if (dnAlgo == 0) tr("GTCRN：AI 降噪，风扇、电流嗡、键盘声都能降。RVC 音色不加延迟，声纹音色多约 16 ms；较吃 CPU，跟不上会自动改用谱门限")
+        Text(if (dnAlgo == 0) tr("GTCRN：AI 降噪，风扇、电流嗡、键盘声都能降。声纹音色多约 16 ms 延迟，较吃 CPU")
             else tr("谱门限：只降持续底噪（风扇、电流声），不加延迟"),
             fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
         if (dnAlgo == 0) {
