@@ -269,18 +269,18 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                     Switch(checked = st.accFocusGuard, onCheckedChange = { vm.setAccFocusGuard(it) }, modifier = Modifier.scale(0.85f))
                 }
                 Text(tr("开麦的 App 不再抢音频焦点，避免音乐 App 自动暂停；若音乐 App 因检测录音而暂停则无效"), fontSize = 12.sp, color = summary)
-                // 3.0.x：伴奏只进耳返（紧挨「防止伴奏被打断」下面）
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("伴奏只进耳返（不外放）"), Modifier.weight(1f), fontSize = 13.sp)
-                    Switch(checked = st.accMonOnly, onCheckedChange = { vm.setAccMonOnly(it) }, modifier = Modifier.scale(0.85f))
-                }
-                Text(tr("耳返开着时，抓到的音乐不再外放、只送进耳返；关掉耳返、关掉这个开关或停止抓取就恢复外放。切换时音乐会断一下"), fontSize = 12.sp, color = summary)
                 // test19：实验：关闭对方录音的系统降噪 / 回声消除（紧挨「防止伴奏被打断」下面）
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("关闭对方录音的系统降噪/回声消除（实验）"), Modifier.weight(1f), fontSize = 13.sp)
                     Switch(checked = st.accPreprocOff, onCheckedChange = { vm.setAccPreprocOff(it) }, modifier = Modifier.scale(0.85f))
                 }
                 Text(tr("尝试关掉系统给开麦 App 挂的降噪/回声消除；App 自带的处理关不掉"), fontSize = 12.sp, color = summary)
+                // 3.0.x：伴奏只进耳返（紧挨「耳返也混入抓取的伴奏」上面）
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("伴奏只进耳返（不外放）"), Modifier.weight(1f), fontSize = 13.sp)
+                    Switch(checked = st.accMonOnly, onCheckedChange = { vm.setAccMonOnly(it) }, modifier = Modifier.scale(0.85f))
+                }
+                Text(tr("耳返开着时，抓到的音乐不再外放、只送进耳返；关掉耳返、关掉这个开关或停止抓取就恢复外放。切换时音乐会断一下"), fontSize = 12.sp, color = summary)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("耳返也混入抓取的伴奏"), Modifier.weight(1f), fontSize = 13.sp)
                     Switch(checked = m[ConsoleMix.P_CAP_MON] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_CAP_MON, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))
