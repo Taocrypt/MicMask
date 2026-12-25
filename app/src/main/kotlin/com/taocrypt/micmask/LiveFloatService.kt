@@ -219,6 +219,7 @@ class LiveFloatService : Service() {
         }
         attachDrag(ball)
         wm.addView(root, lp)
+        OverlayShy.listen(shyL); OverlayShy.apply(wm, root, lp)
         peeked = false
         root?.post { place(false) }
         tick(); scheduleHide()
@@ -819,7 +820,10 @@ class LiveFloatService : Service() {
         return segs.joinToString("  ") { seg -> seg.replace(' ', '\u00A0').toList().joinToString("\u2060") }
     }
 
+    private val shyL: () -> Unit = { if (root != null) OverlayShy.apply(wm, root, lp) }
+
     private fun remove() {
+        OverlayShy.unlisten(shyL)
         h.removeCallbacksAndMessages(null); seekTickOn = false
         root?.let { runCatching { wm.removeViewImmediate(it) } }
         root = null; running = false

@@ -21,8 +21,8 @@ android {
         buildConfigField("String", "BEACON_URL", "\"${env("BEACON_URL")}\"")
         buildConfigField("String", "BEACON_APP_ID", "\"${env("BEACON_APP_ID")}\"")
         buildConfigField("String", "BEACON_KEY", "\"${env("BEACON_KEY")}\"")
-        // 构建标识（CI 提交 + 运行号；本地构建为 local）：App 连上注入进程时比对，同 versionCode 的测试包升级后也能认出旧注入进程并重启它
-        buildConfigField("String", "BUILD_STAMP", "\"${env("GITHUB_SHA").take(12).ifEmpty { "local" }}-${env("GITHUB_RUN_ID")}\"")
+        // 构建标识（CI 提交 + 运行号；本地构建为 local+构建时间秒，同 versionCode 的本地测试包互相升级也会重启旧注入进程）：App 连上注入进程时比对，同 versionCode 的测试包升级后也能认出旧注入进程并重启它
+        buildConfigField("String", "BUILD_STAMP", "\"${env("GITHUB_SHA").take(12).ifEmpty { "local" + (System.currentTimeMillis() / 1000) }}-${env("GITHUB_RUN_ID")}\"")
         ndk {
             // 只出 arm64-v8a（ONNX Runtime 与原生声码器 libmicmask_vocoder.so）
             abiFilters += listOf("arm64-v8a")

@@ -33,6 +33,8 @@ object SpeakerSfx {
     }
 
     fun stopSfx() { sfx = null }
+    /** test20：播放中改增益（送麦时外放跟着调音台音效耳返增益实时变） */
+    fun setSfxGain(g: Float) { sfxGain = g }
 
     /** 外放这一份的播放控制（2.1.4-alpha.18）：跳转、即时改音量 / 循环；返回 [位置, 总长, 循环]，总长 0 = 没在放 */
     fun seek(pos: Int) { sfx?.let { a -> sfxSeek = pos.coerceIn(0, maxOf(0, a.size - 1)) } }

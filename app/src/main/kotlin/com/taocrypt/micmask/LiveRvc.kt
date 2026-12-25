@@ -5,6 +5,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
+import com.taocrypt.micmask.inject.OverrunGuard
 import micmask.core.Fcpe
 import micmask.core.FcpeMel
 import com.taocrypt.micmask.OrtLoad.closeOwned
@@ -49,13 +50,34 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** 包络算法当前带来的额外延迟（ms，旁路 = 0），perf() 报给 App 计入「延迟约」 */
     @Volatile private var fenvLatMs = 0
     private var fenvLogged = false
-    /** 输入/输出降噪（TorchGate 式谱门限，alpha.7）；即时生效 */
+    /** AI 输入降噪 GTCRN 的超时自动旁路（采集线程计时，见 [OverrunGuard]）；输入降噪从关到开、或算法切回 AI 降噪时清零恢复 */
+    val gtGuard = OverrunGuard.gtcrn()
+    /** 输入/输出降噪；即时生效。输入降噪算法见 [denoiseAlgo]，输出降噪是 TorchGate 式谱门限（alpha.7） */
     @Volatile var denoiseIn = false
+        set(v) { if (v && !field) gtGuard.rearm(); field = v }
+    /** 输入降噪算法：[DN_GTCRN]（默认，2.1.4-alpha.15：GTCRN 在采集线程流式降噪，见 [LiveInputDenoise]）/ [DN_LIGHT]（轻量：TorchGate 谱门限，特征线程） */
+    @Volatile var denoiseAlgo = DN_GTCRN
+        set(v) { if (v == DN_GTCRN && field != DN_GTCRN) gtGuard.rearm(); field = v }
+    /** GTCRN 混回原声的比例 0..1（默认 [DN_DRY_DEFAULT]）：保住擦音、少点「水声」 */
+    @Volatile var denoiseDry = DN_DRY_DEFAULT
+    /** GTCRN 模型加载 / 推理失败过：本引擎改用轻量算法 */
+    @Volatile private var gtFailed = false
+    private val gtIn = LiveInputDenoise { micmask.core.GtcrnOrt(env, micmask.core.GtcrnStream.readModel()) }
+    private var gtNs = 0L
     @Volatile var denoiseOut = false
     private val tgIn = TorchGate(SR)
     private val tgOut = TorchGate(SR)
     /** 降噪后的输入窗口（只在特征线程里读写），与 history 同长同对齐 */
     private val dnHist = FloatArray(WIN48)
+    /** [denoiseWindow] 的输入段 / 输出段（特征线程复用） */
+    private var dnSeg = FloatArray(0)
+    private var dnSegOut = FloatArray(0)
+    /** 共振峰 PSOLA 的工作缓冲（合成线程复用，只增不减） */
+    private var psSrc = FloatArray(0)
+    private var psAcc = FloatArray(0)
+    private var psWs = FloatArray(0)
+    /** [emit] 留给下一块交叉淡化的尾巴（合成线程复用） */
+    private var tailBuf = FloatArray(0)
     private var dnFresh = true
     /** 上次提交以来 history 前进的样本数（采集线程写，提交时带走） */
     private var sinceSub = 0
@@ -156,6 +178,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
         /** 共振峰算法（formantAlgo）：0 = PSOLA（默认），1 = 真包络 warp（实验） */
         const val FORMANT_PSOLA = 0
         const val FORMANT_ENV = 1
+        const val DN_GTCRN = 0
+        const val DN_LIGHT = 1
+        const val DN_DRY_DEFAULT = 0.25f
+        fun denoiseLabel(algo: Int, dry: Float) = if (algo == DN_LIGHT) "轻量（谱门限）" else "GTCRN（保留原声 ${Math.round(dry * 100)}%）"
         fun formantAlgoLabel(a: Int) = if (a == FORMANT_ENV) "包络（实验）" else "PSOLA"
         /** MeanVC2 高频补全下发值（TX_LIVE_TUNE）的日志名 */
         fun bweModeLabel(m: Int) = when (m) { 0 -> "关"; 1 -> "自动"; 2 -> "LavaSR"; 3 -> "NovaSR"; else -> "未下发（旧版 App）" }
@@ -1460,7 +1486,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if ((tier == 3 || autoCut) && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
         lastFcpeEnd = 0L; streamFcpe.reset()
-        history.clear(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; fenv.reset(); fenvLatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
+        history.clear(); gtIn.reset(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; fenv.reset(); fenvLatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
             stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
             stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0; wAdm.clear(); twDrop0 = 0; twGated0 = 0 }
         runStartNs = System.nanoTime()
@@ -2008,6 +2034,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         awaitStoppedWork()
         val stopMs = ms(t1)
         val t2 = System.nanoTime()
+        runCatching { gtIn.close() }
         synExec.measure { hint.close(); phLocal.get()?.second?.close(); phLocal.remove() }
         spk.close()
         runCatching { hubert?.closeOwned() }; runCatching { f0?.s?.closeOwned() }; runCatching { voc?.close() }
@@ -2074,8 +2101,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
             val got = if (fc != null && raw.isNotEmpty() && (fc.enabled || fc.pending())) fc.process(raw) else raw
             if (pullMs > 30) L.w("live 拉取慢：${pullMs}ms")
             if (tp - pumpStatT > 5_000_000_000L) {
-                if (pumpStatT != 0L) L.m("live 拉取/5s 次数=$pulls 样本=${pullSamples * 1000 / SR}ms 最大间隔=${pullGapMax}ms 在途=${blockOrder.pending}")
-                pumpStatT = tp; pulls = 0; pullSamples = 0; pullGapMax = 0
+                if (pumpStatT != 0L) L.m("live 拉取/5s 次数=$pulls 样本=${pullSamples * 1000 / SR}ms 最大间隔=${pullGapMax}ms 在途=${blockOrder.pending}" +
+                    if (gtIn.active || gtNs > 0) " GTCRN 采集线程耗时=${gtNs / 1_000_000}ms/5s 帧=${gtIn.frames} 非有限=${gtIn.badFrames}" else "")
+                pumpStatT = tp; pulls = 0; pullSamples = 0; pullGapMax = 0; gtNs = 0
             }
             if (raw.isEmpty()) { try { Thread.sleep(15) } catch (_: InterruptedException) { return }; continue }
             if (got.isEmpty()) continue   // 聚焦：样本还在处理线程 / Alkove 的 16 ms 跳里
@@ -2089,6 +2117,18 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val step = collecting
                 val take = minOf(step - fresh, got.size - pos)
                 history.append(got, pos, take)
+                // 输入降噪 GTCRN：与历史窗同步喂（关着时只记样本数），在这条采集线程上逐 hop 推理
+                // 超时自动旁路：连续超预算 → 本次改用轻量算法（与加载 / 推理失败同一条退路），声音不断
+                if (gtGuard.rearmIfAsked()) L.i("输入降噪 GTCRN：超时旁路已清零，重新启用")
+                val useGt = denoiseIn && denoiseAlgo == DN_GTCRN && !gtFailed && !gtGuard.bypassed
+                if (useGt || gtIn.active) {
+                    val tg0 = System.nanoTime()
+                    try { gtIn.append(got, pos, take, useGt, denoiseDry) }
+                    catch (e: Throwable) { gtFailed = true; runCatching { gtIn.close() }; L.e("输入降噪 GTCRN 失败，本次改用轻量算法", e) }
+                    val el = System.nanoTime() - tg0
+                    gtNs += el
+                    if (useGt && gtGuard.feed(el, take * 1_000_000_000L / SR)) L.w("输入降噪 GTCRN 超时，自动旁路（本次改用轻量算法）：${gtGuard.describeTrip()}")
+                } else gtIn.append(got, pos, take, false, 0f)
                 pos += take; fresh += take; sinceSub += take; pulledTotal += take
                 if (fresh < step) break
                 fresh = 0
@@ -2177,8 +2217,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     }
                 }
                 val win = history.snapshot()
+                val dnSnap = if (gtIn.active) gtIn.snapshot() else null
                 val adv = sinceSub; sinceSub = 0
-                submit(block, win, id, readyNs, adv, voiceEnd - (got.size - pos), pulledTotal, qMs)
+                submit(block, win, id, readyNs, adv, voiceEnd - (got.size - pos), pulledTotal, qMs, dnSnap)
             }
         }
     }
@@ -2226,16 +2267,19 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     /** [vpEnd] = 该块在声纹门限缓冲里的结束位置（SpeakerGate.mark） */
-    private fun submit(block: RvcBlockOrder.Block, win48raw: FloatArray, id: Long, tAvail: Long, adv: Int, vpEnd: Long, inEnd: Long, inQueueMs: Long = 0L) {
+    private fun submit(block: RvcBlockOrder.Block, win48raw: FloatArray, id: Long, tAvail: Long, adv: Int, vpEnd: Long, inEnd: Long, inQueueMs: Long = 0L,
+                       dnSnap: LiveInputDenoise.Snap? = null) {
         val blockMs = block.samples * 1000 / SR
         val sh = semis
         featExec.execute {
+            var snapLeft = dnSnap
             try {
                 val serialBlock = serial
                 val t0 = System.nanoTime()
                 val waitFeat = (t0 - tAvail) / 1_000_000
                 val trace = L.enabled
-                val cleanInput = denoiseIn
+                // GTCRN：降噪段已在采集线程做好（dnSnap），抽取后覆盖到 16 kHz 窗口上；轻量（或 GTCRN 失败）走原来的 TorchGate
+                val cleanInput = denoiseIn && dnSnap == null && (denoiseAlgo == DN_LIGHT || gtFailed || gtGuard.bypassed)
                 // 门限用原声判断（降噪会把轻声也压低）；推理用降噪后的窗口。关掉再打开时从头重学噪声谱
                 val win48 = if (cleanInput) runCatching { denoiseWindow(win48raw, adv) }.getOrElse { L.e("输入降噪失败", it); denoiseIn = false; win48raw }
                             else { if (!dnFresh) { dnFresh = true; tgIn.reset() }; win48raw }
@@ -2260,6 +2304,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 if (spk.active) spk.begin(vpEnd, decision != RvcSpeechGate.Decision.TAIL, threshold)
                 val beforeResample = if (trace) System.nanoTime() else 0L
                 val a16 = decimator.process(win48, adv)
+                val dnTag = if (!trace) "" else if (dnSnap != null) "gtcrn(${dnSnap.from}..${dnSnap.to}/${LiveInputDenoise.WIN16})" else if (cleanInput) "light" else "off"
+                snapLeft?.let { gtIn.overlay(a16, it); snapLeft = null }
                 val tH = System.nanoTime()
                 val pr = protect
                 val keepRaw = index != null && indexRate > 0.01f && pr < 0.5f
@@ -2316,7 +2362,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                             var pk = 0f; for (v in y) pk = maxOf(pk, kotlin.math.abs(v))
                             L.m("live 块#$id in=${"%.0f".format(db)}dB 等待=${waitFeat}ms 重采样=${(tH - t0) / 1_000_000} hubert=${(tR - tH) / 1_000_000}${if (idxMs > 0) "(检索 $idxMs)" else ""} rmvpe=${(tE - tR) / 1_000_000}$f0Tag 特征=${featMs}${if (nProt >= 0) " 保护=$nProt" else ""} " +
                                 "排队=${(t1 - tQ) / 1_000_000} 合成=$lastSynMs$vocTag 推送=${(t3 - t2) / 1_000_000} 就绪到推送=${lag}ms 浊音帧=$voiced/$T 峰值=${"%.2f".format(pk)} 在途=${blockOrder.pending} blockMs=$blockMs gate=${if (warm) "WARM" else decision} " +
-                                "inputDenoiseUs=$inputDenoiseUs decimateUs=${(tH - beforeResample) / 1000} synthModelUs=${(afterModel - t1) / 1000} synthTailUs=${(t2 - afterModel) / 1000} outputDenoiseUs=$outputDenoiseUs$tailLevels")
+                                "inputDenoise=$dnTag inputDenoiseUs=$inputDenoiseUs decimateUs=${(tH - beforeResample) / 1000} synthModelUs=${(afterModel - t1) / 1000} synthTailUs=${(t2 - afterModel) / 1000} outputDenoiseUs=$outputDenoiseUs$tailLevels")
                         }
                         // 特征与合成分线程流水，吞吐只看较慢的一段是否超过块长；端到端只是延迟，超过 2 倍块长才提示。5 s 内最多一条
                         val slow = if (serialBlock) featMs + lastSynMs else maxOf(featMs, lastSynMs)
@@ -2353,7 +2399,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 inferGap(id, "特征", blockMs)
                 profileFault("特征失败：${t.message}")
                 emitSilence(block, tAvail)
-            }
+            } finally { gtIn.recycle(snapLeft) }
         }
     }
 
@@ -2369,7 +2415,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val n = y.size; val fr = n / UPP; val o = T - fr
         if (formantAlgo != FORMANT_ENV && kotlin.math.abs(fm) >= 0.05f && o >= 0) {
             val r = Math.pow(2.0, fm / 12.0)
-            val src = y.copyOf(); val acc = FloatArray(n); val ws = FloatArray(n)
+            if (psSrc.size < n) { psSrc = FloatArray(n); psAcc = FloatArray(n); psWs = FloatArray(n) }
+            val src = psSrc; val acc = psAcc; val ws = psWs
+            System.arraycopy(y, 0, src, 0, n); java.util.Arrays.fill(acc, 0, n, 0f); java.util.Arrays.fill(ws, 0, n, 0f)
             var m = 0.0
             while (m < n) {
                 val f = pitchf[o + minOf(fr - 1, (m / UPP).toInt())]
@@ -2378,7 +2426,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 for (k in -h..h) {
                     val t = c + k; if (t < 0 || t >= n) continue
                     val sp = c + k * r; val i0 = Math.floor(sp).toInt(); val fr2 = (sp - i0).toFloat()
-                    val a = src.getOrElse(i0) { 0f }; val b = src.getOrElse(i0 + 1) { 0f }
+                    val a = if (i0 in 0 until n) src[i0] else 0f; val b = if (i0 + 1 in 0 until n) src[i0 + 1] else 0f
                     val w = (0.5 + 0.5 * cos(PI * k / (h + 1))).toFloat()
                     acc[t] += (a + (b - a) * fr2) * w; ws[t] += w
                 }
@@ -2439,7 +2487,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
             }
             out[i] = (v * 32767f).toInt().coerceIn(-32768, 32767).toShort()
         }
-        prevTail = y.copyOfRange(samples, y.size)
+        // 尾巴复用同一个缓冲：本块开头已把上一块的尾巴读完（上面的交叉淡化），这里再覆盖
+        val tl = y.size - samples
+        if (tailBuf.size != tl) tailBuf = FloatArray(tl)
+        System.arraycopy(y, samples, tailBuf, 0, tl)
+        prevTail = tailBuf
         io?.push(out)
         return out
     }

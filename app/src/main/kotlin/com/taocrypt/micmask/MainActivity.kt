@@ -18,6 +18,10 @@ import androidx.core.animation.doOnEnd
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** test19：调音台悬浮窗「音效」页空状态「去导入」→ 打开音效包页（音效包那一栏） */
+        const val EXTRA_OPEN_SFX = "open_sfx"
+    }
 
     private var vmRef: MainViewModel? = null
     /** uiround2：快捷设置磁贴请求开始变声（界面还没建好时先记下，ViewModel 就绪后执行） */
@@ -86,6 +90,12 @@ class MainActivity : ComponentActivity() {
             vmRef?.let { runTileToggle(it) }
         }
         if (i?.getBooleanExtra("open_update", false) == true) com.taocrypt.micmask.update.Updater.dialog.value = true
+        if (i?.getBooleanExtra(EXTRA_OPEN_SFX, false) == true) {
+            i.removeExtra(EXTRA_OPEN_SFX)
+            vmRef?.setSfxTab(0) ?: Prefs.main(applicationContext).edit().putInt("sfx_tab", 0).apply()
+            com.taocrypt.micmask.ui2.PageJump.go(2)
+            L.i("调音台悬浮窗：去音效包页导入")
+        }
         // 从 QQ/微信/文件管理器「分享」或「打开方式」进来（借鉴 mobile-rvc）：交给界面按扩展名分流
         val uris = when (i?.action) {
             android.content.Intent.ACTION_SEND -> listOfNotNull(androidx.core.content.IntentCompat.getParcelableExtra(i, android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java))
