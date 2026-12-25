@@ -2690,7 +2690,7 @@ class InjectorService : Binder {
             }
             slog('I', "声纹门限参数：${if (tuneVpOn) "开" else "关"} 放行阈值=$tuneVpThr 拦截阈值=${"%.2f".format(com.taocrypt.micmask.VpDecision.thresholds(tuneVpThr).second)} 声纹=${tuneVpEmb?.size ?: 0} 维 模型=${if (models.containsKey(com.taocrypt.micmask.SpeakerEmbedder.MODEL)) "已送达" else "未送达"}")
         }
-        val decodedPolyphase = if (d.dataAvail() == 12) com.taocrypt.micmask.RvcPolyphasePolicy.decode(d.readInt(), d.readInt(), d.readInt()) else false
+        val decodedPolyphase = com.taocrypt.micmask.RvcPolyphasePolicy.readTail(d.dataAvail()) { d.readInt() }
         polyphaseRequest(decodedPolyphase)
         engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false

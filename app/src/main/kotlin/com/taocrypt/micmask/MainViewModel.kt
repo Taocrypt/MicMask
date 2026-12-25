@@ -1095,7 +1095,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val tu = _state.value
         val e = LiveRvc { canon -> ModelStore.engineLocate(ctx, voice, canon) }
         e.pickCache = File(ctx.filesDir, "pick_node_$voice.txt")
-        e.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); e.setVocoder(aiTuneVoc())
+        e.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); e.setVocoder(aiTuneVoc()); e.requestSynthesisOptimization(aiSynthesisOptimized())
         e.indexRate = aiIndex(); e.protect = aiProtect(); e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo(); e.phaseLock = aiPhaseLock()
         e.semis = prefs.getFloat("ai_semis", 0f)
         return object : com.taocrypt.micmask.link.LinkHub.VcEngine {
@@ -1193,7 +1193,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 当前转换参数的签名：AI=音色+音高+档位，普通=音调+效果 */
     private fun clipSig(mode: Int): String {
         val st = _state.value
-        return if (mode == 0) "0|${ModelStore.currentVoice(ctx)}|${prefs.getFloat("ai_semis", 0f)}|${st.aiTier}|${st.aiGate}|${st.aiFeatTh}|${st.aiSynTh}|${aiIndex()}"
+        return if (mode == 0) "0|${ModelStore.currentVoice(ctx)}|${prefs.getFloat("ai_semis", 0f)}|${st.aiTier}|${st.aiGate}|${st.aiFeatTh}|${st.aiSynTh}|${aiIndex()}|${aiSynthesisOptimized()}"
         else "1|${st.pitchSemis}|${st.fx.joinToString(",")}"
     }
 
@@ -1233,6 +1233,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             LiveRvc { canon -> ModelStore.engineLocate(ctx, voice, canon) }
                                 .also { it.pickCache = File(ctx.filesDir, "pick_clip_$voice.txt"); it.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); it.setVocoder(aiTuneVoc()); clipEngine = it; clipEngineVoice = voice }
                         }
+                        e.requestSynthesisOptimization(aiSynthesisOptimized())
                         e.indexRate = aiIndex(); e.protect = aiProtect(); e.setVocoder(aiTuneVoc())
                         e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo()
                         if (e.phaseLock != aiPhaseLock()) { e.phaseLock = aiPhaseLock(); e.release() }

@@ -3070,5 +3070,5 @@
   "尚未确认当前服务支持优化，实际使用原版。": "Support has not been confirmed for the current service. The original is used.",
   "原版": "Original",
   "优化（实验）": "Optimized (experimental)",
-  "下次开始变声生效。优化仅尝试 ORT 整图、省电档 500ms；校验失败或本机没有收益时用原版。加载会更慢、占用更多内存，实际结果见运行状态。": "Applies on the next voice-changing start. Optimization is attempted only with full-graph ORT at 500 ms. Failed checks or no local benefit keep the original. Loading takes longer and uses more memory; see runtime status for the actual selection."
+  "下次开始变声生效。优化仅尝试手选 ORT 整图：天玑可尝试 250/300/500ms 的匹配模型，骁龙及其他平台限 500ms；校验失败或本机没有收益时用原版。加载会更慢、占用更多内存，实际结果见运行状态。": "Applies on the next voice-changing start. Optimization is attempted only with manually selected full-graph ORT: matching 250/300/500 ms models on MediaTek, and 500 ms only on Qualcomm and other platforms. Failed checks or no local benefit keep the original. Loading takes longer and uses more memory; see runtime status for the actual selection."
 }

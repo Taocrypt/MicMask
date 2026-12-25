@@ -1370,7 +1370,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             }
         }
     }
-    Text(tr("下次开始变声生效。优化仅尝试 ORT 整图、省电档 500ms；校验失败或本机没有收益时用原版。加载会更慢、占用更多内存，实际结果见运行状态。"),
+    Text(tr("下次开始变声生效。优化仅尝试手选 ORT 整图：天玑可尝试 250/300/500ms 的匹配模型，骁龙及其他平台限 500ms；校验失败或本机没有收益时用原版。加载会更慢、占用更多内存，实际结果见运行状态。"),
         fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
     if (synthesisOptimized && !com.taocrypt.micmask.inject.MicInjector.polyphaseSupported())
         Text(tr("尚未确认当前服务支持优化，实际使用原版。"), fontSize = 12.sp, color = Summary)

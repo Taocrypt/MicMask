@@ -8,11 +8,22 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Host-qualified reference only. Android validator adapter missing; never activates. */
+/** Pure graph reference. Official GraphValidator and explicit limited contracts are distinct.
+ * Structural plans never activate: consumers must independently qualify actual runtime
+ * numerics, complete outputs, production benefit and resource ownership before selection.
+ * Limited validation is not an Android implementation of the official ONNX checker. */
 object PolyphaseCommon {
     const val VERSION = "ort-poly-auto-v1"
     const val LIMITED_VERSION = "ort-poly-limited-v1"
     const val LIMITED_V2_VERSION = "ort-poly-limited-v2-unused-imports"
+    const val GEOMETRY40K_VERSION = "ort-poly-limited-v2-40k-geometry-declarations-v1"
+    private data class FamilySelection(val width:Long,val frames:Int,val native:Boolean)
+    /** Explicit metadata-absent 40k route, at the same declared-shape assurance level
+     * as the metadata route. No source provenance callback or metadata synthesis. */
+    fun plan40kGeometryLimitedV2(source:ByteArray):Map<String,Any?> =
+        limitedPlanOwned(source.copyOf(),true,geometryOnly=true)
+    fun prepare40kGeometryRandomDiagnosticLimitedV2(source:ByteArray):RandomDiagnostic =
+        prepareRandomDiagnosticOwned(source,true,geometryOnly=true)
     fun interface GraphValidator { fun validate(model: ByteArray) }
     class InvalidGraph(message: String, cause: Throwable? = null) : Exception(message, cause)
     class ValidatorUnavailable(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -273,16 +284,24 @@ object PolyphaseCommon {
     /** Explicit B contract. No GraphValidator parameter and no official-checker claim. */
     fun planLimited(source: ByteArray): Map<String,Any?> = limitedPlanOwned(source.copyOf())
     fun planLimitedV2(source: ByteArray): Map<String,Any?> = limitedPlanOwned(source.copyOf(),true)
-    private fun limitedPlanOwned(owned: ByteArray,v2:Boolean=false): Map<String,Any?> {
+    private fun limitedPlanOwned(owned: ByteArray,v2:Boolean=false,geometryOnly:Boolean=false): Map<String,Any?> {
         try { LimitedCheck(owned,v2).run() } catch(e: LimitedFailure) {
             return limitedFields(basePlan(),v2).also { it["status"]=e.status;it["stage"]="limited_validation";it["code"]=e.code }
         }
-        return limitedFields(planOwned(owned,null,true),v2)
+        return limitedFields(planOwned(owned,null,true,geometryOnly),v2).also {
+            it["shape_evidence"]="declarations_pending_runtime"
+            if(geometryOnly) {
+                it["validation_version"]=GEOMETRY40K_VERSION;it["structure_version"]=GEOMETRY40K_VERSION
+                it["source_contract_kind"]="graph_geometry_declarations";it["metadata_injected"]=false
+                it["rate_evidence"]="family_sample_ratio_convention_not_clock_proof"
+            }
+
+        }
     }
     fun rewriteLimited(source: ByteArray): Candidate = rewriteLimitedOwned(source,false)
     fun rewriteLimitedV2(source: ByteArray): Candidate = rewriteLimitedOwned(source,true)
-    private fun rewriteLimitedOwned(source:ByteArray,v2:Boolean):Candidate {
-        val owned=source.copyOf(); val p=limitedPlanOwned(owned,v2)
+    private fun rewriteLimitedOwned(source:ByteArray,v2:Boolean,geometryOnly:Boolean=false):Candidate {
+        val owned=source.copyOf(); val p=limitedPlanOwned(owned,v2,geometryOnly)
         if(p["status"]!="limited_pass_pending_runtime") throw ConversionException(p)
         try {
             val g=Graph(parse(owned));val native=p["family"]=="native48";val frames=p["frames"] as Int
@@ -552,15 +571,22 @@ object PolyphaseCommon {
                 (if(up!=null)listOf(0L,1L,3L,2L) else listOf(1L,0L)),"GENERATED_TRANSPOSE_PERM")
         }
     }
-    private fun planOwned(bytes: ByteArray, validator: GraphValidator?, limited: Boolean = false): Map<String, Any?> {
+    private fun planOwned(bytes: ByteArray, validator: GraphValidator?, limited: Boolean = false,
+        geometryOnly:Boolean=false): Map<String, Any?> {
         require(bytes.isNotEmpty() && bytes.size <= 192 * 1024 * 1024) { "model size" }
         val g = Graph(parse(bytes)); val r = basePlan()
         fun refuse(status: String, stage: String, code: String): Map<String, Any?> =
             LinkedHashMap(r).also { it["status"] = status; it["stage"] = stage; it["code"] = code }
         val meta = g.root.filter { it.tag == 14 }.map { it.message() }.filter { it.str(1) == "micmask" }
-        if (meta.isEmpty()) return r
-        if (meta.size != 1) return refuse("ambiguous", "metadata", "MULTIPLE_METADATA_RECORDS")
-        val reader = Metadata(meta.single().str(2))
+        if(geometryOnly && meta.isNotEmpty()) return refuse("invalid","metadata","GEOMETRY_REQUIRES_ABSENT_METADATA")
+        val selected=if(geometryOnly) try { select40kGeometry(g) } catch(e:Guard) {
+            return refuse("unknown","geometry",e.label)
+        } else null
+        if (meta.isEmpty() && selected==null) return r
+        val selection:FamilySelection
+        if(selected!=null) selection=selected else {
+        if (meta.size > 1) return refuse("ambiguous", "metadata", "MULTIPLE_METADATA_RECORDS")
+        val reader = Metadata(if(meta.isEmpty()) "{}" else meta.single().str(2))
         val value = try { reader.read() } catch (e: IllegalArgumentException) {
             return refuse("invalid", "metadata", "MALFORMED_METADATA")
         } catch (e: IllegalStateException) { return refuse("invalid", "metadata", "MALFORMED_METADATA") }
@@ -580,8 +606,9 @@ object PolyphaseCommon {
         val width = mapOf("v1" to 256L, "v2" to 768L)[value["version"]]
         if (width == null || (eq("srModel", 48000) && width != 768L)) return refuse("unknown", "metadata", "UNSUPPORTED_VERSION_RATE")
         if (!eq("embChannels", width)) return refuse("invalid", "interface", "VERSION_WIDTH_CONFLICT")
-        val frames = (value["outFrames"] as java.math.BigInteger).toInt()
-        val native = eq("srModel", 48000)
+        selection=FamilySelection(width,(value["outFrames"] as java.math.BigInteger).toInt(),eq("srModel",48000))
+        }
+        val width=selection.width;val frames=selection.frames;val native=selection.native
         r["family"] = if (native) "native48" else "40k-fir6-5"; r["frames"] = frames
         r["input_shape"] = listOf(1, 100, width); r["output_shape"] = listOf(1, 1, frames * 480)
         if (g.outputs.size != 1) return refuse("ambiguous", "interface", "NON_UNIQUE_OUTPUT")
@@ -615,6 +642,26 @@ object PolyphaseCommon {
             }
         }
         return LinkedHashMap(r).also { it["status"] = "structural_pass_pending_runtime"; it["stage"] = "structure"; it["code"] = "STRUCTURAL_PLAN_ONLY" }
+    }
+
+    private fun select40kGeometry(g:Graph):FamilySelection {
+        expect(g.outputs.size==1 && g.outputs.single().str(1)=="audio","GEOMETRY_UNIQUE_AUDIO")
+        val phone=g.inputs.singleOrNull { it.str(1)=="phone" }
+        expect(phone!=null,"GEOMETRY_PHONE_INTERFACE")
+        val (type,dims)=shape(phone!!)
+        expect(type==1L && dims.size==3 && dims.take(2)==listOf(1L,100L) &&
+            dims[2] in listOf(256L,768L),"GEOMETRY_PHONE_INTERFACE")
+        val tail=g.node("audio")
+        expect(tail!=null && tail.op=="Slice" && tail.input.size==5 && tail.attrs.isEmpty(),"GEOMETRY_AUDIO_CROP")
+        val stop=try { g.literal(tail!!.input[2]) } catch(e:Exception) {
+            throw Guard("GEOMETRY_NONCONSTANT_CROP")
+        }
+        expect(stop.type==7 && stop.dims.toList()==listOf(1L),"GEOMETRY_AUDIO_CROP")
+        val ends=stop.longs()
+        expect(ends.size==1 && ends[0] in listOf(16800L,26400L),"GEOMETRY_OUTPUT_FRAMES")
+        // Full fixed IO, QDQ, unique roles, all four up geometries, native declaration,
+        // FIR144/6:5/tail checks run below in the shared original contract.
+        return FamilySelection(dims[2]!!,(ends[0]/480).toInt(),false)
     }
 
     private fun roles(g: Graph, native: String, excluded: Set<Int> = emptySet()): List<Int> {
@@ -901,7 +948,8 @@ object PolyphaseCommon {
         val diagnosticOnly=true
     }
     class RandomDiagnostic private constructor(source: ByteArray, candidate: ByteArray, capture: ByteArray,
-        randoms: List<RandomRole>, val validationVersion:String, private val makeReplay: (List<CapturedRandomShape>)->RandomReplay) {
+        randoms: List<RandomRole>, val validationVersion:String, val frames:Int, private val makeReplay: (List<CapturedRandomShape>)->RandomReplay) {
+        val outputSamples:Int get()=frames*480
         private val s=source.copyOf(); private val c=candidate.copyOf(); private val cap=capture.copyOf()
         private val roles=randoms.toList()
         val randoms get()=roles.toList()
@@ -911,7 +959,7 @@ object PolyphaseCommon {
         fun replay(captured: List<CapturedRandomShape>)=makeReplay(captured.map { it.copy(dimensions=it.dimensions.toList()) })
         val diagnosticOnly=true
         companion object {
-            internal fun create(s:ByteArray,c:ByteArray,cap:ByteArray,r:List<RandomRole>,v:String,f:(List<CapturedRandomShape>)->RandomReplay)=RandomDiagnostic(s,c,cap,r,v,f)
+            internal fun create(s:ByteArray,c:ByteArray,cap:ByteArray,r:List<RandomRole>,v:String,n:Int,f:(List<CapturedRandomShape>)->RandomReplay)=RandomDiagnostic(s,c,cap,r,v,n,f)
         }
     }
     private fun diagnosticAlive() {
@@ -953,7 +1001,7 @@ object PolyphaseCommon {
     fun prepareRandomDiagnosticLimitedV2(source:ByteArray):RandomDiagnostic {
         return prepareRandomDiagnosticOwned(source,true)
     }
-    private fun prepareRandomDiagnosticOwned(source:ByteArray,v2:Boolean):RandomDiagnostic {
+    private fun prepareRandomDiagnosticOwned(source:ByteArray,v2:Boolean,geometryOnly:Boolean=false):RandomDiagnostic {
         diagnosticAlive()
         val original=source.copyOf()
         // Census before expensive rewrite; malformed identities are still rejected by the unchanged B path.
@@ -969,8 +1017,10 @@ object PolyphaseCommon {
             require(pre.nodes.any { n.output[0] in it.input }) { "DIAGNOSTIC_RANDOM_CONSUMERS" }
             if(n.op=="RandomUniform") require(n.numbers("shape",longArrayOf()).contentEquals(longArrayOf(1,1,1))) { "DIAGNOSTIC_UNIFORM_SHAPE" }
         }
-        val converted=if(v2)rewriteLimitedV2(original) else rewriteLimited(original)
-        require(converted.plan["frames"]==55) { "DIAGNOSTIC_L55_ONLY" }
+        val converted=if(geometryOnly)rewriteLimitedOwned(original,true,geometryOnly=true)
+            else if(v2)rewriteLimitedV2(original) else rewriteLimited(original)
+        val frames=converted.plan["frames"] as Int
+        require(frames in listOf(35,55)) { "DIAGNOSTIC_FRAME_CONTRACT" }
         val candidate=converted.bytes.copyOf()
         val a=Graph(parse(original));val b=Graph(parse(candidate))
         fun randoms(g:Graph)=g.nodes.filter { it.op.startsWith("Random") || it.op=="Multinomial" || it.op=="Bernoulli" }
@@ -997,7 +1047,8 @@ object PolyphaseCommon {
         val capture=diagnosticGraph(a,a.fields.map { it.raw() }+roles.map {
             fld(12,str(1,it.outputTensor)+fld(2,fld(1,num(1,1))))
         })
-        return RandomDiagnostic.create(original,candidate,capture,roles,if(v2)LIMITED_V2_VERSION else LIMITED_VERSION) { observed ->
+        return RandomDiagnostic.create(original,candidate,capture,roles,
+            if(geometryOnly)GEOMETRY40K_VERSION else if(v2)LIMITED_V2_VERSION else LIMITED_VERSION,frames) { observed ->
             diagnosticAlive()
             require(observed.size==3 && observed.map { it.outputTensor }.toSet()==keys) { "DIAGNOSTIC_CAPTURE_IDENTITIES" }
             val specs=roles.map { role -> observed.single { it.outputTensor==role.outputTensor } }

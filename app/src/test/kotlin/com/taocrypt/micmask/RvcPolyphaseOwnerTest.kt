@@ -7,6 +7,28 @@ import org.junit.Test
 
 class RvcPolyphaseOwnerTest {
     private class Resource : AutoCloseable { var closes = 0; override fun close() { closes++ } }
+    @Test fun independentHotOwnerCannotBlockOldVoiceAndLateVoiceCannotPublish() {
+        val old = RvcPolyphaseOwner<Resource> { throw AssertionError(it) }
+        val shadow = RvcPolyphaseOwner<Resource> { throw AssertionError(it) }
+        val oldSource = Any(); val nextSource = Any(); val oldCandidate = Resource()
+        assertTrue(old.publish(old.ticket, oldSource, oldCandidate) { true })
+        val entered = CountDownLatch(1); val finish = CountDownLatch(1)
+        var eligible = true
+        val rejected = Resource(); val ticket = shadow.ticket
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val worker = Thread {
+            try {
+                entered.countDown(); check(finish.await(5, TimeUnit.SECONDS))
+                assertFalse(shadow.publish(ticket, nextSource, rejected) { eligible })
+            } catch (t: Throwable) { failure.set(t) }
+        }
+        worker.start(); assertTrue(entered.await(5, TimeUnit.SECONDS))
+        assertEquals(19, old.borrow(oldSource) { 19 }) // no shared owner lock/native resource
+        eligible = false; shadow.cancel(); finish.countDown(); worker.join(5000)
+        assertFalse(worker.isAlive); assertNull(failure.get())
+        assertEquals(1, rejected.closes); assertEquals(0, oldCandidate.closes)
+        old.close(); shadow.close(); assertEquals(1, oldCandidate.closes)
+    }
     @Test fun cancelledLatePreparationOnlyClosesItsOwnAlternative() {
         val o = RvcPolyphaseOwner<Resource> { throw AssertionError(it) }; val source = Resource()
         val oldTicket = o.ticket; o.cancel()

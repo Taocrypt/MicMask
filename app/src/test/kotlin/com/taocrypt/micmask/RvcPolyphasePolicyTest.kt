@@ -4,6 +4,65 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RvcPolyphasePolicyTest {
+    @Test fun savedOnDoesNotOwnAutoNeonOrNpuHotPreparation() {
+        for (backend in 0..3) {
+            assertFalse(RvcPolyphasePolicy.hotOwner(false, backend))
+            assertEquals(backend == 1, RvcPolyphasePolicy.hotOwner(true, backend))
+        }
+        assertFalse(RvcPolyphasePolicy.hotOwner(true, -1))
+        assertFalse(RvcPolyphasePolicy.hotOwner(true, 4))
+        val nativePreparation = Any()
+        for (backend in listOf(0, 2, 3)) {
+            var experimentDisposals = 0
+            val owner = if (RvcPolyphasePolicy.hotOwner(true, backend))
+                RvcPolyphaseInstall { experimentDisposals++ } else null
+            assertNull(owner); assertNotNull(nativePreparation)
+            assertEquals(0, experimentDisposals)
+        }
+    }
+    @Test fun frameContractDoesNotOpenQualcomm35OrAcceptWrongTensor() {
+        assertTrue(RvcPolyphasePolicy.supportedTier(true, 55, 24000))
+        assertFalse(RvcPolyphasePolicy.supportedTier(true, 35, 14400))
+        assertFalse(RvcPolyphasePolicy.supportedTier(true, 35, 12000))
+        assertTrue(RvcPolyphasePolicy.supportedTier(false, 35, 14400, mediaTek = true))
+        assertTrue(RvcPolyphasePolicy.supportedTier(false, 35, 12000, mediaTek = true))
+        assertFalse(RvcPolyphasePolicy.supportedTier(false, 35, 24000))
+        assertFalse(RvcPolyphasePolicy.supportedTier(false, 45, 19200))
+        for (qualcomm in listOf(false, true)) for (mediaTek in listOf(false, true)) {
+            assertTrue(RvcPolyphasePolicy.supportedTier(qualcomm, 55, 24000, mediaTek))
+            for (step in listOf(12000, 14400)) {
+                assertEquals(mediaTek && !qualcomm,
+                    RvcPolyphasePolicy.supportedTier(qualcomm, 35, step, mediaTek))
+            }
+        }
+        assertFalse(RvcPolyphasePolicy.supportedTier(false, 35, 12000)) // Other, not MTK
+        assertFalse(RvcPolyphasePolicy.supportedTier(false, 35, 14400))
+        assertEquals("loop2-noskip-1", RvcPolyphasePolicy.optimizerPolicy(true, 55))
+        assertEquals("main-all-opt", RvcPolyphasePolicy.optimizerPolicy(false, 55))
+        assertEquals("main-all-opt", RvcPolyphasePolicy.optimizerPolicy(false, 35))
+        RvcPolyphasePolicy.audio(longArrayOf(1, 1, 16800), true, 16800, 16800) { true }
+        assertThrows(IllegalArgumentException::class.java) {
+            RvcPolyphasePolicy.audio(longArrayOf(1, 1, 26400), true, 26400, 16800) { true }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            RvcPolyphasePolicy.audio(longArrayOf(1, 1, 16800), true, 16800, 16800) { false }
+        }
+    }
+    @Test fun knownTailAcceptsBoundedExtensionWithoutScanningForMagic() {
+        fun read(vararg values: Int): Boolean {
+            var cursor = 0
+            val result = RvcPolyphasePolicy.readTail(values.size * 4) { values[cursor++] }
+            assertEquals(if (values.size * 4 in 12..256) 3 else 0, cursor)
+            return result
+        }
+        assertTrue(read(RvcPolyphasePolicy.MAGIC, 1, 1))
+        assertTrue(read(RvcPolyphasePolicy.MAGIC, 1, 1, 987, 456))
+        assertFalse(read(123, RvcPolyphasePolicy.MAGIC, 1, 1))
+        assertFalse(read(RvcPolyphasePolicy.MAGIC, 2, 1, 42))
+        assertFalse(read(RvcPolyphasePolicy.MAGIC, 1, 0, 42))
+        assertFalse(read(RvcPolyphasePolicy.MAGIC, 1))
+        assertFalse(RvcPolyphasePolicy.readTail(257) { error("oversized tail read") })
+    }
     @Test fun rawBitsGateDoesNotTreatSignedZeroOrDifferentLengthsAsEqual() {
         assertTrue(RvcPolyphaseSession.rawEqual(floatArrayOf(1f, -0.0f), floatArrayOf(1f, -0.0f)))
         assertFalse(RvcPolyphaseSession.rawEqual(floatArrayOf(0.0f), floatArrayOf(-0.0f)))
@@ -65,6 +124,6 @@ class RvcPolyphasePolicyTest {
             RvcPolyphasePolicy.refusal(true, ort, frames, block, phase, compat, split, offline)
         assertNull(reason())
         assertNotNull(reason(ort = false)); assertNotNull(reason(frames = 35)); assertNotNull(reason(block = 12000))
-        assertNotNull(reason(phase = true)); assertNotNull(reason(compat = true)); assertNotNull(reason(split = true)); assertNotNull(reason(offline = true))
+        assertNotNull(reason(phase = true)); assertNotNull(reason(compat = true)); assertNotNull(reason(split = true)); assertNull(reason(offline = true))
     }
 }

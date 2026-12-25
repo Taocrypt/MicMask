@@ -13,41 +13,50 @@ import java.util.concurrent.CancellationException
 internal class RvcPolyphaseSession(private val env: OrtEnvironment, private val report: (String) -> Unit,
     private val create: (ByteArray, OrtSession.SessionOptions) -> OrtSession = { bytes, options -> env.createSession(bytes, options) },
     private val production: ((OrtSession, Inputs, (OrtSession.Result) -> FloatArray) -> FloatArray)? = null,
-    private val productionOriginal: ((OrtSession, Inputs) -> FloatArray)? = null) : AutoCloseable {
+    private val productionOriginal: ((OrtSession, Inputs) -> FloatArray)? = null,
+    private val createFormal: ((ByteArray, OrtSession.SessionOptions) -> OrtSession)? = null) : AutoCloseable {
     interface Diagnostics {
         val validationVersion: String
+        val frames: Int
+        val outputSamples: Int
         val capture: ByteArray
         val randomNames: List<String>
         fun replay(shapes: Map<String, LongArray>): Pair<ByteArray, ByteArray>
     }
     private class Owned(val session: OrtSession, val options: OrtSession.SessionOptions, val closed: () -> Unit) : AutoCloseable {
+        var watch: RvcPolyphaseWatch? = null
+        var samples = RvcPolyphasePolicy.SAMPLES
         override fun close() { try { session.close() } finally { try { options.close() } finally { closed() } } }
     }
     data class Inputs(val phone: FloatArray, val pitch: LongArray, val pitchf: FloatArray)
     private data class Capture(val audio: FloatArray, val values: Map<String, FloatArray>, val shapes: Map<String, LongArray>)
-    private val owned = RvcPolyphaseOwner<Owned> { report("close_failed:${it.javaClass.simpleName}") }
+    var closeFailures = 0; private set
+    private val owned = RvcPolyphaseOwner<Owned> { closeFailures++; report("close_failed:${it.javaClass.simpleName}") }
     private var opened = 0
     private var closed = 0
     val resourceCounts get() = opened to closed
+    /** Internal debug observer only; no arrays or model data leave the owner. */
+    var trace: ((String) -> Unit)? = null
     @Volatile var status = "original:off"; private set
     fun cancel() { owned.cancel() }
     private fun state(reason: String) { status = reason; report(reason) }
 
-    private fun open(bytes: ByteArray, options: () -> OrtSession.SessionOptions): Owned {
+    private fun open(bytes: ByteArray, options: () -> OrtSession.SessionOptions, formal: Boolean = false): Owned {
         val o = options()
         try {
-            val session = create(bytes, o); opened++
+            val session = if (formal && createFormal != null) createFormal.invoke(bytes, o) else create(bytes, o)
+            opened++
             return Owned(session, o) { closed++ }
         } catch (t: Throwable) { try { o.close() } catch (closing: Throwable) { t.addSuppressed(closing) }; throw t }
     }
 
     /** Values are copied while their native Result is alive. Never flatten an unchecked audio tensor. */
-    private fun audio(result: OrtSession.Result): FloatArray {
+    private fun audio(result: OrtSession.Result, samples: Int): FloatArray {
         val tensor = result.get("audio").orElseThrow { IllegalStateException("missing_audio") } as? OnnxTensor
             ?: error("audio_not_tensor")
         val info = tensor.info as TensorInfo
         val data = tensor.floatBuffer
-        RvcPolyphasePolicy.audio(info.shape, info.type == OnnxJavaType.FLOAT, data.remaining()) {
+        RvcPolyphasePolicy.audio(info.shape, info.type == OnnxJavaType.FLOAT, data.remaining(), samples) {
             val scan = data.asReadOnlyBuffer(); var finite = true
             while (scan.hasRemaining()) if (!scan.get().isFinite()) finite = false
             finite
@@ -68,8 +77,8 @@ internal class RvcPolyphaseSession(private val env: OrtEnvironment, private val 
         } finally { tensors.values.forEach { it.close() } }
     }
 
-    private fun formalAudio(session: OrtSession, input: Inputs): FloatArray =
-        production?.invoke(session, input) { audio(it) } ?: run(session, input) { audio(it) }
+    private fun formalAudio(session: OrtSession, input: Inputs, samples: Int): FloatArray =
+        production?.invoke(session, input) { audio(it, samples) } ?: run(session, input) { audio(it, samples) }
 
     @Synchronized fun prepare(source: OrtSession, formal: ByteArray, diagnostics: Diagnostics,
                              width: Int, options: () -> OrtSession.SessionOptions, valid: () -> Boolean,
@@ -82,6 +91,8 @@ internal class RvcPolyphaseSession(private val env: OrtEnvironment, private val 
         var candidate: Owned? = null
         try {
             alive(); state("original:qualifying")
+            val samples = diagnostics.outputSamples
+            require(diagnostics.frames in setOf(35, 55) && samples == diagnostics.frames * 480) { "diagnostic_frame_contract" }
             report("validation=${diagnostics.validationVersion} official_checker=false runtime=pending")
             val random = java.util.Random(29)
             val inputs = listOf(
@@ -91,7 +102,7 @@ internal class RvcPolyphaseSession(private val env: OrtEnvironment, private val 
             val captures = open(diagnostics.capture, options).use { cap -> inputs.map { input ->
                 alive()
                 run(cap.session, input) { result ->
-                    val a = audio(result); val values = linkedMapOf<String, FloatArray>(); val shapes = linkedMapOf<String, LongArray>()
+                    val a = audio(result, samples); val values = linkedMapOf<String, FloatArray>(); val shapes = linkedMapOf<String, LongArray>()
                     for (name in diagnostics.randomNames) {
                         val tensor = result.get(name).orElseThrow { IllegalStateException("missing_random") } as OnnxTensor
                         val info = tensor.info as TensorInfo; val b = tensor.floatBuffer
@@ -109,24 +120,25 @@ internal class RvcPolyphaseSession(private val env: OrtEnvironment, private val 
             val (sourceReplay, candidateReplay) = diagnostics.replay(captures[0].shapes)
             open(sourceReplay, options).use { replay -> inputs.forEachIndexed { i, input ->
                 alive(); val c = captures[i]
-                val y = run(replay.session, input, c.values, c.shapes) { audio(it) }
+                val y = run(replay.session, input, c.values, c.shapes) { audio(it, samples) }
                 require(rawEqual(y, c.audio)) { mismatch("capture_replay", y, c.audio) }
             } }
             open(candidateReplay, options).use { replay -> inputs.forEachIndexed { i, input ->
                 alive(); val c = captures[i]
-                val y = run(replay.session, input, c.values, c.shapes) { audio(it) }
+                val y = run(replay.session, input, c.values, c.shapes) { audio(it, samples) }
                 require(rawEqual(y, c.audio)) { mismatch("candidate_numeric", y, c.audio) }
             } }
             report("numeric_pass cases=2 comparison=rawbits random_producers=${diagnostics.randomNames.size}")
-            alive(); candidate = open(formal, options)
+            alive(); candidate = open(formal, options, formal = true)
+            candidate.samples = samples
             val selected = candidate.session
             // The actual production graph retains all original Random nodes and attributes.
-            inputs.forEach { input -> alive(); formalAudio(selected, input) }
-            report("formal_unseeded_pass calls=2 shape=1x1x26400 type=FLOAT fullfinite=true")
+            inputs.forEach { input -> alive(); formalAudio(selected, input, samples) }
+            report("formal_unseeded_pass calls=2 shape=1x1x$samples type=FLOAT fullfinite=true")
             val a = LongArray(9); val b = LongArray(9)
             fun measure(s: OrtSession): Long {
                 val start = System.nanoTime()
-                if (s === source && productionOriginal != null) productionOriginal.invoke(s, inputs[1]) else formalAudio(s, inputs[1])
+                if (s === source && productionOriginal != null) productionOriginal.invoke(s, inputs[1]) else formalAudio(s, inputs[1], samples)
                 return System.nanoTime() - start
             }
             val wa = LongArray(2); val wb = LongArray(2)
@@ -138,6 +150,7 @@ internal class RvcPolyphaseSession(private val env: OrtEnvironment, private val 
             }
             report("qualification_ns warmup_source=${wa.joinToString(",")} warmup_candidate=${wb.joinToString(",")} source=${a.joinToString(",")} candidate=${b.joinToString(",")} measured_pairs=9")
             if (!RvcPolyphasePolicy.benefit(a, b)) { state("original:no_benefit"); return }
+            candidate.watch = RvcPolyphaseWatch(a.sorted()[4])
             alive(); val accepted = owned.publish(generation, source, candidate, valid); candidate = null
             state(if (accepted) "optimized:runtime_qualified" else "original:cancelled")
         } catch (t: Throwable) {
@@ -147,16 +160,33 @@ internal class RvcPolyphaseSession(private val env: OrtEnvironment, private val 
             if (cancelled) throw CancellationException("polyphase_stale").also { it.initCause(t) }
         } finally {
             // Cleanup must not mask a cancellation or native failure already in flight.
-            candidate?.let { runCatching { it.close() }.onFailure { report("close_failed:${it.javaClass.simpleName}") } }
+            candidate?.let { runCatching { it.close() }.onFailure { closeFailures++; report("close_failed:${it.javaClass.simpleName}") } }
         }
     }
 
-    @Synchronized fun infer(source: OrtSession, input: Inputs, fallback: () -> FloatArray = { formalAudio(source, input) }): FloatArray {
+    @Synchronized fun infer(source: OrtSession, input: Inputs, fallback: () -> FloatArray = { formalAudio(source, input, RvcPolyphasePolicy.SAMPLES) }): FloatArray {
         return RvcPolyphaseFailure.infer(
-            { owned.borrow(source) { selected -> formalAudio(selected.session, input) } },
+            {
+                val result = owned.borrow(source) { selected ->
+                    val start = System.nanoTime()
+                    val wave = formalAudio(selected.session, input, selected.samples)
+                    val ns = (System.nanoTime() - start).coerceAtLeast(1)
+                    trace?.invoke("route=candidate ns=$ns samples=${wave.size}")
+                    wave to (selected.watch?.observe(ns) == true)
+                }
+                if (result?.second == true) { closeActive(); state("original:sustained_cost_alarm") }
+                result?.first // Valid alarm-triggering block is delivered once; next call uses original.
+            },
             { t -> closeActive(); state(if (RvcPolyphaseFailure.cancellation(t) != null || Thread.currentThread().isInterrupted)
                 "original:cancelled" else "original:retired_${t.javaClass.simpleName}") },
-            { if (status.startsWith("optimized:")) state("original:context_changed"); fallback() }
+            {
+                if (status.startsWith("optimized:")) state("original:context_changed")
+                val observer = trace
+                if (observer == null) fallback() else {
+                    val start = System.nanoTime(); val wave = fallback()
+                    observer("route=source ns=${System.nanoTime() - start} samples=${wave.size}"); wave
+                }
+            }
         )
     }
     private fun closeActive() { owned.retire() }
