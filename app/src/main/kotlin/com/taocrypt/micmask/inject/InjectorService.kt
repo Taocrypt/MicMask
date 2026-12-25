@@ -2611,6 +2611,8 @@ class InjectorService : Binder {
     @Volatile private var tuneDnAlgo = com.taocrypt.micmask.LiveRvc.DN_GTCRN
     @Volatile private var tuneDnDry = com.taocrypt.micmask.LiveRvc.DN_DRY_DEFAULT
     @Volatile private var tuneDnOut = false
+    /** DeepFilterNet3 最多降噪（dB），100 = 不限 */
+    @Volatile private var tuneDnOutLim = 100f
     @Volatile private var tuneDnOutAlgo = com.taocrypt.micmask.LiveRvc.DN_OUT_GATE
     /** 输入麦克风 0=自动 1=机身麦 2=耳机麦 3=蓝牙耳机（phone15；旧版 App 不传 → 自动）；开始变声时生效，变声中每 1 s 重选 */
     @Volatile private var tuneMic = 0
@@ -2719,7 +2721,8 @@ class InjectorService : Binder {
         if (d.dataAvail() >= 4) { val c = d.readInt(); tuneDnIn = c != 0
             tuneDnAlgo = if (c >= 2) com.taocrypt.micmask.LiveRvc.DN_GTCRN else com.taocrypt.micmask.LiveRvc.DN_LIGHT
             tuneDnDry = if (c >= 2) (c - 2).coerceIn(0, 100) / 100f else com.taocrypt.micmask.LiveRvc.DN_DRY_DEFAULT }
-        if (d.dataAvail() >= 4) { val o = d.readInt(); tuneDnOut = o != 0; tuneDnOutAlgo = if (o == 2) com.taocrypt.micmask.LiveRvc.DN_OUT_DF3 else com.taocrypt.micmask.LiveRvc.DN_OUT_GATE }
+        if (d.dataAvail() >= 4) { val o = d.readInt(); tuneDnOut = o != 0; tuneDnOutAlgo = if (o == 2 || o > 100) com.taocrypt.micmask.LiveRvc.DN_OUT_DF3 else com.taocrypt.micmask.LiveRvc.DN_OUT_GATE
+            tuneDnOutLim = if (o in 101..160) (o - 100).toFloat() else 100f }
         if (d.dataAvail() >= 4) { val m = d.readInt().coerceIn(0, 4); if (m != tuneMic) btFellBack = false; tuneMic = m }
         if (d.dataAvail() >= 12) {
             tuneVpOn = d.readInt() != 0; tuneVpThr = d.readFloat()
@@ -2783,7 +2786,7 @@ class InjectorService : Binder {
         }
         engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false
-        engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut; it.denoiseOutAlgo = tuneDnOutAlgo; it.protectFirstSpeech = firstSpeechGuardOn; it.bweMode = tuneBwe }
+        engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut; it.denoiseOutAlgo = tuneDnOutAlgo; it.denoiseOutLimDb = tuneDnOutLim; it.protectFirstSpeech = firstSpeechGuardOn; it.bweMode = tuneBwe }
         slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 共振峰算法=${com.taocrypt.micmask.LiveRvc.formantAlgoLabel(tuneFormantAlgo)} 相位锁定=$tunePl 输入降噪=${if (!tuneDnIn) "关" else com.taocrypt.micmask.LiveRvc.denoiseLabel(tuneDnAlgo, tuneDnDry)} 输出降噪=${if (!tuneDnOut) "关" else if (tuneDnOutAlgo == com.taocrypt.micmask.LiveRvc.DN_OUT_DF3) "DeepFilterNet3" else "谱门限"} 后期=${postFxLabel(fxPostSrc)}" +
             if (CpuPin.qualcomm) " 首句缓冲保护=${if (tuneFirstSpeechGuard) "开" else "关"}" else "")
         engine?.indexRate = tuneIdx; engine?.protect = tuneProtect; engine?.adpfTight = tuneAdpf
@@ -2926,7 +2929,7 @@ class InjectorService : Binder {
             it.tune(tuneTier, tuneGate, tuneFeat, tuneSyn)
             it.pinBig = tunePin; it.indexRate = tuneIdx; it.protect = tuneProtect; it.adpfTight = tuneAdpf; it.setVocoder(tuneVoc)
             it.schedPr3 = schedPr3; it.backlogMode = tuneBacklog; it.npuGreyNeon = tuneNpuGrey
-            it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut; it.denoiseOutAlgo = tuneDnOutAlgo
+            it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut; it.denoiseOutAlgo = tuneDnOutAlgo; it.denoiseOutLimDb = tuneDnOutLim
             it.bweMode = tuneBwe
             it.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
             it.focus = focus

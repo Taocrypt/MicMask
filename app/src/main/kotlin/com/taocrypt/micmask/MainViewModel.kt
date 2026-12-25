@@ -2504,7 +2504,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneAdpf = aiAdpfTight()
         inj.tuneSched = com.taocrypt.micmask.RvcSched.pack(aiSchedMode(), aiBacklog(), aiNpuGrey())
         inj.tuneVoc = aiTuneVoc()
-        inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnAlgo = aiDnAlgo(); inj.tuneDnDry = aiDnDry(); inj.tuneDnOut = aiDnOut(); inj.tuneDnOutAlgo = aiDnOutAlgo()
+        inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnAlgo = aiDnAlgo(); inj.tuneDnDry = aiDnDry(); inj.tuneDnOut = aiDnOut(); inj.tuneDnOutAlgo = aiDnOutAlgo(); inj.tuneDnOutLim = aiDnOutLim()
         inj.tuneMic = aiMic()
         inj.tuneMicDev = if (aiMic() == 4) aiMicDev() else ""
         inj.tuneBtLazy = btLazy()
@@ -2773,16 +2773,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun aiDnOut(): Boolean = prefs.getBoolean("ai_dn_out", false)
     fun setAiDnIn(v: Boolean) { prefs.edit().putBoolean("ai_dn_in", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnIn = v; commitAiTune() }
     /** 输入降噪算法：0 = AI 降噪（GTCRN，默认）1 = 轻量（谱门限）；保留原声 %（GTCRN，默认 25）。即时生效 */
-    fun aiDnAlgo(): Int = prefs.getInt("ai_dn_algo", 0).coerceIn(0, 1)
+    fun aiDnAlgo(): Int = prefs.getInt("ai_dn_algo", 1).coerceIn(0, 1)   // 0 = GTCRN、1 = 谱门限；3.0.x 起默认谱门限
     fun aiDnDry(): Int = prefs.getInt("ai_dn_dry", 25).coerceIn(0, 100)
     fun setAiDnAlgo(v: Int) { prefs.edit().putInt("ai_dn_algo", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnAlgo = v; commitAiTune() }
     fun setAiDnDry(v: Int) { prefs.edit().putInt("ai_dn_dry", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnDry = v }
     fun setAiDnOut(v: Boolean) { prefs.edit().putBoolean("ai_dn_out", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnOut = v; commitAiTune() }
     /** 输出降噪算法：0 = 谱门限（默认），1 = DeepFilterNet3（实验，模型没下载时按谱门限） */
     fun aiDnOutAlgo(): Int = prefs.getInt("ai_dn_out_algo", 0).coerceIn(0, 1).let { if (it == 1 && !Df3Store.ready(ctx)) 0 else it }
+    /** DeepFilterNet3「最多降噪」（dB）：0 = 不限 */
+    fun aiDnOutLim(): Int = prefs.getInt("ai_dn_out_lim", 0).coerceIn(0, 60)
+    fun setAiDnOutLim(v: Int) { prefs.edit().putInt("ai_dn_out_lim", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnOutLim = v }
     fun setAiDnOutAlgo(v: Int) {
         prefs.edit().putInt("ai_dn_out_algo", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnOutAlgo = aiDnOutAlgo()
-        L.i("输出降噪算法 → ${if (v == 1) "DeepFilterNet3（实验）" else "谱门限"}")
+        L.i("输出降噪算法 → ${if (v == 1) "DeepFilterNet3" else "谱门限"}")
         if (v == 1 && _state.value.liveOn && _state.value.liveMode == 0) Thread {
             com.taocrypt.micmask.inject.MicInjector.sendLiveModels(ctx, ModelStore.liveNames(ctx))?.let { L.w("DeepFilterNet3 模型交给注入进程失败：$it") }
             com.taocrypt.micmask.inject.MicInjector.pushTune()
@@ -3724,9 +3727,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 首句缓冲保护（PR #9，实验）：清掉键 = 关
         prefs.edit().remove("ai_first_speech_guard").apply(); com.taocrypt.micmask.inject.MicInjector.tuneFirstSpeechGuard = false
         setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
-        prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).remove("ai_dn_algo").remove("ai_dn_dry").apply()
+        prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).remove("ai_dn_algo").remove("ai_dn_dry").remove("ai_dn_out_algo").remove("ai_dn_out_lim").apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneDnOutAlgo = 0; com.taocrypt.micmask.inject.MicInjector.tuneDnOutLim = 0
         com.taocrypt.micmask.inject.MicInjector.tuneDnIn = false; com.taocrypt.micmask.inject.MicInjector.tuneDnOut = false
-        com.taocrypt.micmask.inject.MicInjector.tuneDnAlgo = 0; com.taocrypt.micmask.inject.MicInjector.tuneDnDry = 25
+        com.taocrypt.micmask.inject.MicInjector.tuneDnAlgo = 1; com.taocrypt.micmask.inject.MicInjector.tuneDnDry = 25
         // 高频补全（实验功能里，MeanVC2）：关、引擎与精度回到「自动」；已下载的模型保留。开关 / 引擎经 bwePush 即时下发，精度下次开始变声生效
         BweSr.setOn(ctx, false); BweSr.setEngine(ctx, BweSr.Engine.AUTO); BweSr.setPrec(ctx, BweSr.Prec.AUTO); bweGen.intValue++; bwePush()
         // 当前音色的音色参数（纯逻辑见 VoiceCfg.resetStore）

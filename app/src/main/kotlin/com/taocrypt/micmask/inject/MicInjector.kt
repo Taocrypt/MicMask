@@ -1529,6 +1529,8 @@ object MicInjector {
     @Volatile var tuneDnOut = false
     /** 输出降噪算法：0 = 谱门限，1 = DeepFilterNet3（实验）；tune 包里并进 dnOut：0 关、1 谱门限、2 DF3 */
     @Volatile var tuneDnOutAlgo = 0
+    /** DeepFilterNet3 最多降噪（dB，0 = 不限）；tune 包里 DF3 编成 100 + dB（不限仍为 2） */
+    @Volatile var tuneDnOutLim = 0
     /** 输入麦克风 0=自动（有耳机麦用耳机麦）1=机身麦 2=耳机麦（USB/有线） */
     @Volatile var tuneMic = 0
     /** 3.0.x：输入通道 = 指定设备（tuneMic 4）时的设备「类型|名称」，见 MicPick */
@@ -1556,7 +1558,7 @@ object MicInjector {
     @Volatile var tuneBwe = 0
     /** 输入降噪在 tune 包里仍占原来那个 int：0 = 关，1 = 轻量（旧版 shell 读到非 0 就按 TorchGate 开），2 + 保留原声% = GTCRN */
     private fun dnInCode(): Int = if (!tuneDnIn) 0 else if (tuneDnAlgo == 1) 1 else 2 + tuneDnDry.coerceIn(0, 100)
-    private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(dnInCode()); d.writeInt(if (!tuneDnOut) 0 else if (tuneDnOutAlgo == 1) 2 else 1); d.writeInt(tuneMic)
+    private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(dnInCode()); d.writeInt(if (!tuneDnOut) 0 else if (tuneDnOutAlgo == 1) (if (tuneDnOutLim in 1..60) 100 + tuneDnOutLim else 2) else 1); d.writeInt(tuneMic)
         // 声纹门限（追加在末尾，旧版 shell 读到 tuneMic 就停，兼容）
         val e = tuneVpEmb
         d.writeInt(if (tuneVpOn) 1 else 0); d.writeFloat(tuneVpThr); d.writeInt(e?.size ?: 0); e?.forEach { d.writeFloat(it) }

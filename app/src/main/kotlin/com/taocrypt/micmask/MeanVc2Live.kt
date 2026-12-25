@@ -75,6 +75,126 @@ class MeanVc2Live(private val threads: Int) {
     /** 本次会话高频补全的额外延迟（ms，关时 0；样本域延迟 + 调用内等待 p50，降级后跟着变），计入 perf 的 lag */
     @Volatile private var bweDelayMs = 0L
     private var bweKey: String? = null
+
+    // ---------------------------------------------------------------- 输入 / 输出降噪（3.0.x，与 RVC 音色共用设置）
+    /**
+     * 由 LiveRvc 在开始前设好，推理线程每块实时读（变声中切换下一块生效）。
+     * 输入降噪在 16 kHz 上做（MeanVC2 本来就吃 16 kHz）：GTCRN 流式约 16–32 ms 延迟，谱门限 0 延迟；
+     * 输出降噪在移调后的 48 kHz 连续流上做：DeepFilterNet3 约 30 ms，谱门限 0 延迟。
+     */
+    class Dn(
+        val inOn: () -> Boolean,
+        /** true = GTCRN，false = 谱门限 */
+        val inGtcrn: () -> Boolean,
+        val inDry: () -> Float,
+        val outOn: () -> Boolean,
+        /** 输出降噪要用 DeepFilterNet3 时给出实例（模型在、没失败过），否则 null = 谱门限 */
+        val outDf3: () -> micmask.core.Df3Stream?,
+        val gtModel: () -> micmask.core.GtcrnStream.Model,
+        val gtGuard: com.taocrypt.micmask.inject.OverrunGuard,
+        val outProp: Float,
+    )
+    @Volatile var dn: Dn? = null
+    /** 本次会话输入 / 输出降噪带来的额外延迟（ms），计入 perf 的 lag；输出降噪单独报 dnLat */
+    @Volatile private var dnInLatMs = 0L
+    @Volatile private var dnOutLatMs = 0L
+    private var gt: micmask.core.GtcrnStream? = null
+    @Volatile private var gtFailed = false
+
+    /** 16 kHz 输入降噪（推理线程独占） */
+    private inner class InDn {
+        private val tg = TorchGate(MeanVc2Stream.SR, 512)
+        private val win = FloatArray(4096); private val hist = FloatArray(4096); private var fresh = true
+        private var q = FloatArray(4096); private var qn = 0; private var pad = 0
+        private var mode = 0   // 0 关 1 谱门限 2 GTCRN
+        private var nsAcc = 0L
+        fun reset() { tg.reset(); win.fill(0f); fresh = true; qn = 0; pad = 0; gt?.reset(); dnInLatMs = 0 }
+        fun process(x: FloatArray): FloatArray {
+            val d = dn ?: return x.also { mode = 0; dnInLatMs = 0 }
+            if (d.gtGuard.rearmIfAsked()) L.i("MeanVC2 实时：输入降噪 GTCRN 超时旁路已清零，重新启用")
+            val want = if (!d.inOn()) 0 else if (d.inGtcrn() && !gtFailed && !d.gtGuard.bypassed) 2 else 1
+            if (want != mode) {
+                L.i("MeanVC2 实时：输入降噪 → ${arrayOf("关", "谱门限", "GTCRN")[want]}")
+                if (want == 2) { qn = 0; pad = 0; gt?.reset() }
+                if (want == 1) { tg.reset(); win.fill(0f); fresh = true }
+                if (want != 2) dnInLatMs = 0
+                mode = want
+            }
+            if (x.isEmpty() || mode == 0) return x
+            if (mode == 1) return gate(x)
+            val g = gt ?: runCatching { micmask.core.GtcrnStream(d.gtModel()) }
+                .onFailure { gtFailed = true; L.e("MeanVC2 实时：GTCRN 加载失败，输入降噪改用谱门限", it) }.getOrNull().also { gt = it }
+                ?: return gate(x)
+            val t0 = System.nanoTime()
+            return try {
+                g.dry = d.inDry()
+                if (q.size < qn + x.size + micmask.core.GtcrnStream.HOP) q = q.copyOf(qn + x.size + micmask.core.GtcrnStream.HOP * 2)
+                qn += g.process(x, 0, x.size, q, qn)
+                if (qn < x.size) {      // 起步时最前面补零，之后延迟固定
+                    val p = x.size - qn
+                    System.arraycopy(q, 0, q, p, qn); java.util.Arrays.fill(q, 0, p, 0f); qn += p; pad += p
+                    dnInLatMs = pad * 1000L / MeanVc2Stream.SR
+                }
+                val y = q.copyOfRange(0, x.size)
+                System.arraycopy(q, x.size, q, 0, qn - x.size); qn -= x.size
+                val el = System.nanoTime() - t0
+                if (d.gtGuard.feed(el, x.size * 1_000_000_000L / MeanVc2Stream.SR))
+                    L.w("MeanVC2 实时：输入降噪 GTCRN 超时，自动旁路（本次改用谱门限）：${d.gtGuard.describeTrip()}")
+                y
+            } catch (t: Throwable) {
+                gtFailed = true; runCatching { g.close() }; gt = null; L.e("MeanVC2 实时：GTCRN 推理失败，输入降噪改用谱门限", t); gate(x)
+            }
+        }
+        private fun gate(x: FloatArray): FloatArray {
+            val out = FloatArray(x.size); var o = 0
+            while (o < x.size) {
+                val n = minOf(win.size / 2, x.size - o)
+                System.arraycopy(win, n, win, 0, win.size - n); System.arraycopy(x, o, win, win.size - n, n)
+                runCatching { tg.appendWindow(win, hist, n, fresh); fresh = false }
+                    .onFailure { System.arraycopy(win, win.size - n, hist, hist.size - n, n) }
+                System.arraycopy(hist, hist.size - n, out, o, n); o += n
+            }
+            return out
+        }
+    }
+
+    /** 48 kHz 输出降噪（推理线程独占） */
+    private inner class OutDn {
+        private val tg = TorchGate(SR48)
+        private val win = FloatArray(8192); private val hist = FloatArray(8192); private var fresh = true
+        private var mode = 0   // 0 关 1 谱门限 2 DeepFilterNet3
+        private var df3Fresh = true
+        /** 静音暂停后再开口：DeepFilterNet3 的在途尾巴是暂停前的声音，清掉重新开始 */
+        fun resume() { df3Fresh = true; tg.reset(); fresh = true; win.fill(0f) }
+        fun process(y: FloatArray): FloatArray {
+            val d = dn ?: return y.also { mode = 0; dnOutLatMs = 0 }
+            val df = if (d.outOn()) d.outDf3() else null
+            val want = if (!d.outOn()) 0 else if (df != null) 2 else 1
+            if (want != mode) {
+                L.i("MeanVC2 实时：输出降噪 → ${arrayOf("关", "谱门限", "DeepFilterNet3")[want]}")
+                if (want == 2) df3Fresh = true
+                if (want == 1) { tg.reset(); fresh = true; win.fill(0f) }
+                if (want != 2) dnOutLatMs = 0
+                mode = want
+            }
+            if (y.isEmpty() || mode == 0) return y
+            if (mode == 2 && df != null) {
+                if (df3Fresh) { df.reset(); df3Fresh = false }
+                runCatching { df.process(y, 0, y.size); dnOutLatMs = df.delayMs.toLong() }
+                    .onFailure { L.e("MeanVC2 实时：DeepFilterNet3 推理失败，本块不降噪", it) }
+                return y
+            }
+            tg.propNow = d.outProp
+            var o = 0
+            while (o < y.size) {
+                val n = minOf(win.size / 2, y.size - o)
+                System.arraycopy(win, n, win, 0, win.size - n); System.arraycopy(y, o, win, win.size - n, n)
+                runCatching { tg.appendWindow(win, hist, n, fresh); fresh = false; System.arraycopy(hist, hist.size - n, y, o, n) }
+                o += n
+            }
+            return y
+        }
+    }
     private fun fileKey(f: File?) = f?.let { it.absolutePath + ":" + it.length() + ":" + it.lastModified() } ?: "-"
     /** 按 [bweFiles] 打开 / 关闭高频补全模型（不在推理中调用）。关着时不加载（省内存），变声中打开再由 [openBweAsync] 后台加载 */
     private fun syncBwe() {
@@ -172,7 +292,7 @@ class MeanVc2Live(private val threads: Int) {
         val sr = if (m0 != null) newStream(m0, choiceOf(bweMode)) else null
         if (sr == null && bweMode != 0 && (bweFiles.first != null || bweFiles.second != null)) L.w("MeanVC2 实时：高频补全模型没能加载，按普通重采样")
         val box = arrayOf(sr)
-        try { loopBody(s, io, gateDb, semis, down, up, box) } finally { bweDelayMs = 0; box[0]?.let { L.i("MeanVC2 实时：${it.stats()}（结束）"); it.close() } }
+        try { loopBody(s, io, gateDb, semis, down, up, box) } finally { bweDelayMs = 0; dnInLatMs = 0; dnOutLatMs = 0; box[0]?.let { L.i("MeanVC2 实时：${it.stats()}（结束）"); it.close() } }
     }
 
     private fun loopBody(s: MeanVc2Stream, io: LiveRvc.Io, gateDb: () -> Float, semis: () -> Float, down: Resample3.Down, up: Resample3.Up, box: Array<BweStream?>) {
@@ -198,6 +318,7 @@ class MeanVc2Live(private val threads: Int) {
         val pre = FloatArray(preN); var preW = 0; var preFill = 0
         /** 补喂产出的输出（静音段转换结果）压成 0 的剩余样本数（48 kHz） */
         var muteLeft = 0
+        val inDn = InDn(); val outDn = OutDn()
         while (running) {
             val raw = io.pull(PULL)
             if (raw.isEmpty()) { Thread.sleep(5); continue }
@@ -247,6 +368,7 @@ class MeanVc2Live(private val threads: Int) {
             var feed = x
             if (idle && !quiet) {
                 idle = false; s.reset(); down.reset(); up.reset(); ps.reset(); sr?.reset(); handoff = 0
+                inDn.reset(); outDn.resume()
                 fed16 = 0; out16 = 0; hFill = 0; dropLeft = 0; fadeLeft = 0
                 // 开口瞬间输出缓冲（暂停期间一直按输入长度推静音，静音段收回后约 150 ms）不足开播量 → 先补静音到开播量，
                 // 盖住下面补喂这一次的计算（约 3–4 步），不让 resume 时缓冲见底
@@ -268,7 +390,7 @@ class MeanVc2Live(private val threads: Int) {
                 io.push(ShortArray(raw.size)); continue
             }
             val t0 = System.nanoTime()
-            val x16 = down.process(feed)
+            val x16 = inDn.process(down.process(feed))
             val in16 = swapHist?.let { it + x16 } ?: x16
             val y16 = s.process(in16)
             fed16 += in16.size; out16 += y16.size
@@ -307,6 +429,7 @@ class MeanVc2Live(private val threads: Int) {
             }
             y = ps.process(y)
             if (y.isEmpty()) continue
+            y = outDn.process(y)
             val mute = quietMs > 300   // 门限下多于 300 ms 才压静，避免切掉字尾
             val m0 = minOf(muteLeft, y.size); muteLeft -= m0   // 补喂段的输出（静音段转换结果）压成 0
             io.push(ShortArray(y.size) { if (mute || it < m0) 0 else (y[it].coerceIn(-1f, 1f) * 32767f).toInt().toShort() })
@@ -396,12 +519,14 @@ class MeanVc2Live(private val threads: Int) {
         L.i("MeanVC2 实时：停止，共 $steps 步，超预算 $over，门限静音 ${gatedMs}ms")
     }
 
-    fun release() { stop(); runCatching { stream?.close() }; stream = null; embKey = null; runCatching { bwe?.close() }; bwe = null; bweKey = null }
+    fun release() { stop(); runCatching { gt?.close() }; gt = null; gtFailed = false; runCatching { stream?.close() }; stream = null; embKey = null; runCatching { bwe?.close() }; bwe = null; bweKey = null }
 
     fun perf(): String {
         val l = synchronized(wStep) { wStep.toList().sorted() }
         if (l.isEmpty()) return "blk:$BLOCK_MS;n:0;gated:0;drop:0"
         val p50 = l[(l.size - 1) / 2]; val p95 = l[((l.size - 1) * 0.95).toInt()]
-        return "blk:$BLOCK_MS;feat:0;syn:$p50;lag:${p50 + bweDelayMs};fp95:0;sp95:$p95;lp95:${p95 + bweDelayMs};work:$p50;over:$over;n:$steps;drop:0;gated:0"
+        val ex = bweDelayMs + dnInLatMs + dnOutLatMs
+        return "blk:$BLOCK_MS;feat:0;syn:$p50;lag:${p50 + ex};fp95:0;sp95:$p95;lp95:${p95 + ex};work:$p50;over:$over;n:$steps;drop:0;gated:0" +
+            (if (dnOutLatMs > 0) ";dnLat:$dnOutLatMs" else "")
     }
 }

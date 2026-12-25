@@ -1268,8 +1268,9 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         summary = tr("送进模型前先降噪，免得把风扇、电流声、键盘声也「唱」出来。改用无障碍录音后系统降噪不生效时尤其有用。默认关"))
     if (dnIn) {
         var dnAlgo by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiDnAlgo()) }
+        // 3.0.x：与输出降噪统一——谱门限在前（默认），模型在后；存储值不变（0 = GTCRN、1 = 谱门限）
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(0 to tr("AI 降噪"), 1 to tr("轻量")).forEach { (v, t) ->
+            listOf(1 to tr("谱门限"), 0 to "GTCRN").forEach { (v, t) ->
                 val on = dnAlgo == v
                 Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
                     .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
@@ -1280,19 +1281,17 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             }
         }
         if (dnAlgo == 0 && st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_GTCRN != 0)
-            AutoOffHint(tr("AI 降噪已因超时自动关闭：本机处理不过来，本次改用轻量降噪，声音不断。关掉再打开输入降噪可重试。"))
+            AutoOffHint(tr("GTCRN 已因超时自动关闭：本机处理不过来，本次改用谱门限，声音不断。关掉再打开输入降噪可重试。"))
+        Text(if (dnAlgo == 0) tr("GTCRN：AI 降噪模型，对风扇、电流嗡、键盘声都有效。RVC 音色不加延迟，声纹音色约多 16 ms；在录音线程上算，不挤变声线程，但同样占用 CPU，处理不过来会自动改用谱门限")
+            else tr("谱门限：只对持续的底噪（风扇、电流声）有效。不加延迟，在变声线程上算"),
+            fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
         if (dnAlgo == 0) {
             var dry by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiDnDry()) }
             Row(Modifier.padding(top = 10.dp)) { Text(tr("保留原声"), Modifier.weight(1f), fontSize = 14.sp); Text("$dry%", color = Summary) }
             Slider(value = dry.toFloat(), onValueChange = { dry = (it / 5).roundToInt() * 5; vm.setAiDnDry(dry) }, valueRange = 0f..60f, steps = 11,
                 onValueChangeFinished = { vm.commitAiTune() })
-            Text(tr("AI 降噪（GTCRN 模型）对风扇、电流嗡、键盘声都有效，在录音线程上算，不占变声的算力。保留原声越多，s / sh 等擦音和气声保得越完整，底噪也留得越多；多人说话的背景里建议不低于 20%。默认 25%"),
+            Text(tr("把没降噪的声音按这个比例混回去。越多，s / sh 等擦音和气声保得越完整，底噪也留得越多；多人说话的背景里建议不低于 20%。默认 25%"),
                 fontSize = 12.sp, color = Summary)
-            Text(tr("额外延迟 0 ms：每块末尾约 {0}–{1} ms 还没降噪完的部分直接用原声补上并淡入衔接，不等它", com.taocrypt.micmask.LiveInputDenoise.RAW_TAIL_MIN_MS, com.taocrypt.micmask.LiveInputDenoise.RAW_TAIL_MIN_MS + 16),
-                fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 4.dp))
-        } else {
-            Text(tr("轻量：原来的谱门限降噪，只对持续的底噪（风扇、电流声）有效，不加延迟，在变声的特征线程上算"),
-                fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
         }
     }
     var dnOut by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiDnOut()) }
@@ -1305,7 +1304,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         var dfBusy by remember { mutableStateOf(false) }
         var dfAsk by remember { mutableStateOf(false) }
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(0 to tr("谱门限"), 1 to tr("DeepFilterNet3（实验）")).forEach { (v, t) ->
+            listOf(0 to tr("谱门限"), 1 to "DeepFilterNet3").forEach { (v, t) ->
                 val on = dfAlgo == v
                 Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
                     .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
@@ -1321,9 +1320,20 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         Text(when {
             dfBusy -> dfProg ?: tr("准备下载…")
             dfProg != null -> dfProg!!
-            dfAlgo == 1 -> tr("DeepFilterNet3：48 kHz 全频带的 AI 降噪，对静音时的残留底噪和合成嘶声更干净，但会多 30 ms 延迟，并多占一些算力。只对 RVC 音色生效。不满意就切回谱门限")
-            else -> tr("谱门限：原来的算法，不加延迟；噪声只在你不说话时学")
+            dfAlgo == 1 -> tr("DeepFilterNet3：AI 降噪模型，对静音时的残留底噪和合成嘶声都有效。约多 30 ms 延迟，在变声线程上算，多占一些算力")
+            else -> tr("谱门限：只对持续的底噪和合成嘶声有效，噪声只在你不说话时学。不加延迟，在变声线程上算")
         }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+        if (dfAlgo == 1 && !dfBusy && dfProg == null) {
+            // DeepFilterNet3 的 atten_lim_db：0 = 不限
+            val lims = listOf(6, 9, 12, 15, 18, 24, 30, 0)
+            var lim by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiDnOutLim()) }
+            val li = lims.indexOf(lim).let { if (it < 0) lims.lastIndex else it }
+            Row(Modifier.padding(top = 10.dp)) { Text(tr("最多降噪"), Modifier.weight(1f), fontSize = 14.sp); Text(if (lim == 0) tr("不限") else "$lim dB", color = Summary) }
+            Slider(value = li.toFloat(), onValueChange = { lim = lims[it.roundToInt().coerceIn(0, lims.lastIndex)]; vm.setAiDnOutLim(lim) }, valueRange = 0f..lims.lastIndex.toFloat(), steps = lims.size - 2,
+                onValueChangeFinished = { vm.commitAiTune() })
+            Text(tr("噪声最多压低这么多，压不完的留下；人声不受影响。越小声音越自然、底噪留得越多；不限 = 尽量压干净。默认不限"),
+                fontSize = 12.sp, color = Summary)
+        }
         if (dfHave && !dfBusy) Text(tr("删除 DeepFilterNet3 模型"), Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).clickable {
             vm.df3Delete(); dfHave = false; dfAlgo = 0
         }.padding(vertical = 4.dp), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
