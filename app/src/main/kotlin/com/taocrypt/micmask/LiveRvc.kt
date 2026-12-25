@@ -984,6 +984,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     } catch (_: OutOfMemoryError) { L.w("RVC_POLYPHASE original:source_memory"); null }
                     if (snapshot == null) OrtLoad.create(env, f) { sessionOptions(th, feature) }
                     else {
+                        var setupStage = "graph_diagnostic"
                         RvcPolyphaseFailure.experimentalOrOriginal(
                             {
                                 // Only a matched structure may change the ON optimizer policy. OFF never enters here.
@@ -991,13 +992,22 @@ class LiveRvc(private val open0: (String) -> Any?) {
                                 check((CpuPin.mediaTek && !CpuPin.qualcomm) || graphs.frames == 55) { "platform_l55_required" }
                                 val config = polyOptions(th, RvcPolyphasePolicy.optimizerPolicy(CpuPin.qualcomm, graphs.frames))
                                 polyUsed = true
+                                setupStage = "materialize_source"
                                 val exact = RvcPolyphaseSource.materialize(polyDirectory(f), snapshot.bytes)
                                 check(snapshot.stamp.current()) { "source_context_changed" }
+                                setupStage = "source_ort_file_session"
                                 OrtLoad.create(env, exact.absolutePath) { polySessionOptions(config) }
                                     .also { polySource = PolySource(it, snapshot, config, graphs) }
                             },
                             { OrtLoad.create(env, f) { sessionOptions(th, feature) } },
-                            { t -> polySource = null; L.w("RVC_POLYPHASE original:byte_session_${t.javaClass.simpleName}；恢复原文件加载方式") }
+                            { t ->
+                                polySource = null
+                                // Diagnostics must not replace the original-path fallback with a second failure.
+                                runCatching {
+                                    L.w("RVC_POLYPHASE original:setup_${setupStage}_${t.javaClass.simpleName}；恢复原文件加载方式")
+                                    if (BuildConfig.DEBUG) L.e("RVC_POLYPHASE setup_failed stage=$setupStage", t)
+                                }
+                            }
                         )
                     }
                 } else OrtLoad.create(env, f) { sessionOptions(th, feature) }

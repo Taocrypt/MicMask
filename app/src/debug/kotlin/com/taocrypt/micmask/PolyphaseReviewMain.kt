@@ -29,11 +29,36 @@ object PolyphaseReviewWorker {
         require(arm in setOf("01-off", "02-on", "03-on", "04-off"))
         val root = File("/data/local/tmp/micmask-polyphase-review").canonicalFile
         check(root.path == "/data/local/tmp/micmask-polyphase-review") { "review_root" }
-        val out = File(root, arm)
+        // A distinct output generation preserves every original 256 MiB fixture result.
+        val literalOutputRoot = File(root, "prodheap-v1")
+        val outputRoot = literalOutputRoot.canonicalFile
+        check(outputRoot.path == literalOutputRoot.absolutePath && outputRoot.parentFile == root &&
+            (outputRoot.isDirectory || outputRoot.mkdir())) { "production_heap_output_root" }
+        val out = File(outputRoot, arm)
         check(!out.exists() && out.mkdir()) { "arm_already_exists_or_unwritable" }
         val started = System.nanoTime()
         val log = File(out, "events.txt")
         fun event(text: String) { synchronized(log) { val line = "${System.nanoTime() - started} $text"; log.appendText("$line\n"); println(line) } }
+        val runtime = Runtime.getRuntime()
+        val beforeMax = runtime.maxMemory()
+        // Mirror existing InjectorService.hiddenApiOnce + liftHeapLimit; do not set Xmx
+        // or construct InjectorService (which would register an injector and guard).
+        val exemptions = runCatching {
+            val vm = Class.forName("dalvik.system.VMRuntime")
+            val rt = vm.getMethod("getRuntime").invoke(null)
+            vm.getMethod("setHiddenApiExemptions", Array<String>::class.java).invoke(rt, arrayOf("L"))
+        }
+        val heapInit = runCatching {
+            val vm = Class.forName("dalvik.system.VMRuntime")
+            val rt = vm.getMethod("getRuntime").invoke(null)
+            vm.getMethod("clearGrowthLimit").invoke(rt)
+        }
+        event("stage=production_heap_init beforeMaxBytes=$beforeMax afterMaxBytes=${runtime.maxMemory()} exemptionsSucceeded=${exemptions.isSuccess} clearGrowthLimitSucceeded=${heapInit.isSuccess}")
+        exemptions.exceptionOrNull()?.let { event("heap_exemptions_error=${it.javaClass.name}:${it.message}") }
+        heapInit.exceptionOrNull()?.let {
+            File(out, "heap-init-failure.txt").writeText(it.stackTraceToString())
+            throw IllegalStateException("production_heap_initialization_failed", it)
+        }
         val models = mapOf(ModelStore.HUBERT to "hubert_dyn8.onnx", ModelStore.RMVPE to "rmvpe_q8.onnx",
             "micmask_stream_b50_qdq.onnx" to "source.onnx").mapValues { (_, name) ->
             File(root, "models/$name").canonicalFile.also {
@@ -73,7 +98,17 @@ object PolyphaseReviewWorker {
             throw t
         } finally {
             try { engine.release(); event("stage=released resources=${engine.synthesisReviewResources()}") }
-            finally { output.close(); L.sink = previousSink }
+            finally {
+                try {
+                    output.close()
+                    val status = runCatching {
+                        File("/proc/self/status").readLines().filter {
+                            it.startsWith("VmHWM:") || it.startsWith("VmRSS:")
+                        }.joinToString(";")
+                    }.getOrElse { "UNKNOWN:${it.javaClass.simpleName}" }
+                    event("stage=terminal_memory javaUsedBytes=${runtime.totalMemory() - runtime.freeMemory()} javaMaxBytes=${runtime.maxMemory()} kernelStatus=$status")
+                } finally { L.sink = previousSink }
+            }
         }
         File(out, "completed.txt").writeText("one arm; no retries; request=$enabled producedSamples=$producedSamples pushes=$pushes\n")
     }
