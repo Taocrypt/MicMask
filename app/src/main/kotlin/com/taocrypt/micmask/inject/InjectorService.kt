@@ -2551,9 +2551,14 @@ class InjectorService : Binder {
     /** 按「输入麦克风」设置选设备：1=机身麦 2=耳机麦（没插就退回机身麦）0=自动，有 USB/有线耳机麦优先 */
     private fun pickMic(warn: Boolean): android.media.AudioDeviceInfo? {
         val mics = am?.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS) ?: return null
-        val head = mics.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET || it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET }
+        // 3.0.x：外接 USB 声卡（OTG，如普拉坦 UP2）的输入多报 TYPE_USB_DEVICE(11)，以前只认 USB 耳机(22)/有线耳机(3)，自动就落回机身麦。
+        // 现在外接优先级：USB 耳机 > USB 设备（声卡）> USB 配件 > 有线耳机；每次选麦把全部输入设备记一行，方便看系统报了什么
+        if (warn) slog('I', "可用输入设备：" + mics.joinToString("；") { "${it.id}/${it.type}/${it.productName}" })
+        val head = listOf(android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
+            android.media.AudioDeviceInfo.TYPE_USB_ACCESSORY, android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET)
+            .firstNotNullOfOrNull { t -> mics.firstOrNull { it.type == t } }
         val builtin = mics.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC }
-        if (warn && tuneMic == 2 && head == null) slog('W', "输入麦克风选了耳机麦，但没找到 USB/有线耳机麦 → 用机身麦")
+        if (warn && tuneMic == 2 && head == null) slog('W', "输入麦克风选了耳机麦，但没找到 USB 耳机 / USB 声卡 / 有线耳机麦 → 用机身麦")
         // phone15：蓝牙耳机（SCO / LE Audio）。没连上就回退「自动」（有线/USB 耳机麦优先，否则机身麦）；「自动」不主动选蓝牙（行为不变）
         // round11 P0：本次变声里蓝牙耳机麦已判定全 0 并回退 → 按「自动」选
         // 2.1.4-alpha.2 B2：按需占用时，目标停录后（btParked）和重新建链中（btPendingNs）按「自动」选，机身麦顶上
