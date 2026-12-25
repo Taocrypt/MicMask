@@ -281,6 +281,7 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                     Switch(checked = st.accMonOnly, onCheckedChange = { vm.setAccMonOnly(it) }, modifier = Modifier.scale(0.85f))
                 }
                 Text(tr("耳返开着时，抓到的音乐不再外放、只送进耳返；关掉耳返、关掉这个开关或停止抓取就恢复外放。切换时音乐会断一下"), fontSize = 12.sp, color = summary)
+                if (st.accMonOnly && !st.liveMonitor) Text(tr("耳返没开：伴奏仍会外放，打开耳返后才只进耳返。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("耳返也混入抓取的伴奏"), Modifier.weight(1f), fontSize = 13.sp)
                     Switch(checked = m[ConsoleMix.P_CAP_MON] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_CAP_MON, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))

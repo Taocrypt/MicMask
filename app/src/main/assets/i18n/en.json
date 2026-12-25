@@ -3071,5 +3071,6 @@
   "使用所选外接设备；拔掉时暂用自动，插回后自动切回": "Use the selected external device; falls back to Auto when unplugged and switches back when plugged in again",
   "插着外接麦克风（USB 耳机、USB 声卡、有线耳机）时优先使用，否则用机身麦": "Prefer an external mic (USB headset, USB audio interface, wired headset) when connected, otherwise the phone mic",
   "伴奏只进耳返（不外放）": "Backing track to monitor only (no speaker)",
-  "耳返开着时，抓到的音乐不再外放、只送进耳返；关掉耳返、关掉这个开关或停止抓取就恢复外放。切换时音乐会断一下": "While monitoring is on, captured music stops playing out loud and goes only to the monitor; turning off monitoring, this switch, or capture restores normal playback. Music drops out briefly when switching"
+  "耳返开着时，抓到的音乐不再外放、只送进耳返；关掉耳返、关掉这个开关或停止抓取就恢复外放。切换时音乐会断一下": "While monitoring is on, captured music stops playing out loud and goes only to the monitor; turning off monitoring, this switch, or capture restores normal playback. Music drops out briefly when switching",
+  "耳返没开：伴奏仍会外放，打开耳返后才只进耳返。": "Monitoring is off: the backing track still plays out loud. Turn on monitoring to send it to the monitor only."
 }
