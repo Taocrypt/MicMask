@@ -1357,6 +1357,23 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             else if (npuHave) tr("合成器最后一段交给骁龙 NPU；每个音色首次使用要编译约 10 秒，出错自动改用 CPU") else tr("还没下载 NPU 组件，先用 CPU")
         else -> tr("加载时各方式都测一次，选最快的")
     }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+    var synthesisOptimized by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiSynthesisOptimized()) }
+    Text(tr("AI合成算法"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(tr("原版"), tr("优化（实验）")).forEachIndexed { i, label ->
+            val selected = synthesisOptimized == (i == 1)
+            Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
+                .background(if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
+                .clickable { synthesisOptimized = i == 1; vm.setAiSynthesisOptimized(i == 1); vm.commitAiTune() },
+                contentAlignment = Alignment.Center) {
+                Text(label, fontSize = 13.sp, color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+            }
+        }
+    }
+    Text(tr("下次开始变声生效。优化仅尝试手选 ORT 整图：天玑可尝试 250/300/500ms 的匹配模型，骁龙及其他平台限 500ms；校验失败或本机没有收益时用原版。加载会更慢、占用更多内存，实际结果见运行状态。"),
+        fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
+    if (synthesisOptimized && !com.taocrypt.micmask.inject.MicInjector.polyphaseSupported())
+        Text(tr("尚未确认当前服务支持优化，实际使用原版。"), fontSize = 12.sp, color = Summary)
     F0Algo(vm)
     if (npuArch != null) {
         SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT / 音高用 NPU"),

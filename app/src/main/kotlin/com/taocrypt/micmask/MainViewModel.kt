@@ -1095,7 +1095,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val tu = _state.value
         val e = LiveRvc { canon -> ModelStore.engineLocate(ctx, voice, canon) }
         e.pickCache = File(ctx.filesDir, "pick_node_$voice.txt")
-        e.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); e.setVocoder(aiTuneVoc())
+        e.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); e.setVocoder(aiTuneVoc()); e.requestSynthesisOptimization(aiSynthesisOptimized())
         e.indexRate = aiIndex(); e.protect = aiProtect(); e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo(); e.phaseLock = aiPhaseLock()
         e.semis = prefs.getFloat("ai_semis", 0f)
         return object : com.taocrypt.micmask.link.LinkHub.VcEngine {
@@ -1193,7 +1193,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 当前转换参数的签名：AI=音色+音高+档位，普通=音调+效果 */
     private fun clipSig(mode: Int): String {
         val st = _state.value
-        return if (mode == 0) "0|${ModelStore.currentVoice(ctx)}|${prefs.getFloat("ai_semis", 0f)}|${st.aiTier}|${st.aiGate}|${st.aiFeatTh}|${st.aiSynTh}|${aiIndex()}"
+        return if (mode == 0) "0|${ModelStore.currentVoice(ctx)}|${prefs.getFloat("ai_semis", 0f)}|${st.aiTier}|${st.aiGate}|${st.aiFeatTh}|${st.aiSynTh}|${aiIndex()}|${aiSynthesisOptimized()}"
         else "1|${st.pitchSemis}|${st.fx.joinToString(",")}"
     }
 
@@ -1233,6 +1233,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             LiveRvc { canon -> ModelStore.engineLocate(ctx, voice, canon) }
                                 .also { it.pickCache = File(ctx.filesDir, "pick_clip_$voice.txt"); it.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); it.setVocoder(aiTuneVoc()); clipEngine = it; clipEngineVoice = voice }
                         }
+                        e.requestSynthesisOptimization(aiSynthesisOptimized())
                         e.indexRate = aiIndex(); e.protect = aiProtect(); e.setVocoder(aiTuneVoc())
                         e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo()
                         if (e.phaseLock != aiPhaseLock()) { e.phaseLock = aiPhaseLock(); e.release() }
@@ -2495,6 +2496,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneAdpf = aiAdpfTight()
         inj.tuneSched = com.taocrypt.micmask.RvcSched.pack(aiSchedMode(), aiBacklog(), aiNpuGrey())
         inj.tuneVoc = aiTuneVoc()
+        inj.tunePolyphase = aiSynthesisOptimized()
         inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnAlgo = aiDnAlgo(); inj.tuneDnDry = aiDnDry(); inj.tuneDnOut = aiDnOut()
         inj.tuneMic = aiMic()
         inj.tuneBtLazy = btLazy()
@@ -3613,7 +3615,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * 回出厂值并存回当前音色，其他音色的单独配置不动；音高 ai_semis 与增益 ai_gain 不动。
      * [clearAllVoices] = 同时清除所有音色的单独配置；当前音色随即以恢复默认后的值重新建立配置（「已配置」只留当前音色），其他音色下次切换时再按「沿用」重新建立
      */
+    private var synthesisInvalidLogged = false
+    fun aiSynthesisOptimized(): Boolean {
+        val value = prefs.all["ai_synthesis_algorithm"]
+        if (value != null && value != "original" && value != "optimized" && !synthesisInvalidLogged) {
+            synthesisInvalidLogged = true; L.w("AI合成算法保存值无效，按原版处理")
+        }
+        return RvcPolyphasePolicy.requested(value)
+    }
+    fun setAiSynthesisOptimized(enabled: Boolean) {
+        prefs.edit().putString("ai_synthesis_algorithm", if (enabled) "optimized" else "original").apply()
+        com.taocrypt.micmask.inject.MicInjector.tunePolyphase = enabled
+        // Request only: the service snapshots it at the next start, never a live hot switch.
+    }
+
     fun resetAiTune(clearAllVoices: Boolean = false) {
+        setAiSynthesisOptimized(false)
         // 全局项
         setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiVocoder(0); setAiHubNpu(false); setAiFusedNeon(false)
         // alpha.31：调度诊断几项回到「自动 + 按平台默认」（清掉键，默认跟着调度路径走）
