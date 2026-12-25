@@ -1180,7 +1180,7 @@
   "外放时打开耳返？": "Turn on the monitor while on speaker?",
   "实验功能，已开：消除耳返/录制预览外放进麦克风的回声；通话录音源的系统回声消除确实生效时、或耳返关闭时自动旁路。消不掉 QQ 等应用外放出来的对方声音，外放请戴耳机": "Experimental, on: removes echo of the monitor / recording preview leaking from the speaker into the mic; bypassed automatically when the call source's system echo canceller is actually active, or when the monitor is off. It cannot remove the other person's voice played by QQ or other apps on the speaker — please use headphones on speaker",
   "现在没有戴耳机。耳返会从扬声器放出变声后的声音，再被麦克风收进去，容易啸叫或产生回音，对方也会听到。建议先戴耳机。": "No headphones are connected. The monitor will play your changed voice from the speaker, where the mic picks it up again — this easily causes howling or echo that the other person will hear too. Headphones are recommended.",
-  "默认关闭，外放耳返时可打开试试": "Off by default. Try it when monitoring through the speaker",
+  "实验功能，外放耳返时可打开试试": "Experimental. Try it when monitoring through the speaker",
   "声纹聚焦模型还没下载": "Voice focus models are not downloaded yet",
   "有效语音不足：请离麦克风近一些，用平常的音量连续说话后重试": "Not enough usable speech: move closer to the mic, speak continuously at your normal volume, and try again",
   "声纹聚焦模型": "Voice focus models",
