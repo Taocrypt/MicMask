@@ -3084,7 +3084,7 @@
   "下载 LocalVQE 模型": "Download LocalVQE model",
   "需要从已添加的模型仓库额外下载约 2.9 MB 的模型（Apache-2.0，来自 LocalAI-io/LocalVQE），下载后校验完整性，只存在本机。": "This downloads an extra ~2.9 MB model from your added model repositories (Apache-2.0, from LocalAI-io/LocalVQE). It is verified after download and stays on this device.",
   "GTCRN 已因超时自动关闭：本机处理不过来，本次改用谱门限，声音不断。关掉再打开输入降噪可重试。": "GTCRN turned off after timing out: this device can't keep up, so spectral gating is used for now and audio keeps flowing. Turn input denoise off and on again to retry.",
-  "GTCRN：AI 降噪，风扇、电流嗡、键盘声都能降。RVC 音色不加延迟，声纹音色多约 16 ms；较吃 CPU，跟不上会自动改用谱门限": "GTCRN: AI denoise, handles fans, electrical hum and keyboard noise. No added latency for RVC voices, about 16 ms for voiceprint voices; fairly CPU-heavy, switches to spectral gating automatically if the device can't keep up",
+  "GTCRN：AI 降噪，风扇、电流嗡、键盘声都能降。声纹音色多约 16 ms 延迟，较吃 CPU": "GTCRN: AI denoise, removes fans, electrical hum and keyboard noise. About 16 ms more latency for voiceprint voices, fairly CPU-heavy",
   "谱门限：只降持续底噪（风扇、电流声），不加延迟": "Spectral gating: only removes steady background noise (fans, electrical hum), no added latency",
   "越多，擦音和气声越完整，底噪也留得越多。默认 25%": "Higher keeps s / sh sounds and breath more intact but leaves more noise. Default 25%",
   "DeepFilterNet3：AI 降噪，静音时的底噪和合成嘶声都能降。多约 30 ms 延迟，较吃 CPU": "DeepFilterNet3: AI denoise, removes background noise in pauses and synthesis hiss. About 30 ms more latency, fairly CPU-heavy",
