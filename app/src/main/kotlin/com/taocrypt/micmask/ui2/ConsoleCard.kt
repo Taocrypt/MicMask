@@ -134,7 +134,7 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
                 ModHeadTitle((if (open) "▾ " else "▸ ") + tr("调音台"), emptyList())
                 LatencyChip(tr("{0} ms", if (st.accSrc != 0 && mt != null) mt.delayMs else 0))
                 Switch(checked = st.consoleFloat, onCheckedChange = {
-                    vm.setConsoleFloat(it)
+                    vm.setConsoleFloat(it); if (it) setOpen(true)   // 与其他模块卡一致：打开开关自动展开
                     if (it && !pf.getBoolean("cm_float_tip_off", false)) floatTip = true
                 })
             }
