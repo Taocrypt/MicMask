@@ -42,6 +42,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
      * FCPE 只做后两项。实时默认开，即时生效（特征线程下一块起）
      */
     @Volatile var f0Cleanup = true
+    /**
+     * 咬字增强 0..1（core OnsetBoost，移植自 RVC Studio）：只给送进 HuBERT 的 16 kHz 窗口副本提升弱字头（满额约 10 dB × 本值），
+     * 音高、静音门限、响度跟随仍用原始输入。默认 0 = 关，即时生效
+     */
+    @Volatile var onsetBoost = 0f
     /** 响度跟随 0..1（RVC rms_mix_rate 取 1-x）：输出音量包络向原声靠 */
     @Volatile var rmsFollow = 0f
     /** 共振峰偏移（半音，-6..6）：音高不变，只移音色的共振峰 */
@@ -2347,7 +2352,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val tH = System.nanoTime()
                 val pr = protect
                 val keepRaw = index != null && indexRate > 0.01f && pr < 0.5f
-                val hub = runHubert(a16, index, indexRate, keepRaw = keepRaw, liveBlockMs = BLOCK * 10)
+                // 咬字增强：只改 HuBERT 输入副本（a16 原样留给下面的音高）
+                val ob = onsetBoost
+                val hubIn = if (ob > 0f) micmask.core.OnsetBoost.apply(a16, ob) else a16
+                val hub = runHubert(hubIn, index, indexRate, keepRaw = keepRaw, liveBlockMs = BLOCK * 10)
                 val phone = hub.phone; val idxMs = hub.indexMs
                 val tR = System.nanoTime()
                 val f0All = runF0(a16, if (adv % 3 == 0) adv / 3 else 0, inEnd, liveBlockMs = BLOCK * 10)

@@ -1202,7 +1202,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     Row(Modifier.fillMaxWidth().padding(top = 14.dp).clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(tr("高级"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-        val custom = st.aiGate != com.taocrypt.micmask.LiveRvc.GATE_DB || (!mv2 && (st.aiTier != 0 || st.aiFeatTh != 3 || st.aiSynTh != 4 || vm.aiVocoder() != 0 || vm.aiHubNpu() || !vm.aiF0Clean() ||
+        val custom = st.aiGate != com.taocrypt.micmask.LiveRvc.GATE_DB || (!mv2 && (st.aiTier != 0 || st.aiFeatTh != 3 || st.aiSynTh != 4 || vm.aiVocoder() != 0 || vm.aiHubNpu() || !vm.aiF0Clean() || vm.aiOnsetBoost() != 0 ||
             vm.indexCap() != com.taocrypt.micmask.IndexConvert.CAP_DEFAULT || vm.aiSchedCustom()))
         if (!open && custom) Text(tr("已自定义  "), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
         Text(if (open) tr("收起") else tr("展开"), fontSize = 13.sp, color = Summary)
@@ -1357,8 +1357,18 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             }
         }
     }
-    // 导入 .index 时保留多少条检索向量：1 万（默认，与旧版一致）/ 3 万 / 全部（按本机内存自动限制）
     if (!mv2) {
+    // 咬字增强 / 音高后处理（移植自 RVC Studio）：只对 RVC 音色
+    var onset by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiOnsetBoost()) }
+    Row(Modifier.padding(top = 14.dp)) { Text(tr("咬字增强"), Modifier.weight(1f), fontSize = 14.sp)
+        Text(if (onset == 0) tr("关") else "$onset%", color = Summary) }
+    Slider(value = onset.toFloat(), onValueChange = { onset = ((it / 10f).roundToInt() * 10).coerceIn(0, 100); vm.setAiOnsetBoost(onset) },
+        valueRange = 0f..100f, steps = 9, onValueChangeFinished = { vm.commitAiTune() })
+    Text(tr("快读、轻声时字头（送气、鼻音、短促辅音）容易被吞或发糊时调高：只加强送进内容模型的弱字头，不改音高和音量。默认关，可边说边对比"), fontSize = 12.sp, color = Summary)
+    var f0c by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiF0Clean()) }
+    SwitchPreference(checked = f0c, onCheckedChange = { f0c = it; vm.setAiF0Clean(it) }, title = tr("音高后处理"),
+        summary = tr("轻声、气声处不再突然掉到低八度，修补 30 ms 内的音高断点和单帧跳八度；真正的清辅音保持不变。默认开，即时生效"))
+    // 导入 .index 时保留多少条检索向量：1 万（默认，与旧版一致）/ 3 万 / 全部（按本机内存自动限制）
     var icap by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.indexCap()) }
     Text(tr("检索条数上限（导入时）"), Modifier.padding(top = 14.dp), fontSize = 14.sp)
     Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1417,9 +1427,6 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         else -> tr("加载时各方式都测一次，选最快的")
     }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
     F0Algo(vm)
-    var f0c by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiF0Clean()) }
-    SwitchPreference(checked = f0c, onCheckedChange = { f0c = it; vm.setAiF0Clean(it) }, title = tr("音高后处理"),
-        summary = tr("轻声、气声处不再突然掉到低八度，修补 30 ms 内的音高断点和单帧跳八度；真正的清辅音保持不变。默认开，即时生效"))
     if (npuArch != null) {
         SwitchPreference(checked = hubNpu, onCheckedChange = { hubNpu = it; vm.setAiHubNpu(it); vm.commitAiTune() }, title = tr("HuBERT / 音高用 NPU"),
             summary = if (!npuHave) tr("还没下载 NPU 组件，先用 CPU")
@@ -1531,6 +1538,7 @@ private fun aiCustomNames(vm: MainViewModel, st: UiState, mv2: Boolean): List<St
     if (!mv2 && vm.aiVocoder() != 0) add(tr("声码器"))
     if (!mv2 && vm.aiHubNpu()) add(tr("HuBERT / 音高用 NPU"))
     if (!mv2 && !vm.aiF0Clean()) add(tr("音高后处理"))
+    if (!mv2 && vm.aiOnsetBoost() != 0) add(tr("咬字增强"))
     if (!mv2 && vm.indexCap() != com.taocrypt.micmask.IndexConvert.CAP_DEFAULT) add(tr("检索条数上限（导入时）"))
     if (!mv2 && vm.aiSchedCustom()) add(tr("调度诊断"))
     if (vm.aiRms() > 0.01f) add(tr("响度跟随"))
