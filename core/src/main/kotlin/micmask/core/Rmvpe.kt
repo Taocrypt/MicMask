@@ -21,22 +21,28 @@ object Rmvpe {
      * @param hidden (T, 360) 模型输出的 salience
      * @return f0 (T,) 单位 Hz，未发声帧为 0
      */
-    fun decode(hidden: Array<FloatArray>, thred: Double = 0.03): FloatArray =
-        FloatArray(hidden.size) { decodeFrame(hidden[it], 0, thred) }
+    fun decode(hidden: Array<FloatArray>, thred: Double = 0.03, conf: FloatArray? = null): FloatArray =
+        FloatArray(hidden.size) { decodeFrame(hidden[it], 0, thred, conf, it) }
 
-    /** ORT already supplies contiguous salience rows, including trailing padded frames. */
-    fun decode(flat: FloatArray, frames: Int, stride: Int, thred: Double = 0.03): FloatArray {
+    /**
+     * ORT already supplies contiguous salience rows, including trailing padded frames.
+     * [conf] 非空时（长度 ≥ [frames]）同时写入每帧 salience 峰值（RVC Studio 的 max_prob），给 [F0Cleanup.gateByConf] 用；
+     * f0 结果与不传时逐位相同。
+     */
+    fun decode(flat: FloatArray, frames: Int, stride: Int, thred: Double = 0.03, conf: FloatArray? = null): FloatArray {
         require(frames >= 0 && stride >= N_CLASS && frames.toLong() * stride <= flat.size)
-        return FloatArray(frames) { decodeFrame(flat, it * stride, thred) }
+        require(conf == null || conf.size >= frames)
+        return FloatArray(frames) { decodeFrame(flat, it * stride, thred, conf, it) }
     }
 
-    private fun decodeFrame(row: FloatArray, offset: Int, thred: Double): Float {
+    private fun decodeFrame(row: FloatArray, offset: Int, thred: Double, conf: FloatArray? = null, idx: Int = 0): Float {
         var best = 0
         var peak = row[offset]
         for (i in 1 until N_CLASS) {
             val v = row[offset + i]
             if (v > peak) { peak = v; best = i }
         }
+        if (conf != null) conf[idx] = peak
         if (peak <= thred) return 0f
         var weighted = 0.0
         var weight = 0.0

@@ -37,6 +37,11 @@ import kotlin.math.sqrt
 class LiveRvc(private val open0: (String) -> Any?) {
     /** 相位锁定（重载生效）：合成器换成 PhaseLock 改写版 */
     @Volatile var phaseLock = false
+    /**
+     * F0 后处理（core F0Cleanup，移植自 RVC Studio）：RMVPE 置信度门控压半频塌陷 + ≤30 ms 短断层桥接 + 孤立八度跳变清理；
+     * FCPE 只做后两项。实时默认开，即时生效（特征线程下一块起）
+     */
+    @Volatile var f0Cleanup = true
     /** 响度跟随 0..1（RVC rms_mix_rate 取 1-x）：输出音量包络向原声靠 */
     @Volatile var rmsFollow = 0f
     /** 共振峰偏移（半音，-6..6）：音高不变，只移音色的共振峰 */
@@ -2347,6 +2352,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val tR = System.nanoTime()
                 val f0All = runF0(a16, if (adv % 3 == 0) adv / 3 else 0, inEnd, liveBlockMs = BLOCK * 10)
                 check(f0All.isNotEmpty() && f0All.all { it.isFinite() && it >= 0f }) { "基频输出无效" }
+                if (f0Cleanup) cleanF0(f0All, id, trace)
                 val tE = System.nanoTime()
                 lastFeatT = tE
                 val f0 = FloatArray(T) { i -> f0All[minOf(i + 1, f0All.size - 1)] }
@@ -2847,6 +2853,25 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
     }
 
+    /** RMVPE 最近一次解码的逐帧 salience 峰值（runRmvpe 写、特征线程读；FCPE 时 [rmConfN] = 0） */
+    private var rmConf = FloatArray(0)
+    private var rmConfN = 0
+    /** 置信度门控的跨块参考音高（特征线程独占） */
+    private val f0Gate = micmask.core.F0Cleanup.GateState()
+
+    /** F0 后处理（特征线程，原地改 [f0All]，在取 f0[i] = f0All[i+1] 之前做，整窗处理以便看到块边界两侧） */
+    private fun cleanF0(f0All: FloatArray, id: Long, trace: Boolean) {
+        val st = if (rmConfN == f0All.size) micmask.core.F0Cleanup.rmvpe(f0All, rmConf, f0Gate) else micmask.core.F0Cleanup.fcpe(f0All)
+        if (trace && (st.gated or st.bridged or st.despiked) != 0)
+            L.m("live 块#$id F0 后处理：门控 ${st.gated} 桥接 ${st.bridged} 去毛刺 ${st.despiked} 帧")
+    }
+
+    private fun confBuf(frames: Int): FloatArray {
+        if (rmConf.size < frames) rmConf = FloatArray(frames)
+        rmConfN = frames
+        return rmConf
+    }
+
     /** 音高：按当前音高会话走 RMVPE 或 FCPE，输出同为 100 帧/秒的 f0（Hz，0 = 清音），1.02 s 窗口 103 帧 */
     private fun runF0(x16: FloatArray, advance: Int = 0, captureEnd: Long? = null, liveBlockMs: Int = 0): FloatArray {
         val p = f0!!
@@ -2934,6 +2959,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val sh = (o.info as TensorInfo).shape
                 val tt = sh[1].toInt(); val d = sh[2].toInt()
                 val all = FloatArray(tt * d); o.floatBuffer.get(all)
+                rmConfN = 0
                 return Fcpe.decode(all, tt)
             }
         }
@@ -2959,7 +2985,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                     } else if (n == 1) L.e("live NPU 音高推理出错（第 $n 次），这块用 CPU，下块重试 NPU；${npuFailCtx()}", e)
                     else L.w("live NPU 音高推理出错（连续第 $n 次，${e.javaClass.simpleName}: ${e.message}），这块用 CPU")
                 }.getOrNull()
-                if (r != null) return Rmvpe.decode(r, frames, 360)
+                if (r != null) return Rmvpe.decode(r, frames, 360, conf = confBuf(frames))
             } else if (mtkRmWarnT != total) { mtkRmWarnT = total; L.w("live 天玑 NPU 音高：本次 ${total} 帧与图（${rm.t} 帧）不同，这段用 CPU") }
         }
         val name = s.inputNames.first()
@@ -2969,7 +2995,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val d = (o.info as TensorInfo).shape[2].toInt()
                 val all = o.floatBuffer.takeCopiedFloats()
                 require(all.size.toLong() >= total.toLong() * d) { "RMVPE 输出长度不足" }
-                return Rmvpe.decode(all, frames, d)
+                return Rmvpe.decode(all, frames, d, conf = confBuf(frames))
             }
         }
     }

@@ -31,6 +31,11 @@ data class RvcConfig(
     val captureDebug: Boolean = false,
     /** 输出峰值归一化到 0.95（默认，与以前相同）；文件变声分段拼接时关掉，由调用方整段统一归一化，避免段与段音量跳变 */
     val normalize: Boolean = true,
+    /**
+     * F0 后处理（[F0Cleanup]：置信度门控 + ≤30 ms 短断层桥接 + 孤立八度跳变清理）。
+     * 文件变声默认关，保持与官方 RVC 输出一致；实时默认开（LiveRvc.f0Cleanup）
+     */
+    val f0Cleanup: Boolean = false,
 )
 
 /**
@@ -57,6 +62,10 @@ class RvcPipeline(
 
     /** 分阶段耗时（毫秒），用于性能归因 */
     val timings = LinkedHashMap<String, Long>()
+
+    /** 上次 [convert] 的 F0 后处理统计（[RvcConfig.f0Cleanup] 关时为 null） */
+    var lastF0Stats: F0Cleanup.Stats? = null
+        private set
 
     /** net_g 的固定块长（帧），来自模型输入的静态维度 */
     val blockFrames: Int by lazy {
@@ -135,7 +144,12 @@ class RvcPipeline(
         t = System.nanoTime()
         val mel = Mel.logMel(audio16k)
         val tMel = System.nanoTime()
-        val f0 = runRmvpeModel(mel, audio16k.size, cap)
+        val conf = if (cfg.f0Cleanup) FloatArray(mel[0].size) else null
+        val f0 = runRmvpeModel(mel, audio16k.size, cap, conf)
+        if (cfg.f0Cleanup) {
+            if (cap) debug["f0_raw"] = f0.copyOf()
+            lastF0Stats = F0Cleanup.wholeFile(f0, conf)
+        } else lastF0Stats = null
         val tRmvpe = System.nanoTime()
         timings["mel"] = (tMel - t) / 1_000_000
         timings["rmvpe"] = (tRmvpe - tMel) / 1_000_000
@@ -197,7 +211,7 @@ class RvcPipeline(
         }
     }
 
-    private fun runRmvpeModel(mel: Array<FloatArray>, audioLen: Int, cap: Boolean): FloatArray {
+    private fun runRmvpeModel(mel: Array<FloatArray>, audioLen: Int, cap: Boolean, conf: FloatArray? = null): FloatArray {
         val nMels = mel.size
         val frames = mel[0].size
         val (flat, totalFrames) = Rmvpe.padMel(mel)
@@ -213,7 +227,7 @@ class RvcPipeline(
                 val all = FloatArray(totalFrames * d)
                 outT.floatBuffer.get(all)
                 if (cap) debug["rmvpe_hidden"] = all.copyOf(frames * d)
-                return Rmvpe.decode(all, frames, d)
+                return Rmvpe.decode(all, frames, d, conf = conf)
             }
         }
     }

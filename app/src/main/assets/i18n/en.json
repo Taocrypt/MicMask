@@ -3353,5 +3353,7 @@
   "已取消导出（已导出 {0} 条）": "Export canceled ({0} exported)",
   "M4A 导出失败：{0}": "M4A export failed: {0}",
   "先下载 NPU 组件": "Download the NPU components first",
-  "取消导出": "Cancel export"
+  "取消导出": "Cancel export",
+  "音高后处理": "Pitch cleanup",
+  "轻声、气声处不再突然掉到低八度，修补 30 ms 内的音高断点和单帧跳八度；真正的清辅音保持不变。默认开，即时生效": "Stops soft or breathy syllables from dropping an octave, patches pitch dropouts under 30 ms and single-frame octave jumps; real voiceless consonants are left alone. On by default, applies immediately"
 }

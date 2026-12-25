@@ -81,6 +81,7 @@ fun main(args: Array<String>) {
     var useRefRnd = true
     var indexRate = 0.3f
     var skipNetG = false
+    var f0Clean = false
 
     var i = 0
     while (i < args.size) {
@@ -93,6 +94,7 @@ fun main(args: Array<String>) {
             "--index-rate" -> indexRate = args[++i].toFloat()
             "--random-rnd" -> useRefRnd = false
             "--skip-netg" -> skipNetG = true
+            "--f0-clean" -> f0Clean = true
             else -> error("未知参数 ${args[i]}")
         }
         i++
@@ -161,6 +163,7 @@ fun main(args: Array<String>) {
         topK = 8,
         seed = 1234L,
         captureDebug = true,
+        f0Cleanup = f0Clean,
     )
 
     if (skipNetG) {
@@ -176,6 +179,7 @@ fun main(args: Array<String>) {
     say("net_g 输入名映射: ${pipe.resolvedNetGInputs()}")
     say("--- 分阶段耗时 (ms) ---")
     for ((k, v) in pipe.timings) say("  %-8s %d".format(k, v))
+    pipe.lastF0Stats?.let { say("F0 后处理：门控 ${it.gated} 桥接 ${it.bridged} 去毛刺 ${it.despiked} 帧（f0 与参考对比会因此偏离，属预期）") }
 
     Wav.writeF32(File(outDir, "out_40000.f32"), out)
     say("输出 %d samples -> %s".format(out.size, File(outDir, "out_40000.f32")))

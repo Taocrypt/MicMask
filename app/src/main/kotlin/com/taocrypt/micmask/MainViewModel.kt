@@ -1523,6 +1523,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         e.pickCache = File(ctx.filesDir, "pick_node_$voice.txt")
         e.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); e.setVocoder(aiTuneVoc())
         e.indexRate = aiIndex(); e.protect = aiProtect(); e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo(); e.phaseLock = aiPhaseLock()
+        e.f0Cleanup = aiF0Clean()
         e.semis = prefs.getFloat("ai_semis", 0f)
         return object : com.taocrypt.micmask.link.LinkHub.VcEngine {
             private val inq = java.util.ArrayDeque<ShortArray>()
@@ -1660,7 +1661,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 .also { it.pickCache = File(ctx.filesDir, "pick_clip_$voice.txt"); it.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); it.setVocoder(aiTuneVoc()); clipEngine = it; clipEngineVoice = voice }
                         }
                         e.indexRate = aiIndex(); e.protect = aiProtect(); e.setVocoder(aiTuneVoc())
-                        e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo()
+                        e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo(); e.f0Cleanup = aiF0Clean()
                         if (e.phaseLock != aiPhaseLock()) { e.phaseLock = aiPhaseLock(); e.release() }
                         e.semis = prefs.getFloat("ai_semis", 0f)
                         // 高频补全（默认关）：声纹音色录播转换时整段补到 48 kHz 全频带
@@ -2934,6 +2935,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneBtLazy = btLazy()
         inj.tuneFirstSpeechGuard = aiFirstSpeechGuard()
         inj.tuneBwe = BweSr.liveMode(ctx)
+        inj.tuneF0Clean = aiF0Clean()
         inj.tuneAec = aecMode()
         inj.tuneCallRecycle = callRecycle()
         syncVp()
@@ -3181,6 +3183,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         commitAiTune()
     }
     fun aiPhaseLock(): Boolean = prefs.getBoolean("ai_phase_lock", false)
+    /**
+     * F0 后处理（pref ai_f0_clean，默认开）：RMVPE 置信度门控 + ≤30 ms 短断层桥接 + 孤立八度跳变清理（FCPE 只做后两项），
+     * 移植自 RVC Studio。全局项，不进音色独立配置；即时生效
+     */
+    fun aiF0Clean(): Boolean = prefs.getBoolean("ai_f0_clean", true)
+    fun setAiF0Clean(on: Boolean) {
+        prefs.edit().putBoolean("ai_f0_clean", on).apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneF0Clean = on; clipEngine?.f0Cleanup = on
+        L.i("UI F0 后处理 → ${if (on) "开" else "关"}")
+        commitAiTune()
+    }
     /**
      * 首句缓冲保护（PR #9，实验，pref ai_first_speech_guard，默认关）：静音期给输出缓冲留够「特征 + 合成」的余量，减少静音后开口第一句被吞；
      * 代价是静音→开口延迟略增（最多约一个块长）。只对骁龙生效（非骁龙界面不显示、shell 不启用）。全局项，不进音色独立配置
@@ -4153,6 +4166,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         syncSched()
         // 首句缓冲保护（PR #9，实验）：清掉键 = 关
         prefs.edit().remove("ai_first_speech_guard").apply(); com.taocrypt.micmask.inject.MicInjector.tuneFirstSpeechGuard = false
+        // F0 后处理：清掉键 = 开（默认）
+        prefs.edit().remove("ai_f0_clean").apply(); com.taocrypt.micmask.inject.MicInjector.tuneF0Clean = true; clipEngine?.f0Cleanup = true
         setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).remove("ai_dn_algo").remove("ai_dn_dry").remove("ai_dn_out_algo").remove("ai_dn_out_lim").apply()
         com.taocrypt.micmask.inject.MicInjector.tuneDnOutAlgo = 0; com.taocrypt.micmask.inject.MicInjector.tuneDnOutLim = 0

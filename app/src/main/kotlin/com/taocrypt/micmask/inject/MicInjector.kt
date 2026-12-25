@@ -1556,6 +1556,8 @@ object MicInjector {
     @Volatile var tuneFirstSpeechGuard = false
     /** MeanVC2 高频补全开关 / 引擎（BweSr.liveMode：0 关 1 自动 2 LavaSR 3 NovaSR），变声中改了经 pushTune 实时下发 */
     @Volatile var tuneBwe = 0
+    /** F0 后处理（LiveRvc.f0Cleanup，移植自 RVC Studio）：默认开，即时生效 */
+    @Volatile var tuneF0Clean = true
     /** 输入降噪在 tune 包里仍占原来那个 int：0 = 关，1 = 轻量（旧版 shell 读到非 0 就按 TorchGate 开），2 + 保留原声% = GTCRN */
     private fun dnInCode(): Int = if (!tuneDnIn) 0 else if (tuneDnAlgo == 1) 1 else 2 + tuneDnDry.coerceIn(0, 100)
     private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(dnInCode()); d.writeInt(if (!tuneDnOut) 0 else if (tuneDnOutAlgo == 1) (if (tuneDnOutLim in 1..60) 100 + tuneDnOutLim else 2) else 1); d.writeInt(tuneMic)
@@ -1584,6 +1586,8 @@ object MicInjector {
         d.writeInt(tuneBwe)
         // 输入通道「指定设备」（3.0.x）：追加在高频补全之后；旧版 shell 读完高频补全就停，忽略此字段（mode 4 按自动）
         d.writeString(tuneMicDev)
+        // F0 后处理：追加在指定设备之后；旧版 shell 读完指定设备就停，忽略此字段（旧版本来就没有后处理）
+        d.writeInt(if (tuneF0Clean) 1 else 0)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,
