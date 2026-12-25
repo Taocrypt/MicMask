@@ -1526,6 +1526,8 @@ object MicInjector {
     @Volatile var tuneDnOut = false
     /** 输入麦克风 0=自动（有耳机麦用耳机麦）1=机身麦 2=耳机麦（USB/有线） */
     @Volatile var tuneMic = 0
+    /** 3.0.x：输入通道 = 指定设备（tuneMic 4）时的设备「类型|名称」，见 MicPick */
+    @Volatile var tuneMicDev = ""
     /** 声纹门限：开关、阈值、录入的声纹嵌入（null = 未录入，shell 侧不拦截） */
     @Volatile var tuneVpOn = false
     @Volatile var tuneVpThr = com.taocrypt.micmask.SpeakerGate.DEFAULT_THR
@@ -1573,6 +1575,8 @@ object MicInjector {
         d.writeInt(if (tuneFirstSpeechGuard) 1 else 0)
         // MeanVC2 高频补全开关 / 引擎：追加在首句缓冲保护之后；旧版 shell 读完首句缓冲保护就停，忽略此字段（按送到的模型文件走）
         d.writeInt(tuneBwe)
+        // 输入通道「指定设备」（3.0.x）：追加在高频补全之后；旧版 shell 读完高频补全就停，忽略此字段（mode 4 按自动）
+        d.writeString(tuneMicDev)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,

@@ -3421,24 +3421,53 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
             if (!auto) ArrowPreference(title = tr("目标应用"), summary = if (st.liveOn) tr("变声中不可修改，先关闭变声") else if (n == 0) tr("未选择，只做本机试听") else tr("已选 {0} 个应用", n),
                 enabled = !st.liveOn, onClick = { if (st.liveOn) vm.toast(tr("请先关闭变声，再修改目标应用")) else open("whitelist") })
             var mic by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.aiMic()) }
+            var micDev by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiMicDev()) }
             val micCtx = LocalContext.current
+            // 3.0.x：只列实际读到的输入设备——自动、机身麦固定；外接设备（USB 耳机 / OTG 声卡 / 有线耳机）插了才出现，写设备名；
+            // 蓝牙耳机连着才出现；选中的设备拔掉后灰着显示「（未连接）」，保存的选择不变，插回来自动切回。插拔时列表即时刷新
+            var devGen by remember { mutableIntStateOf(0) }
+            androidx.compose.runtime.DisposableEffect(Unit) {
+                val am = micCtx.getSystemService(android.media.AudioManager::class.java)
+                val cb = object : android.media.AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(d: Array<out android.media.AudioDeviceInfo>?) { devGen++ }
+                    override fun onAudioDevicesRemoved(d: Array<out android.media.AudioDeviceInfo>?) { devGen++ }
+                }
+                runCatching { am?.registerAudioDeviceCallback(cb, android.os.Handler(android.os.Looper.getMainLooper())) }
+                onDispose { runCatching { am?.unregisterAudioDeviceCallback(cb) } }
+            }
+            data class MicOpt(val mode: Int, val dev: String, val label: String, val missing: Boolean = false)
+            val micOpts = remember(devGen, mic, micDev) {
+                val ext = vm.extInputs()
+                buildList {
+                    add(MicOpt(0, "", tr("自动"))); add(MicOpt(1, "", tr("机身麦")))
+                    if (mic == 2) add(MicOpt(2, "", tr("耳机麦")))
+                    ext.forEach { (k, name) -> add(MicOpt(4, k, name)) }
+                    if (mic == 4 && ext.none { it.first == micDev })
+                        add(MicOpt(4, micDev, tr("{0}（未连接）", com.taocrypt.micmask.MicPick.nameOf(micDev).ifBlank { tr("外接设备") }), missing = true))
+                    if (mic == 3 || vm.btConnected()) add(MicOpt(3, "", tr("蓝牙耳机")))
+                }
+            }
+            val micSel = micOpts.indexOfFirst { it.mode == mic && (mic != 4 || it.dev == micDev) }.coerceAtLeast(0)
             // phone15：「蓝牙耳机」需要 BLUETOOTH_CONNECT（API 31+）：选择时申请，拒绝就不切换
             // 2.1.4-alpha.2 B1：第一次选「蓝牙耳机」弹一次说明（蓝牙麦 = 通话模式，视频 / 音乐变单声道）
             var btHint by remember { mutableStateOf(false) }
             val btPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-                if (ok) { mic = 3; vm.setAiMic(3); if (!vm.btMicHintSeen()) btHint = true }
+                if (ok) { mic = 3; micDev = ""; vm.setAiMic(3); if (!vm.btMicHintSeen()) btHint = true }
                 else android.widget.Toast.makeText(micCtx, tr("没有蓝牙权限，无法使用蓝牙耳机麦克风"), android.widget.Toast.LENGTH_LONG).show()
             }
-            GlassDropdownPreference(items = listOf(tr("自动"), tr("机身麦"), tr("耳机麦"), tr("蓝牙耳机")), selectedIndex = mic, title = tr("输入通道"),
+            GlassDropdownPreference(items = micOpts.map { it.label }, selectedIndex = micSel, title = tr("输入通道"),
                 summary = when (mic) {
                     1 -> tr("始终使用机身麦克风"); 2 -> tr("使用耳机麦克风，未连接时用机身")
                     3 -> tr("使用蓝牙耳机麦克风（通话音质，约 16 kHz），断开时自动回退") + vm.btInputNames().let { if (it.isEmpty()) tr("（当前未连接）") else "（$it）" } +
                         tr("。期间耳机处于通话模式，播放的视频 / 音乐会变成单声道、音质下降，建议用机身麦")
-                    else -> tr("连接耳机时自动使用耳机麦克风")
+                    4 -> if (micOpts.getOrNull(micSel)?.missing == true) tr("所选设备未连接，暂用自动；插回后自动切回")
+                        else tr("使用所选外接设备；拔掉时暂用自动，插回后自动切回")
+                    else -> tr("插着外接麦克风（USB 耳机、USB 声卡、有线耳机）时优先使用，否则用机身麦")
                 },
-                onSelectedIndexChange = {
-                    if (it == 3 && !vm.btConnectGranted()) btPerm.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
-                    else { mic = it; vm.setAiMic(it); if (it == 3 && !vm.btMicHintSeen()) btHint = true }
+                onSelectedIndexChange = { i ->
+                    val o = micOpts.getOrNull(i) ?: return@GlassDropdownPreference
+                    if (o.mode == 3 && !vm.btConnectGranted()) btPerm.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
+                    else { mic = o.mode; micDev = o.dev; vm.setAiMic(o.mode, o.dev); if (o.mode == 3 && !vm.btMicHintSeen()) btHint = true }
                 })
             if (mic == 3) {
                 var lazy by remember { mutableStateOf(vm.btLazy()) }
@@ -3450,7 +3479,7 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
                 Text(tr("用蓝牙耳机的麦克风时，系统会让耳机进入通话模式：期间播放的视频、音乐会变成单声道，音质也明显下降（只有约 16 kHz）。这是蓝牙通话协议的限制，不是 MicMask 的问题。"), fontSize = 14.sp)
                 Text(tr("建议：输入通道用机身麦，耳机只用来听。一定要用蓝牙麦时，可打开下面的「按需占用」，只在目标应用录音时占用通话链路。"), fontSize = 13.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.padding(top = 8.dp))
-                TextButton(tr("改用机身麦"), onClick = { btHint = false; vm.setBtMicHintSeen(); mic = 1; vm.setAiMic(1) },
+                TextButton(tr("改用机身麦"), onClick = { btHint = false; vm.setBtMicHintSeen(); mic = 1; micDev = ""; vm.setAiMic(1) },
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
                 TextButton(tr("知道了"), onClick = { btHint = false; vm.setBtMicHintSeen() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     colors = ButtonDefaults.textButtonColorsPrimary())

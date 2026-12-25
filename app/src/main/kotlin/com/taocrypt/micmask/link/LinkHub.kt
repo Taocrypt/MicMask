@@ -1077,13 +1077,14 @@ object LinkHub {
     private fun openMic(stereo: Boolean = false): AudioRecord? = runCatching {
         val min = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         // round7 N9：按设置「输入麦克风」选设备（0 自动 1 机身麦 2 耳机麦 3 蓝牙耳机），与注入进程 pickMic 同规则
-        val sel = prefs()?.getInt("ai_mic", 0)?.coerceIn(0, 3) ?: 0
+        val sel = prefs()?.getInt("ai_mic", 0)?.coerceIn(0, 4) ?: 0
+        val selDev = prefs()?.getString("ai_mic_dev", "") ?: ""
         val am = app?.getSystemService(android.media.AudioManager::class.java)
         val mics = runCatching { am?.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS)?.toList() }.getOrNull().orEmpty()
-        val head = mics.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET || it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET }
+        val head = com.taocrypt.micmask.MicPick.auto(mics)
         val builtin = mics.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC }
         val bt = if (sel == 3) mics.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == 26 } else null
-        val dev = when (sel) { 1 -> builtin ?: head; 2 -> head ?: builtin; 3 -> bt ?: head ?: builtin; else -> null }
+        val dev = when (sel) { 1 -> builtin ?: head; 2 -> head ?: builtin; 3 -> bt ?: head ?: builtin; 4 -> com.taocrypt.micmask.MicPick.find(mics, selDev) ?: head; else -> null }
         if (sel == 3 && bt == null) L.w("传音：输入麦克风选了蓝牙耳机，但没找到蓝牙耳机麦（SCO/LE）→ 回退自动")
         // 蓝牙 SCO 要先把通信设备切到蓝牙耳机（Android 12+），否则系统只给机身麦
         if (bt != null && Build.VERSION.SDK_INT >= 31 && am != null) runCatching {
@@ -1100,7 +1101,7 @@ object LinkHub {
         if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); micBtRestore(); null } else {
             if (dev != null) runCatching { r.setPreferredDevice(dev) }
             r.startRecording()
-            L.i("传音：开麦 ${if (r.channelCount == 2) "双声道 " else ""}输入麦克风=${listOf("自动", "机身麦", "耳机麦", "蓝牙耳机")[sel]} 指定=${dev?.let { "${it.type}/${it.productName}" } ?: "无"} 实际=${runCatching { r.routedDevice?.let { "${it.type}/${it.productName}" } }.getOrNull() ?: "?"}")
+            L.i("传音：开麦 ${if (r.channelCount == 2) "双声道 " else ""}输入麦克风=${com.taocrypt.micmask.MicPick.modeLabel(sel, selDev)} 指定=${dev?.let { "${it.type}/${it.productName}" } ?: "无"} 实际=${runCatching { r.routedDevice?.let { "${it.type}/${it.productName}" } }.getOrNull() ?: "?"}")
             r
         }
     }.getOrNull()
