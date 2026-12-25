@@ -29,6 +29,19 @@ import cn.enaium.webrtc.aec3.createAec3FactoryWithConfig
  *   之后 [process] 一律返回 false，调用方继续用原始麦克风。
  */
 class SoftAec(private val log: (Char, String) -> Unit) {
+    /**
+     * 3.0.x 实验：后端选 LocalVQE（神经网络 AEC，16 kHz），由调用方按 TX_LIVE_TUNE 的 aecMode=2 设置；[lvqeModel] = shell 收到的模型文件。
+     * 原生库或模型缺失、加载失败 → 本实例用 AEC3。改了后端下一帧重建。
+     */
+    @Volatile var wantLvqe = false
+    @Volatile var lvqeModel: java.io.File? = null
+    private var lvqe: LocalVqe? = null
+    private var lvqeBr: LocalVqe.Bridge? = null
+    private var lvqeBand: AecBandBridge? = null
+    private var lvqeTried = false
+    private val y16 = FloatArray(AecBandBridge.N16)
+    val backendName: String get() = if (lvqe != null) "LocalVQE" else "AEC3"
+
     companion object {
         const val SR = 48000
         const val FRAME = SR / 100
@@ -76,11 +89,36 @@ class SoftAec(private val log: (Char, String) -> Unit) {
     private var refE = 0.0; private var inE = 0.0; private var outE = 0.0
     private var nRef = 0L; private var nCap = 0L
 
-    val ready: Boolean get() = ec != null && failed == null
+    val ready: Boolean get() = (ec != null || lvqe != null) && failed == null
     private var needRebuild = false
+
+    private fun ensureLvqe(): Boolean {
+        if (lvqe != null) {
+            if (wantLvqe) return true
+            log('I', "AEC：后端切回 AEC3"); release(); return false
+        }
+        if (!wantLvqe) { lvqeTried = false; return false }
+        if (lvqeTried) return false
+        lvqeTried = true
+        val f = lvqeModel
+        val m = when {
+            !LocalVqe.available -> { log('W', "AEC：LocalVQE 原生库不可用，用 AEC3"); null }
+            f == null || !f.isFile -> { log('W', "AEC：没有 LocalVQE 模型（${LocalVqe.MODEL}），用 AEC3"); null }
+            else -> LocalVqe.open(f).also { if (it == null) log('W', "AEC：LocalVQE 加载失败，用 AEC3") }
+        } ?: return false
+        if (m.rate != LocalVqe.SR || m.hop <= 0) { log('W', "AEC：LocalVQE 模型采样率 ${m.rate} / 帧移 ${m.hop} 不支持，用 AEC3"); m.close(); return false }
+        if (ec != null) release()
+        lvqe = m; lvqeBr = LocalVqe.Bridge(m)
+        // 模型路径的 16 kHz 延迟 = 攒 hop 补的零（hop）+ 模型重叠相加的一个 hop（推断，未实测）；高频带按同样延迟对齐
+        val lat16 = m.hop * 2
+        lvqeBand = AecBandBridge(lat16)
+        log('I', "AEC：后端 LocalVQE（实验，${f!!.name}，16 kHz 帧移 ${m.hop}），对外 48 kHz，麦克风多约 ${(lat16 * 3 + AecBandBridge.TAPS - 1) * 1000 / SR} ms 延迟")
+        return true
+    }
 
     private fun ensure(): Boolean {
         if (failed != null) return false
+        if (ensureLvqe()) return true
         if (ec != null) return true
         return guard("初始化") {
             val c = createAec3Config()
@@ -113,6 +151,16 @@ class SoftAec(private val log: (Char, String) -> Unit) {
     fun render(pcm: ShortArray, n: Int): Boolean {
         if (!ensure()) return false
         val t0 = System.nanoTime()
+        lvqeBr?.let { br ->
+            val ok = guard("参考信号") {
+                var e = 0.0
+                for (i in 0 until FRAME) { val v = if (i < n) pcm[i].toFloat() else 0f; rf[i] = v; e += v.toDouble() * v }
+                refE += e; nRef += FRAME
+                br.render(lvqeBand!!.render48(rf))
+            }
+            pendingRenderNs += System.nanoTime() - t0
+            return ok
+        }
         val ok = guard("参考信号") {
             var e = 0.0
             for (i in 0 until FRAME) { val v = if (i < n) pcm[i].toFloat() else 0f; rf[i] = v; e += v.toDouble() * v }
@@ -129,6 +177,22 @@ class SoftAec(private val log: (Char, String) -> Unit) {
     fun process(inp: ShortArray, out: ShortArray): Boolean {
         if (!ensure()) { pendingRenderNs = 0; return false }
         val t0 = System.nanoTime()
+        lvqeBr?.let { br ->
+            val ok = guard("处理麦克风") {
+                var ei = 0.0
+                for (i in 0 until FRAME) { val v = inp[i].toFloat(); cf[i] = v; ei += v.toDouble() * v }
+                val band = lvqeBand!!
+                if (!br.capture(band.capture48(cf), y16) && ++lvqeErr % 100 == 1) log('W', "AEC：LocalVQE 处理出错 rc=${br.lastRc}（${runCatching { lvqe?.error() }.getOrNull()}），这几帧用原声")
+                band.merge(y16, of)
+                var eo = 0.0
+                for (i in 0 until FRAME) { val v = of[i]; val s = (if (v >= 32767f) 32767 else if (v <= -32768f) -32768 else v.toInt()).toShort(); out[i] = s; eo += s.toDouble() * s }
+                inE += ei; outE += eo; nCap += FRAME
+            }
+            val dt = System.nanoTime() - t0 + pendingRenderNs
+            pendingRenderNs = 0
+            if (ok) { if (nCost < costs.size) costs[nCost++] = dt; if (dt > maxCost) maxCost = dt }
+            return ok
+        }
         val ok = guard("处理麦克风") {
             var ei = 0.0
             for (i in 0 until FRAME) { val v = inp[i].toFloat(); cf[i] = v; ei += v.toDouble() * v }
@@ -175,7 +239,15 @@ class SoftAec(private val log: (Char, String) -> Unit) {
     private fun db(e: Double, n: Long) = if (n <= 0) "?" else "%.0f".format(10 * kotlin.math.log10(e / n / (32768.0 * 32768.0) + 1e-12))
 
     /** 统计行（不含前缀），并清零统计；没有帧时返回 null。含 ERL/ERLE/估计延迟、参考电平、麦克风处理前/后电平（dBFS） */
+    private var lvqeErr = 0
     fun report(): String? {
+        if (lvqe != null && failed == null && nCost > 0) {
+            val a = costs.copyOf(nCost); a.sort()
+            val line = "后端=LocalVQE（实验）参考电平=${db(refE, nRef)}dB 麦克风 处理前=${db(inE, nCap)}dB 处理后=${db(outE, nCap)}dB 高频带增益 ${"%.2f".format(lvqeBand?.hiGain ?: 1f)} " +
+                "耗时 p50/最大=${"%.2f".format(a[a.size / 2] / 1e6)}/${"%.2f".format(maxCost / 1e6)} ms（${nCost} 帧）"
+            nCost = 0; maxCost = 0; refE = 0.0; inE = 0.0; outE = 0.0; nRef = 0; nCap = 0
+            return line
+        }
         val e = ec ?: return null
         if (failed != null || nCost == 0) return null
         var line: String? = null
@@ -197,6 +269,7 @@ class SoftAec(private val log: (Char, String) -> Unit) {
         runCatching { ec?.close() }
         runCatching { factory?.close() }; runCatching { env?.close() }; runCatching { cfg?.close() }
         rBuf = null; cBuf = null; ec = null; factory = null; env = null; cfg = null
+        runCatching { lvqe?.close() }; lvqe = null; lvqeBr = null; lvqeBand = null; lvqeTried = false
         bridge.reset(); lastErle = Float.NaN; lastDelayMs = -1; metricTick = 0
         nCost = 0; maxCost = 0; pendingRenderNs = 0; refE = 0.0; inE = 0.0; outE = 0.0; nRef = 0; nCap = 0
     }

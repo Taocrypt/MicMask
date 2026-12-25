@@ -3538,6 +3538,49 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
             var aecOn by remember { mutableStateOf(vm.aecMode() != 0) }
             SwitchPreference(checked = aecOn, onCheckedChange = { aecOn = it; vm.setAecMode(if (it) 1 else 0) }, title = tr("回声消除"),
                 summary = if (aecOn) tr("实验功能，已开：消除耳返/录制预览外放进麦克风的回声；通话录音源的系统回声消除确实生效时、或耳返关闭时自动旁路。消不掉 QQ 等应用外放出来的对方声音，外放请戴耳机") else tr("实验功能，默认关闭。外放耳返时可打开试试"))
+            if (aecOn) {
+                val lvProg by vm.lvqeProgress.collectAsStateWithLifecycle()
+                var aecAlg by remember { mutableIntStateOf(if (vm.aecMode() == 2) 1 else 0) }
+                var lvBusy by remember { mutableStateOf(false) }
+                var lvHave by remember { mutableStateOf(vm.lvqeReady()) }
+                var lvAsk by remember { mutableStateOf(false) }
+                val libOk = remember { vm.lvqeLibOk() }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "AEC3", 1 to tr("LocalVQE（实验）")).forEach { (v, t) ->
+                        val on = aecAlg == v
+                        Box(Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
+                            .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
+                            .clickable {
+                                if (v == 1 && !libOk) return@clickable
+                                if (v == 1 && !vm.lvqeReady()) { if (!lvBusy) lvAsk = true; return@clickable }
+                                aecAlg = v; vm.setAecMode(if (v == 1) 2 else 1)
+                            }, contentAlignment = Alignment.Center) {
+                            Text(t, fontSize = 13.sp, maxLines = 1,
+                                color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer)
+                        }
+                    }
+                }
+                Text(when {
+                    !libOk -> tr("LocalVQE：本机加载不了它的原生库，只能用 AEC3")
+                    lvBusy -> lvProg ?: tr("准备下载…")
+                    lvProg != null -> lvProg!!
+                    aecAlg == 1 -> tr("LocalVQE：神经网络回声消除（16 kHz），外放音量大、喇叭失真时可能比 AEC3 消得干净，但麦克风多约 34 ms 延迟、多占一些算力。没有模型或加载失败时自动用 AEC3")
+                    else -> tr("AEC3：WebRTC 的回声消除，默认")
+                }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(horizontal = 16.dp).padding(top = 6.dp))
+                if (lvHave && !lvBusy) Text(tr("删除 LocalVQE 模型"), Modifier.padding(horizontal = 16.dp).padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).clickable {
+                    vm.lvqeDelete(); lvHave = false; aecAlg = 0
+                }.padding(vertical = 4.dp), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
+                if (lvAsk) top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("下载 LocalVQE 模型"), onDismissRequest = { lvAsk = false }) {
+                    Text(tr("需要从已添加的模型仓库额外下载约 2.9 MB 的模型（Apache-2.0，来自 LocalAI-io/LocalVQE），下载后校验完整性，只存在本机。"), fontSize = 14.sp)
+                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        top.yukonga.miuix.kmp.basic.TextButton(tr("取消"), onClick = { lvAsk = false }, modifier = Modifier.weight(1f))
+                        top.yukonga.miuix.kmp.basic.TextButton(tr("下载"), onClick = {
+                            lvAsk = false; lvBusy = true
+                            vm.lvqeDownload { ok -> lvBusy = false; lvHave = ok; if (ok) { aecAlg = 1; vm.setAecMode(2) } }
+                        }, modifier = Modifier.weight(1f), colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
+                    }
+                }
+            }
             var cr by remember { mutableStateOf(vm.callRecycle()) }
             SwitchPreference(checked = cr, onCheckedChange = { cr = it; vm.setCallRecycle(it) }, title = tr("通话接管"),
                 summary = tr("通话开始后对方无声时，自动重新接管"))

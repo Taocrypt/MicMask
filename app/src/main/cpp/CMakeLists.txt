@@ -48,3 +48,30 @@ target_compile_options(micmask_jdsp PRIVATE -std=gnu11 -O2 -ffunction-sections -
   -Wno-error=incompatible-pointer-types -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=int-conversion)
 target_link_libraries(micmask_jdsp PRIVATE log m)
 target_link_options(micmask_jdsp PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
+
+# 软件回声消除可选 LocalVQE 后端（实验）：localai-org/LocalVQE（Apache-2.0，ggml MIT），配置时按固定提交拉源码（含 ggml 子模块，
+# 其 CMake 会给 ggml 打 ggml_gru 补丁）；只编 C API + 依赖的静态库（EXCLUDE_FROM_ALL，测试程序不编）。
+# OpenMP 关掉（免得多带 libomp.so）；运行时 .so 或模型缺失时 App 自动退回 AEC3。
+option(MM_LOCALVQE "Build LocalVQE AEC backend" ON)
+if(MM_LOCALVQE AND ANDROID_ABI STREQUAL "arm64-v8a")
+  include(FetchContent)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  FetchContent_Declare(localvqe
+    GIT_REPOSITORY https://github.com/localai-org/LocalVQE.git
+    GIT_TAG cf5bac96b3b1b49d6b0ca2ca2d75534785fc038c
+    GIT_SUBMODULES ggml/vendor/ggml
+    GIT_PROGRESS FALSE)
+  FetchContent_GetProperties(localvqe)
+  if(NOT localvqe_POPULATED)
+    FetchContent_Populate(localvqe)
+  endif()
+  set(LOCALVQE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+  set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+  add_subdirectory(${localvqe_SOURCE_DIR}/ggml ${CMAKE_BINARY_DIR}/localvqe EXCLUDE_FROM_ALL)
+  add_library(micmask_lvqe SHARED localvqe/jni_localvqe.cpp ${localvqe_SOURCE_DIR}/ggml/localvqe_api.cpp)
+  target_include_directories(micmask_lvqe PRIVATE ${localvqe_SOURCE_DIR}/ggml)
+  target_compile_definitions(micmask_lvqe PRIVATE LOCALVQE_BUILD)
+  target_compile_options(micmask_lvqe PRIVATE -O2 -fvisibility=hidden -w)
+  target_link_libraries(micmask_lvqe PRIVATE dvqe_graph log)
+  target_link_options(micmask_lvqe PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
+endif()

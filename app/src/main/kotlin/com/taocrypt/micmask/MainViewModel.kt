@@ -3557,13 +3557,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         L.i("UI 通话接管 → ${if (on) "开" else "关"}")
         if (_state.value.liveOn) Thread { com.taocrypt.micmask.inject.MicInjector.pushTune() }.start()
     }
-    fun aecMode(): Int = prefs.getInt("aec_mode", 0)
+    fun aecMode(): Int = prefs.getInt("aec_mode", 0).coerceIn(0, 2).let { if (it == 2 && !LvqeStore.ready(ctx)) 1 else it }
+    fun lvqeReady(): Boolean = LvqeStore.ready(ctx)
+    fun lvqeLibOk(): Boolean = LocalVqe.available
+    val lvqeProgress = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    private var lvqeJob: kotlinx.coroutines.Job? = null
+    fun lvqeDownload(onDone: (Boolean) -> Unit) {
+        if (lvqeJob?.isActive == true) return
+        lvqeJob = viewModelScope.launch(Dispatchers.IO) {
+            com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("LocalVQE 回声消除模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_FCPE)
+            val ok = try {
+                lvqeProgress.value = tr("准备下载…")
+                val urls = _state.value.repos.filter { it.on }.map { it.url }
+                val man = when {
+                    urls.isEmpty() -> null
+                    repoManifest?.pitch?.any { it.name == LvqeStore.FILE } == true -> repoManifest
+                    else -> com.taocrypt.micmask.repo.ModelRepo.fetchAll(urls).also { m -> if (m.errors.isEmpty()) repoManifest = m }
+                }
+                LvqeStore.download(ctx, man) { p ->
+                    lvqeProgress.value = tr("下载中 {0}%", (p * 100).toInt()); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, LvqeStore.FILE)
+                }
+                L.i("LocalVQE 回声消除模型已下载"); lvqeProgress.value = null; true
+            } catch (t: Throwable) {
+                L.e("LocalVQE 回声消除模型下载失败", t)
+                lvqeProgress.value = tr("下载失败：{0}", t.message ?: t.javaClass.simpleName); false
+            } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
+            withContext(Dispatchers.Main) { onDone(ok) }
+        }
+    }
+    fun lvqeDelete() {
+        if (aecMode() == 2) setAecMode(1)
+        LvqeStore.delete(ctx); lvqeProgress.value = null
+        L.i("LocalVQE 回声消除模型已删除")
+    }
     fun setAecMode(v: Int) {
-        val n = v.coerceIn(0, 1)
+        val n = v.coerceIn(0, 2).let { if (it == 2 && !LvqeStore.ready(ctx)) 1 else it }
         prefs.edit().putInt("aec_mode", n).apply()
         com.taocrypt.micmask.inject.MicInjector.tuneAec = n
-        L.i("UI 软件回声消除 → ${if (n != 0) "开" else "关"}")
-        if (_state.value.liveOn && _state.value.liveMode == 0) commitAiTune()
+        L.i("UI 软件回声消除 → ${when (n) { 0 -> "关"; 2 -> "开（LocalVQE 实验）"; else -> "开（AEC3）" }}")
+        if (n == 2 && _state.value.liveOn) Thread {
+            com.taocrypt.micmask.inject.MicInjector.sendLiveModels(ctx, ModelStore.liveNames(ctx))?.let { L.w("LocalVQE 模型交给注入进程失败：$it") }
+            com.taocrypt.micmask.inject.MicInjector.pushTune()
+        }.start() else if (_state.value.liveOn && _state.value.liveMode == 0) commitAiTune()
         else if (_state.value.liveOn) Thread { com.taocrypt.micmask.inject.MicInjector.pushTune() }.start()
     }
     /** 输入麦克风 0=自动 1=机身麦 2=耳机麦（旧选项）3=蓝牙耳机（phone15）4=指定设备（3.0.x，[aiMicDev] 记「类型|名称」，见 MicPick）；变声中改了即推给 shell（每 1 s 重选时生效） */

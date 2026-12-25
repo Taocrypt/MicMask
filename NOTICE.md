@@ -232,6 +232,21 @@ Apache-2.0 全文见 notices/Apache-2.0.txt。
 > 发布页 https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models ，
 > 镜像 https://huggingface.co/csukuangfj/speaker-embedding-models
 
+### DeepFilterNet3（输出降噪实验选项，MIT 或 Apache-2.0，模型按需下载，不随 APK 分发）
+
+- 上游：https://github.com/Rikorose/DeepFilterNet （© Hendrik Schröter，MIT / Apache-2.0 双许可，代码与权重）。
+- 模型：v0.5.6 发布的 checkpoint（model_120.ckpt.best），用 maxwhipw/marmalade-stt-android 的 tools/df3-export（Apache-2.0，https://github.com/maxwhipw/marmalade-stt-android ）
+  导出成有状态单图 df3_stream.onnx（8,784,321 B，sha256 a2045a17d65d5231a92cc38bbf1594c47ad7f9b325a4d8ee5afa5d11cd3a107e），从用户添加的模型仓库下载。
+- 宿主代码 core/Df3Stream.kt 为本项目自写。
+
+### LocalVQE（软件回声消除实验后端，Apache-2.0；ggml，MIT）
+
+- 上游：https://github.com/localai-org/LocalVQE （Apache-2.0），构建时按固定提交 cf5bac9 拉取源码编进 libmicmask_lvqe.so；其中 ggml（https://github.com/ggml-org/ggml ，MIT）为其子模块，
+  构建时打上 LocalVQE 仓库自带的 ggml_gru 补丁。
+- 模型：localvqe-v1.4-aec-200K-f32.gguf（https://huggingface.co/LocalAI-io/LocalVQE ，Apache-2.0，2,924,224 B，
+  sha256 b6e43138588a83bfe903ab5e143b4020b91c1e1629f5a575ac5855ff0003c731），从用户添加的模型仓库下载，不随 APK 分发。
+- JNI 封装 app/src/main/cpp/localvqe/jni_localvqe.cpp、LocalVqe.kt 为本项目自写。
+
 ### WebRTC AEC3 / webrtc-aec3-kmp（软件回声消除，MIT + BSD-3-Clause）
 
 可选功能「软件回声消除（实验）」（`SoftAec.kt`，默认关闭）通过 Maven 依赖 `cn.enaium.webrtc:webrtc-aec3-kmp-android:1.0.4-rolling.pRJneQThJ`（3.0.x 起；之前为 `cn.enaium.webrtc.aec3:...:1.0.3`）

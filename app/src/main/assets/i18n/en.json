@@ -3082,5 +3082,14 @@
   "删除 DeepFilterNet3 模型": "Delete DeepFilterNet3 model",
   "下载 DeepFilterNet3 模型": "Download DeepFilterNet3 model",
   "需要从已添加的模型仓库额外下载约 8.4 MB 的模型（MIT / Apache-2.0，来自 Rikorose/DeepFilterNet，由 MicMask 转成 ONNX），下载后校验完整性，只存在本机。": "This downloads an extra ~8.4 MB model from your added model repositories (MIT / Apache-2.0, from Rikorose/DeepFilterNet, converted to ONNX by MicMask). It is verified after download and stays on this device.",
-  "DeepFilterNet3 输出降噪延迟 {0} ms，已计入延迟约": "DeepFilterNet3 output denoise latency {0} ms, included in the latency estimate"
+  "DeepFilterNet3 输出降噪延迟 {0} ms，已计入延迟约": "DeepFilterNet3 output denoise latency {0} ms, included in the latency estimate",
+  "已添加的模型仓库里没有 LocalVQE 模型": "None of the added model repositories has the LocalVQE model",
+  "LocalVQE 回声消除模型": "LocalVQE echo cancellation model",
+  "LocalVQE（实验）": "LocalVQE (experimental)",
+  "LocalVQE：本机加载不了它的原生库，只能用 AEC3": "LocalVQE: its native library can't load on this device, so only AEC3 is available",
+  "LocalVQE：神经网络回声消除（16 kHz），外放音量大、喇叭失真时可能比 AEC3 消得干净，但麦克风多约 34 ms 延迟、多占一些算力。没有模型或加载失败时自动用 AEC3": "LocalVQE: neural echo cancellation (16 kHz). With loud playback or a distorting speaker it may cancel more cleanly than AEC3, but adds about 34 ms of mic latency and uses more CPU. Falls back to AEC3 automatically if the model is missing or fails to load",
+  "AEC3：WebRTC 的回声消除，默认": "AEC3: WebRTC echo cancellation, the default",
+  "删除 LocalVQE 模型": "Delete LocalVQE model",
+  "下载 LocalVQE 模型": "Download LocalVQE model",
+  "需要从已添加的模型仓库额外下载约 2.9 MB 的模型（Apache-2.0，来自 LocalAI-io/LocalVQE），下载后校验完整性，只存在本机。": "This downloads an extra ~2.9 MB model from your added model repositories (Apache-2.0, from LocalAI-io/LocalVQE). It is verified after download and stays on this device."
 }

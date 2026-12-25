@@ -2727,8 +2727,9 @@ class InjectorService : Binder {
             tuneVpEmb = if (n in 1..1024 && d.dataAvail() >= n * 4) FloatArray(n) { d.readFloat() } else null
             // 软件回声消除：追加在声纹门限之后（只有声纹段完整读完才往下读，避免错位）
             if ((n == 0 || tuneVpEmb != null) && d.dataAvail() >= 4) {
-                val a = d.readInt().coerceIn(0, 1)
-                if (a != tuneAec) slog('I', "软件回声消除（AEC3）→ ${if (a != 0) "开" else "关"}")
+                // 0 关、1 AEC3、2 LocalVQE（实验；旧版 App 只发 0/1）
+                val a = d.readInt().coerceIn(0, 2)
+                if (a != tuneAec) slog('I', "软件回声消除 → ${when (a) { 0 -> "关"; 2 -> "开（LocalVQE 实验）"; else -> "开（AEC3）" }}")
                 tuneAec = a
                 // 声纹聚焦（Alkove）：追加在 aecMode 之后
                 if (d.dataAvail() >= 4) {
@@ -5150,6 +5151,8 @@ class InjectorService : Binder {
                     }
                     if (why == null) {
                         val sa = softAec ?: com.taocrypt.micmask.SoftAec { lv, m -> slog(lv, m) }.also { softAec = it }
+                        sa.wantLvqe = tuneAec == 2
+                        if (sa.wantLvqe && sa.lvqeModel == null) sa.lvqeModel = File(MODEL_DIR, com.taocrypt.micmask.LocalVqe.MODEL)
                         // 参考与麦克风一对一：每读一帧麦克风（hop=480）取一帧参考。
                         // 2.1.1-alpha.7：耳返参考按 monTrack 播放头取「刚播出去的 10 ms」（PlayoutAligner），AEC3 只需估硬件/HAL 延迟
                         val mt = monTrack
