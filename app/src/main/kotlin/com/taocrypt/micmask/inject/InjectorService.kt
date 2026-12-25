@@ -3632,12 +3632,32 @@ class InjectorService : Binder {
     /** 耳返 AudioTrack 的欠载计数（系统累计值，统计时取差） */
     private var aecMonUnderBase = -1
 
+    /** 本次耳返已从骁龙写法退回通用写法（换 monTrack 时清） */
+    private var monOutOff = false
+    private var monStartAt = 0L
+    private var monDiagAt = 0L
+    private var monDiagWritten = 0L
+    /** 耳返每秒一行：路由、播放状态、播放头、累计写入、排队、欠载、丢弃、短写、写法、音量（liveLoop 线程） */
+    private fun monDiag(t: AudioTrack, head: Long, queued: Long, ur: Int) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (monDiagAt != 0L && now - monDiagAt < 1000L) return
+        monDiagAt = now
+        val w = aecAlign.written
+        val route = if (Build.VERSION.SDK_INT >= 24) runCatching { t.routedDevice?.let { "${it.type}/${it.productName}" } }.getOrNull() ?: "无" else "-"
+        val out = monitorOutput
+        slog('M', "耳返/s 路由=$route 播放=${runCatching { t.playState }.getOrDefault(-1)} 播放头=$head 累计写=$w(+${w - monDiagWritten}) " +
+            "排队=${if (queued >= 0) queued * 1000 / SR else -1}ms 欠载=$ur 写法=${if (out != null && !monOutOff) "骁龙" else "通用"}" +
+            (if (out != null) " 丢=${out.dropped} 短写=${out.partialWrites} 待写=${out.pending}" else "") + " 音量=${monVolPct()}%")
+        monDiagWritten = w
+    }
+
     /** 每 10 ms 一帧变声结果都过一遍这里：耳返 + 录制预览 */
     private fun tap(mono: ShortArray, n: Int) {
         if (monTrack == null) monQueuedS = -1
         monTrack?.let { t ->
             if (t !== monSeen) {
                 monSeen = t
+                monOutOff = false; monDiagAt = 0L; monDiagWritten = 0L; monStartAt = android.os.SystemClock.elapsedRealtime()
                 if (monitorOutput != null) monitorOutput.reset() else { aecAlign.reset(); monQ.reset() }
                 monTsFrame = -1L; monTsPoll = 0
                 monUnderLast = if (Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
@@ -3650,7 +3670,15 @@ class InjectorService : Binder {
             val ur = if (Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
             val underran = ur >= 0 && monUnderLast >= 0 && ur > monUnderLast
             if (ur >= 0) monUnderLast = ur
-            val output = monitorOutput
+            // 3.0.x：骁龙专用写法（MonitorOutput，758be3a）在 vivo V2403A + USB 耳机上耳返无声（alpha.13 旧写法正常）。
+            // 耳返打开 0.8 s 后播放头还没走 → 本次耳返改用旧写法；每秒记一行耳返状态，定位是哪一步没出声
+            if (monitorOutput != null && !monOutOff && head <= 0L && android.os.SystemClock.elapsedRealtime() - monStartAt > 800L) {
+                monOutOff = true
+                aecAlign.reset(); monQ.reset()
+                slog('W', "耳返：打开 0.8 s 播放头仍未走（骁龙写法，已写 ${aecAlign.written} 帧），本次耳返改用通用写法")
+            }
+            monDiag(t, head, queued, ur)
+            val output = if (monOutOff) null else monitorOutput
             if (output != null) {
                 val before = output.dropped
                 val ok = output.offer(mono, n, head, underran) { data, offset, size ->
