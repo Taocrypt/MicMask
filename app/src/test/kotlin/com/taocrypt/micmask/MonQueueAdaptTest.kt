@@ -22,6 +22,15 @@ class MonQueueAdaptTest {
         assertEquals(25, q.targetMs)
     }
 
+    @Test fun offWhenAecOn() {
+        val q = MonQueue(48000, 40, adaptive = true, minMs = 25, maxMs = 60)
+        run(q, 20)
+        q.adaptOn = false
+        assertEquals(40, q.targetMs)
+        run(q, 30, setOf(3))
+        assertEquals(40, q.targetMs)
+    }
+
     @Test fun fixedWhenNotAdaptive() {
         val q = MonQueue(48000, 40)
         run(q, 30, setOf(5))
