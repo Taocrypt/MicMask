@@ -54,7 +54,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile var indexTransient = false
     /** 特征平滑上采样（core PhoneUpsample）：HuBERT 50→100 Hz 用线性插值代替最近邻，音节边界不再有 10 ms 台阶。默认关，即时生效 */
     @Volatile var linearPhone = false
-    /** 清辅音保护增强（pref ai_protect_fric，默认关）：protect 的清音权重 = max(f0 = 0, 擦音强度)（core Protect.unvoicedWeights，移植自 RVC Studio），清浊判定用 F0 后处理之前的音高，浊擦音也少用检索。全局项，不进音色独立配置；即时生效 */
+    /** 清辅音保护增强（pref ai_protect_fric，默认关）：protect 的清音权重 = max(f0 = 0, 擦音强度)（core Protect.unvoicedWeights，移植自 RVC Studio），浊擦音也少用检索（清浊判定用 F0 后处理之前的音高，开关关着也一样）。全局项，不进音色独立配置；即时生效 */
     @Volatile var protectFric = false
     /** SOLA 拼接（pref ai_sola，默认关）：块与块交叉淡化前先在 20 ms 内搜索波形对齐（core Sola，移植自 RVC Studio），交叉淡化 50→30 ms；相位锁定开着时不起作用。不增加延迟（接缝处时间轴伸缩 ≤20 ms）。全局项，不进音色独立配置；即时生效 */
     @Volatile var sola = false
@@ -2390,9 +2390,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val tR = System.nanoTime()
                 val f0All = runF0(a16, if (adv % 3 == 0) adv / 3 else 0, inEnd, liveBlockMs = BLOCK * 10)
                 check(f0All.isNotEmpty() && f0All.all { it.isFinite() && it >= 0f }) { "基频输出无效" }
-                // 清辅音保护增强：清浊判定用 F0 后处理之前的音高（F0 后处理只改音高），先拷一份
+                // 无声段保护的清浊判定一律用 F0 后处理之前的音高（F0 后处理只改音高，桥接不会把短清音当成浊音），先拷一份
                 val pFric = protectFric && hub.raw != null
-                val f0Voice = if (pFric && f0Cleanup) f0All.copyOf() else f0All
+                val f0Voice = if (f0Cleanup && hub.raw != null) f0All.copyOf() else f0All
                 if (f0Cleanup) cleanF0(f0All, id, trace)
                 val tE = System.nanoTime()
                 lastFeatT = tE
@@ -2400,11 +2400,11 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 // phone 第 i 帧与 f0[i]（= f0All[i+1]）对应；清音帧按 protect 混回未检索的原特征（与文件变声 RvcFilePipeline 同口径）
                 // 清辅音保护增强：清音权重 = max(f0 = 0, 擦音强度)，擦音强度用原始 16 kHz 窗口（不经咬字增强）
                 val nProt = hub.raw?.let { raw ->
+                    val fv = if (f0Voice === f0All) f0 else FloatArray(T) { i -> f0Voice[minOf(i + 1, f0Voice.size - 1)] }
                     if (pFric) {
-                        val fv = FloatArray(T) { i -> f0Voice[minOf(i + 1, f0Voice.size - 1)] }
                         val u = micmask.core.Protect.unvoicedWeights(fv, micmask.core.Protect.fricativeWeights(a16, T))
                         micmask.core.Protect.applyFlatWeighted(phone, raw, emb, T, u, pr)
-                    } else micmask.core.Protect.applyFlat(phone, raw, emb, T, f0, pr)
+                    } else micmask.core.Protect.applyFlat(phone, raw, emb, T, fv, pr)
                 } ?: -1
                 val (pitch, pitchf) = Rmvpe.f0ToPitch(f0, sh)
                 lastFeatMs = (System.nanoTime() - t0) / 1_000_000

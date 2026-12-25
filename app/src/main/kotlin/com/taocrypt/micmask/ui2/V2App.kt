@@ -1379,7 +1379,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         summary = tr("相邻的字音之间过渡更平滑，快读时少一点「一格一格」的生硬感；几乎不耗电。默认关，与原版一致，即时生效"))
     var prF by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiProtectFric()) }
     SwitchPreference(checked = prF, onCheckedChange = { prF = it; vm.setAiProtectFric(it) }, title = tr("清辅音保护增强"),
-        summary = tr("「s、sh、f」这类擦音也按清辅音保护，少用检索、保留原来的咬字；音高后处理只改音高、不再影响清浊判断。检索开着且「保护」小于 0.5 才起作用。默认关，即时生效"))
+        summary = tr("「s、sh、f」这类擦音也按清辅音保护，少用检索、保留原来的咬字。检索开着且「保护」小于 0.5 才起作用。默认关，即时生效"))
     var keepCtx by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiKeepContext()) }
     SwitchPreference(checked = keepCtx, onCheckedChange = { keepCtx = it; vm.setAiKeepContext(it) }, title = tr("停顿后保留上文"),
         summary = tr("句子之间停顿后，第一个字常常含糊：开着时内容模型会参考停顿前说的话，首字更清楚。只影响内容识别，不改音高和音量，不增加延迟。实验项，默认关，即时生效"))
