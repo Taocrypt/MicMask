@@ -1202,7 +1202,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     Row(Modifier.fillMaxWidth().padding(top = 14.dp).clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(tr("高级"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-        val custom = st.aiGate != com.taocrypt.micmask.LiveRvc.GATE_DB || (!mv2 && (st.aiTier != 0 || st.aiFeatTh != 3 || st.aiSynTh != 4 || vm.aiVocoder() != 0 || vm.aiHubNpu() || !vm.aiF0Clean() || vm.aiOnsetBoost() != 0 || vm.aiIndexTransient() || vm.aiLinearPhone() || vm.aiProtectFric() || vm.aiSola() || vm.aiKeepContext() ||
+        val custom = st.aiGate != com.taocrypt.micmask.LiveRvc.GATE_DB || (!mv2 && (st.aiTier != 0 || st.aiFeatTh != 3 || st.aiSynTh != 4 || vm.aiVocoder() != 0 || vm.aiHubNpu() || !vm.aiF0Clean() || vm.aiOnsetBoost() != 0 || vm.aiIndexTransient() || vm.aiLinearPhone() || vm.aiProtectFric() ||
             vm.indexCap() != com.taocrypt.micmask.IndexConvert.CAP_DEFAULT || vm.aiSchedCustom()))
         if (!open && custom) Text(tr("已自定义  "), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
         Text(if (open) tr("收起") else tr("展开"), fontSize = 13.sp, color = Summary)
@@ -1368,9 +1368,6 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     var f0c by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiF0Clean()) }
     SwitchPreference(checked = f0c, onCheckedChange = { f0c = it; vm.setAiF0Clean(it) }, title = tr("音高后处理"),
         summary = tr("轻声、气声处不再突然掉到低八度，修补 30 ms 内的音高断点和单帧跳八度；真正的清辅音保持不变。默认开，即时生效"))
-    var solaOn by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiSola()) }
-    SwitchPreference(checked = solaOn, onCheckedChange = { solaOn = it; vm.setAiSola(it) }, title = tr("SOLA 拼接"),
-        summary = tr("块与块拼接前先对齐波形再淡化，减少接缝处的「嗡」「咔哒」和字音发虚；拼接处前后浮动最多 20 ms，不增加延迟（交叉淡化由 50 ms 缩到 30 ms）。相位锁定开着时不起作用。默认关，即时生效"))
     var idxTr by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiIndexTransient()) }
     SwitchPreference(checked = idxTr, onCheckedChange = { idxTr = it; vm.setAiIndexTransient(it) }, title = tr("辅音少用检索"),
         summary = tr("快读时字音发糊可以试试：字头、擦音这些短促处临时少用检索，元音照常，更清楚但这几处略少一点目标音色。检索开着才起作用。默认关，即时生效"))
@@ -1380,9 +1377,6 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     var prF by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiProtectFric()) }
     SwitchPreference(checked = prF, onCheckedChange = { prF = it; vm.setAiProtectFric(it) }, title = tr("清辅音保护增强"),
         summary = tr("「s、sh、f」这类擦音也按清辅音保护，少用检索、保留原来的咬字。检索开着且「保护」小于 0.5 才起作用。默认关，即时生效"))
-    var keepCtx by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiKeepContext()) }
-    SwitchPreference(checked = keepCtx, onCheckedChange = { keepCtx = it; vm.setAiKeepContext(it) }, title = tr("停顿后保留上文"),
-        summary = tr("句子之间停顿后，第一个字常常含糊：开着时内容模型会参考停顿前说的话，首字更清楚。只影响内容识别，不改音高和音量，不增加延迟。实验项，默认关，即时生效"))
     // 导入 .index 时保留多少条检索向量：1 万（默认，与旧版一致）/ 3 万 / 全部（按本机内存自动限制）
     var icap by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.indexCap()) }
     Text(tr("检索条数上限（导入时）"), Modifier.padding(top = 14.dp), fontSize = 14.sp)
@@ -1459,7 +1453,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     val expCustom = remember(vm.aiResetGen.intValue, expOpen, bweGenV, mv2) {
         // 只看当前音色类型下显示的项：声纹音色不显示共振峰、相位锁定、NEON 合并、调度诊断，这些改过也不算
         (mv2 && vm.bweOn()) || vm.aiRms() > 0.01f ||
-            (!mv2 && (kotlin.math.abs(vm.aiFormant()) >= 0.05f || vm.aiFormantAlgo() != 0 || vm.aiPhaseLock() || vm.aiFusedNeon() || vm.aiSchedCustom())) ||
+            (!mv2 && (kotlin.math.abs(vm.aiFormant()) >= 0.05f || vm.aiFormantAlgo() != 0 || vm.aiPhaseLock() || vm.aiSola() || vm.aiKeepContext() || vm.aiFusedNeon() || vm.aiSchedCustom())) ||
             (com.taocrypt.micmask.CpuPin.qualcomm && vm.aiFirstSpeechGuard())
     }
     AdvFoldTitle(tr("实验功能"), tr("效果和稳定性还在验证，一般不需要动；调度诊断几项骁龙和天玑的默认不同"), expOpen, expCustom) { expOpen = !expOpen }
@@ -1488,10 +1482,20 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         var pl by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPhaseLock()) }
         SwitchPreference(checked = pl, onCheckedChange = { pl = it; vm.setAiPhaseLock(it) }, title = tr("相位锁定"),
             summary = tr("让每段合成的声音首尾相位接上，减轻块与块之间的轻微「嗒嗒」声。实验功能，切换会重新加载模型"))
+        // SOLA 拼接与相位锁定二选一：相位锁定开着时置灰（值照存）
+        var solaOn by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiSola()) }
+        SwitchPreference(checked = solaOn, enabled = !pl, onCheckedChange = { solaOn = it; vm.setAiSola(it) }, title = tr("SOLA 拼接"),
+            summary = tr("块与块拼接前先对齐波形再淡化，减少接缝处的「嗡」「咔哒」和字音发虚；拼接处前后浮动最多 20 ms，不增加延迟（交叉淡化由 50 ms 缩到 30 ms）。相位锁定开着时不起作用。默认关，即时生效"))
         }
         // 高频补全（开关 / 引擎 / LavaSR 精度 / 删除模型）：2026-12-20 从「设置 › 高级」搬来，收进实验功能，排在「首句缓冲保护」之上（用户 10:26 要求）；
         // 只在当前音色是声纹音色（MeanVC2，mv2 = vm.liveVoiceMv2()，随 st.liveVoice 变化重算）时显示。只隐藏界面，不改已存设置、不改运行时（高频补全只在 MeanVC2 链路里用）
         if (mv2) BweSettings(vm)
+        // 停顿后保留上文：与首句缓冲保护同管停顿后第一句，只对 RVC 音色
+        if (!mv2) {
+        var keepCtx by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiKeepContext()) }
+        SwitchPreference(checked = keepCtx, onCheckedChange = { keepCtx = it; vm.setAiKeepContext(it) }, title = tr("停顿后保留上文"),
+            summary = tr("句子之间停顿后，第一个字常常含糊：开着时内容模型会参考停顿前说的话，首字更清楚。只影响内容识别，不改音高和音量，不增加延迟。实验项，默认关，即时生效"))
+        }
         // 首句缓冲保护（PR #9，实验，默认关；2.1.4-alpha.5 草稿起排在 NEON 合并计算之前）：只在骁龙显示，非骁龙 shell 也不启用
         if (com.taocrypt.micmask.CpuPin.qualcomm) {
             var fsg by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFirstSpeechGuard()) }
@@ -1554,18 +1558,18 @@ private fun aiCustomNames(vm: MainViewModel, st: UiState, mv2: Boolean): List<St
     if (!mv2 && vm.aiHubNpu()) add(tr("HuBERT / 音高用 NPU"))
     if (!mv2 && vm.aiOnsetBoost() != 0) add(tr("咬字增强"))
     if (!mv2 && !vm.aiF0Clean()) add(tr("音高后处理"))
-    if (!mv2 && vm.aiSola()) add(tr("SOLA 拼接"))
     if (!mv2 && vm.aiIndexTransient()) add(tr("辅音少用检索"))
     if (!mv2 && vm.aiLinearPhone()) add(tr("特征平滑过渡"))
     if (!mv2 && vm.aiProtectFric()) add(tr("清辅音保护增强"))
-    if (!mv2 && vm.aiKeepContext()) add(tr("停顿后保留上文"))
     if (!mv2 && vm.indexCap() != com.taocrypt.micmask.IndexConvert.CAP_DEFAULT) add(tr("检索条数上限（导入时）"))
     if (!mv2 && vm.aiSchedCustom()) add(tr("调度诊断"))
     if (vm.aiRms() > 0.01f) add(tr("响度跟随"))
     if (!mv2 && kotlin.math.abs(vm.aiFormant()) >= 0.05f) add(tr("共振峰"))
     if (!mv2 && vm.aiFormantAlgo() != 0) add(tr("共振峰算法"))
     if (!mv2 && vm.aiPhaseLock()) add(tr("相位锁定"))
+    if (!mv2 && vm.aiSola()) add(tr("SOLA 拼接"))
     if (mv2 && vm.bweOn()) add(tr("高频补全"))
+    if (!mv2 && vm.aiKeepContext()) add(tr("停顿后保留上文"))
     if (com.taocrypt.micmask.CpuPin.qualcomm && vm.aiFirstSpeechGuard()) add(tr("首句缓冲保护"))
     if (!mv2 && vm.aiFusedNeon()) add(tr("NEON 合并计算"))
 }
