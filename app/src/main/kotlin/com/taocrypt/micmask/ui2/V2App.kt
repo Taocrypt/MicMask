@@ -1365,6 +1365,9 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     Slider(value = onset.toFloat(), onValueChange = { onset = ((it / 10f).roundToInt() * 10).coerceIn(0, 100); vm.setAiOnsetBoost(onset) },
         valueRange = 0f..100f, steps = 9, onValueChangeFinished = { vm.commitAiTune() })
     Text(tr("快读、轻声时字头（送气、鼻音、短促辅音）容易被吞或发糊时调高：只加强送进内容模型的弱字头，不改音高和音量。默认关，可边说边对比"), fontSize = 12.sp, color = Summary)
+    var f0c by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiF0Clean()) }
+    SwitchPreference(checked = f0c, onCheckedChange = { f0c = it; vm.setAiF0Clean(it) }, title = tr("音高后处理"),
+        summary = tr("轻声、气声处不再突然掉到低八度，修补 30 ms 内的音高断点和单帧跳八度；真正的清辅音保持不变。默认开，即时生效"))
     var solaOn by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiSola()) }
     SwitchPreference(checked = solaOn, onCheckedChange = { solaOn = it; vm.setAiSola(it) }, title = tr("SOLA 拼接"),
         summary = tr("块与块拼接前先对齐波形再淡化，减少接缝处的「嗡」「咔哒」和字音发虚；拼接处前后浮动最多 20 ms，不增加延迟（交叉淡化由 50 ms 缩到 30 ms）。相位锁定开着时不起作用。默认关，即时生效"))
@@ -1380,9 +1383,6 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     var keepCtx by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiKeepContext()) }
     SwitchPreference(checked = keepCtx, onCheckedChange = { keepCtx = it; vm.setAiKeepContext(it) }, title = tr("停顿后保留上文"),
         summary = tr("句子之间停顿后，第一个字常常含糊：开着时内容模型会参考停顿前说的话，首字更清楚。只影响内容识别，不改音高和音量，不增加延迟。实验项，默认关，即时生效"))
-    var f0c by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiF0Clean()) }
-    SwitchPreference(checked = f0c, onCheckedChange = { f0c = it; vm.setAiF0Clean(it) }, title = tr("音高后处理"),
-        summary = tr("轻声、气声处不再突然掉到低八度，修补 30 ms 内的音高断点和单帧跳八度；真正的清辅音保持不变。默认开，即时生效"))
     // 导入 .index 时保留多少条检索向量：1 万（默认，与旧版一致）/ 3 万 / 全部（按本机内存自动限制）
     var icap by remember(vm.aiResetGen.intValue) { mutableIntStateOf(vm.indexCap()) }
     Text(tr("检索条数上限（导入时）"), Modifier.padding(top = 14.dp), fontSize = 14.sp)
@@ -1552,8 +1552,8 @@ private fun aiCustomNames(vm: MainViewModel, st: UiState, mv2: Boolean): List<St
     if (!mv2 && st.aiSynTh != 4) add(tr("合成线程"))
     if (!mv2 && vm.aiVocoder() != 0) add(tr("声码器"))
     if (!mv2 && vm.aiHubNpu()) add(tr("HuBERT / 音高用 NPU"))
-    if (!mv2 && !vm.aiF0Clean()) add(tr("音高后处理"))
     if (!mv2 && vm.aiOnsetBoost() != 0) add(tr("咬字增强"))
+    if (!mv2 && !vm.aiF0Clean()) add(tr("音高后处理"))
     if (!mv2 && vm.aiSola()) add(tr("SOLA 拼接"))
     if (!mv2 && vm.aiIndexTransient()) add(tr("辅音少用检索"))
     if (!mv2 && vm.aiLinearPhone()) add(tr("特征平滑过渡"))
