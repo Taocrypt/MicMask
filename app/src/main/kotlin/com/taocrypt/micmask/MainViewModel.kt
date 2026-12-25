@@ -1523,7 +1523,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         e.pickCache = File(ctx.filesDir, "pick_node_$voice.txt")
         e.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); e.setVocoder(aiTuneVoc())
         e.indexRate = aiIndex(); e.protect = aiProtect(); e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo(); e.phaseLock = aiPhaseLock()
-        e.f0Cleanup = aiF0Clean(); e.onsetBoost = aiOnsetBoost() / 100f; e.indexTransient = aiIndexTransient()
+        e.f0Cleanup = aiF0Clean(); e.onsetBoost = aiOnsetBoost() / 100f; e.indexTransient = aiIndexTransient(); e.linearPhone = aiLinearPhone()
         e.semis = prefs.getFloat("ai_semis", 0f)
         return object : com.taocrypt.micmask.link.LinkHub.VcEngine {
             private val inq = java.util.ArrayDeque<ShortArray>()
@@ -1662,7 +1662,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         e.indexRate = aiIndex(); e.protect = aiProtect(); e.setVocoder(aiTuneVoc())
                         e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo(); e.f0Cleanup = aiF0Clean(); e.onsetBoost = aiOnsetBoost() / 100f
-                        e.indexTransient = aiIndexTransient()
+                        e.indexTransient = aiIndexTransient(); e.linearPhone = aiLinearPhone()
                         if (e.phaseLock != aiPhaseLock()) { e.phaseLock = aiPhaseLock(); e.release() }
                         e.semis = prefs.getFloat("ai_semis", 0f)
                         // 高频补全（默认关）：声纹音色录播转换时整段补到 48 kHz 全频带
@@ -2939,6 +2939,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneF0Clean = aiF0Clean()
         inj.tuneOnset = aiOnsetBoost()
         inj.tuneIdxTransient = aiIndexTransient()
+        inj.tuneLinearPhone = aiLinearPhone()
         inj.tuneAec = aecMode()
         inj.tuneCallRecycle = callRecycle()
         syncVp()
@@ -3187,10 +3188,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun aiPhaseLock(): Boolean = prefs.getBoolean("ai_phase_lock", false)
     /**
-     * F0 后处理（pref ai_f0_clean，默认开）：RMVPE 置信度门控 + ≤30 ms 短断层桥接 + 孤立八度跳变清理（FCPE 只做后两项），
-     * 移植自 RVC Studio。全局项，不进音色独立配置；即时生效
-     */
-    /**
      * 咬字增强（pref ai_onset_boost，0..100 %，默认 0 = 关）：给 HuBERT 输入的弱字头提升最多约 10 dB × 本值，
      * 让快读、轻声时的送气 / 鼻音不被吞，移植自 RVC Studio。全局项，不进音色独立配置；即时生效（松手后下发）
      */
@@ -3211,6 +3208,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         L.i("UI 辅音少用检索 → ${if (on) "开" else "关"}")
         commitAiTune()
     }
+    /**
+     * 特征平滑上采样（pref ai_linear_phone，默认关）：HuBERT 50→100 Hz 用线性插值代替最近邻，
+     * 快读时相邻音素过渡更平滑。全局项，不进音色独立配置；即时生效
+     */
+    fun aiLinearPhone(): Boolean = prefs.getBoolean("ai_linear_phone", false)
+    fun setAiLinearPhone(on: Boolean) {
+        prefs.edit().putBoolean("ai_linear_phone", on).apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneLinearPhone = on; clipEngine?.linearPhone = on
+        L.i("UI 特征平滑上采样 → ${if (on) "开" else "关"}")
+        commitAiTune()
+    }
+    /**
+     * F0 后处理（pref ai_f0_clean，默认开）：RMVPE 置信度门控 + ≤30 ms 短断层桥接 + 孤立八度跳变清理（FCPE 只做后两项），
+     * 移植自 RVC Studio。全局项，不进音色独立配置；即时生效
+     */
     fun aiF0Clean(): Boolean = prefs.getBoolean("ai_f0_clean", true)
     fun setAiF0Clean(on: Boolean) {
         prefs.edit().putBoolean("ai_f0_clean", on).apply()
@@ -4196,6 +4208,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().remove("ai_onset_boost").apply(); com.taocrypt.micmask.inject.MicInjector.tuneOnset = 0; clipEngine?.onsetBoost = 0f
         // 辅音少用检索：清掉键 = 关
         prefs.edit().remove("ai_index_transient").apply(); com.taocrypt.micmask.inject.MicInjector.tuneIdxTransient = false; clipEngine?.indexTransient = false
+        // 特征平滑上采样：清掉键 = 关
+        prefs.edit().remove("ai_linear_phone").apply(); com.taocrypt.micmask.inject.MicInjector.tuneLinearPhone = false; clipEngine?.linearPhone = false
         setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).remove("ai_dn_algo").remove("ai_dn_dry").remove("ai_dn_out_algo").remove("ai_dn_out_lim").apply()
         com.taocrypt.micmask.inject.MicInjector.tuneDnOutAlgo = 0; com.taocrypt.micmask.inject.MicInjector.tuneDnOutLim = 0

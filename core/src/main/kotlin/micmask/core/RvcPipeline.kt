@@ -41,6 +41,8 @@ data class RvcConfig(
      * 默认关，保持与官方 RVC 一致
      */
     val indexTransient: Boolean = false,
+    /** HuBERT 50→100 Hz 线性插值上采样（[PhoneUpsample.linearUp2]）；默认 false = 最近邻，与官方 RVC 一致 */
+    val linearUpsample: Boolean = false,
 )
 
 /**
@@ -139,8 +141,9 @@ class RvcPipeline(
         val feats0 = if (cfg.protect < 0.5f) feats else null
 
         // ---------- 3. 最近邻上采样 x2 ----------
-        cur = Rmvpe.nearestUp2(cur)
-        val up = if (feats0 != null) Rmvpe.nearestUp2(feats0) else null
+        val up2: (Array<FloatArray>) -> Array<FloatArray> = if (cfg.linearUpsample) PhoneUpsample::linearUp2 else Rmvpe::nearestUp2
+        cur = up2(cur)
+        val up = if (feats0 != null) up2(feats0) else null
         if (cap) {
             debug["feat_interp"] = flatten(cur)
             if (up != null) debug["feat0_interp"] = flatten(up)

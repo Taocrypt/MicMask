@@ -52,6 +52,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
      * 只在检索开着（index_rate > 0）时起作用；默认关，即时生效
      */
     @Volatile var indexTransient = false
+    /** 特征平滑上采样（core PhoneUpsample）：HuBERT 50→100 Hz 用线性插值代替最近邻，音节边界不再有 10 ms 台阶。默认关，即时生效 */
+    @Volatile var linearPhone = false
     /** 响度跟随 0..1（RVC rms_mix_rate 取 1-x）：输出音量包络向原声靠 */
     @Volatile var rmsFollow = 0f
     /** 共振峰偏移（半音，-6..6）：音高不变，只移音色的共振峰 */
@@ -2853,8 +2855,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
             else ix.mix(rows, rate)
             m.also { indexMs = (System.nanoTime() - started) / 1_000_000 }
         } else null
-        val raw = if (keepRaw && mixed != null) packHubertPhone(flat, d, T, dimension) else null
-        return HubertOut(packHubertPhone(flat, d, T, dimension, mixed), indexMs, raw)
+        val lin = linearPhone
+        val raw = if (keepRaw && mixed != null) packHubertPhone(flat, d, T, dimension, linear = lin) else null
+        return HubertOut(packHubertPhone(flat, d, T, dimension, mixed, lin), indexMs, raw)
     }
 
     /** ORT 跑 HuBERT，返回 [T·D] 展平输出和 D */

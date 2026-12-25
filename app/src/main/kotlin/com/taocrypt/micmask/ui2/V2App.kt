@@ -1202,7 +1202,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     Row(Modifier.fillMaxWidth().padding(top = 14.dp).clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(tr("高级"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-        val custom = st.aiGate != com.taocrypt.micmask.LiveRvc.GATE_DB || (!mv2 && (st.aiTier != 0 || st.aiFeatTh != 3 || st.aiSynTh != 4 || vm.aiVocoder() != 0 || vm.aiHubNpu() || !vm.aiF0Clean() || vm.aiOnsetBoost() != 0 || vm.aiIndexTransient() ||
+        val custom = st.aiGate != com.taocrypt.micmask.LiveRvc.GATE_DB || (!mv2 && (st.aiTier != 0 || st.aiFeatTh != 3 || st.aiSynTh != 4 || vm.aiVocoder() != 0 || vm.aiHubNpu() || !vm.aiF0Clean() || vm.aiOnsetBoost() != 0 || vm.aiIndexTransient() || vm.aiLinearPhone() ||
             vm.indexCap() != com.taocrypt.micmask.IndexConvert.CAP_DEFAULT || vm.aiSchedCustom()))
         if (!open && custom) Text(tr("已自定义  "), fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
         Text(if (open) tr("收起") else tr("展开"), fontSize = 13.sp, color = Summary)
@@ -1368,6 +1368,9 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     var idxTr by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiIndexTransient()) }
     SwitchPreference(checked = idxTr, onCheckedChange = { idxTr = it; vm.setAiIndexTransient(it) }, title = tr("辅音少用检索"),
         summary = tr("快读时字音发糊可以试试：字头、擦音这些短促处临时少用检索，元音照常，更清楚但这几处略少一点目标音色。检索开着才起作用。默认关，即时生效"))
+    var linP by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiLinearPhone()) }
+    SwitchPreference(checked = linP, onCheckedChange = { linP = it; vm.setAiLinearPhone(it) }, title = tr("特征平滑过渡"),
+        summary = tr("相邻的字音之间过渡更平滑，快读时少一点「一格一格」的生硬感；几乎不耗电。默认关，与原版一致，即时生效"))
     var f0c by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiF0Clean()) }
     SwitchPreference(checked = f0c, onCheckedChange = { f0c = it; vm.setAiF0Clean(it) }, title = tr("音高后处理"),
         summary = tr("轻声、气声处不再突然掉到低八度，修补 30 ms 内的音高断点和单帧跳八度；真正的清辅音保持不变。默认开，即时生效"))
@@ -1543,6 +1546,7 @@ private fun aiCustomNames(vm: MainViewModel, st: UiState, mv2: Boolean): List<St
     if (!mv2 && !vm.aiF0Clean()) add(tr("音高后处理"))
     if (!mv2 && vm.aiOnsetBoost() != 0) add(tr("咬字增强"))
     if (!mv2 && vm.aiIndexTransient()) add(tr("辅音少用检索"))
+    if (!mv2 && vm.aiLinearPhone()) add(tr("特征平滑过渡"))
     if (!mv2 && vm.indexCap() != com.taocrypt.micmask.IndexConvert.CAP_DEFAULT) add(tr("检索条数上限（导入时）"))
     if (!mv2 && vm.aiSchedCustom()) add(tr("调度诊断"))
     if (vm.aiRms() > 0.01f) add(tr("响度跟随"))

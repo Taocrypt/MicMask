@@ -83,6 +83,7 @@ fun main(args: Array<String>) {
     var skipNetG = false
     var f0Clean = false
     var idxTransient = false
+    var linearUp = false
 
     var i = 0
     while (i < args.size) {
@@ -97,6 +98,7 @@ fun main(args: Array<String>) {
             "--skip-netg" -> skipNetG = true
             "--f0-clean" -> f0Clean = true
             "--index-transient" -> idxTransient = true
+            "--linear-upsample" -> linearUp = true
             else -> error("未知参数 ${args[i]}")
         }
         i++
@@ -167,6 +169,7 @@ fun main(args: Array<String>) {
         captureDebug = true,
         f0Cleanup = f0Clean,
         indexTransient = idxTransient,
+        linearUpsample = linearUp,
     )
 
     if (skipNetG) {

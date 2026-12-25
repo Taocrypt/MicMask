@@ -27,25 +27,13 @@ internal fun FloatBuffer.takeCopiedFloats(): FloatArray {
     return FloatArray(remaining()).also { get(it) }
 }
 
-/** Nearest-neighbour 2x, then the same trailing-window alignment and channel padding as the synth input. */
+/**
+ * Nearest-neighbour 2x (or linear when [linear], see core PhoneUpsample), then the same trailing-window alignment
+ * and channel padding as the synth input. Implementation lives in core so it is unit-tested there.
+ */
 internal fun packHubertPhone(flat: FloatArray, channels: Int, frames: Int, width: Int,
-                             retrieved: Array<FloatArray>? = null): FloatArray {
-    require(channels > 0 && flat.isNotEmpty() && flat.size % channels == 0)
-    val rows = flat.size / channels
-    require(retrieved == null || retrieved.size == rows)
-    val phone = FloatArray(frames * width)
-    val start = maxOf(0, 2 * rows - frames)
-    for (i in 0 until frames) {
-        val row = minOf((start + i) / 2, rows - 1)
-        if (retrieved == null) {
-            System.arraycopy(flat, row * channels, phone, i * width, minOf(channels, width))
-        } else {
-            val mixed = retrieved[row]
-            System.arraycopy(mixed, 0, phone, i * width, minOf(mixed.size, width))
-        }
-    }
-    return phone
-}
+                             retrieved: Array<FloatArray>? = null, linear: Boolean = false): FloatArray =
+    micmask.core.PhoneUpsample.pack(flat, channels, frames, width, retrieved, linear)
 
 /** The 48 kHz input window advances by a fraction of its length; FIR edge samples must be recomputed. */
 internal class LiveDecimator {
