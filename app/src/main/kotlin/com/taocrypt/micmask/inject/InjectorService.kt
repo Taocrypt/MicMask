@@ -3347,7 +3347,7 @@ class InjectorService : Binder {
         playPreview(c.pcm, c.length)
     }
 
-    private fun newMediaTrack(bufMs: Int): AudioTrack {
+    private fun newMediaTrack(bufMs: Int, lowLatency: Boolean = true): AudioTrack {
         val attrs = android.media.AudioAttributes.Builder()
             .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
             .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build()
@@ -3356,7 +3356,7 @@ class InjectorService : Binder {
         val min = AudioTrack.getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val b = AudioTrack.Builder().setAudioAttributes(attrs).setAudioFormat(fmt)
             .setBufferSizeInBytes(maxOf(min, SR * bufMs / 1000 * 2))
-        if (Build.VERSION.SDK_INT >= 26) b.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+        if (Build.VERSION.SDK_INT >= 26 && lowLatency) b.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
         // Android 17：shell 进程建 AudioTrack 不带 Context 会抛 Cannot create AudioTrack（Redmi 24117RK2CC 实测），带上 shellCtx
         if (Build.VERSION.SDK_INT >= 34) shellCtx?.let { c ->
             runCatching { AudioTrack.Builder::class.java.getMethod("setContext", Context::class.java).invoke(b, c) }
@@ -3457,8 +3457,8 @@ class InjectorService : Binder {
         if (on) {
             if (monTrack != null) return
             // 2.1.1-alpha.7：容量 60 → 100 ms（只是上限，实际排队由 MonQueue 稳在约 40 ms），给写端抖动留余量，减少丢写
-            runCatching { newMediaTrack(100).also { it.setVolume(monVol); it.play(); monTrack = it } }
-                .onSuccess { slog('I', "耳返已开（建议戴耳机，外放会啸叫）耳返音量=${monVolPct()}%") }
+            runCatching { newMediaTrack(100, lowLatency = !monFastBroken).also { it.setVolume(monVol); it.play(); monTrack = it } }
+                .onSuccess { slog('I', "耳返已开（建议戴耳机，外放会啸叫）耳返音量=${monVolPct()}%${if (monFastBroken) "（普通延迟模式）" else ""}") }
                 .onFailure { slog('E', "耳返打开失败", it) }
         } else {
             val t = monTrack ?: return
@@ -3634,6 +3634,8 @@ class InjectorService : Binder {
 
     /** 本次耳返已从骁龙写法退回通用写法（换 monTrack 时清） */
     private var monOutOff = false
+    /** 低延迟耳返轨道在本机不出声（播放头不走），之后的耳返一律用普通延迟模式；注入进程内有效 */
+    @Volatile private var monFastBroken = false
     private var monStartAt = 0L
     private var monDiagAt = 0L
     private var monDiagWritten = 0L
@@ -3672,10 +3674,20 @@ class InjectorService : Binder {
             if (ur >= 0) monUnderLast = ur
             // 3.0.x：骁龙专用写法（MonitorOutput，758be3a）在 vivo V2403A + USB 耳机上耳返无声（alpha.13 旧写法正常）。
             // 耳返打开 0.8 s 后播放头还没走 → 本次耳返改用旧写法；每秒记一行耳返状态，定位是哪一步没出声
-            if (monitorOutput != null && !monOutOff && head <= 0L && android.os.SystemClock.elapsedRealtime() - monStartAt > 800L) {
-                monOutOff = true
-                aecAlign.reset(); monQ.reset()
-                slog('W', "耳返：打开 0.8 s 播放头仍未走（骁龙写法，已写 ${aecAlign.written} 帧），本次耳返改用通用写法")
+            // test/earback 第 2 轮：真机日志里耳返轨道 playState=3（在播）、路由 USB，播放头始终为 0，两种写法都一样 → 是轨道本身不出声。
+            // 低延迟（FAST）轨道没被系统拉数据时，换成普通延迟模式的轨道重开一次（本注入进程内记住，之后的耳返都用普通模式）
+            if (head <= 0L && android.os.SystemClock.elapsedRealtime() - monStartAt > 800L) {
+                if (!monFastBroken) {
+                    monFastBroken = true
+                    slog('W', "耳返：打开 0.8 s 播放头仍为 0（低延迟轨道不出声，路由=${runCatching { t.routedDevice?.type }.getOrNull()}），改用普通延迟模式重开")
+                    setMonitor(false); setMonitor(true)
+                    return@let
+                }
+                if (monitorOutput != null && !monOutOff) {
+                    monOutOff = true
+                    aecAlign.reset(); monQ.reset()
+                    slog('W', "耳返：普通延迟模式下播放头仍为 0（骁龙写法，已写 ${aecAlign.written} 帧），本次耳返改用通用写法")
+                }
             }
             monDiag(t, head, queued, ur)
             val output = if (monOutOff) null else monitorOutput
