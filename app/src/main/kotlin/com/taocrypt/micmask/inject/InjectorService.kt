@@ -790,6 +790,9 @@ class InjectorService : Binder {
         const val FRAME_BYTES = 4 // 立体声 16bit
         /** 耳返目标排队（ms）：盖住注入写出 20~40 ms 的抖动，又不明显加耳返延迟（2.1.1-alpha.7） */
         const val MON_TARGET_MS = 40
+        /** 3.0.x 自适应耳返排队的上下限（ms）：没欠载就每 5 s 降 5 ms，欠载升 10 ms 并抬高本次下限 */
+        const val MON_MIN_MS = 20
+        const val MON_MAX_MS = 60
         /** AEC 参考的提前量（ms）：按时间戳取「录音时刻 + 这么多」的出声位置，让参考略早于回声（AEC3 只能消晚于参考的回声），吸收时间戳/录音时刻的小误差 */
         const val AEC_REF_LEAD_MS = 20
         /** 每次写 10ms */
@@ -3557,6 +3560,7 @@ class InjectorService : Binder {
         if (on) {
             if (monTrack != null) return
             // 2.1.1-alpha.7：容量 60 → 100 ms（只是上限，实际排队由 MonQueue 稳在约 40 ms），给写端抖动留余量，减少丢写
+            monQ.resetAdaptive(); monRouteLast = null
             runCatching { newMediaTrack(100).also { it.setVolume(monVol); it.play(); monTrack = it } }
                 .onSuccess { slog('I', "耳返已开（建议戴耳机，外放会啸叫）耳返音量=${monVolPct()}%${if (monOutBroken) "（通用写法）" else ""}") }
                 .onFailure { slog('E', "耳返打开失败", it) }
@@ -3616,13 +3620,15 @@ class InjectorService : Binder {
      */
     private val aecAlign = com.taocrypt.micmask.PlayoutAligner(SR * 2)
     /** 耳返排队稳定器（启动/欠载后预填静音、长期积压过多时少写一点）；liveLoop 线程用 */
-    private val monQ = com.taocrypt.micmask.MonQueue(SR, MON_TARGET_MS)
+    /** 3.0.x：耳返排队目标自适应（20–60 ms，起点 40）；见 MonQueue */
+    private val monQ = com.taocrypt.micmask.MonQueue(SR, MON_TARGET_MS, adaptive = true, minMs = MON_MIN_MS, maxMs = MON_MAX_MS)
+    private var monRouteLast: String? = null
     /** tap 最近一次写的 monTrack（换了就重置对齐和排队） */
     private var monSeen: AudioTrack? = null
     private var monUnderLast = -1
     private val monZeros = ShortArray(SR / 10)
     private val monitorOutput = if (CpuPin.qualcomm)
-        MonitorOutput(monQ, aecAlign, SR * (WRITE_WAIT_MS.toInt() + MON_TARGET_MS) / 1000) else null
+        MonitorOutput(monQ, aecAlign, SR * (WRITE_WAIT_MS.toInt() + MON_MAX_MS) / 1000) else null
     /** AEC 兜底半双工压低；liveLoop 线程用 */
     private val aecDuck = com.taocrypt.micmask.AecDuck()
     /** round16：参考预延迟（外放有系统未报告的出声延迟时，按 AEC3 估计延迟把参考往后推）；liveLoop 线程用 */
@@ -3691,7 +3697,7 @@ class InjectorService : Binder {
         }
         slog('I', "AEC${if (tag.isEmpty()) "" else "（$tag）"}：$r | 参考对齐：出声位置=$srcS getTimestamp出声延迟 平均/最小/最大 $tsLat 录音时刻=$capS 提前 ${AEC_REF_LEAD_MS}ms " +
             "排队补偿 $alignQ 微调 ${aecAlign.nudges} 次 重同步 ${aecAlign.resyncs} 次 补静音 ${ms(aecAlign.zeroed)}ms " +
-            "未写补零 ${ms(aecAlign.missing)}ms 预延迟 ${aecPre.preMs}ms（调整 ${aecPre.changes} 次）| 耳返：排队 平均/最小/最大 $qs ms（目标 $MON_TARGET_MS）预填 ${q.prefills} 次 ${ms(q.prefillSamples)}ms 等播放头少写 ${ms(q.waitTrimmed)}ms " +
+            "未写补零 ${ms(aecAlign.missing)}ms 预延迟 ${aecPre.preMs}ms（调整 ${aecPre.changes} 次）| 耳返：排队 平均/最小/最大 $qs ms（目标 ${monQ.targetMs}，自适应 升 ${monQ.adaptUps} 降 ${monQ.adaptDowns}）预填 ${q.prefills} 次 ${ms(q.prefillSamples)}ms 等播放头少写 ${ms(q.waitTrimmed)}ms " +
             "削减 ${ms(q.trimmedSamples)}ms 欠载 ${if (dUr >= 0) "$dUr" else "?"} 次 丢写 $aecMonPartial 次 ${ms(aecMonDrop)}ms | 兜底：$duck | 输出积压 ${ms(outRing.size().toLong())}ms")
         aecMonDrop = 0L; aecMonPartial = 0
         aecAlign.clearCounters(); q.clearStats(); d.clearStats(); aecPre.clearCounters()
@@ -3757,8 +3763,9 @@ class InjectorService : Binder {
         val w = aecAlign.written
         val route = if (Build.VERSION.SDK_INT >= 24) runCatching { t.routedDevice?.let { "${it.type}/${it.productName}" } }.getOrNull() ?: "无" else "-"
         val out = monitorOutput
+        if (route != monRouteLast) { if (monRouteLast != null) { monQ.resetAdaptive(); slog('I', "耳返输出设备变了（$monRouteLast → $route）：排队目标回到 ${monQ.targetMs} ms 重新自适应") }; monRouteLast = route }
         slog('M', "耳返/s 路由=$route 播放=${runCatching { t.playState }.getOrDefault(-1)} 播放头=$head 累计写=$w(+${w - monDiagWritten}) " +
-            "排队=${if (queued >= 0) queued * 1000 / SR else -1}ms 欠载=$ur 写法=${if (out != null && !monOutOff) "骁龙" else "通用"}" +
+            "排队=${if (queued >= 0) queued * 1000 / SR else -1}ms 目标=${monQ.targetMs}ms 欠载=$ur 写法=${if (out != null && !monOutOff) "骁龙" else "通用"}" +
             (if (out != null) " 丢=${out.dropped} 短写=${out.partialWrites} 待写=${out.pending}" else "") + " 音量=${monVolPct()}%" + latDiag(t) + accDiag())
         monDiagWritten = w
     }
@@ -4496,7 +4503,7 @@ class InjectorService : Binder {
             val aecBuf = ShortArray(hop); val aecRef = ShortArray(hop); val aecTmp = ShortArray(hop)
             var aecWhy: String? = "未开"; var aecStatT = System.nanoTime(); var aecRunT = 0L
             aecMonDrop = 0L; aecMonPartial = 0; aecMonUnderBase = -1
-            aecAlign.clearCounters(); monQ.clearStats(); aecDuck.reset(); aecDuck.clearStats(); aecPre.reset(); aecPre.clearCounters(); aecPreSeq = -1
+            aecAlign.clearCounters(); monQ.clearStats(); monQ.adaptUps = 0; monQ.adaptDowns = 0; aecDuck.reset(); aecDuck.clearStats(); aecPre.reset(); aecPre.clearCounters(); aecPreSeq = -1
             aecAlignSum = 0L; aecAlignN = 0; aecAlignMin = Long.MAX_VALUE; aecAlignMax = 0L
             aecTsFrames = 0; aecHeadFrames = 0; aecCapTsFrames = 0; aecCapEstFrames = 0
             aecTsLatSum = 0L; aecTsLatN = 0; aecTsLatMin = Long.MAX_VALUE; aecTsLatMax = 0L; aecTsDiffSum = 0L
