@@ -142,7 +142,7 @@ object AboutLinks {
         ),
         tr("文件变声") to listOf(
             Triple("so-vits-svc", tr("文件变声的 SVC 模型（4.0 / 4.1，vec768l12 / vec256l9）；手机直接导入 .pth 用的模型结构模板由其代码导出，只含结构、不含权重（AGPL-3.0，模板部分按 AGPL-3.0 分发）"), "https://github.com/svc-develop-team/so-vits-svc"),
-            Triple(tr("NeriPlayer 人声分离（neri-vocal-separation）"), tr("文件变声「分离人声和伴奏」：分离前后处理照其代码用 Kotlin 重写，APK 里的 ONNX 模板由其模型代码导出，只含结构、不含权重（GPL-3.0）；模型 nvs-m-v1 由 NeriPlayer 作者 cwuom 发布，仅限非商用，按需下载或导入，不随 APK 分发"), "https://github.com/cwuom/neri-vocal-separation"),
+            Triple("neri-vocal-separation", tr("文件变声「分离人声和伴奏」：分离前后处理照其代码用 Kotlin 重写，APK 里的 ONNX 模板由其模型代码导出，只含结构、不含权重（GPL-3.0）；模型 nvs-m-v1 由 NeriPlayer 作者 cwuom 发布，仅限非商用，按需下载或导入，不随 APK 分发"), "https://github.com/cwuom/neri-vocal-separation"),
         ),
         tr("文字转语音") to listOf(
             Triple("GPT-SoVITS", tr("文本转语音与语气参考"), "https://github.com/RVC-Boss/GPT-SoVITS"),

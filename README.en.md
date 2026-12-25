@@ -145,7 +145,7 @@ Grouped by function, most important first within each group (same as "About → 
 
 **File voice changing**
 - [so-vits-svc](https://github.com/svc-develop-team/so-vits-svc): SVC models for file voice changing (4.0 / 4.1, vec768l12 / vec256l9); the model-structure templates used to import .pth files on the phone are exported from its 4.1-Stable code and contain structure only, no weights (AGPL-3.0; the templates and their generator script stay AGPL-3.0, see NOTICE.md and app/src/main/assets/svckit/NOTICE.md)
-- [NeriPlayer vocal separation (neri-vocal-separation)](https://github.com/cwuom/neri-vocal-separation): the pre/post-processing of "Separate vocals and accompaniment" in file voice changing is rewritten in Kotlin after its code, and the ONNX template in the APK (structure only, no weights) is exported from its model code (GPL-3.0); the nvs-m-v1 model is released by [NeriPlayer](https://github.com/cwuom/NeriPlayer) author cwuom for non-commercial use only and is downloaded or imported on demand, not shipped in the APK
+- [neri-vocal-separation](https://github.com/cwuom/neri-vocal-separation): the pre/post-processing of "Separate vocals and accompaniment" in file voice changing is rewritten in Kotlin after its code, and the ONNX template in the APK (structure only, no weights) is exported from its model code (GPL-3.0); the nvs-m-v1 model is released by [NeriPlayer](https://github.com/cwuom/NeriPlayer) author cwuom for non-commercial use only and is downloaded or imported on demand, not shipped in the APK
 
 **Text to speech**
 - [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS): text to speech
