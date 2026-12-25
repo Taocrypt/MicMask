@@ -91,6 +91,24 @@ class CpuPin(private val taskDir: File = processTasks) {
             return layout.allowed.filter { parts[it] !in littleParts }.takeIf { it.size >= 2 && it.size < layout.allowed.size }.orEmpty()
         }
 
+        /** 中核：非小核里去掉最高频的那一档（超大核）；只剩一档时就用这一档。GTCRN 所在的录音 / MeanVC2 线程开着 AI 降噪时绑这里 */
+        fun midCores(layout: CpuTopology = topology()): List<Int> = runCatching {
+            val big = bigCores(layout).ifEmpty { return@runCatching emptyList<Int>() }
+            val f = big.associateWith { read(File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq"))?.toLongOrNull() ?: 0L }
+            val top = f.values.maxOrNull() ?: 0L
+            big.filter { f[it] != top }.takeIf { it.isNotEmpty() } ?: big
+        }.getOrDefault(emptyList())
+        /** 本线程当前允许的核心（读 /proc） */
+        fun currentMask(): Set<Int>? = mask(processTasks, Process.myTid())
+        /** 把本线程绑到 [cores]；需要原生库在，失败返回 false */
+        fun pinCurrent(cores: Collection<Int>): Boolean = cores.isNotEmpty() && NeonVocoder.available() &&
+            runCatching { nSet(cores.toIntArray()) }.getOrDefault(false)
+        /** 本线程最近一次跑在哪个核上（/proc/self/task/<tid>/stat 第 39 项），读不到 -1 */
+        fun currentCpu(): Int = runCatching {
+            val s = File(processTasks, "${Process.myTid()}/stat").readText()
+            s.substring(s.lastIndexOf(')') + 2).split(' ')[36].toInt()
+        }.getOrDefault(-1)
+
         /** 无测速配置时「推理绑大核」用的大核：沿用 alpha.27 的判定（[RvcDefaultPin.legacyBig]），只取本线程允许的核心 */
         fun legacyBigCores(layout: CpuTopology): List<Int> = runCatching {
             val freqs = children(File("/sys/devices/system/cpu")).filter { it.name.matches(Regex("cpu\\d+")) }.mapNotNull { d ->
