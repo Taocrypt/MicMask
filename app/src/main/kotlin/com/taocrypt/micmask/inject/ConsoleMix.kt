@@ -236,6 +236,8 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
         meter(4, pmo)
     }
 
+    /** 诊断：伴奏进耳返总线的目标增益（0 = 不进耳返；抓取且没开「耳返也混入」且原声保留时为 0） */
+    fun accMonGain(): Float = tM[CH_ACC]
     private fun meter(i: Int, v: Float) { val m = meters[i] * decay; meters[i] = if (v > m) v else m }
 
     /** 清空延迟线（换伴奏源 / 重新开始时，Binder 侧在音频线程停着时调用；音频线程跑着时不调） */
