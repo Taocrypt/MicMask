@@ -215,7 +215,7 @@
   "变声": "Voice",
   "变声中不可修改，先关闭变声": "Can't change while voice changing; stop it first",
   "变声中不能切换，先关闭变声。": "Can't switch while voice changing; stop it first.",
-  "变声后的声音送到耳机": "Send the changed voice to your headphones",
+  "将变声后的声音实时送入耳机": "Send the changed voice to your headphones in real time",
   "变声悬浮窗": "Voice changer floating window",
   "变声悬浮窗已开启": "Voice changer floating window is on",
   "变声设置": "Voice changing settings",
