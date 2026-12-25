@@ -2495,6 +2495,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneAdpf = aiAdpfTight()
         inj.tuneSched = com.taocrypt.micmask.RvcSched.pack(aiSchedMode(), aiBacklog(), aiNpuGrey())
         inj.tuneVoc = aiTuneVoc()
+        inj.tunePolyphase = aiSynthesisOptimized()
         inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnAlgo = aiDnAlgo(); inj.tuneDnDry = aiDnDry(); inj.tuneDnOut = aiDnOut()
         inj.tuneMic = aiMic()
         inj.tuneBtLazy = btLazy()
@@ -3613,7 +3614,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * 回出厂值并存回当前音色，其他音色的单独配置不动；音高 ai_semis 与增益 ai_gain 不动。
      * [clearAllVoices] = 同时清除所有音色的单独配置；当前音色随即以恢复默认后的值重新建立配置（「已配置」只留当前音色），其他音色下次切换时再按「沿用」重新建立
      */
+    private var synthesisInvalidLogged = false
+    fun aiSynthesisOptimized(): Boolean {
+        val value = prefs.all["ai_synthesis_algorithm"]
+        if (value != null && value != "original" && value != "optimized" && !synthesisInvalidLogged) {
+            synthesisInvalidLogged = true; L.w("AI合成算法保存值无效，按原版处理")
+        }
+        return RvcPolyphasePolicy.requested(value)
+    }
+    fun setAiSynthesisOptimized(enabled: Boolean) {
+        prefs.edit().putString("ai_synthesis_algorithm", if (enabled) "optimized" else "original").apply()
+        com.taocrypt.micmask.inject.MicInjector.tunePolyphase = enabled
+        // Request only: the service snapshots it at the next start, never a live hot switch.
+    }
+
     fun resetAiTune(clearAllVoices: Boolean = false) {
+        setAiSynthesisOptimized(false)
         // 全局项
         setAiTune(0, LiveRvc.GATE_DB, 3, 4); setAiVocoder(0); setAiHubNpu(false); setAiFusedNeon(false)
         // alpha.31：调度诊断几项回到「自动 + 按平台默认」（清掉键，默认跟着调度路径走）

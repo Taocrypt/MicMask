@@ -3065,5 +3065,10 @@
   "请先在 App 调音台里切换到「抓取播放」并确认使用须知": "Please switch to \"Capture playback\" in the app's mixer first and confirm the notice",
   "伴奏抓取功能仅供在通话、直播、游戏语音中为自己的声音配乐等个人合法用途。禁止利用本功能录制、转存、传播其他 App 中受版权保护的音乐、视频或其他音源，或借此规避任何版权保护措施；由此产生的侵权及其他一切法律后果由使用者自行承担，与本软件及开发者无关。": "Backing track capture is intended only for lawful personal use, such as adding music to your own voice in calls, livestreams, or in-game voice chat. Do not use it to record, save, or distribute copyrighted music, video, or other audio from other apps, or to circumvent any copyright protection measures. You alone are responsible for any infringement and all other legal consequences arising from such use; this software and its developers bear no liability.",
   "送给对方的同时在本机播放（扬声器或当前耳机），音量跟随媒体音量。外放可能被麦克风收进去，建议戴耳机。变声中本机听到的音效受调音台控制：耳返开时从耳返出声，音量 = 音效送耳返 × 耳返推子；拉到 0 或静音就听不到。": "Also plays on this phone (speaker or current headphones) while sending, at media volume. The speaker may be picked up by the mic again; headphones recommended. While voice changing, the mixer controls the sound effects you hear: with monitoring on they play through the monitor, at SFX-to-monitor × monitor fader; pull either to 0 or mute to silence them.",
-  "再次长按按键或点浮层外关闭": "Long-press the button again or tap outside to close"
+  "再次长按按键或点浮层外关闭": "Long-press the button again or tap outside to close",
+  "AI合成算法": "AI synthesis algorithm",
+  "尚未确认当前服务支持优化，实际使用原版。": "Support has not been confirmed for the current service. The original is used.",
+  "原版": "Original",
+  "优化（实验）": "Optimized (experimental)",
+  "下次开始变声生效。优化仅尝试 ORT 整图、省电档 500ms；校验失败或本机没有收益时用原版。加载会更慢、占用更多内存，实际结果见运行状态。": "Applies on the next voice-changing start. Optimization is attempted only with full-graph ORT at 500 ms. Failed checks or no local benefit keep the original. Loading takes longer and uses more memory; see runtime status for the actual selection."
 }

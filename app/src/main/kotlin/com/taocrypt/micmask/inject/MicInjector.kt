@@ -245,8 +245,10 @@ object MicInjector {
             }
             // 2.1.4-alpha.9：注入进程的构建标识与本 App 不一致（升级 App 后旧注入进程还活着、又被连上——同 versionCode 的测试包
             // Shizuku 不会按版本重启它）→ 不用它：让它自清理退出、清掉残留进程，再按当前模式重新拉起。每个 App 进程最多重启一次，防循环
+            val polyBuild = if (service is InjectorService) InjectorService.BUILD_ID else
+                service?.let { runCatching { buildIdOf(it) }.getOrNull() }
             if (service != null && service !is InjectorService && !buildRestarted) {
-                val theirs = runCatching { buildIdOf(service) }.getOrNull()
+                val theirs = polyBuild
                 if (theirs != InjectorService.BUILD_ID) {
                     restartStale(service, "注入进程版本不一致（注入进程 ${theirs ?: "旧版，未回报"}，App ${InjectorService.BUILD_ID}）")
                     return
@@ -254,6 +256,7 @@ object MicInjector {
             }
             val prev = binder
             binder = service
+            polyphaseCapBinder = service.takeIf { polyBuild == InjectorService.BUILD_ID }
             // alpha.32：这次连接是不是经 Shizuku 用户服务（兼容版的启动器只在这条路上）
             connSelf = nextConnSelf || service is InjectorService; nextConnSelf = false
             // exitstuck：新注入进程的日志序号从 0 开始；以前沿用上一个进程的序号，新进程的日志要等它超过旧序号才出现（日志里看像「没有新进程」）
@@ -1078,10 +1081,10 @@ object MicInjector {
                 selectSink()
                 if (!scopeAuto) sendTargetUsers(tg.filter)
                 val err = runCatching {
-                    call(InjectorService.TX_LIVE_START, {
+                    callEndpoint(InjectorService.TX_LIVE_START, { parcel, endpoint ->
                         // round5：头部（uid 列表 + semis / 录音源 / AI 标志）统一用 TargetWire 编码，注入端按 n 全部读掉
-                        TargetWire.writeLiveHead(ParcelWire(it), TargetWire.LiveHead(uids, semis, source or (if (recCompat) InjectorService.REC_COMPAT_FLAG else 0), external, primeMs, rvcInShell))
-                        writeTune(it)
+                        TargetWire.writeLiveHead(ParcelWire(parcel), TargetWire.LiveHead(uids, semis, source or (if (recCompat) InjectorService.REC_COMPAT_FLAG else 0), external, primeMs, rvcInShell))
+                        writeTune(parcel, endpoint = endpoint)
                     }) { r -> r.readString() }
                 }.getOrElse { it.message ?: tr("调用失败") }
                 if (err != null) {
@@ -1514,6 +1517,9 @@ object MicInjector {
     @Volatile var tuneProtect = 0.33f
     /** 声码器 0=自动 1=ORT 整图 2=NEON fp16 3=NPU；+4 = HuBERT 上 NPU；+8 = 音高用 FCPE */
     @Volatile var tuneVoc = 0
+    @Volatile var tunePolyphase = false
+    @Volatile private var polyphaseCapBinder: IBinder? = null
+    fun polyphaseSupported(): Boolean = binder != null && binder === polyphaseCapBinder
     @Volatile var tuneRms = 0f
     @Volatile var tuneFormant = 0f
     /** 共振峰算法 0 = PSOLA（默认）1 = 包络（实验，LiveRvc.FORMANT_ENV） */
@@ -1549,7 +1555,7 @@ object MicInjector {
     @Volatile var tuneBwe = 0
     /** 输入降噪在 tune 包里仍占原来那个 int：0 = 关，1 = 轻量（旧版 shell 读到非 0 就按 TorchGate 开），2 + 保留原声% = GTCRN */
     private fun dnInCode(): Int = if (!tuneDnIn) 0 else if (tuneDnAlgo == 1) 1 else 2 + tuneDnDry.coerceIn(0, 100)
-    private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(dnInCode()); d.writeInt(if (tuneDnOut) 1 else 0); d.writeInt(tuneMic)
+    private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn, endpoint: IBinder? = null) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(dnInCode()); d.writeInt(if (tuneDnOut) 1 else 0); d.writeInt(tuneMic)
         // 声纹门限（追加在末尾，旧版 shell 读到 tuneMic 就停，兼容）
         val e = tuneVpEmb
         d.writeInt(if (tuneVpOn) 1 else 0); d.writeFloat(tuneVpThr); d.writeInt(e?.size ?: 0); e?.forEach { d.writeFloat(it) }
@@ -1573,6 +1579,12 @@ object MicInjector {
         d.writeInt(if (tuneFirstSpeechGuard) 1 else 0)
         // MeanVC2 高频补全开关 / 引擎：追加在首句缓冲保护之后；旧版 shell 读完首句缓冲保护就停，忽略此字段（按送到的模型文件走）
         d.writeInt(tuneBwe)
+        // Optional tail; older services ignore it. Request does not imply qualification.
+        d.writeInt(com.taocrypt.micmask.RvcPolyphasePolicy.MAGIC)
+        d.writeInt(com.taocrypt.micmask.RvcPolyphasePolicy.WIRE)
+        // Capability is checked once at connection, against this transaction's captured endpoint.
+        // Only explicit START supplies an endpoint; tune/bench/calibration never enable the feature.
+        d.writeInt(if (com.taocrypt.micmask.RvcPolyphasePolicy.endpointRequest(tunePolyphase, endpoint, polyphaseCapBinder)) 1 else 0)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,
@@ -1982,10 +1994,14 @@ object MicInjector {
     private fun <T> call(code: Int, reader: (Parcel) -> T): T = call(code, {}, reader)
 
     private fun <T> call(code: Int, writer: (Parcel) -> Unit, reader: (Parcel) -> T): T {
+        return callEndpoint(code, { parcel, _ -> writer(parcel) }, reader)
+    }
+
+    private fun <T> callEndpoint(code: Int, writer: (Parcel, IBinder) -> Unit, reader: (Parcel) -> T): T {
         val b = binder ?: throw IllegalStateException(tr("注入服务未连接"))
         val d = Parcel.obtain(); val r = Parcel.obtain()
         try {
-            writer(d)
+            writer(d, b)
             lastTx = code; lastTxAt = android.os.SystemClock.elapsedRealtime()
             val ok = try { b.transact(code, d, r, 0) } catch (e: android.os.DeadObjectException) { noteDead(code, e); throw e }
             if (!ok && code == InjectorService.TX_RVC_CALIBRATE)

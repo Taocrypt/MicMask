@@ -579,7 +579,7 @@ class InjectorService : Binder {
         const val TAG = "MicMaskInjector"
         const val TX_PING = 1
         /** 构建标识：versionCode + CI 提交 / 运行号（TX_GUARD op 5 回报，App 比对；旧版注入进程不认识 op 5 → 回报为空 → 视为不一致） */
-        val BUILD_ID: String = "${com.taocrypt.micmask.BuildConfig.VERSION_CODE}/${com.taocrypt.micmask.BuildConfig.BUILD_STAMP}"
+        val BUILD_ID: String = "${com.taocrypt.micmask.BuildConfig.VERSION_CODE}/${com.taocrypt.micmask.BuildConfig.BUILD_STAMP}/ort-poly-wire1"
         const val TX_LOAD = 2
         const val TX_ARM = 3
         const val TX_PLAY_NOW = 4
@@ -948,7 +948,11 @@ class InjectorService : Binder {
                     livePrimeMs = com.taocrypt.micmask.LivePrime.start(linkRx, rvcHere, primeReq, tierPrimeMs)
                     if (rvcHere && !linkRx) slog('I', "开播预缓冲：请求 ${primeReq}ms 定档 ${tierPrimeMs}ms → 用 ${livePrimeMs}ms")
                     liveRvcHere = rvcHere
-                    if (data.dataAvail() >= 16) readTune(data)
+                    val hasTune = data.dataAvail() >= 16
+                    val startPolyphase = com.taocrypt.micmask.RvcPolyphasePolicy.startRequest(hasTune) { decoded ->
+                        readTune(data, decoded)
+                    }
+                    sessionPolyphase = startPolyphase
                     micRing.clear(); outRing.clear()
                     // 系统权限模式：真麦录音也是 App uid，目标=自身（本机试听）会把注入声录回来，换成不存在的占位 uid
                     if (inApp && uids.contains(Process.myUid())) {
@@ -1051,6 +1055,7 @@ class InjectorService : Binder {
                         slog('I', "性能测试开始：堆 ${heapLine()}${if (liveAi) "（AI 变声中：测完重启推理）" else ""}")
                         val res = try {
                             val e = ensureEngine()
+                            e.requestSynthesisOptimization(false) // Calibration remains an original-graph measurement.
                             synthDirty = false
                             e.load({ msg -> engineState = msg; engineProgress() }, force = true)
                             engineState = ""
@@ -2517,6 +2522,7 @@ class InjectorService : Binder {
     @Volatile private var tuneProtect = 0.33f
     /** 声码器 0=自动 1=ORT 整图 2=NEON fp16（旧版 App 不传 → 自动） */
     @Volatile private var tuneVoc = 0
+    @Volatile private var sessionPolyphase = false
     @Volatile private var tuneRms = 0f
     @Volatile private var tuneFormant = 0f
     /** 共振峰算法 0 = PSOLA 1 = 包络（实验）；追加在按需占用之后（旧版 App 不传 → PSOLA）；即时生效 */
@@ -2611,7 +2617,7 @@ class InjectorService : Binder {
             (if (warn) "（≠ 管线 $SR，需重采样！）" else "（= 管线 $SR，低采样率设备由系统重采样）"))
     }
     /** 读高级参数并套到现有引擎；返回是否需要重载 */
-    private fun readTune(d: android.os.Parcel): Boolean {
+    private fun readTune(d: android.os.Parcel, polyphaseRequest: (Boolean) -> Unit = {}): Boolean {
         val previousSettings = calibrationSettings()
         val previousPin = tunePin
         val previousPr3 = schedPr3
@@ -2684,6 +2690,8 @@ class InjectorService : Binder {
             }
             slog('I', "声纹门限参数：${if (tuneVpOn) "开" else "关"} 放行阈值=$tuneVpThr 拦截阈值=${"%.2f".format(com.taocrypt.micmask.VpDecision.thresholds(tuneVpThr).second)} 声纹=${tuneVpEmb?.size ?: 0} 维 模型=${if (models.containsKey(com.taocrypt.micmask.SpeakerEmbedder.MODEL)) "已送达" else "未送达"}")
         }
+        val decodedPolyphase = if (d.dataAvail() == 12) com.taocrypt.micmask.RvcPolyphasePolicy.decode(d.readInt(), d.readInt(), d.readInt()) else false
+        polyphaseRequest(decodedPolyphase)
         engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false
         engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut; it.protectFirstSpeech = firstSpeechGuardOn; it.bweMode = tuneBwe }
@@ -2831,6 +2839,7 @@ class InjectorService : Binder {
             it.schedPr3 = schedPr3; it.backlogMode = tuneBacklog; it.npuGreyNeon = tuneNpuGrey
             it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut
             it.bweMode = tuneBwe
+            it.requestSynthesisOptimization(sessionPolyphase)
             it.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
             it.focus = focus
             // after-211：本次变声会话的降档记录跨引擎重建保留（改参数重载后直接沿用降后的块长），停止变声时清除
@@ -2963,6 +2972,7 @@ class InjectorService : Binder {
         val safe = key?.takeIf { it == rejectedKey }
         if (rebuildEngine || profileKey != measured?.first || safeKey != safe) retireEngine()
         var e = if (safe != null) safeEngine(safe) else ensureEngine()
+        e.requestSynthesisOptimization(sessionPolyphase)
         if (synthDirty) { synthDirty = false; e.dropSynth() }
         engineState = "加载模型"
         val progress = { msg: String ->
@@ -6143,7 +6153,7 @@ class InjectorService : Binder {
             "mic=$micHint",
             "echo=${if (echoFlag) 1 else 0}",
             "slow=${slowApps.statusValue()}",
-            "note=${outHint.ifEmpty { if (tuneFocus != 0 && liveExternal) focus.note else "" }.ifEmpty { engine?.tierNote.orEmpty() }}",
+            "note=${listOf(outHint.ifEmpty { if (tuneFocus != 0 && liveExternal) focus.note else "" }.ifEmpty { engine?.tierNote.orEmpty() }, engine?.synthesisStatus.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")}",
             "muted=${if (micMuted) 1 else 0}",
             "fxoff=${fxAutoOffPoll()}",
             "mdir=${modelDirErr.orEmpty().replace('|', '/')}",

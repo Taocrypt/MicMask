@@ -418,6 +418,15 @@ VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件
 
 本仓库与发行版 APK 不包含任何音色模型。用户自行导入或通过自填仓库下载的模型，其权利归各自权利人所有，使用者须确保拥有使用授权。
 
+## ORT 多相合成实验
+
+`core/src/main/kotlin/micmask/polyphase/PolyphaseCommon.kt` 为 MicMask 共用 Kotlin
+图计划/改写实现（GPL-3.0-only），源于本项目 RvcPolyphase
+`e408f5f17d75bd4ce5413685c78936cb6fe19671`，规范/数学对应 Algorithm polyphase.py
+`25c19f927feef560561f2be1b0cd59b8c7cab7d2`。保留上文 atri-vc、mobile-rvc
+及 RVC 的版权与许可说明。新增 limited_structure/随机数组诊断接口及 App
+运行资格、资源管理是本项目适配，见 `docs/ort-polyphase.md`；不包含模型或研究包。
+
 ## 名称与图标
 
 「MicMask」名称与图标仅用于标识本项目。基于本项目的修改版请使用不同的名称与图标，避免与官方版本混淆。

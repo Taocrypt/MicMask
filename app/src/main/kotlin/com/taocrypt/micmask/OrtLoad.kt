@@ -23,7 +23,7 @@ object OrtLoad {
         try {
             create(options).also { session -> synchronized(keep) { keep[session] = Inputs(options, modelBytes) } }
         } catch (t: Throwable) {
-            options.close()
+            try { options.close() } catch (closing: Throwable) { t.addSuppressed(closing) }
             throw t
         }
 
@@ -34,6 +34,10 @@ object OrtLoad {
 
     fun create(env: OrtEnvironment, path: String, mk: () -> OrtSession.SessionOptions) =
         open(mk()) { env.createSession(path, it) }
+
+    /** Exact in-memory source; no reuse of a file's old optimized-cache qualification. */
+    fun create(env: OrtEnvironment, bytes: ByteArray, mk: () -> OrtSession.SessionOptions) =
+        open(mk()) { env.createSession(bytes, it) }
 
     private fun ver() = runCatching { OrtEnvironment.getEnvironment().version }.getOrDefault("x").replace(Regex("[^0-9A-Za-z.]"), "")
     private fun cacheOf(f: File) = File(File(f.parentFile, DIR), "${f.name}.${f.length()}.${f.lastModified()}.v${ver()}.ort")

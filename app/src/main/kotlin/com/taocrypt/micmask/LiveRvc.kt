@@ -216,6 +216,41 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     private val env = OrtEnvironment.getEnvironment()
+    @Volatile private var polyRequested = false
+    private val polyphase = RvcPolyphaseSession(env, { L.i("RVC_POLYPHASE $it") },
+        { bytes, options -> affinity.synthPool(effS) { env.createSession(bytes, options) } },
+        { session, input, read -> withStreamResult(session, input.phone, input.pitch, input.pitchf, read) },
+        { session, input -> runOrt(session, input.phone, input.pitch, input.pitchf) })
+    private val polyLoadEpoch = java.util.concurrent.atomic.AtomicLong()
+    private data class PolyOptions(val threads: Int, val stopSpin: Boolean, val workers: String?)
+    private data class PolySource(val session: OrtSession, val snapshot: RvcPolyphaseSource, val options: PolyOptions)
+    private var polySource: PolySource? = null
+    /** Stopped session boundary only; live tune updates are requests for the next start. */
+    fun requestSynthesisOptimization(enabled: Boolean) {
+        check(!running) { "合成算法选择下次开始变声生效" }
+        if (polyRequested != enabled) {
+            polyRequested = enabled; polyLoadEpoch.incrementAndGet(); polyphase.cancel()
+            if (netG != null) synExec.measure { polyphase.close() }
+        }
+    }
+    val synthesisStatus: String get() = if (!polyRequested) "" else when {
+        mv2Voice -> "AI合成：原版（声纹音色不适用）"
+        polyphase.status.startsWith("optimized:") -> "AI合成：优化（本机校验通过）"
+        polyphase.status == "original:qualifying" -> "AI合成：原版（正在校验优化）"
+        polyphase.status == "original:no_benefit" -> "AI合成：原版（本机收益不足）"
+        polyphase.status == "original:closed" -> "AI合成：原版（下次开始重新校验）"
+        else -> "AI合成：原版（" + when (polyphase.status.substringAfter(':')) {
+            "manual_ort_required" -> "需手动选择 ORT"
+            "500ms_l55_required" -> "需要 500ms 模型"
+            "phase_lock" -> "相位锁定不适用"
+            "compatibility_model" -> "兼容模型不适用"
+            "split_backend", "backend_context_changed" -> "当前后端不适用"
+            "offline" -> "离线模式不适用"
+            "unbound_source" -> "未能核实原模型"
+            "context_changed", "cancelled" -> "运行条件已变，请重新开始"
+            else -> "校验未通过，详见日志"
+        } + "）"
+    }
     private var hubert: OrtSession? = null
     /** 音高会话：RMVPE（默认）或 FCPE（2.1.1-alpha.27，可选）；[kind] 0=RMVPE 1=FCPE。会话和种类放一起，热切换时一次换掉 */
     private class F0(val s: OrtSession, val kind: Int) { val name get() = if (kind == 1) "FCPE" else "RMVPE" }
@@ -465,6 +500,14 @@ class LiveRvc(private val open0: (String) -> Any?) {
         affinity.ortWorkers(feature, threads)?.let { addConfigEntry("session.intra_op_thread_affinities", it) }
     }
 
+    private fun polyOptions(threads: Int) = PolyOptions(threads, adaptiveCpu, affinity.ortWorkers(false, threads))
+    private fun polySessionOptions(config: PolyOptions) = OrtSession.SessionOptions().apply {
+        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        setIntraOpNumThreads(config.threads); setInterOpNumThreads(1)
+        if (config.stopSpin) addConfigEntry("session.force_spinning_stop", "1")
+        config.workers?.let { addConfigEntry("session.intra_op_thread_affinities", it) }
+    }
+
     fun configureTrial(config: RvcProfile) {
         check(!running && netG == null && hubert == null && f0 == null) { "配置改变需要新建推理引擎" }
         require(config.model in NETG_FILES && config.backend in setOf("ORT", "NEON"))
@@ -583,6 +626,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val hubNpu = v and 4 != 0
         val fused = rvcCanUseNeon(backend) && (v and FUSED_NEON_FLAG) != 0
         val changed = backend != vocoder || hubNpu != hubWant || fused != fusedNeon
+        if (changed && netG != null) {
+            polyphase.cancel()
+            if (!synExec.isShutdown) synExec.execute { polyphase.bypass("backend_context_changed") }
+        }
         vocoder = backend; hubWant = hubNpu; fusedNeon = fused
         // 第 4 位（值 8 = FCPE_FLAG）= 音高用 FCPE。只换音高会话（后台加载、在特征线程上换），不重载 HuBERT / 合成器
         setPitch(v and FCPE_FLAG != 0)
@@ -836,16 +883,18 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     /** force=true：忽略缓存重新测速（「性能测试」按钮） */
     fun load(onLog: (String) -> Unit, force: Boolean = false) {
+        val polyGeneration = polyLoadEpoch.get()
         val loadStart = System.nanoTime()
         if (!running && pump != null) awaitStoppedWork()
         if (mv2Voice) { check(!running) { "推理运行中不能重载" }; mv2Load(onLog); return }
         mv2Drop()
         // after-211：按会话降档记录沿用了大块长、而记录已清掉（停止变声后重新开始）→ 重新加载回测速选的档位
-        if (netG != null && loadComplete && !force && !temporaryTier && !(resumedTier && sessionTier == null)) {
+        if (netG != null && loadComplete && !polyRequested && !force && !temporaryTier && !(resumedTier && sessionTier == null)) {
             if (CpuPin.qualcomm) L.i("RVC_STARTUP path=resident-reuse loadMs=${(System.nanoTime() - loadStart) / 1_000_000}")
             return
         }
         check(!running) { "推理运行中不能重载" }
+        if (netG != null) synExec.measure { polyphase.close(); polySource = null }
         if (netG != null || temporaryTier || force) {
             runCatching { voc?.close() }; voc = null
             runCatching { netG?.closeOwned() }; netG = null
@@ -885,12 +934,28 @@ class LiveRvc(private val open0: (String) -> Any?) {
             val feature = n == ModelStore.HUBERT || n == ModelStore.RMVPE || n == ModelStore.FCPE
             val th = if (feature) effF else effS
             val create = { when (f) {
-                is File -> OrtLoad.create(env, f) { sessionOptions(th, feature) }
+                is File -> if (!feature && polyRequested && vocoder == 1 && tier != 1 && tier != 3 &&
+                    (profile == null || profile?.blockMs == 500) && !phaseLock && !offlineMode && !n.endsWith("_compat.onnx")) {
+                    val snapshot = try { RvcPolyphaseSource.read(f) } catch (e: Exception) {
+                        RvcPolyphaseFailure.rethrowCancellationOrFatal(e)
+                        L.w("RVC_POLYPHASE original:source_unavailable ${e.javaClass.simpleName}"); null
+                    } catch (_: OutOfMemoryError) { L.w("RVC_POLYPHASE original:source_memory"); null }
+                    if (snapshot == null) OrtLoad.create(env, f) { sessionOptions(th, feature) }
+                    else {
+                        val config = polyOptions(th)
+                        RvcPolyphaseFailure.experimentalOrOriginal(
+                            { OrtLoad.create(env, snapshot.bytes) { polySessionOptions(config) }.also { polySource = PolySource(it, snapshot, config) } },
+                            { OrtLoad.create(env, f) { sessionOptions(th, feature) } },
+                            { t -> polySource = null; L.w("RVC_POLYPHASE original:byte_session_${t.javaClass.simpleName}；恢复原文件加载方式") }
+                        )
+                    }
+                } else OrtLoad.create(env, f) { sessionOptions(th, feature) }
                 else -> OrtLoad.create(env, f.toString()) { sessionOptions(th, feature) }
             } }
             val sess = try {
                 if (feature) affinity.featurePool(th, create) else affinity.synthPool(th, create)
             } catch (e: Exception) {
+                RvcPolyphaseFailure.rethrowCancellationOrFatal(e)
                 if (f !is File || !OrtLoad.corrupt(e)) throw e
                 val quarantined = f.renameTo(File(f.path + ".bad"))
                 L.w("live 模型文件损坏：${f.name}，隔离为 .bad=$quarantined")
@@ -1201,6 +1266,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
         L.i("RVC_CONFIG model=$curName backend=${voc?.kind ?: "ORT"} blockMs=${BLOCK * 10} featThreads=$effF synThreads=$effS serial=$serial fusedNeon=${voc?.decoderPool?.fusedLayout ?: false} affinity=${affinity.report()}")
         onConfig?.invoke(BLOCK * 10)
+        preparePolyphase(polyGeneration, onLog)
         loadComplete = true
         if (CpuPin.qualcomm || fixed == null) {
             val path = if (!CpuPin.qualcomm) "" else when {
@@ -1211,6 +1277,41 @@ class LiveRvc(private val open0: (String) -> Any?) {
             L.i("RVC_STARTUP ${path}pickCache=${cached != null} resident=$sameSession reusedOrtTrial=$screenedOrt loadMs=${(System.nanoTime() - loadStart) / 1_000_000}")
         }
         onLog("模型就绪")
+    }
+
+    private fun preparePolyphase(generation: Long, progress: (String) -> Unit) {
+        val source = netG ?: return
+        fun policy() = RvcPolyphasePolicy.refusal(polyRequested, vocoder == 1, LEN, BLOCK * UPP,
+            phaseLock, compatOf(source) != null, voc != null || parkedVoc != null, offlineMode)
+        val refusal = policy()
+        if (refusal != null) { synExec.measure { polyphase.bypass(refusal) }; polySource = null; return }
+        val bound = polySource?.takeIf { it.session === source }
+        if (bound == null) { synExec.measure { polyphase.bypass("unbound_source") }; return }
+        val snapshot = bound.snapshot; val stamp = snapshot.stamp; val config = bound.options
+        val threads = config.threads; val idle = config.stopSpin
+        // A live lease performs only memory reads. File identity is checked at preparation boundaries.
+        fun current() = !retiring && generation == polyLoadEpoch.get() && netG === source &&
+            effS == threads && adaptiveCpu == idle && policy() == null
+        try {
+            check(current() && stamp.current() && config == polyOptions(effS)) { "source_context_changed" }
+            progress("验证 AI 合成优化（首次加载较慢）…")
+            val graphs = RvcPolyphaseGraphs(snapshot.bytes)
+            check(current() && stamp.current()) { "source_context_changed" }
+            L.i("RVC_POLYPHASE validation=limited_structure version=${graphs.validationVersion} checker=false source=${stamp.sha256} ort=${env.version} threads=$threads format=onnx frames=55 options=ALL_OPT/inter1/stopSpin=$idle runtime=pending")
+            synExec.measure {
+                polyphase.prepare(source, graphs.formal, graphs, embOf(source), { polySessionOptions(config) }, ::current) {
+                    check(stamp.current() && config == polyOptions(effS)) { "source_context_changed" }
+                    progress("验证 AI 合成优化（原图仍保留）…")
+                }
+            }
+        } catch (t: Throwable) {
+            val cancelled = generation != polyLoadEpoch.get() || Thread.currentThread().isInterrupted ||
+                generateSequence(t) { it.cause }.any { it is java.util.concurrent.CancellationException || it is InterruptedException }
+            synExec.measure { polyphase.bypass(if (cancelled) "cancelled" else "prepare_${t.javaClass.simpleName}") }
+            if (t is VirtualMachineError && t !is OutOfMemoryError) throw t
+            if (cancelled) throw java.util.concurrent.CancellationException("AI合成优化准备已取消").also { it.initCause(t) }
+            L.w("RVC_POLYPHASE original:prepare_failed ${t.javaClass.simpleName}:${t.message.orEmpty().take(160)}")
+        } finally { polySource = null }
     }
 
     // ---- 自动降档：10 s 内丢块/断流 ≥3 次 → 热切到省电档（只本次运行，不写测速缓存）
@@ -1813,6 +1914,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 emb = ne; index = ix
                 synExec.execute {
                     val os = netG; val ov = voc
+                    polyphase.close(); polySource = null // No qualification inherited across voices.
                     netG = ns; voc = earlyVoc; curName = pick; noB50Logged = false
                     if (previousVoiceStandard != null) temporaryTier = false
                     resumedTier = false; trialEvidence = null
@@ -1983,6 +2085,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
     }
 
     fun stop() {
+        polyLoadEpoch.incrementAndGet()
+        polyphase.cancel()
+        if (netG != null && !synExec.isShutdown) synExec.execute { polyphase.close() }
         mv2?.let { m -> if (m.loaded) { m.stop(); running = false; return } }
         if (running) L.i("live 停止：共 $blkSeq 块，丢 $dropped，静音 $gated" + if (spk.blocked > 0) "，声纹压低 ${spk.blocked}" else "")
         synchronized(trouble) {
@@ -2013,6 +2118,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         // A first voice selection can mark a brand-new engine dirty before its affinity policy is configured.
         if (pump == null && shiftWorker == null && netG == null && voc == null && parkedVoc == null) return
         awaitStoppedWork()
+        synExec.measure { polyphase.close(); polySource = null }
         runCatching { voc?.close() }; voc = null; runCatching { parkedVoc?.close() }; parkedVoc = null; runCatching { netG?.closeOwned() }; netG = null
         curName = null; noB50Logged = false; temporaryTier = false; resumedTier = false; index = null
         L.i("live 换音色：保留特征模型，只重载合成器")
@@ -2035,7 +2141,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val stopMs = ms(t1)
         val t2 = System.nanoTime()
         runCatching { gtIn.close() }
-        synExec.measure { hint.close(); phLocal.get()?.second?.close(); phLocal.remove() }
+        synExec.measure { polyphase.close(); polySource = null; hint.close(); phLocal.get()?.second?.close(); phLocal.remove() }
         spk.close()
         runCatching { hubert?.closeOwned() }; runCatching { f0?.s?.closeOwned() }; runCatching { voc?.close() }
         runCatching { parkedVoc?.close() }; parkedVoc = null
@@ -2387,6 +2493,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         if (decision == RvcSpeechGate.Decision.TAIL || warm) expireRuntimeTrial(blockMs)
                         else observeRuntimeSchedule(id, t3, blockMs, serialBlock)
                     } catch (t: Throwable) {
+                        if (RvcPolyphaseFailure.cancellation(t) != null) {
+                            L.i("live 合成任务已取消，丢弃迟到输出")
+                            return@execute
+                        }
                         L.e("live netg", t)
                         inferGap(id, "合成", blockMs)
                         profileFault("合成失败：${t.message}")
@@ -2950,7 +3060,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 profileFault("${v.kind} 运行失败，回退 ORT")
             }
         }
-        return runOrt(s, phone, pitch, pitchf)
+        if (!polyRequested) return runOrt(s, phone, pitch, pitchf)
+        return polyphase.infer(s, RvcPolyphaseSession.Inputs(phone, pitch, pitchf)) { runOrt(s, phone, pitch, pitchf) }
     }
 
     /** alpha.8（ph-1645 小米 MT6991：天玑 NPU 声码器平时 47 ms，偶发单块 2.4–2.8 s，积压超限丢说话段）。不是出错，npuretry 管不到 */
