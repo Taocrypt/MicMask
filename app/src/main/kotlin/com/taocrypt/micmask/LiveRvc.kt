@@ -67,6 +67,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile var denoiseOut = false
     /** 输出降噪算法：[DN_OUT_GATE] = 谱门限（TorchGate，每块）/ [DN_OUT_DF3] = DeepFilterNet3（实验，交叉淡化后的连续流，+30 ms；模型下载过才有，否则按谱门限） */
     @Volatile var denoiseOutAlgo = DN_OUT_GATE
+    /** DeepFilterNet3 最多降噪（dB，100 = 不限）：模型输入 atten_lim_db，压不完的噪声留下 */
+    @Volatile var denoiseOutLimDb = 100f
     private var df3: micmask.core.Df3Stream? = null
     @Volatile private var df3Failed = false
     private var df3Was = false
@@ -847,6 +849,14 @@ class LiveRvc(private val open0: (String) -> Any?) {
         // 高频补全（默认关）：App 下载过就送 mv2_sr_*（收到哪个就能用哪个），开关 / 引擎看 bweMode
         m.bweFiles = (open0(BweSr.SHELL_LAVA) as? File) to (open0(BweSr.SHELL_NOVA) as? File)
         m.bweMode = bweMode
+        // 3.0.x：输入 / 输出降噪对声纹音色也生效（与 RVC 共用设置，推理线程每块实时读）
+        m.dn = MeanVc2Live.Dn(
+            inOn = { denoiseIn }, inGtcrn = { denoiseAlgo == DN_GTCRN }, inDry = { denoiseDry },
+            outOn = { denoiseOut },
+            outDf3 = { if (df3Wanted()) df3Get()?.also { it.attenLimDb = denoiseOutLimDb } else null },
+            gtModel = { micmask.core.GtcrnOrt(env, micmask.core.GtcrnStream.readModel()) },
+            gtGuard = gtGuard, outProp = OUT_DN_PROP,
+        )
         m.load({ g -> MeanVc2Stream.SHELL[g]?.let { open0(it) as? File } }, open0(MeanVc2Stream.SHELL_EMB) as File, onLog)
         // 注入服务的预缓冲 = 回调值 + 80 ms → 开播量 MeanVc2Live.PRIME_MS（P1 断流修复：200 → 300 ms）
         onConfig?.invoke(MeanVc2Live.PRIME_MS - 80)
@@ -2517,6 +2527,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val d = df3Get()
                 if (d != null) {
                     if (!df3Was) { d.reset(); df3Was = true }
+                    d.attenLimDb = denoiseOutLimDb
                     val t1 = System.nanoTime()
                     runCatching { d.process(b, 0, samples) }.onFailure { L.e("live DeepFilterNet3 推理失败，输出降噪改用谱门限", it); df3Failed = true }
                     synchronized(stDf3) {
