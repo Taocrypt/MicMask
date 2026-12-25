@@ -54,6 +54,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile var indexTransient = false
     /** 特征平滑上采样（core PhoneUpsample）：HuBERT 50→100 Hz 用线性插值代替最近邻，音节边界不再有 10 ms 台阶。默认关，即时生效 */
     @Volatile var linearPhone = false
+    /** 清辅音保护增强（pref ai_protect_fric，默认关）：protect 的清音权重 = max(f0 = 0, 擦音强度)（core Protect.unvoicedWeights，移植自 RVC Studio），清浊判定用 F0 后处理之前的音高，浊擦音也少用检索。全局项，不进音色独立配置；即时生效 */
+    @Volatile var protectFric = false
     /** 响度跟随 0..1（RVC rms_mix_rate 取 1-x）：输出音量包络向原声靠 */
     @Volatile var rmsFollow = 0f
     /** 共振峰偏移（半音，-6..6）：音高不变，只移音色的共振峰 */
@@ -2368,12 +2370,22 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val tR = System.nanoTime()
                 val f0All = runF0(a16, if (adv % 3 == 0) adv / 3 else 0, inEnd, liveBlockMs = BLOCK * 10)
                 check(f0All.isNotEmpty() && f0All.all { it.isFinite() && it >= 0f }) { "基频输出无效" }
+                // 清辅音保护增强：清浊判定用 F0 后处理之前的音高（F0 后处理只改音高），先拷一份
+                val pFric = protectFric && hub.raw != null
+                val f0Voice = if (pFric && f0Cleanup) f0All.copyOf() else f0All
                 if (f0Cleanup) cleanF0(f0All, id, trace)
                 val tE = System.nanoTime()
                 lastFeatT = tE
                 val f0 = FloatArray(T) { i -> f0All[minOf(i + 1, f0All.size - 1)] }
                 // phone 第 i 帧与 f0[i]（= f0All[i+1]）对应；清音帧按 protect 混回未检索的原特征（与文件变声 RvcFilePipeline 同口径）
-                val nProt = hub.raw?.let { micmask.core.Protect.applyFlat(phone, it, emb, T, f0, pr) } ?: -1
+                // 清辅音保护增强：清音权重 = max(f0 = 0, 擦音强度)，擦音强度用原始 16 kHz 窗口（不经咬字增强）
+                val nProt = hub.raw?.let { raw ->
+                    if (pFric) {
+                        val fv = FloatArray(T) { i -> f0Voice[minOf(i + 1, f0Voice.size - 1)] }
+                        val u = micmask.core.Protect.unvoicedWeights(fv, micmask.core.Protect.fricativeWeights(a16, T))
+                        micmask.core.Protect.applyFlatWeighted(phone, raw, emb, T, u, pr)
+                    } else micmask.core.Protect.applyFlat(phone, raw, emb, T, f0, pr)
+                } ?: -1
                 val (pitch, pitchf) = Rmvpe.f0ToPitch(f0, sh)
                 lastFeatMs = (System.nanoTime() - t0) / 1_000_000
                 val featMs = lastFeatMs

@@ -26,8 +26,33 @@ object TransientIndex {
 
     /** 每 10 ms 一帧的瞬态权重 0..1（擦音 / 气流 / 起音取最大），长度 = x.size / 160 */
     fun frameWeights(x: FloatArray): FloatArray {
+        val (f, levelDb) = fricative(x)
+        val n = f.size
+        val out = FloatArray(n)
+        for (j in 0 until n) {
+            // 起音：比 30 ms 前（取 1–3 帧前的最低电平）升高 6 dB 起计，且本帧不能太轻
+            var prev = levelDb[j]
+            for (h in maxOf(0, j - 3) until j) if (levelDb[h] < prev) prev = levelDb[h]
+            val onset = unit((levelDb[j] - prev - 6.0) / 12.0) * unit((levelDb[j] + 60.0) / 10.0)
+            out[j] = maxOf(f[j], onset).toFloat()
+        }
+        return out
+    }
+
+    /**
+     * 每 10 ms 一帧的擦音强度 0..1（不含起音项），长度 = x.size / 160：
+     * brightness（一阶差分能量 / 能量）+ 轻声气流项，扣除过去 250 ms 稳态高频底噪，3 帧居中平滑。
+     * [frameWeights] 与清辅音保护增强（[Protect.fricativeWeights]）共用同一实现。
+     */
+    fun fricativeWeights(x: FloatArray): FloatArray {
+        val f = fricative(x).first
+        return FloatArray(f.size) { f[it].toFloat() }
+    }
+
+    /** 平滑后的擦音强度与逐帧电平（dB） */
+    private fun fricative(x: FloatArray): Pair<DoubleArray, DoubleArray> {
         val n = x.size / FRAME
-        if (n == 0) return FloatArray(0)
+        if (n == 0) return DoubleArray(0) to DoubleArray(0)
         val fric = DoubleArray(n)
         val levelDb = DoubleArray(n)
         for (j in 0 until n) {
@@ -57,19 +82,14 @@ object TransientIndex {
             val v = (fric[j] - floor - FLOOR_MARGIN) / (1.0 - FLOOR_MARGIN)
             sub[j] = if (v < 0.001) 0.0 else v
         }
-        val out = FloatArray(n)
+        // 3 帧居中平滑（avg_pool1d(3, padding=1, count_include_pad=False)）
+        val sm = DoubleArray(n)
         for (j in 0 until n) {
-            // 3 帧居中平滑（avg_pool1d(3, padding=1, count_include_pad=False)）
             val lo = maxOf(0, j - 1); val hi = minOf(n - 1, j + 1)
             var s = 0.0; for (h in lo..hi) s += sub[h]
-            val f = s / (hi - lo + 1)
-            // 起音：比 30 ms 前（取 1–3 帧前的最低电平）升高 6 dB 起计，且本帧不能太轻
-            var prev = levelDb[j]
-            for (h in maxOf(0, j - 3) until j) if (levelDb[h] < prev) prev = levelDb[h]
-            val onset = unit((levelDb[j] - prev - 6.0) / 12.0) * unit((levelDb[j] + 60.0) / 10.0)
-            out[j] = maxOf(f, onset).toFloat()
+            sm[j] = s / (hi - lo + 1)
         }
-        return out
+        return sm to levelDb
     }
 
     /** HuBERT 第 k 行（样本 [320k, 320k+400)）的权重 = 覆盖的 10 ms 帧里最大的，长度 [rows] */

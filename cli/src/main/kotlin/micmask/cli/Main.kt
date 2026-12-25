@@ -84,6 +84,7 @@ fun main(args: Array<String>) {
     var f0Clean = false
     var idxTransient = false
     var linearUp = false
+    var protectFric = false
 
     var i = 0
     while (i < args.size) {
@@ -99,6 +100,7 @@ fun main(args: Array<String>) {
             "--f0-clean" -> f0Clean = true
             "--index-transient" -> idxTransient = true
             "--linear-upsample" -> linearUp = true
+            "--protect-fric" -> protectFric = true
             else -> error("未知参数 ${args[i]}")
         }
         i++
@@ -170,6 +172,7 @@ fun main(args: Array<String>) {
         f0Cleanup = f0Clean,
         indexTransient = idxTransient,
         linearUpsample = linearUp,
+        protectFric = protectFric,
     )
 
     if (skipNetG) {

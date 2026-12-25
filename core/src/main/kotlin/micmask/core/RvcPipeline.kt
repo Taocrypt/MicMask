@@ -43,6 +43,11 @@ data class RvcConfig(
     val indexTransient: Boolean = false,
     /** HuBERT 50→100 Hz 线性插值上采样（[PhoneUpsample.linearUp2]）；默认 false = 最近邻，与官方 RVC 一致 */
     val linearUpsample: Boolean = false,
+    /**
+     * 清辅音保护增强（[Protect.unvoicedWeights]）：清音权重 = max(f0 = 0, 擦音强度)，且清浊判定用 F0 后处理之前的 f0
+     * （F0 后处理只改音高）。protect < 0.5 才起作用；默认关，与官方 RVC 一致
+     */
+    val protectFric: Boolean = false,
 )
 
 /**
@@ -156,6 +161,8 @@ class RvcPipeline(
         val tMel = System.nanoTime()
         val conf = if (cfg.f0Cleanup) FloatArray(mel[0].size) else null
         val f0 = runRmvpeModel(mel, audio16k.size, cap, conf)
+        // 清辅音保护增强：清浊判定用 F0 后处理之前的 f0
+        val f0Voicing = if (cfg.protectFric && feats0 != null) (if (cfg.f0Cleanup) f0.copyOf() else f0) else null
         if (cfg.f0Cleanup) {
             if (cap) debug["f0_raw"] = f0.copyOf()
             lastF0Stats = F0Cleanup.wholeFile(f0, conf)
@@ -181,7 +188,12 @@ class RvcPipeline(
         // ---------- 6. protect 混合 ----------
         val finalFeats: Array<FloatArray>
         if (up != null) {
-            val w = FloatArray(tf) { if (pitchf[it] > 0f) 1f else cfg.protect }
+            val w = if (f0Voicing != null) {
+                val u = Protect.unvoicedWeights(FloatArray(tf) { f0Voicing[minOf(it, f0Voicing.size - 1)] },
+                    Protect.fricativeWeights(audio16k, tf, first = 0))
+                val p = cfg.protect
+                FloatArray(tf) { 1f - u[it] * (1f - p) }
+            } else FloatArray(tf) { if (pitchf[it] > 0f) 1f else cfg.protect }
             finalFeats = Array(tf) { i ->
                 val a = cur[i]; val b = up[i]; val wi = w[i]
                 FloatArray(a.size) { j -> a[j] * wi + b[j] * (1f - wi) }

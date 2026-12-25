@@ -3363,5 +3363,7 @@
   "辅音少用检索": "Less retrieval on consonants",
   "快读时字音发糊可以试试：字头、擦音这些短促处临时少用检索，元音照常，更清楚但这几处略少一点目标音色。检索开着才起作用。默认关，即时生效": "Try this if words blur when you speak fast: short spots like syllable onsets and fricatives briefly use less retrieval while vowels stay the same — clearer, with slightly less target timbre in those spots. Only works with retrieval on. Off by default, applies immediately",
   "特征平滑过渡": "Smooth feature transitions",
-  "相邻的字音之间过渡更平滑，快读时少一点「一格一格」的生硬感；几乎不耗电。默认关，与原版一致，即时生效": "Smoother transitions between neighbouring sounds, less of a stepped, choppy feel when speaking fast; almost no extra power. Off by default (same as the original), applies immediately"
+  "相邻的字音之间过渡更平滑，快读时少一点「一格一格」的生硬感；几乎不耗电。默认关，与原版一致，即时生效": "Smoother transitions between neighbouring sounds, less of a stepped, choppy feel when speaking fast; almost no extra power. Off by default (same as the original), applies immediately",
+  "清辅音保护增强": "Stronger consonant protection",
+  "「s、sh、f」这类擦音也按清辅音保护，少用检索、保留原来的咬字；音高后处理只改音高、不再影响清浊判断。检索开着且「保护」小于 0.5 才起作用。默认关，即时生效": "Also protects fricatives such as s, sh and f like unvoiced consonants, so they use less retrieval and keep your original articulation; pitch post-processing then only changes pitch, not the voiced/unvoiced decision. Only works with retrieval on and Protect below 0.5. Off by default, applies immediately"
 }

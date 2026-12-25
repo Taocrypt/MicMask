@@ -1523,7 +1523,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         e.pickCache = File(ctx.filesDir, "pick_node_$voice.txt")
         e.tune(tu.aiTier, tu.aiGate, tu.aiFeatTh, tu.aiSynTh); e.setVocoder(aiTuneVoc())
         e.indexRate = aiIndex(); e.protect = aiProtect(); e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo(); e.phaseLock = aiPhaseLock()
-        e.f0Cleanup = aiF0Clean(); e.onsetBoost = aiOnsetBoost() / 100f; e.indexTransient = aiIndexTransient(); e.linearPhone = aiLinearPhone()
+        e.f0Cleanup = aiF0Clean(); e.onsetBoost = aiOnsetBoost() / 100f; e.indexTransient = aiIndexTransient(); e.linearPhone = aiLinearPhone(); e.protectFric = aiProtectFric()
         e.semis = prefs.getFloat("ai_semis", 0f)
         return object : com.taocrypt.micmask.link.LinkHub.VcEngine {
             private val inq = java.util.ArrayDeque<ShortArray>()
@@ -1662,7 +1662,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         e.indexRate = aiIndex(); e.protect = aiProtect(); e.setVocoder(aiTuneVoc())
                         e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo(); e.f0Cleanup = aiF0Clean(); e.onsetBoost = aiOnsetBoost() / 100f
-                        e.indexTransient = aiIndexTransient(); e.linearPhone = aiLinearPhone()
+                        e.indexTransient = aiIndexTransient(); e.linearPhone = aiLinearPhone(); e.protectFric = aiProtectFric()
                         if (e.phaseLock != aiPhaseLock()) { e.phaseLock = aiPhaseLock(); e.release() }
                         e.semis = prefs.getFloat("ai_semis", 0f)
                         // 高频补全（默认关）：声纹音色录播转换时整段补到 48 kHz 全频带
@@ -2940,6 +2940,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneOnset = aiOnsetBoost()
         inj.tuneIdxTransient = aiIndexTransient()
         inj.tuneLinearPhone = aiLinearPhone()
+        inj.tuneProtectFric = aiProtectFric()
         inj.tuneAec = aecMode()
         inj.tuneCallRecycle = callRecycle()
         syncVp()
@@ -3217,6 +3218,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("ai_linear_phone", on).apply()
         com.taocrypt.micmask.inject.MicInjector.tuneLinearPhone = on; clipEngine?.linearPhone = on
         L.i("UI 特征平滑上采样 → ${if (on) "开" else "关"}")
+        commitAiTune()
+    }
+    /**
+     * 清辅音保护增强（pref ai_protect_fric，默认关）：protect 的清音权重 = max(f0 = 0, 擦音强度)（core Protect.unvoicedWeights，移植自 RVC Studio），清浊判定用 F0 后处理之前的音高，浊擦音也少用检索。全局项，不进音色独立配置；即时生效
+     */
+    fun aiProtectFric(): Boolean = prefs.getBoolean("ai_protect_fric", false)
+    fun setAiProtectFric(on: Boolean) {
+        prefs.edit().putBoolean("ai_protect_fric", on).apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneProtectFric = on; clipEngine?.protectFric = on
+        L.i("UI 清辅音保护增强 → ${if (on) "开" else "关"}")
         commitAiTune()
     }
     /**
@@ -4210,6 +4221,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().remove("ai_index_transient").apply(); com.taocrypt.micmask.inject.MicInjector.tuneIdxTransient = false; clipEngine?.indexTransient = false
         // 特征平滑上采样：清掉键 = 关
         prefs.edit().remove("ai_linear_phone").apply(); com.taocrypt.micmask.inject.MicInjector.tuneLinearPhone = false; clipEngine?.linearPhone = false
+        // 清辅音保护增强：清掉键 = 关
+        prefs.edit().remove("ai_protect_fric").apply(); com.taocrypt.micmask.inject.MicInjector.tuneProtectFric = false; clipEngine?.protectFric = false
         setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).remove("ai_dn_algo").remove("ai_dn_dry").remove("ai_dn_out_algo").remove("ai_dn_out_lim").apply()
         com.taocrypt.micmask.inject.MicInjector.tuneDnOutAlgo = 0; com.taocrypt.micmask.inject.MicInjector.tuneDnOutLim = 0
