@@ -2173,7 +2173,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(kxOn = kxStore.on, kxRacks = list, kxRackPins = kxPins.toSet(), kxCur = cur, kxItems = items, kxLegacyOrig = loaded?.legacyOrig == true, kxJustImported = justImported, kxGainDb = Float.NaN, kxGainHigh = false)
         if (cur.isNotEmpty()) kxExec.execute { runCatching { kxGain(cur, synchronized(kxLock) { kxEditRack(cur)?.let { r -> runCatching { r.compile().image }.getOrNull() } }) } }
     }
-    fun initKx() { Thread { runCatching { kxRefresh() }.onFailure { L.e("kX 机架：读取保存的机架失败", it) } }.start() }
+    fun initKx() { Thread { runCatching { kxRefresh() }.onFailure { L.e("kX 机架：读取保存的机架失败", it) }
+        // test23：重启 App 后 kX 开着但悬浮窗没出来——机架列表读完（kxCur 确定）后再按 kX 总开关补一次（已显示则不重复）
+        android.os.Handler(android.os.Looper.getMainLooper()).post { runCatching { ensureKxMixer("启动") } } }.start() }
+    /** kX 总开关开着、有悬浮窗权限、悬浮窗却没在：补开（启动读完机架后 / 回到前台时）。重复调用安全：服务已加窗时 show 不会再加 */
+    private fun ensureKxMixer(why: String) {
+        if (CrashGuard.safeMode || !kxStore.on || KxMixerService.running || !canFloat()) return
+        L.i("kX机架悬浮窗：$why 时未显示，按 kX 总开关恢复（当前机架=${kxStore.current.ifEmpty { "无" }}）")
+        kxMixerFollow(true, ask = false)
+    }
     /**
      * test12：kX 总开关同时管悬浮调音台——开 = 启动 KxMixerService（没有悬浮窗权限时推出授权页，授权回来 [refreshLiveFloat] 自动打开），
      * 关 = 一并关闭调音台。浮窗上的最小化只收成侧边方块，不走这里。
@@ -2283,6 +2291,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (CrashGuard.safeMode) return
         if (prefs.contains("km_on")) prefs.edit().remove("km_on").apply()
         if (kxStore.on && kxStore.current.isNotEmpty()) kxMixerFollow(true, ask = false)
+        L.i("kX机架悬浮窗：启动恢复 kX=${kxStore.on} 机架=${kxStore.current.ifEmpty { "无" }} 权限=${canFloat()} 已显示=${KxMixerService.running}")
     }
     private fun skinRefresh() {
         val (l, sp) = arranged("skin", runCatching { skinStore.list() }.getOrDefault(emptyList())) { it.id }
@@ -4186,6 +4195,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshLiveFloat() {
         // test12：kX 总开关打开时缺悬浮窗权限 → 从授权页回来就自动打开悬浮调音台
         if (kmWaitPerm && kxStore.on && canFloat()) kxMixerFollow(true, ask = false)
+        else runCatching { ensureKxMixer("回到前台") }
         if (cmWaitPerm && canFloat()) setConsoleFloat(true)
         _state.value = _state.value.copy(liveFloat = LiveFloatService.running, kxMixer = KxMixerService.running)
     }
