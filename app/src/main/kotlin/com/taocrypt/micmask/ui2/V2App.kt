@@ -1490,17 +1490,17 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
         // 高频补全（开关 / 引擎 / LavaSR 精度 / 删除模型）：2026-12-20 从「设置 › 高级」搬来，收进实验功能，排在「首句缓冲保护」之上（用户 10:26 要求）；
         // 只在当前音色是声纹音色（MeanVC2，mv2 = vm.liveVoiceMv2()，随 st.liveVoice 变化重算）时显示。只隐藏界面，不改已存设置、不改运行时（高频补全只在 MeanVC2 链路里用）
         if (mv2) BweSettings(vm)
-        // 停顿后保留上文：与首句缓冲保护同管停顿后第一句，只对 RVC 音色
-        if (!mv2) {
-        var keepCtx by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiKeepContext()) }
-        SwitchPreference(checked = keepCtx, onCheckedChange = { keepCtx = it; vm.setAiKeepContext(it) }, title = tr("停顿后保留上文"),
-            summary = tr("句子之间停顿后，第一个字常常含糊：开着时内容模型会参考停顿前说的话，首字更清楚。只影响内容识别，不改音高和音量，不增加延迟。实验项，默认关，即时生效"))
-        }
         // 首句缓冲保护（PR #9，实验，默认关；2.1.4-alpha.5 草稿起排在 NEON 合并计算之前）：只在骁龙显示，非骁龙 shell 也不启用
         if (com.taocrypt.micmask.CpuPin.qualcomm) {
             var fsg by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiFirstSpeechGuard()) }
             SwitchPreference(checked = fsg, onCheckedChange = { fsg = it; vm.setAiFirstSpeechGuard(it) }, title = tr("首句缓冲保护"),
                 summary = tr("静音后开口的第一句被吞时可以试试：静音时多留一点输出缓冲给第一句。会让开口延迟略增加，最多约一个块长。默认关，即时生效"))
+        }
+        // 停顿后保留上文：排在首句缓冲保护下面，同管停顿后第一句，只对 RVC 音色
+        if (!mv2) {
+        var keepCtx by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiKeepContext()) }
+        SwitchPreference(checked = keepCtx, onCheckedChange = { keepCtx = it; vm.setAiKeepContext(it) }, title = tr("停顿后保留上文"),
+            summary = tr("句子之间停顿后，第一个字常常含糊：开着时内容模型会参考停顿前说的话，首字更清楚。只影响内容识别，不改音高和音量，不增加延迟。实验项，默认关，即时生效"))
         }
         if (!mv2) {
         val neonSelected = com.taocrypt.micmask.rvcCanUseNeon(voc)
@@ -1569,8 +1569,8 @@ private fun aiCustomNames(vm: MainViewModel, st: UiState, mv2: Boolean): List<St
     if (!mv2 && vm.aiPhaseLock()) add(tr("相位锁定"))
     if (!mv2 && vm.aiSola()) add(tr("SOLA 拼接"))
     if (mv2 && vm.bweOn()) add(tr("高频补全"))
-    if (!mv2 && vm.aiKeepContext()) add(tr("停顿后保留上文"))
     if (com.taocrypt.micmask.CpuPin.qualcomm && vm.aiFirstSpeechGuard()) add(tr("首句缓冲保护"))
+    if (!mv2 && vm.aiKeepContext()) add(tr("停顿后保留上文"))
     if (!mv2 && vm.aiFusedNeon()) add(tr("NEON 合并计算"))
 }
 
