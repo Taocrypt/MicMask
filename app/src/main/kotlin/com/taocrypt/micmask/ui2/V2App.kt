@@ -1365,6 +1365,9 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     Slider(value = onset.toFloat(), onValueChange = { onset = ((it / 10f).roundToInt() * 10).coerceIn(0, 100); vm.setAiOnsetBoost(onset) },
         valueRange = 0f..100f, steps = 9, onValueChangeFinished = { vm.commitAiTune() })
     Text(tr("快读、轻声时字头（送气、鼻音、短促辅音）容易被吞或发糊时调高：只加强送进内容模型的弱字头，不改音高和音量。默认关，可边说边对比"), fontSize = 12.sp, color = Summary)
+    var solaOn by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiSola()) }
+    SwitchPreference(checked = solaOn, onCheckedChange = { solaOn = it; vm.setAiSola(it) }, title = tr("SOLA 拼接"),
+        summary = tr("块与块拼接前先对齐波形再淡化，减少接缝处的「嗡」「咔哒」和字音发虚；拼接处前后浮动最多 20 ms，不增加延迟（交叉淡化由 50 ms 缩到 30 ms）。相位锁定开着时不起作用。默认关，即时生效"))
     var idxTr by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiIndexTransient()) }
     SwitchPreference(checked = idxTr, onCheckedChange = { idxTr = it; vm.setAiIndexTransient(it) }, title = tr("辅音少用检索"),
         summary = tr("快读时字音发糊可以试试：字头、擦音这些短促处临时少用检索，元音照常，更清楚但这几处略少一点目标音色。检索开着才起作用。默认关，即时生效"))
@@ -1374,9 +1377,6 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
     var prF by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiProtectFric()) }
     SwitchPreference(checked = prF, onCheckedChange = { prF = it; vm.setAiProtectFric(it) }, title = tr("清辅音保护增强"),
         summary = tr("「s、sh、f」这类擦音也按清辅音保护，少用检索、保留原来的咬字；音高后处理只改音高、不再影响清浊判断。检索开着且「保护」小于 0.5 才起作用。默认关，即时生效"))
-    var solaOn by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiSola()) }
-    SwitchPreference(checked = solaOn, onCheckedChange = { solaOn = it; vm.setAiSola(it) }, title = tr("SOLA 拼接"),
-        summary = tr("块与块拼接前先对齐波形再淡化，减少接缝处的「嗡」「咔哒」和字音发虚；拼接处前后浮动最多 20 ms，不增加延迟（交叉淡化由 50 ms 缩到 30 ms）。相位锁定开着时不起作用。默认关，即时生效"))
     var keepCtx by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiKeepContext()) }
     SwitchPreference(checked = keepCtx, onCheckedChange = { keepCtx = it; vm.setAiKeepContext(it) }, title = tr("停顿后保留上文"),
         summary = tr("句子之间停顿后，第一个字常常含糊：开着时内容模型会参考停顿前说的话，首字更清楚。只影响内容识别，不改音高和音量，不增加延迟。实验项，默认关，即时生效"))
@@ -1554,10 +1554,10 @@ private fun aiCustomNames(vm: MainViewModel, st: UiState, mv2: Boolean): List<St
     if (!mv2 && vm.aiHubNpu()) add(tr("HuBERT / 音高用 NPU"))
     if (!mv2 && !vm.aiF0Clean()) add(tr("音高后处理"))
     if (!mv2 && vm.aiOnsetBoost() != 0) add(tr("咬字增强"))
+    if (!mv2 && vm.aiSola()) add(tr("SOLA 拼接"))
     if (!mv2 && vm.aiIndexTransient()) add(tr("辅音少用检索"))
     if (!mv2 && vm.aiLinearPhone()) add(tr("特征平滑过渡"))
     if (!mv2 && vm.aiProtectFric()) add(tr("清辅音保护增强"))
-    if (!mv2 && vm.aiSola()) add(tr("SOLA 拼接"))
     if (!mv2 && vm.aiKeepContext()) add(tr("停顿后保留上文"))
     if (!mv2 && vm.indexCap() != com.taocrypt.micmask.IndexConvert.CAP_DEFAULT) add(tr("检索条数上限（导入时）"))
     if (!mv2 && vm.aiSchedCustom()) add(tr("调度诊断"))
