@@ -1481,7 +1481,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
             fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 6.dp))
         var pl by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiPhaseLock()) }
         SwitchPreference(checked = pl, onCheckedChange = { pl = it; vm.setAiPhaseLock(it) }, title = tr("相位锁定"),
-            summary = tr("让每段合成的声音首尾相位接上，减轻块与块之间的轻微「嗒嗒」声。实验功能，切换会重新加载模型"))
+            summary = tr("让每段合成的声音首尾相位接上，减轻块与块之间的轻微「嗒嗒」声。实验功能，默认关，切换会重新加载模型"))
         // SOLA 拼接与相位锁定二选一：相位锁定开着时置灰（值照存）
         var solaOn by remember(vm.aiResetGen.intValue) { mutableStateOf(vm.aiSola()) }
         SwitchPreference(checked = solaOn, enabled = !pl, onCheckedChange = { solaOn = it; vm.setAiSola(it) }, title = tr("SOLA 拼接"),
@@ -1517,7 +1517,7 @@ private fun AiAdvanced(vm: MainViewModel, st: UiState) {
                 if (neonOk && neonSelected) vm.commitAiTune()
             },
             title = tr("NEON 合并计算"),
-            summary = tr("实验功能，默认关，一般不需要打开。把合成声音的几步计算合成一步，可能少卡一点、延迟低一点。") + " " + status)
+            summary = tr("把合成声音的几步计算合成一步，可能少卡一点、延迟低一点，一般不需要打开。实验功能，默认关，即时生效。") + " " + status)
         // alpha.31：只有走 PR #3 调度时测速配置才会被用到（27 版调度不读它），所以 27 版路径下不显示
         if (!com.taocrypt.micmask.CpuPin.mediaTek && vm.aiSchedPr3()) {
             Text(tr("实验：CPU／NEON 联合测速（默认不需要）"), Modifier.padding(top = 12.dp), fontSize = 14.sp)
