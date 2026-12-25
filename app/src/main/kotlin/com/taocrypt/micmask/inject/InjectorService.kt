@@ -3462,8 +3462,8 @@ class InjectorService : Binder {
         if (on) {
             if (monTrack != null) return
             // 2.1.1-alpha.7：容量 60 → 100 ms（只是上限，实际排队由 MonQueue 稳在约 40 ms），给写端抖动留余量，减少丢写
-            runCatching { newMediaTrack(100, lowLatency = !monFastBroken).also { it.setVolume(monVol); it.play(); monTrack = it } }
-                .onSuccess { slog('I', "耳返已开（建议戴耳机，外放会啸叫）耳返音量=${monVolPct()}%${if (monFastBroken) "（普通延迟模式）" else ""}") }
+            runCatching { newMediaTrack(100).also { it.setVolume(monVol); it.play(); monTrack = it } }
+                .onSuccess { slog('I', "耳返已开（建议戴耳机，外放会啸叫）耳返音量=${monVolPct()}%${if (monOutBroken) "（通用写法）" else ""}") }
                 .onFailure { slog('E', "耳返打开失败", it) }
         } else {
             val t = monTrack ?: return
@@ -3639,8 +3639,11 @@ class InjectorService : Binder {
 
     /** 本次耳返已从骁龙写法退回通用写法（换 monTrack 时清） */
     private var monOutOff = false
-    /** 低延迟耳返轨道在本机不出声（播放头不走），之后的耳返一律用普通延迟模式；注入进程内有效 */
-    @Volatile private var monFastBroken = false
+    /** 本条耳返轨道已因播放头不走做过「调小有效缓冲」处理 / 播放头走后已恢复 */
+    private var monKicked = false
+    /** 本机骁龙写法（MonitorOutput）耳返不出声，之后的耳返从一开始就用通用写法；注入进程内有效 */
+    @Volatile private var monOutBroken = false
+    private var monKickRestored = false
     private var monStartAt = 0L
     private var monDiagAt = 0L
     private var monDiagWritten = 0L
@@ -3664,7 +3667,7 @@ class InjectorService : Binder {
         monTrack?.let { t ->
             if (t !== monSeen) {
                 monSeen = t
-                monOutOff = false; monDiagAt = 0L; monDiagWritten = 0L; monStartAt = android.os.SystemClock.elapsedRealtime()
+                monOutOff = monOutBroken; monKicked = false; monKickRestored = false; monDiagAt = 0L; monDiagWritten = 0L; monStartAt = android.os.SystemClock.elapsedRealtime()
                 if (monitorOutput != null) monitorOutput.reset() else { aecAlign.reset(); monQ.reset() }
                 monTsFrame = -1L; monTsPoll = 0
                 monUnderLast = if (Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
@@ -3679,20 +3682,24 @@ class InjectorService : Binder {
             if (ur >= 0) monUnderLast = ur
             // 3.0.x：骁龙专用写法（MonitorOutput，758be3a）在 vivo V2403A + USB 耳机上耳返无声（alpha.13 旧写法正常）。
             // 耳返打开 0.8 s 后播放头还没走 → 本次耳返改用旧写法；每秒记一行耳返状态，定位是哪一步没出声
-            // test/earback 第 2 轮：真机日志里耳返轨道 playState=3（在播）、路由 USB，播放头始终为 0，两种写法都一样 → 是轨道本身不出声。
-            // 低延迟（FAST）轨道没被系统拉数据时，换成普通延迟模式的轨道重开一次（本注入进程内记住，之后的耳返都用普通模式）
-            if (head <= 0L && android.os.SystemClock.elapsedRealtime() - monStartAt > 800L) {
-                if (!monFastBroken) {
-                    monFastBroken = true
-                    slog('W', "耳返：打开 0.8 s 播放头仍为 0（低延迟轨道不出声，路由=${runCatching { t.routedDevice?.type }.getOrNull()}），改用普通延迟模式重开")
+            // test/earback 第 3 轮（耳返开着导出的系统状态，vivo V2403A + USB）：耳返轨道 1 s 内被系统移出活动列表（Inactive），之后再写也不会自己恢复。
+            // 骁龙写法（MonitorOutput，alpha.13 没有）在播放头没走前一帧都不写 → 新轨道开头一直没数据 → 被系统撤下（inferred）。
+            // 第 1 轮只换写法没重开轨道、第 2 轮重开了轨道但又先走骁龙写法，所以都没好。
+            // 处理：0.8 s 播放头仍为 0 → 记住「本机骁龙写法不出声」（注入进程内），重开轨道并从一开始就用通用写法（= alpha.13 的写法）
+            if (head <= 0L && !monKicked && android.os.SystemClock.elapsedRealtime() - monStartAt > 800L) {
+                monKicked = true
+                val route = runCatching { t.routedDevice?.type }.getOrNull()
+                if (monitorOutput != null && !monOutBroken) {
+                    monOutBroken = true
+                    slog('W', "耳返：打开 0.8 s 播放头仍为 0（骁龙写法，已写 ${aecAlign.written} 帧，路由=$route），重开耳返并改用通用写法")
                     setMonitor(false); setMonitor(true)
                     return@let
                 }
-                if (monitorOutput != null && !monOutOff) {
-                    monOutOff = true
-                    aecAlign.reset(); monQ.reset()
-                    slog('W', "耳返：普通延迟模式下播放头仍为 0（骁龙写法，已写 ${aecAlign.written} 帧），本次耳返改用通用写法")
-                }
+                slog('W', "耳返：通用写法下打开 0.8 s 播放头仍为 0（已写 ${aecAlign.written} 帧，路由=$route）")
+            }
+            if (head > 0L && monKicked && !monKickRestored) {
+                monKickRestored = true
+                slog('I', "耳返：播放头开始走（打开后 ${android.os.SystemClock.elapsedRealtime() - monStartAt} ms）")
             }
             monDiag(t, head, queued, ur)
             val output = if (monOutOff) null else monitorOutput
