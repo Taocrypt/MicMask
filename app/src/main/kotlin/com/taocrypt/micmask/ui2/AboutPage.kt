@@ -115,11 +115,11 @@ object AboutLinks {
      */
     val REF_GROUPS get() = listOf(
         tr("实时变声") to listOf(
-            Triple("RVC WebUI", tr("Retrieval-based Voice Conversion 音色转换"), "https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI"),
             Triple("atri-vc", tr("本项目的起点，实时 RVC 安卓实现"), "https://github.com/spider996/atri-vc"),
             Triple("mobile-rvc", tr("手机端实时变声参考（状态行、分享导入、文件变声分段等思路）；原生 NEON fp16 声码器内核移植自此项目（MIT）"), "https://github.com/nasuiyile/mobile-rvc"),
             Triple("RVC-Android", tr("安卓端 RVC 推理方案参考（性能优化思路）"), "https://github.com/ouor/RVC-Android"),
             Triple("rvc-ui-", tr("RVC Studio（Mavic-png，MIT）：实时变声的音高后处理、咬字增强、辅音少用检索、清辅音保护增强、SOLA 拼接移植自其代码"), "https://github.com/Mavic-png/rvc-ui-"),
+            Triple("RVC WebUI", tr("Retrieval-based Voice Conversion 音色转换"), "https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI"),
         ),
         // test4：新增「虚拟声卡」分组（GTCRN 仍在「音高提取与人声处理」）
         tr("虚拟声卡") to listOf(

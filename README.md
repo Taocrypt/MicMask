@@ -119,11 +119,11 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 按功能分组（与 App「关于 → 参考项目」一致）。
 
 **实时变声**
-- [RVC WebUI](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI)：Retrieval-based Voice Conversion 音色转换
 - [atri-vc](https://github.com/spider996/atri-vc)：本项目的起点，实时 RVC 安卓实现
 - [mobile-rvc](https://github.com/nasuiyile/mobile-rvc)：手机端实时变声参考；原生 NEON fp16 声码器内核移植自该项目，响度跟随、共振峰偏移、相位锁定三项参数也参考了它的实现（MIT，声明见 NOTICE.md）
 - [RVC-Android](https://github.com/ouor/RVC-Android)：安卓端 RVC 推理方案参考
 - [rvc-ui-](https://github.com/Mavic-png/rvc-ui-)：RVC Studio，实时变声的音高后处理、咬字增强、辅音少用检索、清辅音保护增强、SOLA 拼接移植自该项目（MIT，声明见 NOTICE.md）
+- [RVC WebUI](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI)：Retrieval-based Voice Conversion 音色转换
 
 **虚拟声卡**
 - [MicUp](https://github.com/papergray/MicUp)：重模块超时自动旁路等思路参考（papergray，MIT），代码自写
