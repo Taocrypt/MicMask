@@ -3367,5 +3367,7 @@
   "「s、sh、f」这类擦音也按清辅音保护，少用检索、保留原来的咬字；音高后处理只改音高、不再影响清浊判断。检索开着且「保护」小于 0.5 才起作用。默认关，即时生效": "Also protects fricatives such as s, sh and f like unvoiced consonants, so they use less retrieval and keep your original articulation; pitch post-processing then only changes pitch, not the voiced/unvoiced decision. Only works with retrieval on and Protect below 0.5. Off by default, applies immediately",
   "断流 应用 {0} / 设备 {1}": "Underruns app {0} / device {1}",
   "SOLA 拼接": "SOLA splicing",
-  "块与块拼接前先对齐波形再淡化，减少接缝处的「嗡」「咔哒」和字音发虚；拼接处前后浮动最多 20 ms，不增加延迟（交叉淡化由 50 ms 缩到 30 ms）。相位锁定开着时不起作用。默认关，即时生效": "Aligns the waveform before cross-fading each block into the next, reducing hum, clicks and blurred syllables at the seams; the seam may shift by up to 20 ms, with no added latency (cross-fade shortened from 50 to 30 ms). Has no effect while phase lock is on. Off by default, applies immediately"
+  "块与块拼接前先对齐波形再淡化，减少接缝处的「嗡」「咔哒」和字音发虚；拼接处前后浮动最多 20 ms，不增加延迟（交叉淡化由 50 ms 缩到 30 ms）。相位锁定开着时不起作用。默认关，即时生效": "Aligns the waveform before cross-fading each block into the next, reducing hum, clicks and blurred syllables at the seams; the seam may shift by up to 20 ms, with no added latency (cross-fade shortened from 50 to 30 ms). Has no effect while phase lock is on. Off by default, applies immediately",
+  "停顿后保留上文": "Keep context after pauses",
+  "句子之间停顿后，第一个字常常含糊：开着时内容模型会参考停顿前说的话，首字更清楚。只影响内容识别，不改音高和音量，不增加延迟。实验项，默认关，即时生效": "The first word after a pause between sentences is often blurred: with this on, the content model also looks at what you said before the pause, so that word comes out clearer. Only affects content recognition, not pitch or volume, and adds no latency. Experimental, off by default, applies immediately"
 }

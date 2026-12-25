@@ -2621,6 +2621,8 @@ class InjectorService : Binder {
     @Volatile private var tuneProtectFric = false
     /** SOLA 拼接：追加在清辅音保护增强之后（旧版 App 不传 → 关）；即时生效 */
     @Volatile private var tuneSola = false
+    /** 停顿后保留上文：追加在SOLA 拼接之后（旧版 App 不传 → 关）；即时生效 */
+    @Volatile private var tuneKeepContext = false
     private val firstSpeechGuardOn get() = CpuPin.qualcomm && tuneFirstSpeechGuard
     @Volatile private var tunePl = false
     @Volatile private var tuneDnIn = false
@@ -2824,6 +2826,12 @@ class InjectorService : Binder {
                                                         val nv = d.readInt() != 0
                                                         if (nv != tuneSola) slog('I', "SOLA 拼接 → ${if (nv) "开" else "关"}")
                                                         tuneSola = nv
+                                                        // 停顿后保留上文：追加在SOLA 拼接之后（旧版 App 不传 → 关）
+                                                        if (d.dataAvail() >= 4) {
+                                                            val nv = d.readInt() != 0
+                                                            if (nv != tuneKeepContext) slog('I', "停顿后保留上文 → ${if (nv) "开" else "关"}")
+                                                            tuneKeepContext = nv
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2839,9 +2847,9 @@ class InjectorService : Binder {
         }
         engine?.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
         val plChanged = engine?.let { it.phaseLock != tunePl } ?: false
-        engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut; it.denoiseOutAlgo = tuneDnOutAlgo; it.denoiseOutLimDb = tuneDnOutLim; it.protectFirstSpeech = firstSpeechGuardOn; it.bweMode = tuneBwe; it.f0Cleanup = tuneF0Clean; it.onsetBoost = tuneOnset / 100f; it.indexTransient = tuneIdxTransient; it.linearPhone = tuneLinearPhone; it.protectFric = tuneProtectFric; it.sola = tuneSola }
+        engine?.let { it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut; it.denoiseOutAlgo = tuneDnOutAlgo; it.denoiseOutLimDb = tuneDnOutLim; it.protectFirstSpeech = firstSpeechGuardOn; it.bweMode = tuneBwe; it.f0Cleanup = tuneF0Clean; it.onsetBoost = tuneOnset / 100f; it.indexTransient = tuneIdxTransient; it.linearPhone = tuneLinearPhone; it.protectFric = tuneProtectFric; it.sola = tuneSola; it.keepContext = tuneKeepContext }
         slog('I', "音色参数：响度跟随=$tuneRms 共振峰=$tuneFormant 共振峰算法=${com.taocrypt.micmask.LiveRvc.formantAlgoLabel(tuneFormantAlgo)} 相位锁定=$tunePl 输入降噪=${if (!tuneDnIn) "关" else com.taocrypt.micmask.LiveRvc.denoiseLabel(tuneDnAlgo, tuneDnDry)} 输出降噪=${if (!tuneDnOut) "关" else if (tuneDnOutAlgo == com.taocrypt.micmask.LiveRvc.DN_OUT_DF3) "DeepFilterNet3" else "谱门限"} 后期=${postFxLabel(fxPostSrc)}" +
-            (if (CpuPin.qualcomm) " 首句缓冲保护=${if (tuneFirstSpeechGuard) "开" else "关"}" else "") + " F0后处理=${if (tuneF0Clean) "开" else "关"} 咬字增强=${if (tuneOnset == 0) "关" else "$tuneOnset%"} 辅音少用检索=${if (tuneIdxTransient) "开" else "关"} 特征平滑上采样=${if (tuneLinearPhone) "开" else "关"} 清辅音保护增强=${if (tuneProtectFric) "开" else "关"} SOLA拼接=${if (tuneSola) "开（搜索 20 ms、淡化 30 ms，不加延迟）" else "关"}")
+            (if (CpuPin.qualcomm) " 首句缓冲保护=${if (tuneFirstSpeechGuard) "开" else "关"}" else "") + " F0后处理=${if (tuneF0Clean) "开" else "关"} 咬字增强=${if (tuneOnset == 0) "关" else "$tuneOnset%"} 辅音少用检索=${if (tuneIdxTransient) "开" else "关"} 特征平滑上采样=${if (tuneLinearPhone) "开" else "关"} 清辅音保护增强=${if (tuneProtectFric) "开" else "关"} SOLA拼接=${if (tuneSola) "开（搜索 20 ms、淡化 30 ms，不加延迟）" else "关"} 停顿后保留上文=${if (tuneKeepContext) "开" else "关"}")
         engine?.indexRate = tuneIdx; engine?.protect = tuneProtect; engine?.adpfTight = tuneAdpf
         engine?.backlogMode = tuneBacklog; engine?.npuGreyNeon = tuneNpuGrey
         // 声码器只看低 2 位（4 = HuBERT NPU、8 = 音高 FCPE、16 = NEON 合并计算）
@@ -2984,7 +2992,7 @@ class InjectorService : Binder {
             it.schedPr3 = schedPr3; it.backlogMode = tuneBacklog; it.npuGreyNeon = tuneNpuGrey
             it.rmsFollow = tuneRms; it.formant = tuneFormant; it.formantAlgo = tuneFormantAlgo; it.phaseLock = tunePl; it.denoiseIn = tuneDnIn; it.denoiseAlgo = tuneDnAlgo; it.denoiseDry = tuneDnDry; it.denoiseOut = tuneDnOut; it.denoiseOutAlgo = tuneDnOutAlgo; it.denoiseOutLimDb = tuneDnOutLim
             it.bweMode = tuneBwe
-            it.f0Cleanup = tuneF0Clean; it.onsetBoost = tuneOnset / 100f; it.indexTransient = tuneIdxTransient; it.linearPhone = tuneLinearPhone; it.protectFric = tuneProtectFric; it.sola = tuneSola
+            it.f0Cleanup = tuneF0Clean; it.onsetBoost = tuneOnset / 100f; it.indexTransient = tuneIdxTransient; it.linearPhone = tuneLinearPhone; it.protectFric = tuneProtectFric; it.sola = tuneSola; it.keepContext = tuneKeepContext
             it.voiceprint(vpEffective(), tuneVpThr, tuneVpEmb)
             it.focus = focus
             // after-211：本次变声会话的降档记录跨引擎重建保留（改参数重载后直接沿用降后的块长），停止变声时清除

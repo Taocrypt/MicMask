@@ -58,6 +58,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile var protectFric = false
     /** SOLA 拼接（pref ai_sola，默认关）：块与块交叉淡化前先在 20 ms 内搜索波形对齐（core Sola，移植自 RVC Studio），交叉淡化 50→30 ms；相位锁定开着时不起作用。不增加延迟（接缝处时间轴伸缩 ≤20 ms）。全局项，不进音色独立配置；即时生效 */
     @Volatile var sola = false
+    /** 停顿后保留上文（pref ai_keep_context，默认关）：句间安静 ≥0.5 s 后，HuBERT 输入窗远端（最多 0.8 s，不碰本块输出对应的近端）换成停顿前的说话（core PauseContext），停顿后首字有上下文。只改 HuBERT 输入副本，不增加延迟。全局项，不进音色独立配置；即时生效 */
+    @Volatile var keepContext = false
     /** 响度跟随 0..1（RVC rms_mix_rate 取 1-x）：输出音量包络向原声靠 */
     @Volatile var rmsFollow = 0f
     /** 共振峰偏移（半音，-6..6）：音高不变，只移音色的共振峰 */
@@ -240,6 +242,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         /** SOLA 拼接（core Sola）：搜索 20 ms、交叉淡化 30 ms（= 重叠 50 ms − 搜索），不加合成长度、不增加延迟 */
         const val SOLA_SEARCH = SR / 50
         const val SOLA_FADE = XF_FR * UPP - SOLA_SEARCH
+        /** 停顿后保留上文：近端除本块输出外再保留 50 ms（16 kHz 样本）真实输入 */
+        const val KEEP_CTX_NEAR = 800
         const val WIN48 = (T * UPP) + 960 // 1.02 s @48k（让 HuBERT 正好出 50 帧）
         const val GATE_DB = -60f
         /** 手动门限上限：再高就会把正常音量的说话也当成静音（2604FRK1EC 设 -30 后 206 块静音 205） */
@@ -793,6 +797,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     /** SOLA 拼接状态（合成线程独占）：锚点偏移 + 30 ms 淡化曲线 */
     private val solaSplice = micmask.core.Sola(SOLA_SEARCH, SOLA_FADE, SR)
     private var solaLogged = false
+    /** 停顿后保留上文状态（特征线程独占） */
+    private val pauseCtx = micmask.core.PauseContext()
 
     /** 选择缓存键：模型文件 + 系统指纹 + ORT 版本 + CPU 拓扑 + 设置。v4 起不含 versionCode（升级 App 不再重测；改选择口径时手动改 v 号） */
     private fun pickKey() = (NETG_FILES + listOf(ModelStore.HUBERT, ModelStore.RMVPE, ModelStore.LIVE_INDEX)).joinToString(",") { n ->
@@ -1545,7 +1551,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if ((tier == 3 || autoCut) && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
         lastFcpeEnd = 0L; streamFcpe.reset()
-        history.clear(); gtIn.reset(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; solaSplice.reset(); fenv.reset(); fenvLatMs = 0; df3?.reset(); df3Was = false; df3LatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
+        history.clear(); gtIn.reset(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; solaSplice.reset(); pauseCtx.reset(); fenv.reset(); fenvLatMs = 0; df3?.reset(); df3Was = false; df3LatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
             stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
             stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0; wAdm.clear(); twDrop0 = 0; twGated0 = 0 }
         runStartNs = System.nanoTime()
@@ -2353,6 +2359,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 // mtknpu8 静音保温：静音开头一段（KEEP_WARM_MS 内）照常推理但输出静音，大核 / NPU 不降频，
                 // 开口第一块不再冷启动（MT6991 实测：静音后第一块 hubert 150 / rmvpe 85 / 前半 130 ms，平时 45 / 20 / 25，14 次断流里 9 次是这个）
                 val warm = quiet && keepWarm && quietRun * blockMs <= KEEP_WARM_MS && !spk.active
+                // 停顿后保留上文：安静块（含保温块）累计停顿时长；关着时清状态
+                val keepCtx = keepContext
+                if (!keepCtx) pauseCtx.reset() else if (quiet) pauseCtx.quiet(adv / 3)
                 if (quiet && !warm) {
                     gated++
                     if (L.enabled) L.m("live 块#$id 静音（${"%.0f".format(db)}dB < $threshold）跳过推理 gate=QUIET blockMs=$blockMs zeroTail=$zeroTail")
@@ -2371,7 +2380,10 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val keepRaw = index != null && indexRate > 0.01f && pr < 0.5f
                 // 咬字增强：只改 HuBERT 输入副本（a16 原样留给下面的音高）
                 val ob = onsetBoost
-                val hubIn = if (ob > 0f) micmask.core.OnsetBoost.apply(a16, ob) else a16
+                // 停顿后保留上文：句间安静后 HuBERT 输入窗远端换成停顿前的说话；近端（本块输出 + 50 ms）保持真实输入
+                val ctxIn = if (keepCtx && !warm) pauseCtx.speech(a16, adv / 3, (block.samples + XF) / 3 + KEEP_CTX_NEAR) else a16
+                if (trace && keepCtx && pauseCtx.lastReplaced > 0) L.m("live 块#$id 停顿后保留上文：远端 ${pauseCtx.lastReplaced / 16}ms 换成停顿前的说话")
+                val hubIn = if (ob > 0f) micmask.core.OnsetBoost.apply(ctxIn, ob) else ctxIn
                 val hub = runHubert(hubIn, index, indexRate, keepRaw = keepRaw, liveBlockMs = BLOCK * 10,
                     transientSrc = if (indexTransient) a16 else null)
                 val phone = hub.phone; val idxMs = hub.indexMs

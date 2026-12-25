@@ -1569,6 +1569,8 @@ object MicInjector {
     @Volatile var tuneProtectFric = false
     /** SOLA 拼接（LiveRvc.sola）：默认关，即时生效 */
     @Volatile var tuneSola = false
+    /** 停顿后保留上文（LiveRvc.keepContext）：默认关，即时生效 */
+    @Volatile var tuneKeepContext = false
     /** 输入降噪在 tune 包里仍占原来那个 int：0 = 关，1 = 轻量（旧版 shell 读到非 0 就按 TorchGate 开），2 + 保留原声% = GTCRN */
     private fun dnInCode(): Int = if (!tuneDnIn) 0 else if (tuneDnAlgo == 1) 1 else 2 + tuneDnDry.coerceIn(0, 100)
     private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(dnInCode()); d.writeInt(if (!tuneDnOut) 0 else if (tuneDnOutAlgo == 1) (if (tuneDnOutLim in 1..60) 100 + tuneDnOutLim else 2) else 1); d.writeInt(tuneMic)
@@ -1609,6 +1611,8 @@ object MicInjector {
         d.writeInt(if (tuneProtectFric) 1 else 0)
         // SOLA 拼接：追加在清辅音保护增强之后；旧版 shell 读完清辅音保护增强就停，忽略此字段（= 关）
         d.writeInt(if (tuneSola) 1 else 0)
+        // 停顿后保留上文：追加在SOLA 拼接之后；旧版 shell 读完SOLA 拼接就停，忽略此字段（= 关）
+        d.writeInt(if (tuneKeepContext) 1 else 0)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,
