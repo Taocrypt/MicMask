@@ -3735,6 +3735,9 @@ class InjectorService : Binder {
     private var monKickN = 0
     /** 临时切到别的输出后，到这个时刻（elapsedRealtime ms）切回；0 = 没在切 */
     private var monToggleBackAt = 0L
+    /** 切回后等路由离开临时设备再恢复音量的截止时刻（0 = 不在等）；临时设备类型 */
+    private var monRestoreAt = 0L
+    private var monToggleDev = -1
     /** 本机骁龙写法（MonitorOutput）耳返不出声，之后的耳返从一开始就用通用写法；注入进程内有效 */
     @Volatile private var monOutBroken = false
     private var monKickRestored = false
@@ -3761,7 +3764,7 @@ class InjectorService : Binder {
         monTrack?.let { t ->
             if (t !== monSeen) {
                 monSeen = t
-                monOutOff = monOutBroken; monKicked = false; monKickN = 0; monToggleBackAt = 0L; monKickRestored = false; monDiagAt = 0L; monDiagWritten = 0L; monStartAt = android.os.SystemClock.elapsedRealtime()
+                monOutOff = monOutBroken; monKicked = false; monKickN = 0; monToggleBackAt = 0L; monRestoreAt = 0L; monToggleDev = -1; monKickRestored = false; monDiagAt = 0L; monDiagWritten = 0L; monStartAt = android.os.SystemClock.elapsedRealtime()
                 if (monitorOutput != null) monitorOutput.reset() else { aecAlign.reset(); monQ.reset() }
                 monTsFrame = -1L; monTsPoll = 0
                 monUnderLast = if (Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
@@ -3780,13 +3783,23 @@ class InjectorService : Binder {
             // 5 次恢复里 3 次紧跟输出设备变化（拔 / 插耳机），用户也反馈「拔了重插就好」（实测）。推断系统要重新算一次路由才启动这条轨道。
             // 处理：播放头 0.8 s 不走 → 静音并把轨道临时指定到另一个输出（优先听筒，免得外放出声），0.4 s 后指定回原来的（null = 跟系统），
             // 恢复音量；仍不走就换一个备选设备再来一次，最多 2 轮，之后只记日志
+            // 第 6 轮（fb-1838 实测）：切到听筒后约 0.12 s 播放头就走了，但 0.4 s 才切回、切回当下路由仍是听筒就恢复了音量 → 打开瞬间听筒漏声。
+            // 改成：播放头一走就切回；切回后等路由真的离开临时设备（或最多 1.5 s）才恢复音量
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            if (monToggleBackAt > 0L && nowMs >= monToggleBackAt) {
+            val routeNow = runCatching { t.routedDevice?.type }.getOrNull()
+            if (monToggleBackAt > 0L && (head > 0L || nowMs >= monToggleBackAt)) {
                 monToggleBackAt = 0L
-                val r = runCatching { t.setPreferredDevice(null); t.setVolume(monVol); "ok" }.getOrElse { describe(it) }
-                slog('I', "耳返：指定回系统默认输出 → $r（路由=${runCatching { t.routedDevice?.type }.getOrNull()}）")
+                val r = runCatching { t.setPreferredDevice(null); "ok" }.getOrElse { describe(it) }
+                monRestoreAt = nowMs + 1500L
+                slog('I', "耳返：指定回系统默认输出 → $r（${if (head > 0L) "播放头已走" else "0.4 s 到"}，路由=$routeNow，等路由离开临时设备再恢复音量）")
             }
-            if (head <= 0L && monToggleBackAt == 0L && monKickN < 3 && nowMs - monStartAt > 800L * (monKickN + 1)) {
+            if (monRestoreAt > 0L && (routeNow != monToggleDev || nowMs >= monRestoreAt)) {
+                val timeout = routeNow == monToggleDev
+                monRestoreAt = 0L
+                runCatching { t.setVolume(monVol) }
+                slog(if (timeout) 'W' else 'I', "耳返：恢复音量（路由=$routeNow${if (timeout) "，1.5 s 内没离开临时设备，超时恢复" else ""}）")
+            }
+            if (head <= 0L && monToggleBackAt == 0L && monRestoreAt == 0L && monKickN < 3 && nowMs - monStartAt > 800L * (monKickN + 1)) {
                 monKicked = true; monKickN++
                 val route = runCatching { t.routedDevice?.type }.getOrNull()
                 if (monKickN <= 2) {
@@ -3798,7 +3811,7 @@ class InjectorService : Binder {
                     if (dev == null) { monKickN = 3; slog('W', "耳返：播放头 0.8 s 仍为 0（路由=$route），找不到别的输出设备可切，放弃") }
                     else {
                         val r = runCatching { t.setVolume(0f); t.setPreferredDevice(dev) }.getOrElse { false }
-                        monToggleBackAt = nowMs + 400L
+                        monToggleBackAt = nowMs + 400L; monToggleDev = dev.type
                         slog('W', "耳返：播放头 ${"%.1f".format((nowMs - monStartAt) / 1000.0)} s 仍为 0（路由=$route），临时切到 ${dev.type}/${dev.productName} 再切回，模拟拔插（第 $monKickN 次）→ $r")
                     }
                 } else slog('W', "耳返：切换输出 2 次后播放头仍为 0（${aecAlign.written} 帧已写，路由=$route），系统没有启动耳返轨道")
