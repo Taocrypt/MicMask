@@ -790,8 +790,8 @@ class InjectorService : Binder {
         const val FRAME_BYTES = 4 // 立体声 16bit
         /** 耳返目标排队（ms）：盖住注入写出 20~40 ms 的抖动，又不明显加耳返延迟（2.1.1-alpha.7） */
         const val MON_TARGET_MS = 40
-        /** 3.0.x 自适应耳返排队的上下限（ms）：没欠载就每 5 s 降 5 ms，欠载升 10 ms 并抬高本次下限 */
-        const val MON_MIN_MS = 20
+        /** 3.0.x 自适应耳返排队的上下限（ms）：没欠载就每 5 s 降 5 ms，欠载升 10 ms 并抬高本次下限；软件回声消除开着时固定 40 */
+        const val MON_MIN_MS = 25
         const val MON_MAX_MS = 60
         /** AEC 参考的提前量（ms）：按时间戳取「录音时刻 + 这么多」的出声位置，让参考略早于回声（AEC3 只能消晚于参考的回声），吸收时间戳/录音时刻的小误差 */
         const val AEC_REF_LEAD_MS = 20
@@ -3620,7 +3620,7 @@ class InjectorService : Binder {
      */
     private val aecAlign = com.taocrypt.micmask.PlayoutAligner(SR * 2)
     /** 耳返排队稳定器（启动/欠载后预填静音、长期积压过多时少写一点）；liveLoop 线程用 */
-    /** 3.0.x：耳返排队目标自适应（20–60 ms，起点 40）；见 MonQueue */
+    /** 3.0.x：耳返排队目标自适应（25–60 ms，起点 40；回声消除开时固定 40）；见 MonQueue */
     private val monQ = com.taocrypt.micmask.MonQueue(SR, MON_TARGET_MS, adaptive = true, minMs = MON_MIN_MS, maxMs = MON_MAX_MS)
     private var monRouteLast: String? = null
     /** tap 最近一次写的 monTrack（换了就重置对齐和排队） */
@@ -3763,6 +3763,8 @@ class InjectorService : Binder {
         val w = aecAlign.written
         val route = if (Build.VERSION.SDK_INT >= 24) runCatching { t.routedDevice?.let { "${it.type}/${it.productName}" } }.getOrNull() ?: "无" else "-"
         val out = monitorOutput
+        val adapt = tuneAec == 0
+        if (adapt != monQ.adaptOn) { monQ.adaptOn = adapt; slog('I', "耳返排队自适应 → ${if (adapt) "开" else "关（软件回声消除开着，固定 ${monQ.targetMs} ms）"}") }
         if (route != monRouteLast) { if (monRouteLast != null) { monQ.resetAdaptive(); slog('I', "耳返输出设备变了（$monRouteLast → $route）：排队目标回到 ${monQ.targetMs} ms 重新自适应") }; monRouteLast = route }
         slog('M', "耳返/s 路由=$route 播放=${runCatching { t.playState }.getOrDefault(-1)} 播放头=$head 累计写=$w(+${w - monDiagWritten}) " +
             "排队=${if (queued >= 0) queued * 1000 / SR else -1}ms 目标=${monQ.targetMs}ms 欠载=$ur 写法=${if (out != null && !monOutOff) "骁龙" else "通用"}" +

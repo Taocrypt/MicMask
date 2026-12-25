@@ -323,6 +323,9 @@ class MonQueue(private val sr: Int = 48000, initialMs: Int = 40, private val exc
                 *  并把下限抬到「出事时的目标 + stepDownMs」，一次会话最多试探出几次欠载。关时行为与以前相同 */
                private val adaptive: Boolean = false, private val minMs: Int = 20, private val maxMs: Int = 60,
                private val calmSec: Int = 5, private val stepDownMs: Int = 5, private val stepUpMs: Int = 10) {
+    /** 运行时开关（回声消除开着时关：目标一变回声延迟就变，AEC3 要重估）；关掉时目标回到初值 */
+    var adaptOn = true
+        set(v) { if (field && !v) { targetMs = initial; calm = 0 }; field = v }
     /** 当前目标排队（ms）；自适应时会变 */
     var targetMs = initialMs; private set
     private val initial = initialMs
@@ -375,7 +378,7 @@ class MonQueue(private val sr: Int = 48000, initialMs: Int = 40, private val exc
         }
         if (underran && started) {
             winUnder = true
-            if (adaptive && targetMs < maxMs) {
+            if (adaptive && adaptOn && targetMs < maxMs) {
                 floorMs = minOf(maxMs, maxOf(floorMs, targetMs + stepDownMs))
                 targetMs = minOf(maxMs, targetMs + stepUpMs); calm = 0; adaptUps++
             }
@@ -388,9 +391,9 @@ class MonQueue(private val sr: Int = 48000, initialMs: Int = 40, private val exc
         winMin = min(winMin, queued); winN++
         if (winN >= hopsPerSec) {
             val ex = winMin - target
-            val exMs = if (adaptive) minOf(excessMs, 10) else excessMs
+            val exMs = if (adaptive && adaptOn) minOf(excessMs, 15) else excessMs
             if (ex > sr.toLong() * exMs / 1000) pendingSkip = ex
-            if (adaptive) {
+            if (adaptive && adaptOn) {
                 if (winUnder) calm = 0
                 else if (++calm >= calmSec) {
                     calm = 0
