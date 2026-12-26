@@ -197,7 +197,7 @@ class InjectorService : Binder {
                 reply?.writeInt(if (accPlayer.looping) 1 else 0)
                 val c = accCap
                 val lastErr = accCapLastErr
-                reply?.writeInt(c?.status ?: if (accSrc == 1 && lastErr.isNotEmpty()) AccCapture.ST_FAIL else AccCapture.ST_IDLE)
+                reply?.writeInt(if (accSrc == 1 && accCapUnsup) AccCapture.ST_UNSUP else c?.status ?: if (accSrc == 1 && lastErr.isNotEmpty()) AccCapture.ST_FAIL else AccCapture.ST_IDLE)
                 reply?.writeInt(if (c?.renderKept != false) 1 else 0); reply?.writeString(c?.note ?: lastErr)
                 reply?.writeInt(monQueuedS.let { if (it < 0) -1 else it * 1000 / SR })
                 reply?.writeInt(c?.path ?: AccCapPath.NONE); reply?.writeInt(accSw?.mode ?: AccCapMode.AUTO)
@@ -527,7 +527,7 @@ class InjectorService : Binder {
     private fun accCapBegin(c: Context, m: AudioManager, inc: IntArray, ex: IntArray, mode: Int): String? = synchronized(accCapLock) {
         accCap?.stop(); accCap = null
         val sw = AccCapSwitch(mode, accCapPrefer)
-        accSw = sw; accCapArgs = inc to ex; accCapAllSilentLogged = false
+        accSw = sw; accCapArgs = inc to ex; accCapAllSilentLogged = false; accCapUnsup = false
         slog('I', "伴奏抓取方式：${accModeName(sw.mode)}（顺序 ${sw.order.joinToString(" → ") { accCapName(it) }}）")
         accCapTry(c, m, sw, sw.first(), "开始")
     }
@@ -553,6 +553,7 @@ class InjectorService : Binder {
         }
         accCap = null; console.capMonForce = false
         accCapLastErr = errs.joinToString("；")
+        if (sw.allFailed()) accCapMarkUnsup(sw)
         return accCapLastErr
     }
 
@@ -655,6 +656,7 @@ class InjectorService : Binder {
             if (cap.status == AccCapture.ST_SILENT && sw.history.lastOrNull()?.endsWith("silent 3s") == true && sw.order.size > 1 && !accCapAllSilentLogged) {
                 accCapAllSilentLogged = true; slog('W', "伴奏抓取：两种方式都抓不到声音，该 App 可能禁止被捕获（或有版权保护），留在 ${accCapName(cap.path)}")
             }
+            if (cap.status == AccCapture.ST_FAIL && !accCapUnsup && sw.allFailed()) accCapMarkUnsup(sw)
             return
         }
         val c = shellCtx ?: ctx ?: return; val m = am ?: return
@@ -666,6 +668,12 @@ class InjectorService : Binder {
     }
     @Volatile private var accCapAllSilentLogged = false
     @Volatile private var accCapLastErr = ""
+    /** fb-0612-nohear：自动模式两种抓取方式都失败 → 回给 App ST_UNSUP（伴奏卡提示「本机不支持抓取，请用导入」）；重新开始抓取时清掉 */
+    @Volatile private var accCapUnsup = false
+    private fun accCapMarkUnsup(sw: AccCapSwitch) {
+        accCapUnsup = true
+        slog('W', "伴奏抓取：自动模式两种方式都失败（${sw.history.joinToString("；")}），提示本机不支持抓取、改用导入")
+    }
 
     /**
      * 伴奏对齐控制线程（有伴奏来源时运行，每 100 ms）：发送总线伴奏延后 = 人声链路延迟（[latencyParts] 各项：采集块 + 麦克风积压 + AI 块 + 输出缓冲 + 采集硬件）

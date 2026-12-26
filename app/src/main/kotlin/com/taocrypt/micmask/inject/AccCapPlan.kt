@@ -82,6 +82,24 @@ class AccCapSwitch(mode: Int, prefer: Int = AccCapPath.NONE) {
     fun onRunFail(path: Int, reason: String): Int? = if (path != current) null else onStartFail(path, "run: $reason")
 
     private fun nextUntried(): Int? = if (mode != AccCapMode.AUTO) null else order.firstOrNull { it !in tried && it != current }
+
+    /** fb-0612-nohear：自动模式下每条路径都注册失败或运行中出错（不含「全 0」）→ 本机不支持抓取 */
+    fun allFailed(): Boolean = mode == AccCapMode.AUTO && order.size > 1 && order.all { tried[it]?.startsWith("start:") == true }
+}
+
+/**
+ * fb-0612-nohear（小米 23013RK75C HyperOS A15）：回环 sink 在 audioserver 里一直 Inactive，Java 层 startRecording 没报错，
+ * read 一直返回 0 帧。连续 [limitNs] 都是 0 帧 → 视为 sink 没在录。读到 >0 帧就清零。
+ */
+class AccZeroRead(private val limitNs: Long = 1_000_000_000L) {
+    private var since = 0L
+    /** 读到 [k] 帧（时刻 [now]）：返回 true = 已连续 [limitNs] 读到 0 帧 */
+    fun onRead(k: Int, now: Long): Boolean {
+        if (k > 0) { since = 0L; return false }
+        if (since == 0L) since = now
+        return now - since >= limitNs
+    }
+    fun reset() { since = 0L }
 }
 
 // ---------------------------------------------------------------- Quve 方式的规则规划（改编自 Quve，GPL-3.0）

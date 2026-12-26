@@ -45,6 +45,8 @@ class AccCaptureQuve(private val sr: Int, private val log: (Char, String) -> Uni
     private var track: AudioTrack? = null
     private var sinkCtx: Context? = null
     private var sinkMix: Any? = null
+    /** 当前 sink 是 shell 归属的自建 sink */
+    private var sinkShell = false
     private var thread: Thread? = null
     private var am: AudioManager? = null
     private var exUids = IntArray(0)
@@ -152,10 +154,10 @@ class AccCaptureQuve(private val sr: Int, private val log: (Char, String) -> Uni
     @android.annotation.SuppressLint("MissingPermission")
     private fun createSink(ctx: Context, pol: Any, mix: Any): AudioRecord? {
         val direct = runCatching { polCls.getMethod("createAudioRecordSink", mixCls).invoke(pol, mix) as AudioRecord? }.getOrNull()
-        if (direct != null && direct.state == AudioRecord.STATE_INITIALIZED) return direct
+        if (direct != null && direct.state == AudioRecord.STATE_INITIALIZED) { sinkShell = false; return direct }
         runCatching { direct?.release() }
         // ctx 是注入进程的 ShellContext（包名 / AttributionSource 已是 com.android.shell，对得上 uid 2000）
-        return AccCapture.shellSink(ctx, mix, sr, sinkBytes(), "伴奏抓取（Quve 方式）", log)
+        return AccCapture.shellSink(ctx, mix, sr, sinkBytes(), "伴奏抓取（Quve 方式）", log).also { sinkShell = it != null }
     }
     private fun sinkBytes() = maxOf(AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT), sr * BLOCK_FRAMES_MS / 1000 * 4 * 4)
 
@@ -179,15 +181,39 @@ class AccCaptureQuve(private val sr: Int, private val log: (Char, String) -> Uni
         val st = ShortArray(n * 2); val mono = FloatArray(n)
         try {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+            val tag = "伴奏抓取（Quve 方式）"
             r.startRecording()
-            AccCapture.restartAsShell(r, sinkCtx, sinkMix, sr, "伴奏抓取（Quve 方式）", log)?.let { r = it; rec = it }
+            AccCapture.startLine(r, am, sinkCtx, sinkShell, tag, log)
+            AccCapture.restartAsShell(r, sinkCtx, sinkMix, sr, tag, log)?.let { r = it; rec = it; sinkShell = true; AccCapture.startLine(it, am, sinkCtx, true, tag, log) }
             t?.play()
             var silentLogged = false
             var trackOk = t != null
+            val zero = AccZeroRead(); var shellRetried = sinkShell
             while (running) {
                 val k = r.read(st, 0, st.size)
-                if (k < 0) { status = AccCapture.ST_FAIL; note = "read=$k"; log('W', "伴奏抓取（Quve 方式）：read 返回 $k，停止"); if (k == AudioRecord.ERROR_INVALID_OPERATION) AccCapture.diagStartFail(r, "伴奏抓取（Quve 方式）", log); break }
-                if (k == 0) continue
+                if (k < 0) { status = AccCapture.ST_FAIL; note = "read=$k"; log('W', "伴奏抓取（Quve 方式）：read 返回 $k，停止"); if (k == AudioRecord.ERROR_INVALID_OPERATION) AccCapture.diagStartFail(r, tag, log); break }
+                if (k == 0) {
+                    // fb-0612-nohear：以前 k == 0 直接 continue（sink 没开起来时完全不报警，界面一直显示「抓取中」）
+                    val now0 = System.nanoTime()
+                    if (zero.onRead(0, now0)) {
+                        log('W', "$tag：连续 1 s 读到 0 帧，sink 没在录（录音态=${runCatching { r.recordingState }.getOrDefault(-1)}，${if (sinkShell) "shell 自建 sink" else "系统 sink"}）")
+                        if (!shellRetried) {
+                            shellRetried = true
+                            val nr = AccCapture.restartAsShell(r, sinkCtx, sinkMix, sr, tag, log, force = true)
+                            if (nr != null) { r = nr; rec = nr; sinkShell = true; AccCapture.startLine(nr, am, sinkCtx, true, tag, log); zero.reset(); continue }
+                        }
+                        AccCapture.diagStartFail(r, tag, log)
+                        status = AccCapture.ST_FAIL; note = AccCapture.NOTE_NOT_RECORDING; log('W', "$tag：$note，停止"); break
+                    }
+                    // k == 0 也计入「有媒体在播却 3 s 全 0」
+                    if (now0 - lastSoundNs > 3_000_000_000L && playing.get(now0)) {
+                        status = AccCapture.ST_SILENT
+                        if (!silentLogged) { silentLogged = true; log('W', "$tag：有媒体在播放但 3 s 内抓到的全是 0（读到 0 帧）") }
+                    }
+                    runCatching { Thread.sleep(5) }
+                    continue
+                }
+                zero.onRead(k, 0L)
                 if (trackOk) {
                     val w = t!!.write(st, 0, k, AudioTrack.WRITE_NON_BLOCKING)
                     if (w < 0) { trackOk = false; renderKept = false; log('W', "伴奏抓取（Quve 方式）：回放 write=$w，改由耳返播放") }

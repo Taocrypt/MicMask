@@ -3607,5 +3607,6 @@
   "还没有导入伴奏：在 App 声卡页的播放器卡片里点「添加」": "No backing tracks imported yet: tap \"Add\" in the player card on the app's sound card page",
   "语音识别录音读不到声音，已自动换成通话录音": "The voice-recognition mic source gives no audio on this device; switched to call recording automatically",
   "语音识别录音读不到声音，已自动换回原录音方式": "The voice-recognition mic source gives no audio on this device; switched back to the original recording mode automatically",
-  "麦克风这条录音方式读不到声音，正在换录音方式": "This mic recording mode gives no audio; switching to another recording mode"
+  "麦克风这条录音方式读不到声音，正在换录音方式": "This mic recording mode gives no audio; switching to another recording mode",
+  "本机不支持抓取，请用导入": "Capture isn't supported on this device; please use Import"
 }
