@@ -637,7 +637,9 @@ class ConsoleFloatService : Service() {
             val name = tv(names[k], 11f).apply { gravity = Gravity.CENTER }
             val fader = FaderView()
             val value = tv("", 10f, SUB).apply { gravity = Gravity.CENTER }
-            val mute = if (k < 3) chip("M") { val s = st() ?: return@chip; val i = ConsoleMix.idx(k, ConsoleMix.O_MUTE); vm()?.setMix(i, if (s.mix[i] > 0.5f) 0f else 1f); refreshNow() } else null
+            // 通道 M = 通道静音（O_MUTE）；发送 / 耳返的 M = 总线静音（P_SEND_MUTE / P_MON_MUTE，推子位置保留）
+            val muteIdx = if (k < 3) ConsoleMix.idx(k, ConsoleMix.O_MUTE) else if (k == 3) ConsoleMix.P_SEND_MUTE else ConsoleMix.P_MON_MUTE
+            val mute: TextView? = chip("M") { val s = st() ?: return@chip; vm()?.setMix(muteIdx, if (s.mix.getOrElse(muteIdx) { 0f } > 0.5f) 0f else 1f); refreshNow() }
             fun param(): Int = if (k < 3) ConsoleMix.idx(k, when (edit) { 1 -> ConsoleMix.O_SEND; 2 -> ConsoleMix.O_MON; else -> ConsoleMix.O_FADER }) else if (k == 3) ConsoleMix.P_SEND_MASTER else ConsoleMix.P_MON_MASTER
             fader.onDb = { db -> if (!needApp()) { vm()?.setMix(param(), db); value.text = dbLabel(db) } }
             strip.addView(name, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -650,7 +652,7 @@ class ConsoleFloatService : Service() {
                 val s = st()
                 if (s != null && !fader.dragging) { val db = s.mix.getOrElse(param()) { 0f }; fader.db = db; value.text = dbLabel(db) }
                 fader.peak = meter?.peaks?.getOrNull(k) ?: 0f; fader.invalidate()
-                if (mute != null && s != null) { val on = s.mix.getOrElse(ConsoleMix.idx(k, ConsoleMix.O_MUTE)) { 0f } > 0.5f; (mute.background as? GradientDrawable)?.setColor(if (on) HOT else TRACK) }
+                if (mute != null && s != null) { val on = s.mix.getOrElse(muteIdx) { 0f } > 0.5f; (mute.background as? GradientDrawable)?.setColor(if (on) HOT else TRACK) }
             }
         }
         col.addView(row)
@@ -658,7 +660,7 @@ class ConsoleFloatService : Service() {
         col.addView(hint)
         refreshers += {
             segs.forEachIndexed { i, v -> setChipOn(v, i == edit) }
-            hint.text = when (edit) { 1 -> tr("正在调：各通道送进「发送」总线的电平（对方听到）"); 2 -> tr("正在调：各通道送进「耳返」总线的电平（本机耳机）"); else -> tr("正在调：通道推子（同时作用于两条总线）。M = 静音，双击推子复位") }
+            hint.text = when (edit) { 1 -> tr("正在调：各通道送进「发送」总线的电平（对方听到）"); 2 -> tr("正在调：各通道送进「耳返」总线的电平（本机耳机）"); else -> tr("正在调：通道推子（同时作用于两条总线）。M = 静音（发送 / 耳返的 M 只静那条总线，推子位置保留），双击推子复位") }
         }
         return col
     }

@@ -161,10 +161,12 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
                         onMute = { vm.setMix(idx(ch, ConsoleMix.O_MUTE), if (it) 1f else 0f) }) { vm.setMix(i, it) }
                 }
                 Box(Modifier.width(1.dp).height(196.dp).background(MiuixTheme.colorScheme.secondaryContainer))
-                Strip(Modifier.weight(1f), tr("发送"), m[ConsoleMix.P_SEND_MASTER], mt?.peaks?.getOrNull(3) ?: 0f, muted = null, onMute = {}) { vm.setMix(ConsoleMix.P_SEND_MASTER, it) }
-                Strip(Modifier.weight(1f), tr("耳返"), m[ConsoleMix.P_MON_MASTER], mt?.peaks?.getOrNull(4) ?: 0f, muted = null, onMute = {}) { vm.setMix(ConsoleMix.P_MON_MASTER, it) }
+                Strip(Modifier.weight(1f), tr("发送"), m[ConsoleMix.P_SEND_MASTER], mt?.peaks?.getOrNull(3) ?: 0f, muted = m[ConsoleMix.P_SEND_MUTE] > 0.5f,
+                    onMute = { vm.setMix(ConsoleMix.P_SEND_MUTE, if (it) 1f else 0f) }) { vm.setMix(ConsoleMix.P_SEND_MASTER, it) }
+                Strip(Modifier.weight(1f), tr("耳返"), m[ConsoleMix.P_MON_MASTER], mt?.peaks?.getOrNull(4) ?: 0f, muted = m[ConsoleMix.P_MON_MUTE] > 0.5f,
+                    onMute = { vm.setMix(ConsoleMix.P_MON_MUTE, if (it) 1f else 0f) }) { vm.setMix(ConsoleMix.P_MON_MASTER, it) }
             }
-            Text(when (edit) { 1 -> tr("正在调：各通道送进「发送」总线的电平（对方听到）"); 2 -> tr("正在调：各通道送进「耳返」总线的电平（本机耳机）"); else -> tr("正在调：通道推子（同时作用于两条总线）。M = 静音，双击推子复位") },
+            Text(when (edit) { 1 -> tr("正在调：各通道送进「发送」总线的电平（对方听到）"); 2 -> tr("正在调：各通道送进「耳返」总线的电平（本机耳机）"); else -> tr("正在调：通道推子（同时作用于两条总线）。M = 静音（发送 / 耳返的 M 只静那条总线，推子位置保留），双击推子复位") },
                 Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary)
             DuckSection(vm, st)
             EchoSection(vm, st)

@@ -2848,7 +2848,7 @@
   "伴奏": "Backing",
   "正在调：各通道送进「发送」总线的电平（对方听到）": "Adjusting: each channel's level into the Send bus (what others hear)",
   "正在调：各通道送进「耳返」总线的电平（本机耳机）": "Adjusting: each channel's level into the Monitor bus (your headphones)",
-  "正在调：通道推子（同时作用于两条总线）。M = 静音，双击推子复位": "Adjusting: channel faders (affect both buses). M = mute, double-tap a fader to reset",
+  "正在调：通道推子（同时作用于两条总线）。M = 静音（发送 / 耳返的 M 只静那条总线，推子位置保留），双击推子复位": "Adjusting: channel faders (affect both buses). M = mute (M on Send / Monitor mutes only that bus and keeps its fader), double-tap a fader to reset",
   "抓取播放": "Capture playback",
   "导入文件": "Import file",
   "全部媒体（自动排除本 App 与目标聊天 App）": "All media (this app and target chat apps excluded automatically)",

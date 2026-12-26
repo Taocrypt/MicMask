@@ -129,6 +129,33 @@ class ConsoleMixTest {
         assertEquals(0.5f, ConsoleMix.SfxMon.gain(d.copyOf().also { it[ConsoleMix.P_MON_MASTER] = -6.0206f }), 1e-4f)
     }
 
+    /** 总线静音：发送静音 → 发送输出全 0（注入照常，只是静音），耳返不受影响；第一块线性淡出、取消后一块淡入回原电平；旧数据（23 项）补 0 = 不静音 */
+    @Test fun busMute() {
+        val c = ConsoleMix(sr)
+        val p = ConsoleMix.defaults()
+        p[ConsoleMix.P_SEND_MASTER] = -6f
+        c.set(p)
+        val mon = FloatArray(hop); val sfx = FloatArray(hop)
+        fun run(): FloatArray { val b = FloatArray(hop) { 0.4f }; c.accPrepare(null, false, false, hop); c.mix(b, sfx, false, mon, hop); return b }
+        repeat(2) { run() }
+        val g = 0.4f * ConsoleMix.gain(-6f)
+        run().forEach { assertEquals(g, it, 1e-6f) }
+        c.set(p.copyOf().also { it[ConsoleMix.P_SEND_MUTE] = 1f })
+        val fade = run()
+        assertEquals(g * (1f - 1f / hop), fade[0], 1e-5f); assertEquals(0f, fade[hop - 1], 1e-7f)
+        for (i in 1 until hop) assertTrue("淡出单调", fade[i] <= fade[i - 1] + 1e-7f)
+        mon.forEach { assertEquals(0.4f, it, 1e-6f) }                     // 耳返不受影响
+        run().forEach { assertEquals(0f, it, 0f) }
+        c.set(p.copyOf().also { it[ConsoleMix.P_MON_MUTE] = 1f })     // 取消发送静音、改静耳返
+        val back = run(); assertEquals(g, back[hop - 1], 1e-6f); assertEquals(g / hop, back[0], 1e-5f)
+        assertEquals(0f, mon[hop - 1], 1e-7f)
+        run().forEach { assertEquals(g, it, 1e-6f) }; mon.forEach { assertEquals(0f, it, 0f) }
+        // 旧数据只有 23 项：两个静音补默认 0
+        val old = ConsoleMix.pad(FloatArray(23) { ConsoleMix.defaults()[it] })
+        assertEquals(0f, old[ConsoleMix.P_SEND_MUTE], 0f); assertEquals(0f, old[ConsoleMix.P_MON_MUTE], 0f)
+        assertEquals(0f, ConsoleMix.SfxMon.gain(ConsoleMix.defaults().also { it[ConsoleMix.P_MON_MUTE] = 1f }), 0f)
+    }
+
     @Test fun accPlayerLoopSeekPause() {
         val n = 2000
         val bb = java.nio.ByteBuffer.allocate(n * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)

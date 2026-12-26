@@ -7,7 +7,7 @@ import kotlin.math.pow
  * test13：轻量三通道调音台（注入线程，声卡链 / AI 链之后）。
  *
  * 通道：0 人声（处理后的麦克风）、1 音效包 / TTS、2 伴奏。每路：推子（dB）、静音、送「发送」总线的电平、送「耳返」总线的电平。
- * 总线：发送（写进注入通道，对方听到）、耳返（本机耳机）各一个总推子。
+ * 总线：发送（写进注入通道，对方听到）、耳返（本机耳机）各一个总推子与静音（[P_SEND_MUTE] / [P_MON_MUTE]）。
  *
  * 伴奏对齐：耳返总线用不延迟的伴奏（用户跟着它唱），发送总线的伴奏过一条延迟线，延后 [targetDelay] 样本
  * （= 人声从麦克风到混音点的链路延迟 + 伴奏在本机出声的延迟 + 手动微调，由 Binder 侧的控制线程算好写进来）。
@@ -39,7 +39,14 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
         const val P_ECHO_POS = 21
         const val P_ECHO_MON = 22
         val ECHO_KEYS = intArrayOf(P_ECHO_ON, P_ECHO_AMT, P_ECHO_POS, P_ECHO_MON)
-        const val N = 23
+        /**
+         * 总线静音（0/1，默认 0；追加在末尾，不动已有下标）。发送静音：注入照常进行，只是写进注入通道的是静音（目标 App 不会退回真麦）；
+         * 耳返静音：只静耳返输出。都作用在总线最末（回荡之后），推子电平不变，取消静音恢复原电平；切换时在一块内线性淡入 / 淡出。
+         * 旧注入进程：TX_MIX op 1 收到 25 项时 [pad] 只取前 23 项，这两项被忽略（无害，只是不静音）。
+         */
+        const val P_SEND_MUTE = 23
+        const val P_MON_MUTE = 24
+        const val N = 25
         /** 推子下限：≤ 这个值 = 无声 */
         const val OFF_DB = -60f
         const val MAX_DB = 12f
@@ -65,7 +72,7 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
      */
     object SfxMon {
         @JvmStatic fun gain(m: FloatArray): Float { val q = pad(m)
-            return if (q[idx(CH_SFX, O_MUTE)] > 0.5f) 0f else gain(q[idx(CH_SFX, O_FADER)]) * gain(q[idx(CH_SFX, O_MON)]) * gain(q[P_MON_MASTER]) }
+            return if (q[idx(CH_SFX, O_MUTE)] > 0.5f || q[P_MON_MUTE] > 0.5f) 0f else gain(q[idx(CH_SFX, O_FADER)]) * gain(q[idx(CH_SFX, O_MON)]) * gain(q[P_MON_MASTER]) }
     }
 
     private val box = ParamTripleBuffer(N)
@@ -101,6 +108,8 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
     private val gS = FloatArray(CHN); private val gM = FloatArray(CHN)
     private val tS = FloatArray(CHN); private val tM = FloatArray(CHN)
     private var first = true
+    /** 总线静音的当前增益（1 = 不静音，0 = 静音；每块从旧值线性走到新值） */
+    private var gSendMute = 1f; private var gMonMute = 1f
     /** test17：说话闪避（侧链 = 推子后人声峰值） */
     private val duck = Ducker(sr)
     /** 当前闪避增益（线性，1 = 未压低；诊断 / 测试用） */
@@ -230,10 +239,22 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
         for (c in 0 until CHN) { gS[c] = tS[c]; gM[c] = tM[c] }
         // test20：回荡在「混音之后」：发送总线（含伴奏 / 音效）与耳返总线（耳返也加回荡开着才加），电平算在回荡之后
         echo.bus(voice, mon, n)
+        // 总线静音（回荡之后，连回荡尾巴一起静）：一块内线性淡入淡出，防咔哒
+        val tsm = if (p[P_SEND_MUTE] > 0.5f) 0f else 1f
+        val tmm = if (p[P_MON_MUTE] > 0.5f) 0f else 1f
+        busMute(voice, n, gSendMute, tsm); gSendMute = tsm
+        busMute(mon, n, gMonMute, tmm); gMonMute = tmm
         var pso = 0f; for (i in 0 until n) { val a = abs(voice[i]); if (a > pso) pso = a }
         meter(3, pso)
         var pmo = 0f; for (i in 0 until n) { val a = abs(mon[i]); if (a > pmo) pmo = a }
         meter(4, pmo)
+    }
+
+    private fun busMute(b: FloatArray, n: Int, g0: Float, g1: Float) {
+        if (g0 == 1f && g1 == 1f) return
+        if (g0 == 0f && g1 == 0f) { java.util.Arrays.fill(b, 0, n, 0f); return }
+        val inv = 1f / n
+        for (i in 0 until n) b[i] *= g0 + (g1 - g0) * (i + 1) * inv
     }
 
     /** 诊断：伴奏进耳返总线的目标增益（0 = 不进耳返；抓取且没开「耳返也混入」且原声保留时为 0） */
