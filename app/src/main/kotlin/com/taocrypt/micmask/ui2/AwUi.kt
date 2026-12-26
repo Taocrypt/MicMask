@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +26,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,9 +39,13 @@ import com.taocrypt.micmask.inject.AwCfg
 import com.taocrypt.micmask.inject.AwSlot
 import com.taocrypt.micmask.inject.Airwindows
 import com.taocrypt.micmask.tr
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.ExpandLess
+import top.yukonga.miuix.kmp.icon.extended.ExpandMore
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 
@@ -169,7 +177,8 @@ private fun AwParams(vm: MainViewModel, s: AwSlot) {
 
 /**
  * 选择效果（80 多项）：顶部搜索框（按中文名 / 原名 / 说明匹配，有输入时平铺列出所有匹配项）；
- * 没有搜索时按分类分组，分组标题可点击折叠 / 展开（默认只展开当前效果所在的分类，都没有时全部折叠），标题后显示该类效果数。
+ * 没有搜索时按分类分组（顺序见 [AwCatalog.CATS]），分组标题可点击折叠 / 展开（默认只展开当前效果所在的分类，都没有时全部折叠），标题后显示该类效果数；
+ * 搜索框右边的图标按钮一键全部展开 / 全部折叠。
  * 算力档为「重」的效果标「较耗算力」小标签（沙箱实测，见 AwFx.cpu）。给效果为空的插槽（旧版 / 外部 JSON 带来）选效果时顶部有「不使用」（保持为空，插槽保留）。
  */
 @Composable
@@ -180,7 +189,21 @@ private fun AwPicker(cur: String, allowNone: Boolean, onDismiss: () -> Unit, onP
     val openCats = remember { mutableStateMapOf<Int, Boolean>().apply { if (curCat != null) put(curCat, true) } }
     val avail = AwCatalog.ALL.filter { it.name in Airwindows.builtIn }
     WindowDialog(show = true, title = tr("选择 airwindows 效果"), onDismissRequest = onDismiss) { Column(Modifier.fillMaxWidth()) {
-        TextField(value = q, onValueChange = { q = it.take(40) }, label = tr("搜索效果"), singleLine = true, modifier = Modifier.fillMaxWidth())
+        // 搜索框 + 右边「全部展开 / 全部折叠」图标按钮（高度跟随输入框，同一行垂直居中）
+        val cats = AwCatalog.CATS.filter { c -> avail.any { it.cat == c } }
+        val allOpen = cats.isNotEmpty() && cats.all { openCats[it] == true }
+        var fieldH by remember { mutableIntStateOf(0) }
+        val dens = LocalDensity.current
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextField(value = q, onValueChange = { q = it.take(40) }, label = tr("搜索效果"), singleLine = true,
+                modifier = Modifier.weight(1f).onSizeChanged { fieldH = it.height })
+            val h = if (fieldH > 0) with(dens) { fieldH.toDp() } else 48.dp
+            val desc = if (allOpen) tr("全部折叠") else tr("全部展开")
+            Box(Modifier.size(h).clip(RoundedCornerShape(12.dp)).background(cs.secondaryContainer)
+                .clickable(role = Role.Button, onClickLabel = desc) { if (allOpen) openCats.clear() else cats.forEach { openCats[it] = true } }, contentAlignment = Alignment.Center) {
+                Icon(if (allOpen) MiuixIcons.ExpandLess else MiuixIcons.ExpandMore, desc, Modifier.size(24.dp), tint = cs.onSecondaryContainer)
+            }
+        }
         Column(Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val key = q.trim()
             if (key.isNotEmpty()) {

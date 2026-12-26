@@ -61,7 +61,8 @@ object AwCatalog {
     const val CAT_AMP = 11
     const val CAT_WEIRD = 12
     /** 分类显示顺序 */
-    val CATS = intArrayOf(CAT_TAPE, CAT_CONSOLE, CAT_WARM, CAT_COMP, CAT_EQ, CAT_BRIGHT, CAT_SPACE, CAT_DELAY, CAT_MOD, CAT_FIX, CAT_AMP, CAT_WEIRD, CAT_FUN)
+    /** 选择弹窗里分类的显示顺序（只管显示；分类 ID 不变，已存 JSON / 预设按效果名保存，不受影响）：修复排第一、明亮 / 去齿音排最后 */
+    val CATS = intArrayOf(CAT_FIX, CAT_TAPE, CAT_CONSOLE, CAT_WARM, CAT_COMP, CAT_EQ, CAT_SPACE, CAT_DELAY, CAT_MOD, CAT_AMP, CAT_WEIRD, CAT_FUN, CAT_BRIGHT)
     const val CPU_LIGHT = 0
     const val CPU_MID = 1
     const val CPU_HEAVY = 2
