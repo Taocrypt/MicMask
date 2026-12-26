@@ -134,10 +134,10 @@ Grouped by function, most important first within each group (same as "About → 
 - [scrcpy](https://github.com/Genymobile/scrcpy): the "scrcpy method" of accompaniment capture follows the idea of its playback audio source (Genymobile, Apache-2.0); code written independently
 - [ViPER4Shizuku](https://github.com/Jirayu-ninl/ViPER4Shizuku): reference for attributing the self-built capture sink to the shell package (TheIceJi, GPL-3.0)
 - [kX Project](https://github.com/kxproject/kx-audio-driver): the sound card's kX Rack — FX8010 instruction semantics and the LOG/EXP algorithm follow its headers and docs; the plugin microcode table is extracted from its plugin sources with each plugin's copyright line kept (Eugene Gavrilov and others, GPL-2.0-or-later, shipped under GPL-3.0); interpreter code written independently
-- [libjamesdsp](https://github.com/james34602/JamesDSPManager): the JamesDSP effects engine behind the sound card's Advanced card (james34602, GPL-2.0, shipped under GPL-3.0 via the "any later version" clause); separate native library, loaded on demand
-- [RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP): reference for the JamesDSP native wrapper interface and preset import format (ThePBone, GPL-3.0); code written independently
 - [airwindows](https://github.com/airwindows/airwindows): the airwindows effect slots in the sound card's Advanced card: algorithms and source code of the tape, console, warmth, compression, reverb and other vocal effects (Chris Johnson, MIT); separate native library, loaded on demand
 - [airwin2rack](https://github.com/baconpaul/airwin2rack): the unified-interface adaptation of the airwindows effects (AirwinConsolidated); the effect sources built into MicMask are taken from this project (baconpaul, MIT)
+- [libjamesdsp](https://github.com/james34602/JamesDSPManager): the JamesDSP effects engine behind the sound card's Advanced card (james34602, GPL-2.0, shipped under GPL-3.0 via the "any later version" clause); separate native library, loaded on demand
+- [RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP): reference for the JamesDSP native wrapper interface and preset import format (ThePBone, GPL-3.0); code written independently
 
 **Voiceprint voice changing**
 - [MeanVC2](https://github.com/ASLP-lab/MeanVC2): experimental voiceprint engine, zero-shot streaming voice conversion (ASLP-lab, code and weights Apache-2.0), models downloaded on demand

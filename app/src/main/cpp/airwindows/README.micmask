@@ -7,7 +7,11 @@ airwindows 效果 — MicMask 随附副本
   src/autogen_airwin/<名字>.h、<名字>.cpp、<名字>Proc.cpp。
 - 只带声卡插槽用到的 23 个效果：ToTape9、TapeHack2、ConsoleMCChannel、ConsoleLAChannel、PurestWarm3、Sweeten、Inflamer、
   SingleEndedTriode、Tube2、Pyewacket、BeziComp、Air4、DeBess、kPlate140、VerbTiny、ClearCoat、kStation、Distance3、
-  AQuickVoiceClip、TakeCare、GlitchShifter、Pockey2、XBandpass。不带 AirwinRegistry / ModuleAdd.h（静态注册对象有初始化顺序问题，
+  AQuickVoiceClip、TakeCare、GlitchShifter、Pockey2、XBandpass（首批 23 个）；
+  第二批（2026-12-26，同一提交 3117e4a）：Podcast、PodcastDeluxe、ButterComp2、VariMu、DeHiss、ToneSlant、Isolator3、Chamber、Verbity、Ultralight2、ADT、Tube、Desk4、PurestDrive、Spiral2、Channel9、PitchNasty、Vibrato、ChorusEnsemble、Melt、DeRez4、BitGlitter、PocketVerbs、Dubly3；
+  第三批（同上）：Silhouette、Gringer、Wolfbot、Nikola、Fracture2、Disintegrate、DeRez5、Cabs2、LeadAmp、ZRegion2、YBandpass、TapeDelay2、PitchDelay、PurestEcho、MV2、Infinity2、Ensemble、Hombre、Tremolo、TremoSquare、Pop2、Swell、Point、Compresaturator、BlockParty、DigitalBlack、Baxandall2、SmoothEQ3、Hull2、ResEQ2、Aura、Density3、Mojo、Focus、Coils2、Interstage、TubeDesk。
+  共 84 个。第三批清单里的 Creature 未纳入：Depth 调高（约 0.9 以上）且 Drive ≥ 0.5 时静音也自激出接近满幅的声音，
+  耗时随 Depth 从约 30 µs 涨到约 300 µs / 10 ms（沙箱实测），不适合实时人声。不带 AirwinRegistry / ModuleAdd.h（静态注册对象有初始化顺序问题，
   且会把全部效果链接进来），由 aw_core.cpp 按名字直接实例化。
 
 对上游的修改（文件里均以「MicMask 修补」注释标出，其余文件原样未改，版权头保留）
@@ -16,15 +20,24 @@ airwindows 效果 — MicMask 随附副本
   原式在反馈调大时会有符号整型溢出（UBSan 实测触发）；(3) 拼接平滑 (temp + 2·lasttemp − thirdtemp)/2 同理改 64 位并钳到 ±134213632（连续拼接时会逐次放大，
   读码推断可能溢出，未实测触发）。float 与 double 两条处理路径同样修改。只有原来就会溢出 / 越界的情况下输出才与上游不同。
 - autogen_airwin/GlitchShifter.cpp：构造函数先把各整型数组整块清零（原循环少清末尾几个元素）。
-- 全部 23 个 *Proc.cpp 的 processReplacing（float 路径）末尾「32 位浮点抖动」两行：
+- autogen_airwin/ButterComp2Proc.cpp、VariMuProc.cpp：噪声源那段 noisesource * noisesource 与 residue *= residue（%170003 之后）会有符号 int 溢出
+  （UBSan 实测，未定义行为），改成无符号乘法再转回 int（即二补码回绕值），float / double 两条路径都改。与修补前沙箱编译结果相比输出有末位级差异
+  （最大 5.4e-8，原式溢出后的值取决于编译器）。另：两者的噪声计数是函数内 static，所有实例共用（上游原样，未改；只影响 1e-16 量级的噪声，音频线程单线程处理）。
+- autogen_airwin/SwellProc.cpp：swell 衰减到 < 1e-30 时置 0。原式长时间低于门限时 swell 一路衰减进次正规数并卡在最小次正规数，
+  每样本次正规运算 + 输出次正规样本（沙箱实测）。只影响 1e-30 以下的量级。
+- 第二、三批其余 58 个效果除抖动行外与 airwin2rack 3117e4a 逐字节相同（Ultralight2 上游已注释掉抖动行，整个文件原样未改）。
+- 全部 *Proc.cpp 的 processReplacing（float 路径）末尾「32 位浮点抖动」两行（首批 23 个 + 第二、三批 60 个；Ultralight2 除外）：
   inputSample += ((double(fpd)-uint32_t(0x7fffffff)) * 5.5e-36l * pow(2,expon+62));（PurestWarm3 为 3.553e-44l）
   换成 MMAW_DITHER(...)（aw_dither.h），原式保留在同行注释里。arm64 的 long double 是软件四精度，原式每样本每声道 3 次软件四精度运算 + 1 次 pow，
   占单个效果约一半耗时。快速版先用双精度 + TwoSum 算出结果，只在离舍入边界不够远时（约 1/65536 样本，及 0 / 2 的整数次幂 / 非有限值）回退原式，
   因此输出与原式逐位相同：沙箱 23 个效果 1500 块输出哈希与改前一致；另对拍 2.5 亿组随机 / 边界值（0 例不一致）。long double 不足 113 位尾数的平台一律走原式。
+  第二、三批：Compresaturator 的写法是 inputSample += static_cast<int32_t>(fpd) * 5.960464655174751e-36L * pow(2,expon+62);（整数部分是 int32_t(fpd)），
+  换成 MMAW_DITHER_I32（同一原理）；输入恰为 ±0 时两种写法都直接算「一次四精度乘法再转双精度」（同样逐位相同，省掉 pow）。
+  对拍（含 I32 变体与 ±0）2.28 亿组 0 例不一致；除 Swell / ButterComp2 / VariMu 外，其余 58 个新效果沙箱输出（2000 块，含随机参数与静音段）与未替换抖动的上游原版逐位一致。
 
 自写文件（GPL-3.0，随本项目）
 - aw_dither.h：上面抖动行的逐位等价快速版。
-- aw_core.h / aw_core.cpp：效果工厂、单声道包装（L=R 送入，输出取 (L+R)/2，NaN / Inf 置零并计数）。
+- aw_core.h / aw_core.cpp：效果工厂、单声道包装（L=R 送入，输出取 (L+R)/2，NaN / Inf 置零并计数，次正规数输出置 0）。
 - jni_airwindows.cpp：JNI（Kotlin 侧 app/src/main/kotlin/com/taocrypt/micmask/inject/Airwindows.kt）。
 
 编译

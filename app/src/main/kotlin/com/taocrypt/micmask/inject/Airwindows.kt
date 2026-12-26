@@ -38,10 +38,12 @@ class Airwindows(val name: String, sr: Int, block: Int = 480) {
 }
 
 /**
- * 内置 airwindows 效果目录（界面用）：[name] 原名（= 原生类名，预设里存的就是它）、[cat] 分类、[zh] 中文名、[desc] 一句中文说明。
+ * 内置 airwindows 效果目录（界面用）：[name] 原名（= 原生类名，预设里存的就是它）、[cat] 分类、[zh] 中文名、[desc] 一句中文说明、
+ * [cpu] 算力档（[AwCatalog.CPU_LIGHT] / [AwCatalog.CPU_MID] / [AwCatalog.CPU_HEAVY]，按沙箱实测：默认参数与随机参数下每 10 ms 音频耗时的较大值，
+ * < 40 µs 轻、40–120 µs 中、≥ 120 µs 重；沙箱是服务器核，手机中小核约慢 2–3 倍【推断】）。
  * 中文名 / 说明在界面里经 tr() 显示（tools/i18n_check.py 按 AwFx( 收集）；分类名见 ui2/AwUi.kt 的 awCatLabel。
  */
-data class AwFx(val name: String, val cat: Int, val zh: String, val desc: String)
+data class AwFx(val name: String, val cat: Int, val zh: String, val desc: String, val cpu: Int = AwCatalog.CPU_LIGHT)
 
 object AwCatalog {
     const val CAT_TAPE = 0
@@ -52,13 +54,22 @@ object AwCatalog {
     const val CAT_SPACE = 5
     const val CAT_FIX = 6
     const val CAT_FUN = 7
+    // 第二、三批新增分类（编号只追加，不进预设，只决定界面分组）
+    const val CAT_EQ = 8
+    const val CAT_DELAY = 9
+    const val CAT_MOD = 10
+    const val CAT_AMP = 11
+    const val CAT_WEIRD = 12
     /** 分类显示顺序 */
-    val CATS = intArrayOf(CAT_TAPE, CAT_CONSOLE, CAT_WARM, CAT_COMP, CAT_BRIGHT, CAT_SPACE, CAT_FIX, CAT_FUN)
+    val CATS = intArrayOf(CAT_TAPE, CAT_CONSOLE, CAT_WARM, CAT_COMP, CAT_EQ, CAT_BRIGHT, CAT_SPACE, CAT_DELAY, CAT_MOD, CAT_FIX, CAT_AMP, CAT_WEIRD, CAT_FUN)
+    const val CPU_LIGHT = 0
+    const val CPU_MID = 1
+    const val CPU_HEAVY = 2
     val ALL = listOf(
-        AwFx("ToTape9", CAT_TAPE, "磁带 9", "airwindows 的磁带模拟：磁带饱和与亮度压缩，可调抖动（Flutter）、偏磁与磁头低频凸起。"),
+        AwFx("ToTape9", CAT_TAPE, "磁带 9", "airwindows 的磁带模拟：磁带饱和与亮度压缩，可调抖动（Flutter）、偏磁与磁头低频凸起。", CPU_HEAVY),
         AwFx("TapeHack2", CAT_TAPE, "磁带 Hack 2", "简化的磁带声：只有输入、输出与干湿三个旋钮，输入推得越大，磁带饱和与压缩感越明显。"),
-        AwFx("ConsoleMCChannel", CAT_CONSOLE, "MCI 调音台通道", "MCI 调音台通道条（偏明亮）：高频、可调中频与低频均衡，带调音台的饱和质感。"),
-        AwFx("ConsoleLAChannel", CAT_CONSOLE, "Quad Eight 调音台通道", "Quad Eight 调音台通道条：高、中、低三段均衡，带调音台的饱和质感。"),
+        AwFx("ConsoleMCChannel", CAT_CONSOLE, "MCI 调音台通道", "MCI 调音台通道条（偏明亮）：高频、可调中频与低频均衡，带调音台的饱和质感。", CPU_MID),
+        AwFx("ConsoleLAChannel", CAT_CONSOLE, "Quad Eight 调音台通道", "Quad Eight 调音台通道条：高、中、低三段均衡，带调音台的饱和质感。", CPU_MID),
         AwFx("PurestWarm3", CAT_WARM, "纯暖 3", "很轻微的音色修饰与暖化，只有一个「不对称」旋钮。"),
         AwFx("Sweeten", CAT_WARM, "甜化", "非常干净的二次谐波，让人声更甜、更暖；旋钮越大越明显。"),
         AwFx("Inflamer", CAT_WARM, "膨胀器", "仿 Oxford Inflator 的波形整形：让人声听起来更响、更饱满。"),
@@ -67,17 +78,79 @@ object AwCatalog {
         AwFx("Pyewacket", CAT_COMP, "Pyewacket 压缩", "老式压缩器，突出瞬态：不加厚度，只加冲劲。"),
         AwFx("BeziComp", CAT_COMP, "贝塞尔压缩", "风格激进的压缩器，算法上消除了混叠。"),
         AwFx("Air4", CAT_BRIGHT, "空气感 4", "空气感高频增强，可控制高频限制，提亮的同时压住刺耳的高频。"),
-        AwFx("DeBess", CAT_BRIGHT, "去齿音 DeBess", "改进的去齿音，只处理齿音、不动其他声音；Sense 调过一半会变成只听齿音的监听模式。"),
-        AwFx("kPlate140", CAT_SPACE, "板式混响 140", "新一代 airwindows 板式混响。"),
+        AwFx("DeBess", CAT_BRIGHT, "去齿音 DeBess", "改进的去齿音，只处理齿音、不动其他声音；Sense 调过一半会变成只听齿音的监听模式。", CPU_MID),
+        AwFx("kPlate140", CAT_SPACE, "板式混响 140", "新一代 airwindows 板式混响。", CPU_MID),
         AwFx("VerbTiny", CAT_SPACE, "小混响", "经典的人工混响，可改变混响的形态；默认全湿，用在人声上通常要把 Dry/Wet 调低。"),
-        AwFx("ClearCoat", CAT_SPACE, "清亮氛围", "一组明亮的氛围混响，用 Select 在 17 种空间之间切换。"),
+        AwFx("ClearCoat", CAT_SPACE, "清亮氛围", "一组明亮的氛围混响，用 Select 在 17 种空间之间切换。", CPU_MID),
         AwFx("kStation", CAT_SPACE, "录音间", "逼真的小房间混响，以 David Bowie 的人声混响为原型。"),
-        AwFx("Distance3", CAT_SPACE, "距离感 3", "让声音像从远处传来（模拟空气对高频的衰减），合并了 Distance 与 Discontinuity 的长处。"),
+        AwFx("Distance3", CAT_SPACE, "距离感 3", "让声音像从远处传来（模拟空气对高频的衰减），合并了 Distance 与 Discontinuity 的长处。", CPU_MID),
         AwFx("AQuickVoiceClip", CAT_FIX, "削波修复", "让耳机麦克风录音时被严重硬削波（破音）的声音变柔和。"),
-        AwFx("TakeCare", CAT_FUN, "合唱团", "丰满的合唱 / 合奏效果；默认全湿。"),
+        AwFx("TakeCare", CAT_FUN, "合唱团", "丰满的合唱 / 合奏效果；默认全湿。", CPU_MID),
         AwFx("GlitchShifter", CAT_FUN, "故障变调", "粗糙、带故障感的变调器，按半音变调，可加反馈。"),
-        AwFx("Pockey2", CAT_FUN, "低保真 2", "lo-fi 嘻哈风的降采样与降位深，更省电、效果更强。"),
+        AwFx("Pockey2", CAT_FUN, "低保真 2", "lo-fi 嘻哈风的降采样与降位深，更省电、效果更强。", CPU_MID),
         AwFx("XBandpass", CAT_FUN, "失真带通", "带失真的数字带通均衡，灵感来自复古采样器的 DSP，可做电话 / 对讲机音色。"),
+        // 第二、三批（2026-12-26，airwin2rack 3117e4a；Creature 未纳入，见 README.micmask）
+        AwFx("Podcast", CAT_COMP, "播客压缩", "一组曲线式压缩器叠加，末端硬削波，让说话声更稳、更靠前；Boost 越大压得越狠。", CPU_MID),
+        AwFx("PodcastDeluxe", CAT_COMP, "播客压缩豪华版", "更多级的曲线式压缩器加相位旋转，比「播客压缩」更细腻；只有一个 Boost 旋钮。", CPU_MID),
+        AwFx("ButterComp2", CAT_COMP, "黄油压缩 2", "柔和顺滑的压缩器，带输出与干湿控制；默认 Compress = 0（几乎不压），需要调高。", CPU_MID),
+        AwFx("VariMu", CAT_COMP, "Vari-Mu 压缩", "模仿电子管变 μ 压缩器的自然压缩；默认 Intensity = 0（不起作用），需要调高。", CPU_MID),
+        AwFx("Pop2", CAT_COMP, "Pop 压缩 2", "快速有冲劲的压缩，可调压缩量、起音、释放与推动，让人声更有力度。"),
+        AwFx("Swell", CAT_COMP, "渐强", "声音超过门限后音量才慢慢升起，像侧链 / 拉弦渐强；门限是相对满幅的电平，默认较高，人声偏小时可能一直很轻，需把 Thresh 调低。"),
+        AwFx("Point", CAT_COMP, "瞬态塑形", "瞬态设计器：Point 偏离中间可加强或削弱起音（字头的冲劲），Reaction Speed 调反应快慢；加强时峰值可能很大。"),
+        AwFx("Compresaturator", CAT_COMP, "压缩饱和器", "在压缩与软削波之间连续过渡：Clamp 决定偏向压缩还是削波，Expand 调整作用的长短。", CPU_MID),
+        AwFx("BlockParty", CAT_COMP, "饱和限幅", "像适度饱和的模拟限幅器；默认 Pound = 0（不起作用），需要调高。"),
+        AwFx("DigitalBlack", CAT_COMP, "快速噪声门", "快速、利落的噪声门，把门限以下的底噪切掉；默认 Thresh = 0（不起作用），需要调高。"),
+        AwFx("ToneSlant", CAT_EQ, "倾斜均衡", "非常透明的倾斜均衡：Highs 在 0.5 时平直（读码），往右提亮、往左压暗；Voicing 决定拐点（tap 越多越低）。默认 Highs = 0 为最大压暗。", CPU_MID),
+        AwFx("Isolator3", CAT_EQ, "频段隔离 3", "一个滑块选出要保留的频段（其余被高低切掉），Q 让频段更窄；可做收音机 / 电话般的窄带音色。"),
+        AwFx("Baxandall2", CAT_EQ, "Baxandall 高低音 2", "经典 Baxandall 高音 / 低音搁架均衡，范围更大。"),
+        AwFx("SmoothEQ3", CAT_EQ, "顺滑三段均衡 3", "最容易上手的高 / 中 / 低三段均衡，0.5 为不改变（读码推断）。"),
+        AwFx("Hull2", CAT_EQ, "清晰三段均衡", "非常清晰的高 / 中 / 低三段均衡，0.5 为不改变（读码推断）。"),
+        AwFx("ResEQ2", CAT_EQ, "共鸣峰均衡", "单个尖锐、有共鸣感的中频峰：MSweep 选频率，MBoost 调提升量；默认 MBoost = 0（不起作用）。"),
+        AwFx("Aura", CAT_EQ, "共振低通", "一种新的共振式低通均衡，Voicing 调音色。"),
+        AwFx("YBandpass", CAT_EQ, "Y 带通滤波", "从柔和到尖锐、质感可变的带通滤波，可调频率、共振与增益。", CPU_MID),
+        AwFx("ZRegion2", CAT_EQ, "Z 区域滤波 2", "仿 E-mu e6400 采样器的区域滤波（First / Last 设起止频率），带推动失真，参数变化有平滑。", CPU_MID),
+        AwFx("Chamber", CAT_SPACE, "回声室", "以黄金分割比构建的前馈混响，模拟回声室；可调大小、长度、明暗与湿度。"),
+        AwFx("Verbity", CAT_SPACE, "Verbity 混响", "双单声道前馈结构的混响，可调大小、长度、暗度与湿度。"),
+        AwFx("Ultralight2", CAT_SPACE, "超轻混响 2", "尽量省算力的矩阵混响，带预延迟与距离控制；默认半干半湿。", CPU_MID),
+        AwFx("PocketVerbs", CAT_SPACE, "口袋混响", "airwindows 经典特效混响合集：Type 在 Chamber、Spring、Tiled、Room、Stretch、Zarathustra 之间切换，可加门限效果；较耗算力。", CPU_HEAVY),
+        AwFx("MV2", CAT_SPACE, "MV2 混响", "以老式 MIDIVerb 为原型的双单声道混响，带 lo-fi 质感；可调深度、亮度与反馈。", CPU_MID),
+        AwFx("Infinity2", CAT_SPACE, "无限混响 2", "可无限延音的混响：默认 Feedback = 1（声音会一直叠加不消失）、全湿；人声使用请先调低 Feedback 和 Dry/Wet。", CPU_MID),
+        AwFx("TapeDelay2", CAT_DELAY, "磁带回声 2", "灵活的磁带回声：可调延迟时间、反馈、反馈滤波与抖动；默认全湿、反馈 0（只有一次回声）。反馈调高会越来越响。", CPU_MID),
+        AwFx("PitchDelay", CAT_DELAY, "变调回声", "磁带回声 2 的变体，每次回声变调（Pitch）而不是抖动；默认全湿。反馈调高会越来越响。", CPU_MID),
+        AwFx("PurestEcho", CAT_DELAY, "纯净回声", "四个等间距回声抽头：Time 设总长，Tap 1–4 分别调各次回声的音量。"),
+        AwFx("ADT", CAT_MOD, "自动双轨", "两路很短的延迟叠加并带饱和，模拟双轨录音的加厚感；默认两路电平都在中间（0，不起作用），需往两边调。", CPU_MID),
+        AwFx("Vibrato", CAT_MOD, "颤音", "颤音 / 合唱 / 镶边以及古怪的 FM 声；默认 Depth = 0（不起作用），需要调高。"),
+        AwFx("ChorusEnsemble", CAT_MOD, "合唱合奏", "多抽头的单声道合唱，比普通合唱更厚、更复杂。", CPU_MID),
+        AwFx("Melt", CAT_MOD, "融化", "摇晃、像合唱又发散的怪异效果。", CPU_MID),
+        AwFx("Ensemble", CAT_MOD, "合奏", "带镶边感的多声部调制小效果，Ensemble 调声部数；较耗算力。", CPU_HEAVY),
+        AwFx("Hombre", CAT_MOD, "氛围质感", "用非常短的延迟增加空气感和质感。"),
+        AwFx("Tremolo", CAT_MOD, "电子管颤音", "饱和曲线随周期起伏的电子管味颤音（音量忽大忽小）。", CPU_MID),
+        AwFx("TremoSquare", CAT_MOD, "方波颤音", "方波颤音：声音按节奏开 / 关，只在过零点切换，不会咔哒。"),
+        AwFx("Tube", CAT_WARM, "电子管", "电子管风格的润色；默认 TUBE = 0（不起作用），需要调高。"),
+        AwFx("PurestDrive", CAT_WARM, "纯净驱动", "非常细微的饱和，法式 House 风格的音色；默认 Drive = 0（不起作用），需要调高。"),
+        AwFx("Spiral2", CAT_WARM, "螺旋饱和 2", "平滑的饱和，带高通与临场感（Presence）控制。"),
+        AwFx("Density3", CAT_WARM, "密度 3", "密度式饱和 / 失真；Density 调到中间以上才变厚，默认 0 时反而让声音明显变小（沙箱实测约 -22 dB）。"),
+        AwFx("Mojo", CAT_WARM, "Mojo 饱和", "让声音更大、更饱满的饱和，也可当响度增强用；Input 调推动量。"),
+        AwFx("Focus", CAT_WARM, "聚焦", "通过失真让声音更清楚、更突出，可从细微到激进；Mode 切换失真类型。"),
+        AwFx("Coils2", CAT_WARM, "线圈 2", "变压器过载模拟；默认全为 0（不起作用），需要调高。"),
+        AwFx("Interstage", CAT_WARM, "级间变压器", "细微而讲究的模拟味润色，没有可调参数。"),
+        AwFx("Channel9", CAT_CONSOLE, "调音台通道 9", "调音台通道质感，Console Type 在 Neve、API、SSL、Teac、Mackie 之间切换；默认 Drive = 0（很轻）。"),
+        AwFx("Desk4", CAT_CONSOLE, "调音台 4", "独特的模拟调音台染色，可调过载、高频收窄、电源下垂与频率。", CPU_MID),
+        AwFx("TubeDesk", CAT_CONSOLE, "电子管调音台", "电子管录音调音台式的音色染色，没有可调参数。", CPU_MID),
+        AwFx("Dubly3", CAT_TAPE, "杜比味 3", "模仿老式降噪编码（Dolby 类）带来的独特质感，可调输入、倾斜与形态。", CPU_MID),
+        AwFx("DeHiss", CAT_FIX, "去嘶声", "压低背景嘶嘶声，像只针对嘶声的门；默认 Thresh = 0（不起作用），需要调高。"),
+        AwFx("Cabs2", CAT_AMP, "音箱模拟 2", "用相位感很强的滤波模拟音箱箱体，可调低通与高通。", CPU_MID),
+        AwFx("LeadAmp", CAT_AMP, "主音音箱", "清亮、穿透力强的主音音箱模拟（失真）；较耗算力。", CPU_HEAVY),
+        AwFx("Wolfbot", CAT_AMP, "狼机器人", "激进的卡尔曼带通，声音尖刻；没有可调参数。"),
+        AwFx("PitchNasty", CAT_WEIRD, "粗糙变调", "原始的变调器，带明显的拉伸瑕疵；Note 按半音（-12 到 +12，默认 -12 降一个八度），可加反馈与 Grind。"),
+        AwFx("Silhouette", CAT_WEIRD, "剪影噪声", "把声音换成按原声动态塑形的纯噪声（像耳语）；默认 Dry/Wet = 0（不起作用），需要调高。"),
+        AwFx("Gringer", CAT_WEIRD, "全波整流", "全波整流效果，像 Green Ringer 吉他效果器，加出高八度的金属感；没有可调参数。"),
+        AwFx("Nikola", CAT_WEIRD, "特斯拉线圈", "「音频特斯拉线圈」：声音变成刺耳的电弧嗡鸣（上游原话：并不好听）；默认 Voltage = 0。"),
+        AwFx("Fracture2", CAT_WEIRD, "波形折叠 2", "波形折叠失真，可做到很极端的破碎音色。"),
+        AwFx("Disintegrate", CAT_WEIRD, "瓦解", "强化版的不连续效果（Discontinuity）：声音大到一定程度后逐层崩坏。", CPU_MID),
+        AwFx("DeRez4", CAT_FUN, "降分辨率 4", "复古数字声：降采样率与位深，Bright / Bassis 调音色。"),
+        AwFx("DeRez5", CAT_FUN, "降分辨率 5", "在降分辨率 4 基础上加了新的降质方式（如方波化）。"),
+        AwFx("BitGlitter", CAT_FUN, "比特闪烁", "老采样器风格的数字 lo-fi，Glitter 加闪烁的数字毛刺。", CPU_HEAVY),
     )
     private val byName = ALL.associateBy { it.name }
     fun find(name: String): AwFx? = byName[name]

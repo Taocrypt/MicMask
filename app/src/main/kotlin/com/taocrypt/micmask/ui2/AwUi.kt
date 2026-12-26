@@ -37,6 +37,7 @@ import com.taocrypt.micmask.inject.Airwindows
 import com.taocrypt.micmask.tr
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 
@@ -80,10 +81,15 @@ internal fun awCatLabel(c: Int): String = when (c) {
     AwCatalog.CAT_TAPE -> tr("磁带")
     AwCatalog.CAT_CONSOLE -> tr("调音台")
     AwCatalog.CAT_WARM -> tr("温暖 / 谐波")
-    AwCatalog.CAT_COMP -> tr("性格压缩")
+    AwCatalog.CAT_COMP -> tr("压缩 / 动态")
+    AwCatalog.CAT_EQ -> tr("均衡 / 滤波")
     AwCatalog.CAT_BRIGHT -> tr("明亮 / 去齿音")
     AwCatalog.CAT_SPACE -> tr("混响 / 空间")
+    AwCatalog.CAT_DELAY -> tr("延迟 / 回声")
+    AwCatalog.CAT_MOD -> tr("调制 / 合唱")
     AwCatalog.CAT_FIX -> tr("修复")
+    AwCatalog.CAT_AMP -> tr("音箱 / 失真")
+    AwCatalog.CAT_WEIRD -> tr("怪声 / 变调")
     else -> tr("趣味 / 低保真")
 }
 
@@ -134,7 +140,10 @@ private fun AwParams(vm: MainViewModel, s: AwSlot) {
     DisposableEffect(probe) { onDispose { probe.release() } }
     val defaults = remember(probe) { probe.defaults() }
     val n = probe.numParams
-    AwCatalog.find(s.fx)?.let { Text(tr(it.desc), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary) }
+    AwCatalog.find(s.fx)?.let {
+        if (it.cpu == AwCatalog.CPU_HEAVY) AwHeavyTag()
+        Text(tr(it.desc), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    }
     for (k in 0 until n) {
         val v = s.p.getOrElse(k) { defaults.getOrElse(k) { 0.5f } }.coerceIn(0f, 1f)
         probe.set(k, v)
@@ -161,32 +170,68 @@ private fun AwParams(vm: MainViewModel, s: AwSlot) {
     }
 }
 
-/** 选择效果：按分类分组，每项中文名（原名）+ 一句中文说明；给已有插槽换效果时顶部有「不使用」（清空该插槽，插槽保留） */
+/**
+ * 选择效果（80 多项）：顶部搜索框（按中文名 / 原名 / 说明匹配，有输入时平铺列出所有匹配项）；
+ * 没有搜索时按分类分组，分组标题可点击折叠 / 展开（默认只展开当前效果所在的分类，都没有时全部折叠），标题后显示该类效果数。
+ * 算力档为「重」的效果标「较耗算力」小标签（沙箱实测，见 AwFx.cpu）。给已有插槽换效果时顶部有「不使用」（清空该插槽，插槽保留）。
+ */
 @Composable
 private fun AwPicker(cur: String, allowNone: Boolean, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     val cs = MiuixTheme.colorScheme
-    WindowDialog(show = true, title = tr("选择 airwindows 效果"), onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (allowNone) AwPickRow(tr("不使用"), null, cur.isEmpty()) { onPick("") }
-            for (c in AwCatalog.CATS) {
-                val list = AwCatalog.ALL.filter { it.cat == c && it.name in Airwindows.builtIn }
-                if (list.isEmpty()) continue
-                Text(awCatLabel(c), Modifier.padding(top = 8.dp, start = 4.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = cs.primary)
-                list.forEach { f -> AwPickRow(tr("{0}（{1}）", tr(f.zh), f.name), tr(f.desc), f.name == cur) { onPick(f.name) } }
+    var q by remember { mutableStateOf("") }
+    val curCat = AwCatalog.find(cur)?.cat
+    val openCats = remember { mutableStateMapOf<Int, Boolean>().apply { if (curCat != null) put(curCat, true) } }
+    val avail = AwCatalog.ALL.filter { it.name in Airwindows.builtIn }
+    WindowDialog(show = true, title = tr("选择 airwindows 效果"), onDismissRequest = onDismiss) { Column(Modifier.fillMaxWidth()) {
+        TextField(value = q, onValueChange = { q = it.take(40) }, label = tr("搜索效果"), singleLine = true, modifier = Modifier.fillMaxWidth())
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val key = q.trim()
+            if (key.isNotEmpty()) {
+                val hits = avail.filter { f ->
+                    tr(f.zh).contains(key, true) || f.name.contains(key, true) || tr(f.desc).contains(key, true) || f.zh.contains(key, true)
+                }
+                if (hits.isEmpty()) Text(tr("没有匹配的效果"), Modifier.padding(8.dp), fontSize = 13.sp, color = cs.onSurfaceVariantSummary)
+                hits.forEach { f -> AwPickRow(tr("{0}（{1}）", tr(f.zh), f.name), tr(f.desc), f.name == cur, f.cpu == AwCatalog.CPU_HEAVY, awCatLabel(f.cat)) { onPick(f.name) } }
+            } else {
+                if (allowNone) AwPickRow(tr("不使用"), null, cur.isEmpty()) { onPick("") }
+                for (c in AwCatalog.CATS) {
+                    val list = avail.filter { it.cat == c }
+                    if (list.isEmpty()) continue
+                    val opened = openCats[c] == true
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).clickable { openCats[c] = !opened }
+                        .padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(awCatLabel(c), Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = cs.primary)
+                        Text(tr("{0} 个", list.size), fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
+                        Text(if (opened) "▾" else "▸", fontSize = 13.sp, color = cs.onSurfaceVariantSummary, modifier = Modifier.padding(start = 8.dp))
+                    }
+                    if (opened) list.forEach { f -> AwPickRow(tr("{0}（{1}）", tr(f.zh), f.name), tr(f.desc), f.name == cur, f.cpu == AwCatalog.CPU_HEAVY) { onPick(f.name) } }
+                }
             }
         }
-    }
+    } }
 }
 
 @Composable
-private fun AwPickRow(title: String, desc: String?, sel: Boolean, onClick: () -> Unit) {
+private fun AwPickRow(title: String, desc: String?, sel: Boolean, heavy: Boolean = false, catLabel: String? = null, onClick: () -> Unit) {
     val cs = MiuixTheme.colorScheme
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
         .background(if (sel) cs.secondaryContainer else cs.surfaceContainer.copy(alpha = 0f))
         .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp)) {
-        Text(title, fontSize = 14.sp, color = if (sel) cs.primary else cs.onSurface, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f, fill = false), fontSize = 14.sp, color = if (sel) cs.primary else cs.onSurface, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+            if (heavy) AwHeavyTag(Modifier.padding(start = 6.dp))
+        }
+        if (catLabel != null) Text(catLabel, fontSize = 12.sp, color = cs.primary)
         if (desc != null) Text(desc, fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
     }
+}
+
+/** 「较耗算力」小标签（算力档为重的效果；字号与说明文字相同，不缩小） */
+@Composable
+internal fun AwHeavyTag(modifier: Modifier = Modifier) {
+    val cs = MiuixTheme.colorScheme
+    Text(tr("较耗算力"), modifier.clip(RoundedCornerShape(6.dp)).background(cs.primary.copy(alpha = 0.12f)).padding(horizontal = 6.dp, vertical = 1.dp),
+        fontSize = 12.sp, color = cs.primary, maxLines = 1)
 }
 
 /**

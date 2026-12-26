@@ -57,6 +57,14 @@ AI 实时变声的「音高后处理」（`core/.../F0Cleanup.kt`：RMVPE 置信
 
 ## 第三方组件 · 虚拟声卡
 
+### airwindows 与 airwin2rack（MIT）
+
+声卡「高级」卡的 airwindows 效果插槽（`app/src/main/cpp/airwindows/`，编译为单独的 `libmicmask_aw.so`，只在打开插槽时加载）随附
+airwindows 效果源码（Chris Johnson，[airwindows/airwindows](https://github.com/airwindows/airwindows)，MIT，Copyright (c) 2018 Chris Johnson），
+取自其统一接口改写版 [baconpaul/airwin2rack](https://github.com/baconpaul/airwin2rack)（AirwinConsolidated，MIT，Copyright 2019-2026 Paul Walker），
+只带用到的 84 个效果。两份 MIT 许可原文见 `app/src/main/cpp/airwindows/LICENSE`，来源提交与对上游的修改（GlitchShifter / ButterComp2 / VariMu 整型溢出修补、Swell 次正规数修补、32 位浮点抖动行的逐位等价快速版）见
+`app/src/main/cpp/airwindows/README.micmask`；版权头原样保留。工厂与 JNI 封装（`aw_core.cpp`、`jni_airwindows.cpp`）为自写。
+
 ### libjamesdsp（GPL-2.0，按「任一版本」以 GPL-3.0 随附）与 RootlessJamesDSP（GPL-3.0）
 
 声卡「高级」卡的 JamesDSP 引擎（`app/src/main/cpp/jamesdsp/`，编译为单独的 `libmicmask_jdsp.so`，只在启用该卡时加载）随附
@@ -67,14 +75,6 @@ EELStdOutExtension，Tim Schneeberger）。上游文件未修改，版权头原�
 JNI 封装（`jni_jamesdsp.c`）与 JamesDSP 预设导入（`JdspPresetImport.kt`）的接口思路参考
 [ThePBone/RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP)（GPL-3.0，Tim Schneeberger），代码自写、未复制。
 声卡效果链里电子管、动态低音、限幅阈值 / 释放的思路同样参考 JamesDSP，代码自写。
-
-### airwindows 与 airwin2rack（MIT）
-
-声卡「高级」卡的 airwindows 效果插槽（`app/src/main/cpp/airwindows/`，编译为单独的 `libmicmask_aw.so`，只在打开插槽时加载）随附
-airwindows 效果源码（Chris Johnson，[airwindows/airwindows](https://github.com/airwindows/airwindows)，MIT，Copyright (c) 2018 Chris Johnson），
-取自其统一接口改写版 [baconpaul/airwin2rack](https://github.com/baconpaul/airwin2rack)（AirwinConsolidated，MIT，Copyright 2019-2026 Paul Walker），
-只带用到的 23 个效果。两份 MIT 许可原文见 `app/src/main/cpp/airwindows/LICENSE`，来源提交与对上游的修改（GlitchShifter 整型溢出修补）见
-`app/src/main/cpp/airwindows/README.micmask`；版权头原样保留。工厂与 JNI 封装（`aw_core.cpp`、`jni_airwindows.cpp`）为自写。
 
 ### RNNoise（BSD-3-Clause）
 
@@ -443,9 +443,9 @@ VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件
 | mobile-rvc：AI 实时「响度跟随」「共振峰」「相位锁定」的思路与默认值（LiveRvc.kt、PhaseLock.kt，Kotlin 重写，共振峰改为 PSOLA） | MIT（见上文） |
 | RVC WebUI：合成器 / 声码器结构（经 mobile-rvc） | MIT（见 notices/RVC-MIT.txt） |
 | RVC Studio（Mavic-png/rvc-ui-）：AI 实时「音高后处理」「咬字增强」「辅音少用检索」「清辅音保护增强」的擦音强度、「SOLA 拼接」（F0Cleanup.kt、OnsetBoost.kt、TransientIndex.kt、Protect.kt、Sola.kt，Kotlin 重写） | MIT（见 notices/RVC-Studio-MIT.txt） |
+| airwindows（Chris Johnson）经 airwin2rack（baconpaul）：声卡「高级」卡 airwindows 效果插槽（app/src/main/cpp/airwindows，libmicmask_aw.so） | MIT（见 app/src/main/cpp/airwindows/LICENSE） |
 | libjamesdsp（james34602/JamesDSPManager，经 JDSP4Linux）：声卡「高级」卡 JamesDSP 引擎（app/src/main/cpp/jamesdsp，libmicmask_jdsp.so） | GPL-2.0，按「任一版本」以 GPL-3.0 随附（个别文件 MIT / zlib 类等，见 README.micmask） |
 | RootlessJamesDSP（ThePBone）：JNI 封装接口与预设导入格式思路（jni_jamesdsp.c、JdspPresetImport.kt，自写） | GPL-3.0（见上文） |
-| airwindows（Chris Johnson）经 airwin2rack（baconpaul）：声卡「高级」卡 airwindows 效果插槽（app/src/main/cpp/airwindows，libmicmask_aw.so） | MIT（见 app/src/main/cpp/airwindows/LICENSE） |
 | RNNoise v0.1.1（xiph/rnnoise）：声卡降噪与语音判定（app/src/main/cpp/rnnoise） | BSD-3-Clause（见 notices/RNNoise-BSD-3.txt） |
 | MicUp（papergray/MicUp）：重模块超时自动旁路的思路（OverrunGuard.kt，Kotlin 自写，未复制代码） | MIT（见 notices/MicUp-MIT.txt） |
 | Quve（nanbeimerco/Quve）：伴奏抓取「Quve 方式」的回环策略、混音规则规划与 sink 回退（AccCaptureQuve.kt、AccCapPlan.kt，改编） | GPL-3.0（见上文） |

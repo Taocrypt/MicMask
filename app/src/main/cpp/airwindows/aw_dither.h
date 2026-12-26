@@ -11,6 +11,7 @@
 //   3. 原式结果 = 把「x + 四精度抖动值」先舍入到四精度、再舍入到双精度。只要 s + e 离 s 两侧的舍入中点足够远
 //      （距离 > 2^-46 |Ph| + 2^-100 |s|，覆盖近似误差和四精度那一次舍入），两次舍入都落回 s，结果逐位等于 s；
 //   4. 否则（概率约 1/65536 样本，或 s 为 0 / 2 的整数次幂 / 次正规 / 非有限）原样执行原式。
+//   另：x 恰为 ±0 时直接按「一次四精度乘法再转双精度」算（见函数内注释，同样逐位相同），否则 x = 0 时第 3 步的判据永远不满足、每样本都走原式。
 // 所以输出与原式逐位相同（沙箱 bench 23 个效果输出哈希与改前一致，另有随机 / 边界值逐一对拍，见 work/awtest/dither_check.cpp）。
 // 只在 long double 至少 113 位尾数时启用快速路径；其它平台（long double = double 或 x87 80 位）一律走原式。
 #pragma once
@@ -38,6 +39,10 @@ inline double dither(double x, uint32_t fpd, int expon, long double c, double ch
         uint64_t pb = (uint64_t)(n + 1023) << 52;
         double p2;
         std::memcpy(&p2, &pb, 8);
+        // x 恰为 ±0（门 / 静音类效果输出整段 0 时）：原式 = 0 + 四精度(A×C)×2^n，加 0 不改值（A = 0 时两边都是 +0），
+        // 乘 2 的整数次幂与舍入可交换（此处不会上 / 下溢），所以 = double(四精度(A×C)) × 2^n：一次软件四精度乘法，省掉 pow 与加法。
+        if (x == 0.0)
+            return (double)((long double)(double(fpd) - uint32_t(0x7fffffff)) * c) * p2;
         const double ph = ((double(fpd) - 2147483647.0) * chi) * p2;
         const double s = x + ph;
         const double bb = s - x;
@@ -61,7 +66,50 @@ inline double dither(double x, uint32_t fpd, int expon, long double c, double ch
     return ditherSlow(x, fpd, expon, c);
 }
 
+// 变体（Compresaturator 的写法）：inputSample += static_cast<int32_t>(fpd) * C * pow(2,expon+62);（C = 5.960464655174751e-36L）
+// 抖动量的整数部分是 int32_t(fpd)（而不是 fpd - 0x7fffffff），其余同上；误差分析不变（整数在双精度里精确，C 与 2^n 同样处理）。
+inline double ditherSlowI32(double x, uint32_t fpd, int expon, long double c)
+{
+    x += static_cast<int32_t>(fpd) * c * pow(2, expon + 62);
+    return x;
+}
+
+inline double ditherI32(double x, uint32_t fpd, int expon, long double c, double chi)
+{
+#pragma clang fp contract(off)
+#if LDBL_MANT_DIG >= 113
+    const int n = expon + 62;
+    if (n > -1000 && n < 1000) {
+        uint64_t pb = (uint64_t)(n + 1023) << 52;
+        double p2;
+        std::memcpy(&p2, &pb, 8);
+        if (x == 0.0)   // 同上
+            return (double)((long double)static_cast<int32_t>(fpd) * c) * p2;
+        const double ph = (double(static_cast<int32_t>(fpd)) * chi) * p2;
+        const double s = x + ph;
+        const double bb = s - x;
+        const double e = (x - (s - bb)) + (ph - bb);
+        uint64_t sb;
+        std::memcpy(&sb, &s, 8);
+        const uint64_t ex = (sb >> 52) & 0x7ff;
+        if (ex > 53 && ex < 0x7ff && (sb & 0xfffffffffffffULL) != 0) {
+            uint64_t ub = (ex - 52) << 52;   // ulp(s)
+            double ulp;
+            std::memcpy(&ulp, &ub, 8);
+            const double dist = std::fabs(std::fabs(e) - 0.5 * ulp);
+            const double margin = std::fabs(ph) * 0x1p-46 + std::fabs(s) * 0x1p-100;
+            if (dist > margin)
+                return s;
+        }
+    }
+#else
+    (void)chi;
+#endif
+    return ditherSlowI32(x, fpd, expon, c);
+}
+
 } // namespace mmaw
 
 // 各 Proc.cpp 里替换原式用：MMAW_DITHER(inputSampleL, fpdL, 5.5e-36l)
 #define MMAW_DITHER(X, FPD, C) X = mmaw::dither(X, FPD, expon, C, (double)(C))
+#define MMAW_DITHER_I32(X, FPD, C) X = mmaw::ditherI32(X, FPD, expon, C, (double)(C))
