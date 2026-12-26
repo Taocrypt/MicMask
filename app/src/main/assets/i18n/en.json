@@ -3604,5 +3604,8 @@
   "在音乐 App 里开始播放后这里会显示歌曲信息；读不到媒体会话时，播放键改发系统媒体键，拖动进度、播放模式和播放列表不可用。": "Start playing in a music app and the song shows here. If the media session can't be read, the play keys send system media keys, and seeking, play mode and the playlist are unavailable.",
   "没能接入这个播放器的媒体会话，只读到歌曲信息：播放键发系统媒体键，拖动进度、播放模式和播放列表不可用。": "Couldn't connect to this player's media session; only the song info was read. The play keys send system media keys, and seeking, play mode and the playlist are unavailable.",
   "这个播放器不公开当前播放模式，按钮显示的是上次切换的模式。": "This player doesn't expose its current play mode; the button shows the mode you last switched to.",
-  "还没有导入伴奏：在 App 声卡页的播放器卡片里点「添加」": "No backing tracks imported yet: tap \"Add\" in the player card on the app's sound card page"
+  "还没有导入伴奏：在 App 声卡页的播放器卡片里点「添加」": "No backing tracks imported yet: tap \"Add\" in the player card on the app's sound card page",
+  "语音识别录音读不到声音，已自动换成通话录音": "The voice-recognition mic source gives no audio on this device; switched to call recording automatically",
+  "语音识别录音读不到声音，已自动换回原录音方式": "The voice-recognition mic source gives no audio on this device; switched back to the original recording mode automatically",
+  "麦克风这条录音方式读不到声音，正在换录音方式": "This mic recording mode gives no audio; switching to another recording mode"
 }

@@ -1717,6 +1717,23 @@ class InjectorService : Binder {
         runCatching { java.io.File(MODEL_DIR, "voip_silence.txt").writeText("${Build.MANUFACTURER}/${Build.MODEL} sdk=${Build.VERSION.SDK_INT} $why\n") }
         slog('I', "换源：记住本机「本机源 7 会被目标的源 7 抢占静音」（$why），以后目标用源 7 时本机不再退回源 7（改用录音源 ${avoidSrc()}）")
     }
+    /**
+     * fb-0612（联想小新 Pad 2020 移植 ROM）：本会话录音源 6 打开后一帧都读不到（HAL 不出帧）→ 不再切源 6。
+     * 按 Build.BOARD / HARDWARE / ro.board.platform 落盘 src6_dead.txt（不用型号 / 厂商，那台机伪装成三星），下次开局直接不改源 6；「重置换源」会删掉
+     */
+    @Volatile private var src6Dead = false
+    private fun src6Key(): String = MicNoFrame.boardKey(Build.BOARD, Build.HARDWARE,
+        runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "ro.board.platform") as? String }.getOrNull())
+    private fun src6DeadKnown(): Boolean = runCatching {
+        val f = java.io.File(MODEL_DIR, "src6_dead.txt")
+        f.exists() && MicNoFrame.known(f.readText(), src6Key())
+    }.getOrDefault(false)
+    private fun learnSrc6Dead(why: String) {
+        if (src6DeadKnown()) return
+        val k = src6Key()
+        runCatching { java.io.File(MODEL_DIR, "src6_dead.txt").appendText("$k sdk=${Build.VERSION.SDK_INT} $why\n") }
+        slog('I', "换源：记住本机（$k）录音源 6 读不到数据（$why），以后开局不再改用录音源 6")
+    }
     /** round10：已确认本机源 7 与目标源 7 冲突（共用输入串道 / 被抢占静音），本次实测或落盘记录 */
     private fun voip7Conflict(): Boolean = avoidVoip || voipShareKnown() || voipSilenceKnown()
     /** 软件自动增益（换到低增益录音源时用） */
@@ -1767,7 +1784,7 @@ class InjectorService : Binder {
         if (!vivoDev) return android.media.MediaRecorder.AudioSource.MIC
         val tg = targetSources()
         val unp = Build.VERSION.SDK_INT >= 24 && runCatching { am?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true" }.getOrDefault(false)
-        val order = (if (unp) listOf(9, 6) else listOf(6)) + 1
+        val order = ((if (unp) listOf(9, 6) else listOf(6)) + 1).filter { !(src6Dead && it == 6) }   // fb-0612：源 6 读不到数据时不用
         return order.firstOrNull { it !in tg } ?: order.first()
     }
     /** 换到低增益录音源（9 / 6）时开自动增益（vivo V2329A 实测源 9 峰值 -57~-76 dB、源 6 -59~-64 dB，低于 AI 静音门限） */
@@ -1807,11 +1824,11 @@ class InjectorService : Binder {
         slog('I', "换源：$pkg 本机开麦时已不再被静音（$why），从「全部无效」记录里移除")
     }
     /**
-     * round11 P1-c：设置「清除换源记录」。删掉「换源全部无效」（tgt_silence_fail.txt）与「本机源 7 会被目标抢占静音」（voip_silence.txt）两份学习记录，
+     * round11 P1-c：设置「清除换源记录」。删掉「换源全部无效」（tgt_silence_fail.txt）与「本机源 7 会被目标抢占静音」（voip_silence.txt）两份学习记录（fb-0612 起还有「源 6 读不到数据」src6_dead.txt），
      * 内存里的记录一并清空（本次变声中已确认的冲突 avoidVoip 不动）。返回给 App 的一行结果。
      */
     private fun clearSwitchRecords(): String {
-        val names = listOf("tgt_silence_fail.txt", "voip_silence.txt")
+        val names = listOf("tgt_silence_fail.txt", "voip_silence.txt", "src6_dead.txt")
         val gone = names.filter { n -> val f = java.io.File(MODEL_DIR, n); f.exists() && f.delete() }
         tsFailPkgs.clear(); voipSilenceLearned = false
         val msg = if (gone.isEmpty()) "没有换源记录" else "已删除 ${gone.joinToString("、")}"
@@ -4078,6 +4095,11 @@ class InjectorService : Binder {
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val bufBytes = maxOf(minBuf, SR / 50 * 2 * 2)
             val log: (Char, String) -> Unit = { lv, m -> slog(lv, m) }
+            // fb-0612：首帧看门狗。openRec 成功后记打开时刻、标记「首帧未到」；首帧前主循环用非阻塞读轮询，
+            // 超过 MicNoFrame.FIRST_FRAME_TIMEOUT_MS 一帧都没有 → 按 MicNoFrame 规则退回 / 换源（不等可能阻塞 10 s 的 read）
+            val recOpenNs = java.util.concurrent.atomic.AtomicLong(0L)
+            val firstPending = java.util.concurrent.atomic.AtomicBoolean(false)
+            val noFrame = MicNoFrame.Tracker()
             /** 建录音 + AEC/NS + 开始；失败返回 null（lastError 已写） */
             fun openRec(): android.media.AudioRecord? {
                 // 常规 Builder → 失败则 native_setup 兜底（vivo 等 ROM 改了构造）；recCompat=强制兜底，用于测试
@@ -4164,6 +4186,7 @@ class InjectorService : Binder {
                 val rd = runCatching { r.routedDevice }.getOrNull()
                 slog(if (rd?.type == android.media.AudioDeviceInfo.TYPE_REMOTE_SUBMIX) 'W' else 'I', "LIVE 开始：src=$liveSource semis=$liveSemis dev=${rd?.type}/${rd?.productName}" +
                     (if (rd?.type == android.media.AudioDeviceInfo.TYPE_REMOTE_SUBMIX) "（录到了注入通道！）" else ""))
+                recOpenNs.set(System.nanoTime()); firstPending.set(true)
                 return r
             }
             // 并发录音仲裁：系统只放行「最上层/最近开始」的一路，我们和前台 TT 谁后开谁赢（realme uid 2000 实测）。
@@ -4174,7 +4197,9 @@ class InjectorService : Binder {
             // alpha.7：按场景选——外放且正在通话（mode=IN_COMMUNICATION/IN_CALL、没有耳机）时源 6 没有回声消除，容易啸叫，
             // 这时保留原录音源（多为带 AEC 的通话源 7），被静音了再走原来的延迟切换；通话结束或插上耳机后再换回源 6
             val isVivo = Build.MANUFACTURER.equals("vivo", true) || Build.BRAND.equals("vivo", true) || Build.BRAND.equals("iqoo", true)
-            val preOk = !isVivo && Build.VERSION.SDK_INT >= 29 && liveSource != 10 && !(scopeAll && autoNoExclude)
+            src6Dead = src6DeadKnown(); noFrame.src6Dead = src6Dead
+            if (src6Dead) slog('I', "本机（${src6Key()}）记录过录音源 6 读不到数据，本次开局不改用录音源 6（设置›其他›重置换源可清除）")
+            val preOk = !isVivo && Build.VERSION.SDK_INT >= 29 && liveSource != 10 && !(scopeAll && autoNoExclude) && !src6Dead
             fun headsetOut(): Boolean = runCatching {
                 val t = setOf(android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
                     android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
@@ -4196,6 +4221,7 @@ class InjectorService : Binder {
             var preChkSec = -1; var prePeak = -200f; var preAgc = false
             /** 开局（或通话结束后）改无障碍录音 + 源 6，不重建录音（调用方负责） */
             fun preEnable(why: String): Boolean {
+                if (src6Dead) return false   // fb-0612：本会话 / 本机源 6 读不到数据
                 if (!a11yBoost(true)) return false
                 a11yPrevSrc = if (preOrigSrc >= 0) preOrigSrc else liveSource
                 preOrigSrc = -1
@@ -4381,7 +4407,8 @@ class InjectorService : Binder {
                             slog('W', "看门狗：注入写出卡住 ${(nowW - wb) / 1_000_000}ms（不是麦克风问题，不停/重建录音）${audioSnapshot()}")
                         }
                         lastReadNs = nowW
-                    } else if (nowW - lastReadNs > 600_000_000L) {
+                    } else if (nowW - lastReadNs > (if (firstPending.get()) MicNoFrame.FIRST_FRAME_TIMEOUT_MS * 1_000_000L + 300_000_000L else 600_000_000L)) {
+                        // fb-0612：首帧未到时由主循环的首帧看门狗在 1.5 s 处理（非阻塞读，换源），这里只做 1.8 s 的兜底
                         wdWriteLogged = false
                         micHint = "没有收到麦克风数据，正在重建录音"
                         slog('W', "0.6 s 没有麦克风数据，停止当前录音以重建")
@@ -4498,6 +4525,7 @@ class InjectorService : Binder {
             fun tsSwitch(idx: Int, why: String): Int {
                 val pl = tsPlans[idx]; val old = liveSource
                 tsTried += idx
+                if (src6Dead && pl[0] == 6) { slog('I', "换源[$why]：方案「${tsNames[idx]}」要用录音源 6，本机源 6 读不到数据，跳过"); return 0 }
                 if (pl[1] == 1) { if (!a11yBoost(true)) { slog('W', "换源[$why]：方案「${tsNames[idx]}」登记无障碍 uid 失败，跳过"); return 0 } }
                 else if (a11yOn) a11yBoost(false)
                 tsKeep(pl[1] == 1)
@@ -4796,6 +4824,64 @@ class InjectorService : Binder {
                 } else clkNext = 0L
                 while (got < hop && running) {
                     val rr = rec ?: break
+                    if (firstPending.get()) {
+                        // fb-0612：首帧前非阻塞读（联想小新 Pad 源 6 的 read 会阻塞约 10 s），自己按 5 ms 轮询、自己计时
+                        val r = rr.read(inBuf, got, hop - got, android.media.AudioRecord.READ_NON_BLOCKING)
+                        if (r > 0) {
+                            got += r; lastReadNs = System.nanoTime(); firstPending.set(false)
+                            val ms = (System.nanoTime() - recOpenNs.get()) / 1_000_000
+                            slog('I', "首帧到达耗时 ${ms}ms（录音源 $liveSource${if (noFrame.tried.isNotEmpty()) "，之前没数据的录音源 ${noFrame.tried.joinToString(",")}" else ""}）")
+                            noFrame.onData()
+                            continue
+                        }
+                        val el = (System.nanoTime() - recOpenNs.get()) / 1_000_000
+                        if (r < 0 || (el < MicNoFrame.FIRST_FRAME_TIMEOUT_MS && rr.recordingState != android.media.AudioRecord.RECORDSTATE_RECORDING)) {
+                            // 出错 / 被别处停掉（不是首帧超时）：照旧走普通重建
+                            firstPending.set(false)
+                            if (!rebuildRec("read=$r")) return
+                            got = 0; zeroReads = 0; continue
+                        }
+                        if (el < MicNoFrame.FIRST_FRAME_TIMEOUT_MS) { java.util.concurrent.locks.LockSupport.parkNanos(5_000_000L); continue }
+                        // 首帧超时：一帧都没读到
+                        firstPending.set(false)
+                        val src0 = liveSource
+                        val orig = if (preOrigSrc >= 0) preOrigSrc else if (tsOrig >= 0) tsOrig else a11yPrevSrc
+                        val act = noFrame.onNoFrame(src0, orig)
+                        slog('W', "首帧到达耗时 ∞（打开 ${el}ms 一帧都没读到，录音源 $src0，无障碍=$a11yOn）")
+                        when (act.kind) {
+                            MicNoFrame.Kind.REVERT_SRC6 -> {
+                                src6Dead = true
+                                a11yThread?.interrupt(); a11yThread = null
+                                if (a11yOn) a11yBoost(false)
+                                if (tsPlan >= 0) { tsPlan = -1; tsChk = -1; tsOrig = -1 }
+                                legacyOn = false; legacyPrev = -1
+                                if (preAgc || agc.enabled) { agc.stop(); preAgc = false }
+                                preOn = false; preRevoked = false; preChkSec = -1; preOrigSrc = -1
+                                a11yPrevSrc = -1; a11yChkSec = -1; a11yFailed = false
+                                liveSource = act.src
+                                micHint = if (act.src == android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION) "语音识别录音读不到声音，已自动换成通话录音" else "语音识别录音读不到声音，已自动换回原录音方式"
+                                slog('W', "录音源 6 读不到数据（HAL 不出帧），撤销无障碍登记，退回录音源 ${act.src}；本会话不再切到录音源 6")
+                                learnSrc6Dead("打开 ${el}ms 无帧")
+                                if (!rebuildRec("源 6 无数据，退回录音源 ${act.src}", count = false)) return
+                            }
+                            MicNoFrame.Kind.RETRY -> {
+                                if (!rebuildRec("录音源 $src0 打开后无数据", count = false)) return
+                            }
+                            MicNoFrame.Kind.SWITCH -> {
+                                if (src0 == 6 || a11yOn) { a11yThread?.interrupt(); a11yThread = null; if (a11yOn) a11yBoost(false) }
+                                liveSource = act.src
+                                micHint = "麦克风这条录音方式读不到声音，正在换录音方式"
+                                slog('W', "录音源 $src0 连续 2 次打开都读不到数据，改用录音源 ${act.src}（已试 ${act.tried.joinToString(",")}）")
+                                if (!rebuildRec("录音源 $src0 无数据，换录音源 ${act.src}", count = false)) return
+                            }
+                            MicNoFrame.Kind.FAIL -> {
+                                lastError = "麦克风读不到任何数据（已试录音源 ${act.tried.joinToString(",")}），已停止"
+                                slog('E', lastError)
+                                return
+                            }
+                        }
+                        got = 0; zeroReads = 0; continue
+                    }
                     val r = rr.read(inBuf, got, hop - got)
                     if (r < 0 || (r == 0 && ++zeroReads > 3)) {
                         if (!rebuildRec("read=$r")) return
@@ -4891,7 +4977,7 @@ class InjectorService : Binder {
                             stuckSec = 0
                             if (stuckOrig < 0) stuckOrig = liveSource
                             stuckTried += liveSource
-                            val next = intArrayOf(1, 6, 0).firstOrNull { it != liveSource && it !in stuckTried }
+                            val next = intArrayOf(1, 6, 0).firstOrNull { it != liveSource && it !in stuckTried && !(src6Dead && it == 6) }
                             if (next != null) {
                                 slog('W', "录音源 $liveSource 连续 10 s 是平的数字静音（${"%.0f".format(stuckMax)}dB），改用录音源 $next")
                                 micHint = "麦克风只录到静音，正在换录音方式"
@@ -5092,7 +5178,7 @@ class InjectorService : Binder {
                             if (++tgtSilSec >= 2) {
                                 tgtSilSec = 0
                                 val tgSrc = targetSources()
-                                if (vivoDev && !inCall && android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION !in tgSrc && !legacyDone && !a11yOn && tsPlan < 0) {
+                                if (vivoDev && !inCall && android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION !in tgSrc && !legacyDone && !a11yOn && tsPlan < 0 && !src6Dead) {
                                     // 2.1.0 做法（InjectorService v2.1.0 第 1172–1183 行）：登记无障碍 uid + 源 6，3 s 后按电平判定
                                     legacyDone = true
                                     a11yFloor = lvlHist.maxOrNull() ?: -60f
@@ -5231,7 +5317,7 @@ class InjectorService : Binder {
                                 if (!rebuildRec("改非隐私录音")) return
                                 continue
                             }
-                            if (silSec >= 2 && !a11yOn && !a11yFailed && appRecording()) {
+                            if (silSec >= 2 && !a11yOn && !a11yFailed && !src6Dead && appRecording()) {
                                 // 被别的应用（微信等）抢了麦：先改无障碍录音，两边都不被静音；若再抢回来会让对方被静音（显示麦克风被占用）
                                 silSec = 0
                                 a11yFloor = lvlHist.maxOrNull() ?: -60f
@@ -5258,7 +5344,7 @@ class InjectorService : Binder {
                                 silSec = 0
                                 var next = liveSource
                                 if (liveSource == android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION || !silGood) {
-                                    while (silTry < silOrder.size) { val c = silOrder[silTry++]; if (c != liveSource && c !in silTried) { next = c; break } }
+                                    while (silTry < silOrder.size) { val c = silOrder[silTry++]; if (c != liveSource && c !in silTried && !(src6Dead && c == 6)) { next = c; break } }
                                 }
                                 silTried += liveSource
                                 silGood = false
