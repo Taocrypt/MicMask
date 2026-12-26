@@ -181,7 +181,8 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             DuckSection(vm, st)
             EchoSection(vm, st)
             AccSection(vm, st, mt)
-            // 播放器卡片不在这里：声卡页上紧接调音台卡之后单独一张卡（PlayerCard.kt PlayerCardBox）
+            // 播放器卡片：紧接「伴奏」区下面（抓取播放与导入文件共用同一个组件，见 PlayerCard.kt；导入文件的添加 / 切换 / 删除 / 清空都在它的「播放列表」里）
+            PlayerSection(vm, st)
             ConsoleSkinSection(vm)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.End) {
                 MiniBtn(tr("恢复默认")) { vm.resetMix() }
@@ -250,11 +251,6 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
     val m = st.mix
     var askCap by remember { mutableStateOf(false) }
     var pickApps by remember { mutableStateOf(false) }
-    // test14：一次可选多个文件
-    // test19：没选文件弹 kX 同款「没有想导入的伴奏？」
-    val miss = rememberImportMiss()
-    ImportMissDialog(miss)
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { us -> if (us.isNotEmpty()) vm.importAccs(us) else miss.value = tr("伴奏") }
     Column(Modifier.padding(horizontal = ConsoleSecPadH), verticalArrangement = Arrangement.spacedBy(ConsoleSecGap)) {
         Text(tr("伴奏"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
@@ -317,7 +313,6 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                 }
             }
             2 -> {
-                AccListSection(st) { picker.launch(arrayOf("audio/*")) }
                 if (st.accDecoding >= 0f) {
                     Text(tr("正在解码… {0}%", (st.accDecoding * 100).roundToInt()), fontSize = 12.sp, color = summary)
                     LinearProgressIndicator(progress = st.accDecoding)
@@ -482,17 +477,6 @@ private fun MiniSeg(labels: List<String>, sel: Int, onSel: (Int) -> Unit) {
 }
 
 internal fun accLoopLabel(m: Int) = when (m) { com.taocrypt.micmask.AccLoop.REPEAT_ONE -> tr("单曲循环"); com.taocrypt.micmask.AccLoop.REPEAT_ALL -> tr("列表循环"); else -> tr("播完停止") }
-
-/**
- * test14：导入伴奏：标题「伴奏文件（N 首）」+ 添加（可多选）。曲目列表、切换、删除、清空都在播放器卡片的「播放列表」弹窗里（PlayerCard.kt），这里不再重复列出。
- */
-@Composable
-private fun AccListSection(st: UiState, add: () -> Unit) {
-    SetRow(tr("伴奏文件"), if (st.accItems.isEmpty()) tr("未选择") else tr("{0} 首", st.accItems.size)) {
-        SmallBtn(tr("添加"), outline = true, onClick = add)
-    }
-    if (st.accItems.isNotEmpty()) Text(tr("曲目列表在下方播放器卡片的「播放列表」里，可切换、删除和清空。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-}
 
 private fun appLabel(vm: MainViewModel, pkg: String): String = runCatching {
     val pm = vm.getApplication<android.app.Application>().packageManager

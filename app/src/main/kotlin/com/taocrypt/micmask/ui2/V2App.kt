@@ -3066,8 +3066,6 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
             }
         }
         ConsoleCard(vm, st)
-        // 播放器卡片：与调音台卡同级的独立一张卡，紧接调音台卡（伴奏在调音台卡里设置，播放器就在它下面）
-        PlayerCardBox(vm, st)
         KxRackCard(vm, st)
         JdspCard(vm, st, onImport = { presetPicker.launch(arrayOf("application/x-tar", "application/octet-stream", "*/*")) }, onEel = { eelPicker.launch(arrayOf("*/*")) })
         Text(tr("未启用的模块默认收起，点标题展开。双击旋钮或推子复位。耳返开关在设置里，外放会啸叫，请戴耳机。"), Modifier.padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 12.sp, color = Summary)

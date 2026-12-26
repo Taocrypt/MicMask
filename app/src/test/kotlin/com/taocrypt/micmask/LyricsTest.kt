@@ -69,6 +69,37 @@ class LyricsTest {
         assertEquals(listOf("当前句", "下一句"), g.history); assertEquals(2, g.seq)
     }
 
+    /** 车载歌词粘滞（ph-0433：悬浮窗歌词在三行与「歌词 · 歌名」单行之间跳）：读不到时长的一帧、单个非歌词字段来回变都不退出歌词模式；同一播放器下一首变 1 次就进入 */
+    @Test fun carLyricSticky() {
+        val c = CarLyric(); var t = 0L
+        c.feed(ci("真歌名", "专辑", 200_000, true, t, artist = "歌手"))
+        for (k in 0 until 3) { t += 3000; c.feed(ci("词$k", "专辑", 200_000, true, t, artist = "歌手")) }
+        assertTrue(c.active); assertEquals("真歌名", c.realTitle)
+        // 一帧时长读不到（0）、标题换成下一句：仍在歌词模式，真歌名不变
+        t += 3000; assertTrue(c.feed(ci("词3", "专辑", 0, true, t, artist = "歌手"))); assertEquals("真歌名", c.realTitle); assertEquals("词3", c.history.last())
+        // 歌手字段单独变（有的播放器在歌手 / 歌名间来回写）：不算换歌
+        t += 3000; assertTrue(c.feed(ci("词4", "专辑", 200_000, true, t, artist = "真歌名 - 歌手")))
+        t += 3000; assertTrue(c.feed(ci("词5", "专辑", 200_000, true, t, artist = "歌手")))
+        assertEquals("真歌名", c.realTitle); assertEquals("词5", c.history.last())
+        // 时长差 1 s 以内不算换歌
+        t += 3000; assertTrue(c.feed(ci("词6", "专辑", 200_800, true, t, artist = "歌手")))
+        // 换歌（时长变）→ 退出；同一播放器记住了歌词在 TITLE：TITLE 变 1 次就重新进入，开头那帧当真歌名
+        t += 3000; assertFalse(c.feed(ci("下一首", "专辑2", 150_000, true, t, artist = "歌手2")))
+        t += 3000; assertTrue(c.feed(ci("新词1", "专辑2", 150_000, true, t, artist = "歌手2")))
+        assertEquals("下一首", c.realTitle); assertEquals(listOf("新词1"), c.history)
+        // 另一个播放器没有记忆：仍要 3 次
+        val d = CarLyric(); var u = 0L
+        d.feed(CarLyric.In("q", "歌", "人", "辑", "", "", 100_000, true, -1, "", u))
+        u += 3000; assertFalse(d.feed(CarLyric.In("q", "句1", "人", "辑", "", "", 100_000, true, -1, "", u)))
+    }
+
+    /** 间奏空行保持上一句（导入文件歌词「一会有一会没有」） */
+    @Test fun shownSkipsBlank() {
+        val l = Lrc.parse("[00:01.00]一\n[00:03.00]\n[00:05.00]二\n[00:07.00]\n")
+        assertEquals(-1, l.shownAt(500)); assertEquals(0, l.shownAt(1500)); assertEquals(0, l.shownAt(4000)); assertEquals(2, l.shownAt(6000)); assertEquals(2, l.shownAt(9000))
+        assertEquals(2, l.nextText(0)); assertEquals(0, l.prevText(2)); assertEquals(-1, l.nextText(2)); assertEquals(0, l.nextText(-1))
+    }
+
     @Test fun wordsAndSweep() {
         val l = Lrc.parse("[00:01.00]<00:01.00>你<00:01.50>好<00:02.00>呀<00:03.00>\n[00:04.00]第二句")
         assertTrue(l.synced)

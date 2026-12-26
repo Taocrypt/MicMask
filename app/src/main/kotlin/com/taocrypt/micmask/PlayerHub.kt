@@ -38,6 +38,8 @@ object PlayerHub {
 
     class TrackRef(val src: Int, val id: String, val title: String, val artist: String, val album: String, val durMs: Long, val accId: String = "") {
         val key: String get() = LyricStore.key(title, artist)
+        /** 歌词状态的键：来源（1 抓取 / 2 导入）+ 曲目标识（包名 / 导入项 id）+ 歌名歌手；界面只显示键与当前曲目相同的歌词 */
+        val stateKey: String get() = "$src|$id|$key|$accId"
     }
     /** 歌词来源 */
     const val L_NONE = 0; const val L_MANUAL = 1; const val L_CAR = 2; const val L_EMBED = 3; const val L_ONLINE = 4
@@ -73,20 +75,30 @@ object PlayerHub {
     private fun loop() {
         while (true) {
             // 退出判断与 acquire 同一把锁：避免「刚判定没人看要退出」时 acquire 看到线程还活着就不再起新线程
-            synchronized(this) { if (users <= 0) { thread = null; return } }
+            // 没人看了：清掉快照与防抖状态，下次打开（或换回抓取来源）不先显示上一次的旧内容
+            synchronized(this) { if (users <= 0) { thread = null; _cap.value = null; apiAt = 0L; return } }
             pollOnce()
             try { Thread.sleep(1000) } catch (_: InterruptedException) { synchronized(this) { thread = null }; return }
         }
     }
 
+    /** 上一次经会话 API 读到快照的时间与包名（防抖用） */
+    private var apiAt = 0L; private var apiPkg = ""
+
     @Synchronized private fun pollOnce() {
         val now = SystemClock.elapsedRealtime()
+        if (src >= 0 && src != 1) return   // 已切到别的来源：抓取轮询不再写快照（线程在没人看后自己退出）
         when (val r = MicInjector.mediaNow(prefer, artHash, qHash)) {
             is MicInjector.MediaRes.None -> _cap.value = Cap(null, null, null, false, false, false, emptyList(), "", now)
             is MicInjector.MediaRes.Old -> _cap.value = Cap(null, null, null, true, true, false, emptyList(), "", now)
             is MicInjector.MediaRes.Ok -> {
                 val m = r.now
-                if (m == null) { _cap.value = Cap(null, null, null, false, true, false, emptyList(), "", now); return }
+                // 防抖：刚经会话 API 读到过（3 s 内），这一帧偶尔读不到会话（getSessions 一时返回空），先保持上一帧，连续 3 s 读不到才显示「没有媒体」
+                if (m == null) { if (now - apiAt < 3000 && _cap.value?.now != null) return; _cap.value = Cap(null, null, null, false, true, false, emptyList(), "", now); return }
+                // 同理，这一帧掉到 dumpsys 兜底（没有时长 / 封面 / 队列，标题可能是显示标题）：5 s 内经会话 API 读到过就丢掉这一帧，
+                // 免得时长、歌名、歌词来源和进度条在两条路之间来回跳（实测 ph-0433：同一秒 getSessions 0 个会话后落到 dumpsys）
+                if (m.via == MediaNow.VIA_DUMP && now - apiAt < 5000 && _cap.value?.now != null) return
+                if (m.via != MediaNow.VIA_DUMP) { apiAt = now; apiPkg = m.pkg }
                 prefer = m.pkg
                 if (m.artHash == 0) { art = null; artHash = 0 }
                 else if (m.art != null) { art = runCatching { BitmapFactory.decodeByteArray(m.art, 0, m.art.size) }.getOrNull(); artHash = m.artHash }
@@ -98,6 +110,9 @@ object PlayerHub {
                 var ext: Lyrics? = null
                 val lyr = if (m.lyric.isNotBlank() && m.lyric.contains('\n')) { ext = extParse(m.lyric); car.feed(inp) && ext == null }
                     else if (m.lyric.isNotBlank()) car.external(m.lyric.trim(), inp) else car.feed(inp)
+                // 整篇歌词粘滞：同一首歌里某一帧扩展键没带歌词，沿用这首歌上次的整篇歌词，不在「整篇歌词」和「没有歌词 / 车载」之间来回换
+                val sk = m.pkg + "|" + qa + "|" + (m.durMs / 2000) + "|" + m.title
+                if (ext != null) { extKeepKey = sk; extKeep = ext } else if (sk == extKeepKey && !lyr) ext = extKeep
                 val real = PlayMode.fromSession(m.repeat, m.shuffle)
                 if (real != PlayMode.UNKNOWN) sentMode.remove(m.pkg)
                 val mode = if (real != PlayMode.UNKNOWN) real else sentMode[m.pkg] ?: PlayMode.UNKNOWN
@@ -118,6 +133,7 @@ object PlayerHub {
         }
     }
 
+    private var extKeepKey = ""; private var extKeep: Lyrics? = null
     private var extText = ""; private var extLyr: Lyrics? = null
     /** 扩展键整篇歌词：同一段文字只解析一次（每秒轮询不重复创建对象） */
     private fun extParse(t: String): Lyrics? { if (t != extText) { extText = t; extLyr = Lrc.parse(t).takeIf { !it.isEmpty } }; return extLyr }
@@ -138,14 +154,27 @@ object PlayerHub {
 
     // ---- 歌词 ----
     @Volatile private var cur: TrackRef? = null
+    /** 当前伴奏来源（1 抓取 / 2 导入，0 关）：只有这个来源的曲目能写歌词状态；切换来源时立即清空歌词、曲目与抓取快照 */
+    @Volatile private var src = -1
+
+    /** App 卡与悬浮窗每次刷新时告诉当前伴奏来源（UiState.accSrc） */
+    fun source(s: Int) {   // 主线程调用，不拿 PlayerHub 的锁（轮询持锁做 Binder 时不卡界面）
+        if (s == src) return
+        src = s
+        cur = null
+        _lyrics.value = LyricState("", null, L_NONE, false, "")
+        if (s != 1) { _cap.value = null; apiAt = 0L; extKeepKey = ""; extKeep = null }
+    }
     private val resolving = HashSet<String>()
 
     /** 当前曲目（卡片每次重组 / 悬浮窗刷新时调用；同一首不重复解析） */
     fun track(t: TrackRef?, carLines: Boolean = false, ext: Lyrics? = null) {
         if (!::app.isInitialized) return
+        // 不是当前来源的曲目不写（切换来源的瞬间旧界面最后一次重组 / 刷新的调用）
+        if (t != null && src >= 0 && t.src != src) return
         if (t == null || (t.title.isBlank() && t.accId.isEmpty())) { cur = null; if (_lyrics.value.key.isNotEmpty()) _lyrics.value = LyricState("", null, L_NONE, false, ""); return }
-        val k = t.key + "|" + t.accId
-        val same = cur?.let { it.key + "|" + it.accId } == k
+        val k = t.stateKey
+        val same = cur?.stateKey == k
         cur = t
         val v = _lyrics.value
         val carSrc = carLines || ext != null
@@ -166,7 +195,7 @@ object PlayerHub {
     }
 
     private fun resolve(t: TrackRef, force: Boolean) {
-        val k = t.key + "|" + t.accId
+        val k = t.stateKey
         LyricStore.manual(app, t.title, t.artist)?.let { _lyrics.value = LyricState(k, it, L_MANUAL, false, ""); return }
         if (t.accId.isNotEmpty()) AccMeta.lyrics(app, t.accId)?.let { _lyrics.value = LyricState(k, it, L_EMBED, false, ""); return }
         LyricStore.online(app, t.title, t.artist)?.let { _lyrics.value = LyricState(k, it, L_ONLINE, false, ""); return }
@@ -180,7 +209,8 @@ object PlayerHub {
             val text = r.getOrNull()
             if (text != null) LyricStore.saveOnline(app, t.title, t.artist, text) else if (r.isSuccess) LyricStore.markMiss(app, t.title, t.artist)
             val c = cur
-            if (c != null && c.key + "|" + c.accId == k) _lyrics.value = when {
+            // 异步结果回来时仍须是同一来源、同一首，否则丢弃（切了来源 / 换了歌）
+            if (c != null && c.stateKey == k) _lyrics.value = when {
                 text != null -> LyricState(k, Lrc.parse(text), L_ONLINE, false, "")
                 r.isFailure -> LyricState(k, null, L_NONE, false, tr("在线查找歌词失败：{0}", r.exceptionOrNull()?.message ?: "?"))
                 else -> LyricState(k, null, L_NONE, false, tr("在线没有找到这首歌的歌词"))
@@ -196,7 +226,7 @@ object PlayerHub {
         val l = Lrc.parse(text)
         if (l.isEmpty) return tr("这个文件里没有歌词")
         LyricStore.saveManual(ctx, t.title, t.artist, text)
-        _lyrics.value = LyricState(t.key + "|" + t.accId, l, L_MANUAL, false, "")
+        _lyrics.value = LyricState(t.stateKey, l, L_MANUAL, false, "")
         return null
     }
     /** 取消手动选的 .lrc */

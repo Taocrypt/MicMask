@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.taocrypt.micmask.MainViewModel
@@ -189,17 +191,15 @@ private fun AwPicker(cur: String, allowNone: Boolean, onDismiss: () -> Unit, onP
     val openCats = remember { mutableStateMapOf<Int, Boolean>().apply { if (curCat != null) put(curCat, true) } }
     val avail = AwCatalog.ALL.filter { it.name in Airwindows.builtIn }
     WindowDialog(show = true, title = tr("选择 airwindows 效果"), onDismissRequest = onDismiss) { Column(Modifier.fillMaxWidth()) {
-        // 搜索框 + 右边「全部展开 / 全部折叠」图标按钮（高度跟随输入框，同一行垂直居中）
+        // 搜索框 + 右边「全部展开 / 全部折叠」图标按钮：两者同高 AwSearchH（原约 56dp），按钮宽高相等保持方形；
+        // 输入框收紧上下内边距、提示文字当占位符（不再上浮占一行），字号不变
         val cats = AwCatalog.CATS.filter { c -> avail.any { it.cat == c } }
         val allOpen = cats.isNotEmpty() && cats.all { openCats[it] == true }
-        var fieldH by remember { mutableIntStateOf(0) }
-        val dens = LocalDensity.current
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextField(value = q, onValueChange = { q = it.take(40) }, label = tr("搜索效果"), singleLine = true,
-                modifier = Modifier.weight(1f).onSizeChanged { fieldH = it.height })
-            val h = if (fieldH > 0) with(dens) { fieldH.toDp() } else 48.dp
+            TextField(value = q, onValueChange = { q = it.take(40) }, label = tr("搜索效果"), useLabelAsPlaceholder = true, singleLine = true,
+                insideMargin = DpSize(14.dp, 10.dp), modifier = Modifier.weight(1f).height(AwSearchH))
             val desc = if (allOpen) tr("全部折叠") else tr("全部展开")
-            Box(Modifier.size(h).clip(RoundedCornerShape(12.dp)).background(cs.secondaryContainer)
+            Box(Modifier.size(AwSearchH).clip(RoundedCornerShape(12.dp)).background(cs.secondaryContainer)
                 .clickable(role = Role.Button, onClickLabel = desc) { if (allOpen) openCats.clear() else cats.forEach { openCats[it] = true } }, contentAlignment = Alignment.Center) {
                 Icon(if (allOpen) MiuixIcons.ExpandLess else MiuixIcons.ExpandMore, desc, Modifier.size(24.dp), tint = cs.onSecondaryContainer)
             }
@@ -274,3 +274,6 @@ internal fun AwOffNotice(pos: Int, e: com.taocrypt.micmask.inject.AwAutoOff, onD
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { SmallBtn(tr("知道了"), outline = true, onClick = onDismiss) }
     }
 }
+
+/** airwindows 选择弹窗顶部搜索框与右侧方形按钮的共同高度 */
+private val AwSearchH = 44.dp

@@ -3,7 +3,6 @@ package com.taocrypt.micmask.ui2
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,6 +25,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Rect
@@ -72,7 +74,6 @@ import com.taocrypt.micmask.inject.MixMeter
 import com.taocrypt.micmask.tr
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -81,8 +82,9 @@ import top.yukonga.miuix.kmp.window.WindowBottomSheet
 import top.yukonga.miuix.kmp.window.WindowDialog
 
 /**
- * 伴奏播放器卡片：声卡页上单独的一张卡（与调音台卡同级、同样的卡片容器与外边距，紧接调音台卡之后），
- * 伴奏来源为「抓取播放」（变声中）或「导入文件」时显示，同一张卡（数据源见 [CapturePlayer] / [ImportPlayer]）；伴奏关闭、或抓取但没在变声时不显示。
+ * 伴奏播放器卡片：调音台卡里「伴奏」区下方的一块（[PlayerSection]，左右边距与调音台卡其它分区相同），
+ * 伴奏来源为「抓取播放」（变声中）或「导入文件」时显示，抓取与导入共用同一个 [PlayerCard] 组件（数据源见 [CapturePlayer] / [ImportPlayer]）；伴奏关闭、或抓取但没在变声时不显示。
+ * 版式紧凑：视图区高 140dp，字号与之前相同。
  * 上部视图区：默认封面，点一下切到歌词、再点切回封面。歌词左对齐，当前句高亮加粗并按进度从左到右「划过」，自动滚动让当前句保持在视图区上部约三分之一处；
  * 手指拖动歌词时暂停自动跟随，松手 3 秒后恢复。
  * 下部：歌名 / 歌手，可拖进度条与时间，上一首 / 播放暂停 / 下一首，「播放模式」「播放列表」两个按钮；播放列表点开是底部弹窗
@@ -102,6 +104,8 @@ class PlayerModel(
     val manage: QueueManage? = null,
     /** 只知道位置不知道时长时（dumpsys 兜底）显示已播放时间 */
     val posKnown: Boolean = false,
+    /** 当前曲目的歌词键（[PlayerHub.TrackRef.stateKey]）：只显示键相同的歌词，切换来源 / 换歌后不残留上一首的；空 = 不显示歌词 */
+    val lyricKey: String = "",
 )
 
 class PlayerActions(
@@ -116,20 +120,15 @@ internal fun playModeLabel(m: Int, acc: Boolean): String = when (m) {
     else -> tr("播放模式")
 }
 
-/** 声卡页的播放器卡片（调音台卡之后）：抓取播放要在变声中；导入文件没有文件时显示空态与「添加」 */
+/** 调音台卡「伴奏」区下方的播放器（抓取播放要在变声中；导入文件没有文件时显示空态与「添加」） */
 @Composable
-internal fun PlayerCardBox(vm: MainViewModel, st: UiState) {
+internal fun PlayerSection(vm: MainViewModel, st: UiState) {
+    // 告诉数据源当前伴奏来源：切换来源时立即清空上一来源的歌词 / 快照，之后只有当前来源的曲目能写歌词状态
+    PlayerHub.source(st.accSrc)
     val show = (st.accSrc == 1 && st.liveOn) || st.accSrc == 2
     if (!show) return
-    Card(Modifier.fillMaxWidth().padding(PaddingValues(horizontal = 12.dp)).padding(bottom = 10.dp).animateContentSize()) {
-        Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().padding(start = ConsoleSecPadH, end = ModHeadEnd), verticalAlignment = Alignment.CenterVertically) {
-                ModHeadTitle(tr("播放器"), emptyList())
-            }
-            Box(Modifier.padding(horizontal = ConsoleSecPadH)) {
-                if (st.accSrc == 1) CapturePlayer(vm) { pkg -> appLabelOf(vm, pkg) } else ImportPlayer(vm, st)
-            }
-        }
+    Box(Modifier.fillMaxWidth().padding(horizontal = ConsoleSecPadH)) {
+        if (st.accSrc == 1) CapturePlayer(vm) { pkg -> appLabelOf(vm, pkg) } else ImportPlayer(vm, st)
     }
 }
 
@@ -149,16 +148,19 @@ internal fun PlayerCard(m: PlayerModel, a: PlayerActions, carLines: List<String>
     var pos by remember { mutableLongStateOf(0L) }
     val posFn by androidx.compose.runtime.rememberUpdatedState(a.pos)
     val fast by androidx.compose.runtime.rememberUpdatedState(lyricView && m.playing)
-    LaunchedEffect(Unit) { while (true) { pos = posFn(); delay(if (fast) 80 else 200) } }
+    val playingNow by androidx.compose.runtime.rememberUpdatedState(m.playing)
+    // 播放中新读数只比上一次小一点（< 1.5 s，导入文件的位置来自电平应答，有延迟抖动）就保持上一次，不让歌词在两句交界处来回跳；大幅回退（拖动 / 换歌）照常
+    LaunchedEffect(Unit) { while (true) { val p = posFn(); if (!(playingNow && p < pos && pos - p < 1500)) pos = p; delay(if (fast) 80 else 200) } }
     var drag by remember { mutableFloatStateOf(-1f) }
     val len = m.durMs.coerceAtLeast(1)
     val shownPos = if (drag >= 0f) (drag * len).toLong() else pos
-    val lyr by PlayerHub.lyrics.collectAsState()
+    val lyr0 by PlayerHub.lyrics.collectAsState()
+    val lyr = if (lyr0.key == m.lyricKey && m.lyricKey.isNotEmpty()) lyr0 else PlayerHub.LyricState(m.lyricKey, null, PlayerHub.L_NONE, false, "")
 
     // 版式：卡片内左右边界 = ConsoleSecPadH（与调音台卡各分区相同），行距 ConsoleSecGap；视图区、歌名歌手、进度条、三键行、按钮行共用同一左右边界
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ConsoleSecGap)) {
         // ---- 视图区：封面 / 歌词，点一下切换 ----
-        Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(ConsoleGroupCorner))) {
+        Box(Modifier.fillMaxWidth().height(PlayerViewH).clip(RoundedCornerShape(ConsoleGroupCorner))) {
             if (!lyricView) Box(Modifier.fillMaxSize().clickable(onClickLabel = tr("显示歌词")) { lyricView = true }, contentAlignment = Alignment.Center) {
                 if (m.art != null) Image(m.art.asImageBitmap(), tr("封面"), Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 else Box(Modifier.fillMaxSize().background(cs.secondaryContainer), contentAlignment = Alignment.Center) {
@@ -166,10 +168,12 @@ internal fun PlayerCard(m: PlayerModel, a: PlayerActions, carLines: List<String>
                 }
             } else Box(Modifier.fillMaxSize().clickable(onClickLabel = tr("显示封面")) { lyricView = false }) { LyricPane(lyr, carLines, shownPos) }
         }
-        // ---- 歌名 / 歌手 ----
-        Text(m.title.ifBlank { tr("未知曲目") }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val sub = listOf(m.artist, m.source).filter { it.isNotBlank() }.joinToString(" · ")
-        if (sub.isNotEmpty()) Text(sub, fontSize = 13.sp, color = summary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // ---- 歌名 / 歌手（两行紧贴；歌名一行省略，车载歌词时这里始终是真实歌名，歌词只进视图区）----
+        Column {
+            Text(m.title.ifBlank { tr("未知曲目") }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val sub = listOf(m.artist, m.source).filter { it.isNotBlank() }.joinToString(" · ")
+            if (sub.isNotEmpty()) Text(sub, fontSize = 13.sp, color = summary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         if (m.durMs > 0) AccProgress((shownPos.toFloat() / len).coerceIn(0f, 1f), fmt(shownPos), fmt(m.durMs), m.enabled && m.canSeek,
             onDrag = { drag = it }, onSeek = { if (drag >= 0f) a.onSeek((drag * len).toLong()); drag = -1f })
         else if (m.posKnown) Text(fmt(pos), fontSize = 12.sp, color = summary)
@@ -193,6 +197,8 @@ internal fun PlayerCard(m: PlayerModel, a: PlayerActions, carLines: List<String>
 
 /** 三键行与按钮行共用的格间距 */
 private val PillGap = 8.dp
+/** 封面 / 歌词视图区高度（紧凑版，原 220dp） */
+private val PlayerViewH = 140.dp
 
 private fun fmt(ms: Long): String { val s = (ms.coerceAtLeast(0) / 1000); return "%d:%02d".format(s / 60, s % 60) }
 
@@ -271,19 +277,21 @@ private fun LyricPane(st: PlayerHub.LyricState, carLines: List<String>?, posMs: 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) msg = PlayerHub.pickLrc(ctx, u) }
     // 不加左右内边距：歌词左缘与封面、歌名同一条线
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             val l: Lyrics? = st.lyrics
             when {
                 l != null && !l.isEmpty -> LyricList(l, posMs)
-                !carLines.isNullOrEmpty() -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
-                    carLines.forEachIndexed { i, t ->
-                        val last = i == carLines.lastIndex
-                        Text(t, Modifier.fillMaxWidth(), fontSize = if (last) 16.sp else 14.sp, textAlign = TextAlign.Start,
+                // 车载歌词：视图区矮，只放最近三句（最后一句 = 当前句，高亮），每句一行省略，当前句始终看得见
+                !carLines.isNullOrEmpty() -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+                    val shown = carLines.takeLast(3)
+                    shown.forEachIndexed { i, t ->
+                        val last = i == shown.lastIndex
+                        Text(t, Modifier.fillMaxWidth(), fontSize = if (last) 16.sp else 14.sp, textAlign = TextAlign.Start, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             color = if (last) cs.primary else cs.onSurfaceVariantSummary, fontWeight = if (last) FontWeight.Bold else FontWeight.Normal)
                     }
                 }
                 st.loading -> Text(tr("正在在线查找歌词…"), Modifier.align(Alignment.CenterStart), fontSize = 13.sp, color = cs.onSurfaceVariantSummary)
-                else -> Column(Modifier.align(Alignment.CenterStart), horizontalAlignment = Alignment.Start) {
+                else -> Column(Modifier.align(Alignment.CenterStart).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.Start) {
                     Text(tr("暂无歌词"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     if (st.note.isNotBlank()) Text(st.note, fontSize = 12.sp, color = cs.primary)
                     Text(tr("歌词来源：手动选的 .lrc、音乐 App 的车载 / 蓝牙歌词、内嵌或同名 .lrc、在线查找（默认关）。"),
@@ -318,7 +326,8 @@ private fun LyricPane(st: PlayerHub.LyricState, carLines: List<String>?, posMs: 
 private fun LyricList(l: Lyrics, posMs: Long) {
     val cs = MiuixTheme.colorScheme
     val st = rememberLazyListState()
-    val cur = l.indexAt(posMs)
+    // 当前句落在空行（间奏）时保持上一句
+    val cur = l.shownAt(posMs)
     var dragging by remember { mutableStateOf(false) }
     var follow by remember { mutableStateOf(true) }
     LaunchedEffect(st) {
@@ -392,16 +401,15 @@ internal fun CapturePlayer(vm: MainViewModel, appLabel: (String) -> String) {
         cap.mode != PlayMode.UNKNOWN && !cap.modeReal -> tr("这个播放器不公开当前播放模式，按钮显示的是上次切换的模式。")
         else -> null
     }
-    androidx.compose.runtime.SideEffect {
-        PlayerHub.track(n?.let { PlayerHub.TrackRef(1, it.pkg, title, artist, it.album, it.durMs) }, carLines = cap?.carLyric == true, ext = cap?.extLyrics)
-    }
+    val ref = n?.let { PlayerHub.TrackRef(1, it.pkg, title, artist, it.album, it.durMs) }
+    androidx.compose.runtime.SideEffect { PlayerHub.track(ref, carLines = cap?.carLyric == true, ext = cap?.extLyrics) }
     val q = cap?.queue
     PlayerCard(
         PlayerModel(title, artist, n?.pkg?.let(appLabel).orEmpty(), cap?.art, n?.durMs ?: 0L, n?.playing == true,
             canPrev = n == null || n.can(MediaNow.A_PREV) || n.actions == 0L, canNext = n == null || n.can(MediaNow.A_NEXT) || n.actions == 0L,
             canSeek = n != null && !dump && n.can(MediaNow.A_SEEK), enabled = cap?.connected == true, note = note,
             queue = if (dump) null else q?.items?.map { QItem(it.id, it.title, it.sub) }, queueCur = q?.activeId ?: -1,
-            mode = cap?.mode ?: PlayMode.UNKNOWN, modeOk = n != null && !dump, posKnown = n != null && n.posMs >= 0),
+            mode = cap?.mode ?: PlayMode.UNKNOWN, modeOk = n != null && !dump, posKnown = n != null && n.posMs >= 0, lyricKey = ref?.stateKey.orEmpty()),
         PlayerActions(
             pos = { PlayerHub.cap.value?.now?.posNow(android.os.SystemClock.elapsedRealtime()) ?: 0L },
             onPrev = { PlayerHub.ctl(MediaCmd.PREV) }, onToggle = { PlayerHub.ctl(MediaCmd.TOGGLE) }, onNext = { PlayerHub.ctl(MediaCmd.NEXT) },
@@ -435,8 +443,13 @@ internal fun ImportPlayer(vm: MainViewModel, st: UiState) {
     var pv by remember { mutableStateOf<com.taocrypt.micmask.AccPlay?>(null) }
     LaunchedEffect(st.liveOn, st.accCur) {
         mt = null; pv = null
+        var miss0 = 0
         while (true) {
-            if (st.liveOn) mt = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { vm.mixMeter() }.getOrNull() } else pv = vm.accPlay(null)
+            // 电平应答偶尔一次没拿到时沿用上一次（不让位置归零、歌词一闪一闪），连续 1 s 没拿到才清空
+            if (st.liveOn) {
+                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { vm.mixMeter() }.getOrNull() }
+                if (r != null) { mt = r; miss0 = 0 } else if (++miss0 >= 4) mt = null
+            } else pv = vm.accPlay(null)
             delay(if (st.liveOn) 250 else 200)
         }
     }
@@ -446,7 +459,8 @@ internal fun ImportPlayer(vm: MainViewModel, st: UiState) {
     val art = remember(item?.id) { item?.let { AccMeta.art(ctx, it.id) } }
     val title = if (item == null) tr("未选择") else meta?.title?.ifBlank { null } ?: item.name.substringBeforeLast('.', item.name)
     val artist = meta?.artist.orEmpty()
-    androidx.compose.runtime.SideEffect { PlayerHub.track(item?.let { PlayerHub.TrackRef(2, it.id, title, artist, meta?.album.orEmpty(), it.lenMs.toLong(), accId = it.id) }) }
+    val ref = item?.let { PlayerHub.TrackRef(2, it.id, title, artist, meta?.album.orEmpty(), it.lenMs.toLong(), accId = it.id) }
+    androidx.compose.runtime.SideEffect { PlayerHub.track(ref) }
     val len = (ps?.lenMs?.takeIf { it > 0 } ?: st.accLenMs).toLong()
     val multi = st.accItems.size > 1
     val playing = ps?.playing == true
@@ -458,7 +472,8 @@ internal fun ImportPlayer(vm: MainViewModel, st: UiState) {
             queue = items.mapIndexed { i, it -> QItem(i.toLong(), AccMeta.get(ctx, it.id)?.title?.ifBlank { null } ?: it.name, AccMeta.get(ctx, it.id)?.artist.orEmpty(), fmt(it.lenMs.toLong())) },
             queueCur = items.indexOfFirst { it.id == st.accCur }.toLong(),
             mode = PlayMode.fromAcc(st.accLoopMode), modeOk = true, acc = true,
-            manage = QueueManage(items.size, onAdd = add, onClear = { vm.clearAcc() }, onRemove = { i -> items.getOrNull(i.toInt())?.let { vm.removeAcc(it.id) } })),
+            manage = QueueManage(items.size, onAdd = add, onClear = { vm.clearAcc() }, onRemove = { i -> items.getOrNull(i.toInt())?.let { vm.removeAcc(it.id) } }),
+            lyricKey = ref?.stateKey.orEmpty()),
         PlayerActions(
             pos = { (psNow?.posMs ?: 0).toLong() },
             onPrev = { vm.stepAcc(-1) }, onToggle = { vm.accCtl(if (psNow?.playing == true) 2 else 1) }, onNext = { vm.stepAcc(1) },
