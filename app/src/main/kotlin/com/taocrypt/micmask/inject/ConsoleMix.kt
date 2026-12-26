@@ -58,6 +58,15 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
         /** test20：回荡四项是调音台自己的设置：套用预设 / 恢复默认时保留当前值（[next] 里这四项换成 [cur] 的） */
         fun keepEcho(next: FloatArray, cur: FloatArray): FloatArray { val q = pad(next); val c = pad(cur); for (i in ECHO_KEYS) q[i] = c[i]; return q }
         fun pad(a: FloatArray?): FloatArray { val d = defaults(); if (a != null) System.arraycopy(a, 0, d, 0, minOf(a.size, N)); return d }
+        /** 诊断：调音台里与耳返 / 伴奏 / kX 有关的参数一行（注入进程收到 TX_MIX 时比对、变了才记） */
+        fun diag(a: FloatArray?): String {
+            val q = pad(a)
+            fun b(i: Int) = if (q[i] > 0.5f) "开" else "关"
+            fun d(i: Int) = if (q[i] <= OFF_DB) "关" else "%.1f".format(q[i])
+            return "耳返混入抓取=${b(P_CAP_MON)} 伴奏进kX=${b(P_KX_ACC)} 发送M=${b(P_SEND_MUTE)} 耳返M=${b(P_MON_MUTE)} " +
+                "伴奏推子=${d(idx(CH_ACC, O_FADER))}dB 伴奏M=${b(idx(CH_ACC, O_MUTE))} 送发送=${d(idx(CH_ACC, O_SEND))}dB 送耳返=${d(idx(CH_ACC, O_MON))}dB " +
+                "发送总推子=${d(P_SEND_MASTER)}dB 耳返总推子=${d(P_MON_MASTER)}dB"
+        }
         fun isDefault(a: FloatArray): Boolean { val d = defaults(); val q = pad(a); for (i in 0 until N) if (abs(q[i] - d[i]) > 1e-4f) return false; return true }
         fun gain(db: Float): Float = if (db <= OFF_DB) 0f else if (db == 0f) 1f else 10f.pow(db.coerceAtMost(MAX_DB) / 20f)
 
@@ -127,6 +136,8 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
     val accSendLive: Boolean get() = accLive
     /** 伴奏进 kX 机架（FX 总线）开着没 */
     val kxAcc: Boolean get() = p[P_KX_ACC] > 0.5f
+    /** 诊断：音频线程当前用的参数（跨线程读，偶尔读到半新值无妨） */
+    fun cur(i: Int): Float = p.getOrElse(i) { 0f }
     /** 当前参数里的微调（样本） */
     fun trimSamples(): Int = (p[P_ACC_TRIM].coerceIn(-TRIM_MS.toFloat(), TRIM_MS.toFloat()) * sr / 1000f).toInt()
 

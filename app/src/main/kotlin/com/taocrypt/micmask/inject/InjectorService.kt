@@ -189,7 +189,7 @@ class InjectorService : Binder {
         val op = data.readInt()
         reply?.writeNoException(); reply?.writeInt(MIX_MAGIC)
         when (op) {
-            1 -> { val n = data.readInt().coerceIn(0, 64); val a = FloatArray(n) { data.readFloat() }; console.set(a) }
+            1 -> { val n = data.readInt().coerceIn(0, 64); val a = FloatArray(n) { data.readFloat() }; console.set(a); mixDiag(a) }
             2 -> {
                 for (v in console.meters) reply?.writeFloat(v)
                 reply?.writeInt(console.appliedDelay * 1000 / SR); reply?.writeInt(accSrc)
@@ -589,7 +589,33 @@ class InjectorService : Binder {
         fun db(v: Float) = if (v <= 1e-6f) "-inf" else "%.0f".format(20 * kotlin.math.log10(v.toDouble()))
         val cap = accCap
         val capS = if (src == 1) (if (cap == null) " 抓取=无" else " 抓取=${accCapName(cap.path)}/状态${cap.status}/${if (cap.renderKept) "原声保留" else "原声接走"}${if (cap.heard) "/有声" else ""}") else ""
-        return " | 伴奏=${if (src == 1) "抓取" else "导入"}$capS 电平=${db(console.meters[2])}dB 进耳返=${db(console.accMonGain())}dB 只进耳返=${if (AccMonOnly.on) "是" else "否"}"
+        val c = console
+        fun on(i: Int) = if (c.cur(i) > 0.5f) "开" else "关"
+        return " | 伴奏=${if (src == 1) "抓取" else "导入"}$capS 电平=${db(c.meters[2])}dB 进耳返=${db(c.accMonGain())}dB 只进耳返=${if (AccMonOnly.on) "是" else "否"}" +
+            " 混入开关=${on(ConsoleMix.P_CAP_MON)} 强制=${if (c.capMonForce) "是" else "否"} 耳返电平=${db(c.meters[4])}dB 发送电平=${db(c.meters[3])}dB" +
+            " 发送M=${on(ConsoleMix.P_SEND_MUTE)} 耳返M=${on(ConsoleMix.P_MON_MUTE)}"
+    }
+
+    /** 诊断：TX_MIX 参数里与耳返 / 伴奏 / kX 有关的项变了就记一行（拖推子时每秒最多一行，松手后补记最终值） */
+    private var mixDiagLast = ""
+    private val mixDiagLog = com.taocrypt.micmask.LatestThrottle<String>(1000L)
+    @Volatile private var mixDiagFlushArmed = false
+    private fun mixDiag(a: FloatArray) {
+        val s = ConsoleMix.diag(a)
+        synchronized(mixDiagLog) { if (s == mixDiagLast) return; mixDiagLast = s }
+        mixDiagLog.offer(s, android.os.SystemClock.elapsedRealtime())?.let { slog('I', "调音台参数：$it") }
+        if (mixDiagLog.hasPending() && !mixDiagFlushArmed) {
+            mixDiagFlushArmed = true
+            Thread({
+                try {
+                    while (true) {
+                        Thread.sleep(1050L)
+                        mixDiagLog.flush(android.os.SystemClock.elapsedRealtime())?.let { slog('I', "调音台参数（最终）：$it") }
+                        if (!mixDiagLog.hasPending()) { mixDiagFlushArmed = false; if (!mixDiagLog.hasPending()) break; mixDiagFlushArmed = true }
+                    }
+                } catch (_: InterruptedException) { mixDiagFlushArmed = false }
+            }, "mix-diag-log").apply { isDaemon = true; start() }
+        }
     }
 
     // ---- 3.0.x：伴奏只进耳返 ----
@@ -1249,7 +1275,7 @@ class InjectorService : Binder {
                     when (data.readInt()) {
                         1 -> { val n = data.readInt().coerceIn(0, 1 shl 20); val img = IntArray(n) { data.readInt() }
                             if (n != 0 && kxs.preferCores.isEmpty()) kxs.preferCores = runCatching { CpuPin.bigCores().toIntArray() }.getOrDefault(IntArray(0))   // test10：避开小核用
-                            val ok = kxs.load(if (n == 0) null else img); slog('I', if (n == 0) "kX 机架：卸载" else if (ok) "kX 机架：载入 ${n} 字（句柄 0x${java.lang.Long.toHexString(kxs.latestHandle())}）" else "kX 机架：载入失败（原生库或 Image 无效）")
+                            val ok = kxs.load(if (n == 0) null else img); slog('I', if (n == 0) "kX 机架：卸载" else if (ok) "kX 机架：载入 ${n} 字（句柄 0x${java.lang.Long.toHexString(kxs.latestHandle())}，引用伴奏输入 KX_FX(0/1) 的插件 ${com.taocrypt.micmask.kx.KxCompiler.auxReaders(img).let { if (it < 0) "?" else "$it" }} 个）" else "kX 机架：载入失败（原生库或 Image 无效）")
                             reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0); return true }
                         2 -> { val n = data.readInt().coerceIn(0, 1 shl 16); val c = IntArray(n) { data.readInt() }; val put = kxs.push(c); reply?.writeNoException(); reply?.writeInt(put); return true }
                         3 -> { kxs.setOn(data.readInt() != 0); reply?.writeNoException(); reply?.writeInt(if (kxs.on) 1 else 0); return true }
@@ -2244,7 +2270,7 @@ class InjectorService : Binder {
      */
     private fun guardStart(pkg0: String?) {
         val pkg = pkg0 ?: "com.taocrypt.micmask"
-        slog('I', "注入进程启动：pid=${Process.myPid()} uid=${Process.myUid()}")
+        slog('I', "注入进程启动：pid=${Process.myPid()} uid=${Process.myUid()} build=$BUILD_ID")
         // callfail 诊断：登记本进程（正常自清理退出时删）、stdout/stderr 落文件、Java 未捕获异常落文件
         checkModelDir("注入进程启动")
         InjectorGuard.markStart()
@@ -4663,7 +4689,7 @@ class InjectorService : Binder {
             /** round7 N13：每秒统计（AI / 普通 / 传音共用）：live/s、目标录音数变化、供音状态 */
             fun secStat(now: Long) {
                 // test6：kX 机架每 5 s 一行（on / 运行块数 / 句柄 / 指令数 / 单块耗时 / 峰值 in→out / NaN 拦截），真机据此确认是否生效
-                if (now - kxDiagT >= 5_000_000_000L) { kxDiagT = now; kxs.diag()?.let { slog('I', it) } }
+                if (now - kxDiagT >= 5_000_000_000L) { kxDiagT = now; kxs.diag(console.kxAcc)?.let { slog('I', it) } }
                 val rc = recCount()
                 // 设备欠载：注入轨道的系统累计欠载数，每秒读一次（共享通道 / 没有轨道时记为断开）
                 val injTk = track

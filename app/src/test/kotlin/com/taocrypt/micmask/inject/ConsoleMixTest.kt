@@ -189,4 +189,14 @@ class ConsoleMixTest {
         assertEquals(0, q.read(d, 480, 2400, 960))
         assertTrue(d.all { it == 0f })
     }
+
+    /** 诊断行：默认参数与改动后的开关 / 推子 */
+    @Test fun diagLine() {
+        val d = ConsoleMix.diag(null)
+        assertTrue(d, d.startsWith("耳返混入抓取=关 伴奏进kX=关 发送M=关 耳返M=关"))
+        val a = ConsoleMix.defaults()
+        a[ConsoleMix.P_CAP_MON] = 1f; a[ConsoleMix.P_MON_MUTE] = 1f; a[ConsoleMix.idx(ConsoleMix.CH_ACC, ConsoleMix.O_MON)] = -6f; a[ConsoleMix.P_SEND_MASTER] = -80f
+        val e = ConsoleMix.diag(a)
+        assertTrue(e, e.contains("耳返混入抓取=开") && e.contains("耳返M=开") && e.contains("送耳返=-6.0dB") && e.contains("发送总推子=关dB"))
+    }
 }

@@ -76,6 +76,22 @@ object KxCompiler {
     /** 输出取自：0 自动；1 前置 KX_OUT(0/1)；2 ADC 录音 KX_OUT(0xA/0xB)；3 ASIO 录音 KX_FX2(0/1)；4 耳机 KX_OUT(6/7)；5 后置 KX_OUT(8/9) */
     val OUT_CHOICES = listOf(0x2300 to "前置输出", 0x230a to "录音通道", 0x2500 to "ASIO 录音", 0x2306 to "耳机输出", 0x2308 to "后置输出", 0x2302 to "数字输出")
 
+    /** 诊断：机架 Image 里有指令读伴奏输入 KX_FX(0/1)（头里的 aux 槽）的插件数；Image 无效返回 -1。是 0 时「伴奏送入 kX 机架」开了也没有作用 */
+    fun auxReaders(img: IntArray): Int {
+        if (img.size < HDR || img[0] != MAGIC) return -1
+        val codeN = img[2]; val progN = img[3]; val fx0 = img[10]; val fx1 = img[11]
+        val codeAt = HDR + img[1]; val progAt = codeAt + codeN * 5
+        if (img[1] < 0 || codeN < 0 || progN < 0 || progAt + progN.toLong() * PROG_INTS > img.size) return -1
+        var cnt = 0
+        for (p in 0 until progN) {
+            val b = progAt + p * PROG_INTS; val cs = img[b]; val cl = img[b + 1]
+            var hit = false
+            for (k in cs until minOf(cs + cl, codeN)) { if (k < 0) continue; val o = codeAt + k * 5; for (j in 2..4) if (img[o + j] == fx0 || img[o + j] == fx1) hit = true }
+            if (hit) cnt++
+        }
+        return cnt
+    }
+
     internal fun operand(num: Int, sm: Map<Int, Int>, glob: Map<Int, Int>, isR: Boolean): Int {
         sm[num]?.let { return it }
         val s = when (num) {

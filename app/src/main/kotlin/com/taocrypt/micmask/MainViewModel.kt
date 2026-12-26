@@ -2267,6 +2267,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun setMix(i: Int, v: Float) {
         val m = _state.value.mix.toMutableList(); if (i !in m.indices || m[i] == v) return
+        when (i) {
+            com.taocrypt.micmask.inject.ConsoleMix.P_CAP_MON -> L.i("UI 耳返也混入抓取的伴奏 → ${if (v > 0.5f) "开" else "关"}")
+            com.taocrypt.micmask.inject.ConsoleMix.P_KX_ACC -> L.i("UI 伴奏送入 kX 机架 → ${if (v > 0.5f) "开" else "关"}")
+        }
         m[i] = v; setMixAll(m)
     }
     /** test20：当前 SpeakerSfx 在做「变声中、耳返关时的送麦时外放」（增益跟调音台音效耳返增益走） */

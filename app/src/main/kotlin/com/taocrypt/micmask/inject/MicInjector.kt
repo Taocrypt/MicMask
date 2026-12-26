@@ -273,7 +273,7 @@ object MicInjector {
                     Thread { exitInjector(prev, "被新的注入服务取代") }.start()
                 }
             }
-            L.i("MicInjector 注入服务已连接：$pg${if (injPid > 0) " pid=$injPid" else ""}")
+            L.i("MicInjector 注入服务已连接：$pg${if (injPid > 0) " pid=$injPid" else ""} build=${InjectorService.BUILD_ID}")
             appCtx?.let { app -> Thread { importGuardLog(app) }.start() }
             startShellLogPump()
             bindAttempt = 0

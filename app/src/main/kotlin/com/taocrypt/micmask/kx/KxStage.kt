@@ -17,6 +17,8 @@ interface KxBackend {
     fun cpu(): Int = -1
     fun affinity(): Long = -1L
     fun setAffinity(bits: Long): Boolean = false
+    /** 原生库有带伴奏的处理入口（诊断）；假后端默认 false */
+    val auxOk: Boolean get() = false
 }
 
 object KxNativeBackend : KxBackend {
@@ -30,6 +32,7 @@ object KxNativeBackend : KxBackend {
     override fun cpu() = runCatching { KxNative.nCpu() }.getOrDefault(-1)
     override fun affinity() = runCatching { KxNative.nGetAff() }.getOrDefault(-1L)
     override fun setAffinity(bits: Long) = runCatching { KxNative.nSetAff(bits) }.getOrDefault(false)
+    override val auxOk: Boolean get() = KxNative.auxOk
 }
 
 /**
@@ -77,6 +80,8 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
     private var wBlocks = 0; private var wIdle = 0; private var wSamples = 0L; private var wNs = 0L; private var wMaxNs = 0L
     private var wPkIn = 0f; private var wPkOut = 0f; private var wNan = 0; private var wInstr = 0L; private var wDiffBlocks = 0
     private var everLoaded = false
+    /** 本窗送进 FX 总线（带伴奏）的块数与伴奏峰值 */
+    private var wAux = 0; private var wAuxPk = 0f
     /** 本窗各 CPU 上跑的块数（最多 16 核） */
     private val wCpu = IntArray(16)
 
@@ -127,7 +132,7 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
         val t0 = System.nanoTime()
         var pi = 0f; for (i in 0 until n) { val a = abs(x[i]); if (a > pi) pi = a }
         val first = x[0]; val mid = x[n / 2]
-        if (aux != null) be.processAux(h, x, aux, n) else be.process(h, x, n)
+        if (aux != null) { var pa = wAuxPk; for (i in 0 until n) { val a = abs(aux[i]); if (a > pa) pa = a }; wAuxPk = pa; wAux++; be.processAux(h, x, aux, n) } else be.process(h, x, n)
         var bad = false
         for (i in 0 until n) { val v = x[i]; if (v.isNaN() || v.isInfinite()) { x[i] = 0f; bad = true } else if (v > 1f) x[i] = 1f else if (v < -1f) x[i] = -1f }
         if (bad) { nanGuard++; wNan++ }
@@ -152,14 +157,16 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
      * 诊断一行（音频线程每 5 s 调一次，读完清零）；从没载入过返回 null。
      * 例：kX 机架 5s：on=1 运行=500 块 空转=0 块 句柄=0xb400…  指令 412/样本 单块 均 0.08ms 最大 0.21ms 峰值 in -28.0dB → out -9.6dB 改动块 500/500 NaN 拦截 0
      */
-    fun diag(): String? {
+    fun diag(kxAcc: Boolean? = null): String? {
         if (!everLoaded && wBlocks == 0) return null
         val h = cur
         val s = "kX 机架 5s：on=${if (on) 1 else 0} 运行=${wBlocks} 块 空转=${wIdle} 块 句柄=${if (h == 0L) "无" else "0x" + java.lang.Long.toHexString(h)}" +
             (if (wBlocks > 0) " 指令 ${wInstr / maxOf(1L, wSamples)}/样本 单块 均 ${"%.3f".format(wNs / wBlocks / 1e6)}ms 最大 ${"%.3f".format(wMaxNs / 1e6)}ms" +
                 " 峰值 in ${db(wPkIn)}dB → out ${db(wPkOut)}dB 改动块 $wDiffBlocks/$wBlocks" else "") +
-            " NaN 拦截 $wNan" + cpuDiag()
+            " NaN 拦截 $wNan" +
+            " | FX总线 开关=${when (kxAcc) { null -> "?"; true -> "开"; false -> "关" }} 送入=$wAux/$wBlocks 块 伴奏峰值=${db(wAuxPk)}dB auxOk=${if (be.auxOk) "是" else "否"}" + cpuDiag()
         wCpu.fill(0)
+        wAux = 0; wAuxPk = 0f
         wBlocks = 0; wIdle = 0; wSamples = 0; wNs = 0; wMaxNs = 0; wPkIn = 0f; wPkOut = 0f; wNan = 0; wInstr = 0; wDiffBlocks = 0
         if (h == 0L && !on) everLoaded = latestHandleUnsafe() != 0L   // 卸载后只再报这一行
         return s

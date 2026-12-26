@@ -181,7 +181,7 @@ object L {
         return "===== 会话开始 ===== app=${pi?.versionName}(${pi?.let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it) }}) " +
             "device=${Build.MANUFACTURER} ${Build.MODEL} soc=$soc cores=${Runtime.getRuntime().availableProcessors()} " +
             "android=${Build.VERSION.RELEASE}(api ${Build.VERSION.SDK_INT}) abi=${Build.SUPPORTED_ABIS.joinToString(",")} " +
-            "ram=${Runtime.getRuntime().maxMemory() shr 20}MB ort=$ort pid=${Process.myPid()}"
+            "ram=${Runtime.getRuntime().maxMemory() shr 20}MB ort=$ort pid=${Process.myPid()} build=${BuildConfig.BUILD_STAMP}"
     }
 
     private fun writerLoop() {
