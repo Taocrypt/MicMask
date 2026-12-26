@@ -504,7 +504,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val aw: StateFlow<com.taocrypt.micmask.inject.AwCfg> = _aw.asStateFlow()
     /**
      * airwindows 被超时自动暂停的插槽（插槽 id → 注入进程报的耗时），「高级」卡据此显示提示；同样不进 UiState。
-     * 用户重新打开该插槽（或换效果 / 套用打开它的预设）时清掉，也可点「知道了」清掉。
+     * 用户重新打开该插槽（或套用打开它的预设）时清掉，也可点「知道了」清掉。
      */
     private val _awOff = MutableStateFlow<Map<Int, com.taocrypt.micmask.inject.AwAutoOff>>(emptyMap())
     val awOff: StateFlow<Map<Int, com.taocrypt.micmask.inject.AwAutoOff>> = _awOff.asStateFlow()
@@ -2848,7 +2848,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 效果 [name] 的插件默认参数（临时建一个实例读出后释放） */
     private fun awDefaults(name: String): List<Float> = if (name.isEmpty() || !com.taocrypt.micmask.inject.Airwindows.available) emptyList()
         else runCatching { com.taocrypt.micmask.inject.Airwindows(name, 48000).let { a -> try { a.defaults().toList() } finally { a.release() } } }.getOrDefault(emptyList())
-    /** 插槽 [id] 换效果：参数取插件默认值，选了效果就打开；[name] 空 = 清空插槽（插槽保留、关闭） */
+    /** 插槽 [id] 设定效果（界面上只用于效果为空的插槽打开开关时选效果）：参数取插件默认值，选了效果就打开；[name] 空 = 清空插槽（插槽保留、关闭） */
     fun setAwFx(id: Int, name: String) {
         setAw(_aw.value.withId(id) { com.taocrypt.micmask.inject.AwSlot(name, name.isNotEmpty(), awDefaults(name), it.id) })
     }

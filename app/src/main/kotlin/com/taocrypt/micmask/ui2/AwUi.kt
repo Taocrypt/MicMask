@@ -51,7 +51,7 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 internal fun ColumnScope.AwSlots(vm: MainViewModel, aw: AwCfg) {
     // 折叠状态：插槽 id → 是否展开（只在界面里）
     val open = remember { mutableStateMapOf<Int, Boolean>() }
-    // 选择效果弹窗：插槽 id；-1 = 添加新插槽
+    // 选择效果弹窗：插槽 id（只有效果为空的插槽打开开关时用）；-1 = 添加新插槽
     var pickFor by remember { mutableStateOf<Int?>(null) }
     if (aw.slots.isEmpty()) Text(tr("还没有添加效果。点「添加效果」选一个，可添加多个（最多 {0} 个），按顺序串联。", AwCfg.MAX_SLOTS),
         fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -122,10 +122,7 @@ private fun AwSlotUi(vm: MainViewModel, s: AwSlot, i: Int, handle: Modifier, dra
             SmallBtn("×") { vm.removeAwSlot(s.id) }
         }
         if (expanded) Column(Modifier.fillMaxWidth().padding(start = 30.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(tr("插槽 {0}", i + 1), Modifier.weight(1f), fontSize = 12.sp, color = cs.onSurfaceVariantSummary, maxLines = 1)
-                SmallBtn(tr("换效果"), outline = true, onClick = onPick)
-            }
+            Text(tr("插槽 {0}", i + 1), fontSize = 12.sp, color = cs.onSurfaceVariantSummary, maxLines = 1)
             if (supported) AwParams(vm, s)
             else if (s.fx.isEmpty()) Text(tr("未选择"), fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
         }
@@ -135,7 +132,7 @@ private fun AwSlotUi(vm: MainViewModel, s: AwSlot, i: Int, handle: Modifier, dra
 /** 已选效果的说明 + 参数滑块（0..1，名称 / 数值取插件自带）+ 恢复插件默认值；按插槽 id 改，拖动排序后不会改错插槽 */
 @Composable
 private fun AwParams(vm: MainViewModel, s: AwSlot) {
-    // 探针实例：只在界面线程用；换效果时重建，离开组合（折叠 / 删除 / 离开页面）时释放
+    // 探针实例：只在界面线程用；插槽效果变了（预设套用等）时重建，离开组合（折叠 / 删除 / 离开页面）时释放
     val probe = remember(s.fx) { Airwindows(s.fx, 48000) }
     DisposableEffect(probe) { onDispose { probe.release() } }
     val defaults = remember(probe) { probe.defaults() }
@@ -173,7 +170,7 @@ private fun AwParams(vm: MainViewModel, s: AwSlot) {
 /**
  * 选择效果（80 多项）：顶部搜索框（按中文名 / 原名 / 说明匹配，有输入时平铺列出所有匹配项）；
  * 没有搜索时按分类分组，分组标题可点击折叠 / 展开（默认只展开当前效果所在的分类，都没有时全部折叠），标题后显示该类效果数。
- * 算力档为「重」的效果标「较耗算力」小标签（沙箱实测，见 AwFx.cpu）。给已有插槽换效果时顶部有「不使用」（清空该插槽，插槽保留）。
+ * 算力档为「重」的效果标「较耗算力」小标签（沙箱实测，见 AwFx.cpu）。给效果为空的插槽（旧版 / 外部 JSON 带来）选效果时顶部有「不使用」（保持为空，插槽保留）。
  */
 @Composable
 private fun AwPicker(cur: String, allowNone: Boolean, onDismiss: () -> Unit, onPick: (String) -> Unit) {

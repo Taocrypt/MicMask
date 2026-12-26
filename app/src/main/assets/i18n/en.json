@@ -3443,7 +3443,6 @@
   "按住左侧 ≡ 拖动可调整处理顺序": "Hold ≡ on the left and drag to change the processing order",
   "添加效果": "Add effect",
   "最多 {0} 个效果": "Up to {0} effects",
-  "换效果": "Change effect",
   "未添加": "None added",
   "播客压缩": "Podcast compressor",
   "一组曲线式压缩器叠加，末端硬削波，让说话声更稳、更靠前；Boost 越大压得越狠。": "A stack of curve-style compressors with hard clipping at the end that keeps speech steady and upfront; more Boost means heavier compression.",
