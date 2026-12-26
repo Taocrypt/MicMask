@@ -6,7 +6,8 @@
 
 ## [未发布]
 
-- 虚拟声卡「高级」卡新增「airwindows 效果」分组：3 个插槽按顺序串联，接在 JamesDSP 之后、其后再过一次输出限幅，内置 23 个 airwindows 人声效果（磁带 ToTape9 / TapeHack2、调音台 ConsoleMC / ConsoleLA、温暖 PurestWarm3 / Sweeten / Inflamer / SingleEndedTriode / Tube2、压缩 Pyewacket / BeziComp、空气感 Air4、去齿音 DeBess、混响 kPlate140 / VerbTiny / ClearCoat / kStation、距离感 Distance3、削波修复 AQuickVoiceClip、合唱 TakeCare、变调 GlitchShifter、低保真 Pockey2 / XBandpass），每个效果带中文说明，参数用插件自带的名称与数值；声卡预设和分享码会保存插槽设置，旧预设套用时插槽关闭。效果源码来自 airwindows（Chris Johnson，MIT）与 airwin2rack（baconpaul，MIT），编成单独的原生库，加载失败时这一组不显示、声卡照常工作。
+- 虚拟声卡「高级」卡新增「airwindows 效果」分组：3 个插槽按顺序串联，接在 JamesDSP 之后、其后再过一次输出限幅，内置 23 个 airwindows 人声效果（磁带 ToTape9 / TapeHack2、调音台 ConsoleMC / ConsoleLA、温暖 PurestWarm3 / Sweeten / Inflamer / SingleEndedTriode / Tube2、压缩 Pyewacket / BeziComp、空气感 Air4、去齿音 DeBess、混响 kPlate140 / VerbTiny / ClearCoat / kStation、距离感 Distance3、削波修复 AQuickVoiceClip、合唱 TakeCare、变调 GlitchShifter、低保真 Pockey2 / XBandpass），每个效果带中文说明，参数用插件自带的名称与数值；声卡预设和分享码会保存插槽设置，旧预设套用时插槽关闭。效果源码来自 airwindows（Chris Johnson，MIT）与 airwin2rack（baconpaul，MIT），编成单独的原生库，加载失败时这一组不显示、声卡照常工作。「高级」卡末尾说明改为「JamesDSP 引擎接在 kX 机架之后、airwindows 效果之前」。
+- kX 机架列表：点机架名称不再弹出重命名（用户反馈容易误触改名），点名称和点卡片其他地方一样是选中 / 切换到该机架；改名在每项「⋯」菜单里。皮肤列表不变。
 
 ## [3.0.1-alpha.3] - 2026-12-26
 

@@ -2489,7 +2489,7 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
                     AutoOffHint(tr("airwindows 插槽已因超时自动跳过：本机处理不过来，为保证声音不断已跳过。关掉再打开任一插槽可重试。"))
                 AwSlots(vm, aw)
             }
-            Text(tr("JamesDSP 引擎接在声卡链末端：单声道复制成立体声处理后取左声道。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+            Text(tr("JamesDSP 引擎接在 kX 机架之后、airwindows 效果之前：单声道复制成立体声处理后取左声道。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
         }
     }
 }
@@ -2616,7 +2616,7 @@ private class AnchorBelow(private val gap: Int) : androidx.compose.ui.window.Pop
 /**
  * feat/kx-rack：声卡「kX 机架」卡（test10 重排）。
  * 顶部：总开关、当前机架名（跑马灯）+ 上一套 / 下一套、一行状态（负载 / 延迟，约 1 s 轮询注入进程）、合并的一条可关闭提示条；
- * 下面分段标签：机架（列表 / 导入 / 改名 / 删除 / 恢复）、插件（逐插件状态与参数滑块、固定到首页）、外观（悬浮调音台与皮肤）。
+ * 下面分段标签：机架（列表 / 导入 / 改名（只在 ⋯ 菜单，点名称不改名）/ 删除 / 恢复）、插件（逐插件状态与参数滑块、固定到首页）、外观（悬浮调音台与皮肤）。
  */
 @Composable
 private fun KxRackCard(vm: MainViewModel, st: UiState) {
@@ -2765,6 +2765,7 @@ private fun KxRackTab(vm: MainViewModel, st: UiState, pick: () -> Unit, openPlug
 /**
  * 机架列表（test12 起用共用的 [ManagedList]）：卡片 / 列表两种布局（Prefs kx_rack_layout）、多时折叠（当前项始终可见）、
  * 拖动排序与置顶（kx_rack_order / kx_rack_pins）、长按多选批量删除 / 导出分享（.kxrack）、单项菜单 复制 / 整套恢复导入值 / 重命名 / 分享 / 删除。
+ * 点名称不改名（tapNameRename = false，用户反馈容易误触改名）：名称区域按卡片处理，单击 = 选中 / 切换到该机架，改名走 ⋯ 菜单。
  */
 @Composable
 private fun KxRackList(vm: MainViewModel, st: UiState, pick: () -> Unit, openPlugins: () -> Unit) {
@@ -2783,7 +2784,8 @@ private fun KxRackList(vm: MainViewModel, st: UiState, pick: () -> Unit, openPlu
             listOf(MAct(tr("复制")) { vm.copyKxRack(e.id) },
                 MAct(tr("恢复"), entry != null && changed(entry)) { vm.restoreKxRack(e.id) })
         },
-        onOpen = { e -> if (e.id != st.kxCur) vm.selectKx(e.id); openPlugins() })
+        onOpen = { e -> if (e.id != st.kxCur) vm.selectKx(e.id); openPlugins() },
+        tapNameRename = false)
 }
 
 /** 「插件」页：逐插件状态、展开后参数滑块（开关类用开关）、固定到首页、恢复导入值 / 插件默认值 */
