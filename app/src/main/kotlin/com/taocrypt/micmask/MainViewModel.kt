@@ -2344,6 +2344,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val dst = accFileOf(id); dst.delete()
                     if (!tmp.renameTo(dst)) throw IllegalStateException("rename")
                     val ms = (r.samples * 1000 / AccDecode.SR).toInt()
+                    // 播放器卡片：标题 / 歌手 / 专辑 / 封面 / 内嵌或同目录歌词（读不到不影响导入）
+                    runCatching { AccMeta.capture(ctx, id, u, name) }
                     val it = AccItem(id, name, ms)
                     added += it
                     val st = _state.value
@@ -2397,14 +2399,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val st = _state.value
         val next = AccList.afterRemove(st.accItems, st.accCur, id)
         val items = st.accItems.filter { it.id != id }
-        accFileOf(id).delete()
+        accFileOf(id).delete(); AccMeta.delete(ctx, id)
         val curChanged = next != st.accCur
         setAccList(items, next, st.accLoopMode)
         if (curChanged) accLoadCur(play = false)
     }
     fun clearAcc() {
         mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accLoad(null); AccPreview.unload() }
-        _state.value.accItems.forEach { accFileOf(it.id).delete() }
+        _state.value.accItems.forEach { accFileOf(it.id).delete(); AccMeta.delete(ctx, it.id) }
         prefs.edit().remove("acc_name").remove("acc_len_ms").apply()
         setAccList(emptyList(), "", _state.value.accLoopMode)
     }

@@ -250,6 +250,8 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when (st.accSrc) {
             1 -> {
+                // 播放器卡片（变声中才有：数据来自注入进程）
+                if (st.liveOn) CapturePlayer(vm) { appLabel(vm, it) }
                 val label = if (st.accCapPkgs.isEmpty()) tr("全部媒体（自动排除本 App 与目标聊天 App）") else st.accCapPkgs.joinToString("、") { appLabel(vm, it) }
                 SetRow(tr("抓取范围"), label) { SmallBtn(tr("选择"), outline = true) { pickApps = true } }
                 val capMsg = when {
@@ -297,26 +299,8 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                     LinearProgressIndicator(progress = st.accDecoding)
                 }
                 if (st.accCur.isNotEmpty()) {
-                    // test16：没在变声时也能播放：App 内本地预览（AccPreview），状态 200 ms 轮询一次；变声中取注入进程电平应答
-                    var pv by remember { mutableStateOf<com.taocrypt.micmask.AccPlay?>(null) }
-                    LaunchedEffect(st.liveOn, st.accCur) { if (st.liveOn) pv = null else while (true) { pv = vm.accPlay(null); delay(200) } }
-                    val ps = if (st.liveOn) mt?.let { com.taocrypt.micmask.AccPlay(it.playing, it.posMs, it.lenMs) } else pv
-                    val playing = ps?.playing == true
-                    val len = (ps?.lenMs?.takeIf { it > 0 } ?: st.accLenMs).coerceAtLeast(1)
-                    var drag by remember { mutableFloatStateOf(-1f) }
-                    val posMs = if (drag >= 0f) (drag * len).toInt() else (ps?.posMs ?: 0)
-                    // test15：播放控制改图标按钮（⏮ ▶/⏸ ⏭ 循环方式），进度条单独一行（细轨道 + 小圆点，两端 当前 / 总时长），音量用细滑块
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (st.accItems.size > 1) AccIconBtn(AccIcons.PREV, tr("上一首")) { vm.stepAcc(-1) }
-                        AccIconBtn(if (playing) AccIcons.PAUSE else AccIcons.PLAY, if (playing) tr("暂停") else tr("播放"), primary = true, btn = 36.dp) { vm.accCtl(if (playing) 2 else 1) }
-                        if (st.accItems.size > 1) AccIconBtn(AccIcons.NEXT, tr("下一首")) { vm.stepAcc(1) }
-                        Spacer(Modifier.weight(1f))
-                        AccIconBtn(AccIcons.loopKind(st.accLoopMode), accLoopLabel(st.accLoopMode), on = st.accLoopMode != com.taocrypt.micmask.AccLoop.ONE) {
-                            vm.setAccLoopMode(com.taocrypt.micmask.AccLoop.next(st.accLoopMode))
-                        }
-                    }
-                    AccProgress((posMs.toFloat() / len).coerceIn(0f, 1f), fmtMs(posMs), fmtMs(len), true, onDrag = { drag = it },
-                        onSeek = { if (drag >= 0f) vm.accCtl(3, drag * len); drag = -1f })
+                    // 播放器卡片：封面 / 歌词 / 列表 + 歌名歌手 + 进度 + 上一首 / 播放暂停 / 下一首 / 循环方式（直接控制本 App 的伴奏播放；没在变声时为本机预览）
+                    ImportPlayer(vm, st, mt)
                     if (st.liveOn && !st.liveMonitor) Text(tr("耳返没开：本机听不到伴奏。在设置里打开耳返（请戴耳机）。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
                     if (!st.liveOn) Text(tr("没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播"), fontSize = 12.sp, color = summary)
                 }

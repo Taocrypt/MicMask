@@ -1749,6 +1749,43 @@ object MicInjector {
         }
         return res.getOrNull()
     }
+    /** 播放器卡片：[mediaNow] 的结果 */
+    sealed class MediaRes {
+        class Ok(val now: MediaNow?) : MediaRes()
+        /** 注入进程不认识 TX_MIX op 13（没重启的旧注入服务） */
+        object Old : MediaRes()
+        /** 没在变声 / 连接中 / 调用异常 */
+        object None : MediaRes()
+    }
+    /** 播放器卡片：当前播放快照（TX_MIX op 13）。[prefer] = 上次显示的包名，[haveArt] / [haveQ] = 已有的封面 / 队列哈希（相同就不再传） */
+    fun mediaNow(prefer: String, haveArt: Int, haveQ: Int): MediaRes {
+        if (!liveOn || binder == null || phase == Phase.CONNECTING) return MediaRes.None
+        return runCatching { call(InjectorService.TX_MIX, { d -> d.writeInt(13); d.writeString(prefer); d.writeInt(haveArt); d.writeInt(haveQ) }) { r ->
+            if (!mixOk(r)) return@call MediaRes.None
+            if (r.dataAvail() < 8) return@call MediaRes.Old
+            r.readInt()   // 版本
+            if (r.readInt() == 0) return@call MediaRes.Ok(null)
+            val pkg = r.readString().orEmpty(); val title = r.readString().orEmpty(); val artist = r.readString().orEmpty(); val album = r.readString().orEmpty()
+            val aa = r.readString().orEmpty(); val dt = r.readString().orEmpty(); val ds = r.readString().orEmpty()
+            val dur = r.readLong(); val state = r.readInt(); val pos = r.readLong(); val speed = r.readFloat(); val at = r.readLong(); val actions = r.readLong()
+            val ca = List(r.readInt().coerceIn(0, 32)) { MediaAction(r.readString().orEmpty(), r.readString().orEmpty()) }
+            val ah = r.readInt(); val al = r.readInt()
+            val art = if (al > 0) ByteArray(al).also { r.readByteArray(it) } else null
+            val qh = r.readInt()
+            // 队列没变时注入进程写 int -1，正好就是 Parcel 里 null 字符串的编码
+            val q = if (r.dataAvail() >= 4) {
+                val qt = r.readString()
+                if (qt == null) null else { val act = r.readLong(); val n = r.readInt().coerceIn(0, 2 * MediaNow.QUEUE_SIDE + 1)
+                    MediaQueue(qt, act, List(n) { MediaQItem(r.readLong(), r.readString().orEmpty(), r.readString().orEmpty()) }) }
+            } else null
+            MediaRes.Ok(MediaNow(pkg, title, artist, album, aa, dt, ds, dur, state, pos, speed, at, actions, ca, ah, art, qh, q))
+        } }.getOrDefault(MediaRes.None)
+    }
+    /** 播放器卡片：控制（TX_MIX op 12，命令见 [MediaCmd]）；返回 MediaCmd.VIA_*，旧注入进程 / 没在变声 -1 */
+    fun mediaCtl(prefer: String, cmd: Int, arg: Long = 0L, sArg: String = ""): Int = if (!liveOn) -1 else runCatching {
+        call(InjectorService.TX_MIX, { d -> d.writeInt(12); d.writeString(prefer); d.writeInt(cmd); d.writeLong(arg); d.writeString(sArg) }) { r ->
+            if (mixOk(r) && r.dataAvail() >= 4) r.readInt() else -1 }
+    }.getOrDefault(-1)
     /** 导入伴奏：48k mono s16le 文件（null = 卸载）；返回样本数，失败 -1 */
     fun accLoad(f: File?): Int = if (!liveOn) -1 else runCatching {
         if (f == null) call(InjectorService.TX_MIX, { d -> d.writeInt(3); d.writeInt(0) }) { if (mixOk(it)) it.readInt() else -1 }

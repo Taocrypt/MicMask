@@ -1,0 +1,310 @@
+package com.taocrypt.micmask
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.SystemClock
+import com.taocrypt.micmask.inject.MediaCmd
+import com.taocrypt.micmask.inject.MediaNow
+import com.taocrypt.micmask.inject.MediaQueue
+import com.taocrypt.micmask.inject.MicInjector
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+
+/**
+ * 伴奏播放器卡片的数据源（App 进程；状态都在这里的 StateFlow，不进 UiState 构造）。
+ *
+ * - 抓取播放：[acquire] 期间每秒经 TX_MIX op 13 读注入进程的当前播放（[MicInjector.mediaNow]），封面 / 队列只在变化时传；
+ *   结果在 [cap]。车载 / 蓝牙歌词由 [CarLyric] 从 TITLE 的变化里识别。控制 [ctl] 走 TX_MIX op 12。
+ * - 导入文件：元数据（标题 / 歌手 / 专辑 / 封面 / 内嵌或同目录歌词）在导入时由 [AccMeta.capture] 读出存到 files/acc/<id>.*，[AccMeta.get] 取。
+ * - 歌词：[track] 告诉它当前曲目，按「手动选的 .lrc → 车载歌词（抓取）→ 内嵌 / 同目录 .lrc（导入）→ 在线 LRCLIB（默认关）」解析，结果在 [lyrics]。
+ *   在线请求只在 App 进程、[onlineOn] 打开时发（标题、歌手、专辑、时长发给 lrclib.net），结果缓存在 files/lyrics/。
+ */
+object PlayerHub {
+    class Cap(val now: MediaNow?, val art: Bitmap?, val queue: MediaQueue?, val old: Boolean, val connected: Boolean,
+              val carLyric: Boolean, val carLines: List<String>, val realTitle: String, val at: Long)
+
+    class TrackRef(val src: Int, val id: String, val title: String, val artist: String, val album: String, val durMs: Long, val accId: String = "") {
+        val key: String get() = LyricStore.key(title, artist)
+    }
+    /** 歌词来源 */
+    const val L_NONE = 0; const val L_MANUAL = 1; const val L_CAR = 2; const val L_EMBED = 3; const val L_ONLINE = 4
+    class LyricState(val key: String, val lyrics: Lyrics?, val source: Int, val loading: Boolean, val note: String)
+
+    private val _cap = MutableStateFlow<Cap?>(null)
+    val cap: StateFlow<Cap?> = _cap
+    private val _lyrics = MutableStateFlow(LyricState("", null, L_NONE, false, ""))
+    val lyrics: StateFlow<LyricState> = _lyrics
+    private val _onlineOn = MutableStateFlow(false)
+    val onlineOn: StateFlow<Boolean> = _onlineOn
+
+    @Volatile private var users = 0
+    @Volatile private var thread: Thread? = null
+    @Volatile private var prefer = ""
+    private var artHash = 0; private var art: Bitmap? = null
+    private var qHash = 0; private var queue: MediaQueue? = null
+    private val car = CarLyric()
+    private lateinit var app: Context
+
+    fun init(ctx: Context) { if (!::app.isInitialized) { app = ctx.applicationContext; _onlineOn.value = Prefs.main(app).getBoolean(K_ONLINE, false) } }
+
+    fun setOnline(on: Boolean) { _onlineOn.value = on; Prefs.main(app).edit().putBoolean(K_ONLINE, on).apply(); cur?.let { resolve(it, true) } }
+
+    /** 界面可见时 acquire / 离开时 release；有人在看才轮询 */
+    @Synchronized fun acquire(ctx: Context) {
+        init(ctx); users++
+        if (thread?.isAlive == true) return
+        thread = Thread({ loop() }, "player-hub").apply { isDaemon = true; start() }
+    }
+    @Synchronized fun release() { users = (users - 1).coerceAtLeast(0) }
+
+    private fun loop() {
+        while (true) {
+            // 退出判断与 acquire 同一把锁：避免「刚判定没人看要退出」时 acquire 看到线程还活着就不再起新线程
+            synchronized(this) { if (users <= 0) { thread = null; return } }
+            pollOnce()
+            try { Thread.sleep(1000) } catch (_: InterruptedException) { synchronized(this) { thread = null }; return }
+        }
+    }
+
+    @Synchronized private fun pollOnce() {
+        val now = SystemClock.elapsedRealtime()
+        when (val r = MicInjector.mediaNow(prefer, artHash, qHash)) {
+            is MicInjector.MediaRes.None -> _cap.value = Cap(null, null, null, false, false, false, emptyList(), "", now)
+            is MicInjector.MediaRes.Old -> _cap.value = Cap(null, null, null, true, true, false, emptyList(), "", now)
+            is MicInjector.MediaRes.Ok -> {
+                val m = r.now
+                if (m == null) { _cap.value = Cap(null, null, null, false, true, false, emptyList(), "", now); return }
+                prefer = m.pkg
+                if (m.artHash == 0) { art = null; artHash = 0 }
+                else if (m.art != null) { art = runCatching { BitmapFactory.decodeByteArray(m.art, 0, m.art.size) }.getOrNull(); artHash = m.artHash }
+                if (m.queueHash == 0) { queue = null; qHash = 0 } else if (m.queue != null) { queue = m.queue; qHash = m.queueHash }
+                val lyr = car.feed(m.title, m.album, m.durMs, m.playing, m.displayTitle, m.displaySubtitle, now)
+                _cap.value = Cap(m, art, queue, false, true, lyr, ArrayList(car.history), car.realTitle, now)
+            }
+        }
+    }
+
+    private val ctlExec = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "player-ctl").apply { isDaemon = true } }
+    /** 抓取播放的控制（后台线程发 Binder，不卡界面）；结果 MediaCmd.VIA_* 记日志，-1 = 注入服务不支持 / 没在变声 */
+    fun ctl(cmd: Int, arg: Long = 0L, s: String = "") {
+        ctlExec.execute {
+            val r = MicInjector.mediaCtl(prefer, cmd, arg, s)
+            if (r != MediaCmd.VIA_SESSION) L.i("播放器卡片：控制 $cmd → ${when (r) { MediaCmd.VIA_KEY -> "系统媒体键"; -1 -> "注入服务不支持或没在变声"; else -> "失败" }}")
+            try { Thread.sleep(250) } catch (_: InterruptedException) {}
+            pollOnce()
+        }
+    }
+
+    // ---- 歌词 ----
+    @Volatile private var cur: TrackRef? = null
+    private val resolving = HashSet<String>()
+
+    /** 当前曲目（卡片每次重组 / 悬浮窗刷新时调用；同一首不重复解析） */
+    fun track(t: TrackRef?, carLines: Boolean = false) {
+        if (!::app.isInitialized) return
+        if (t == null || (t.title.isBlank() && t.accId.isEmpty())) { cur = null; if (_lyrics.value.key.isNotEmpty()) _lyrics.value = LyricState("", null, L_NONE, false, ""); return }
+        val k = t.key + "|" + t.accId
+        val same = cur?.let { it.key + "|" + it.accId } == k
+        cur = t
+        val v = _lyrics.value
+        if (same && v.key == k && (v.source == L_MANUAL || carLines == (v.source == L_CAR))) return
+        if (carLines) {
+            // 车载歌词：手动选过 .lrc 的仍以手动的为准
+            val man = LyricStore.manual(app, t.title, t.artist)
+            _lyrics.value = if (man != null) LyricState(k, man, L_MANUAL, false, "") else LyricState(k, null, L_CAR, false, "")
+            return
+        }
+        resolve(t, false)
+    }
+
+    private fun resolve(t: TrackRef, force: Boolean) {
+        val k = t.key + "|" + t.accId
+        LyricStore.manual(app, t.title, t.artist)?.let { _lyrics.value = LyricState(k, it, L_MANUAL, false, ""); return }
+        if (t.accId.isNotEmpty()) AccMeta.lyrics(app, t.accId)?.let { _lyrics.value = LyricState(k, it, L_EMBED, false, ""); return }
+        LyricStore.online(app, t.title, t.artist)?.let { _lyrics.value = LyricState(k, it, L_ONLINE, false, ""); return }
+        if (!_onlineOn.value || t.title.isBlank()) { _lyrics.value = LyricState(k, null, L_NONE, false, ""); return }
+        if (!force && LyricStore.recentMiss(app, t.title, t.artist)) { _lyrics.value = LyricState(k, null, L_NONE, false, tr("在线没有找到这首歌的歌词")); return }
+        synchronized(resolving) { if (!resolving.add(k)) return }
+        _lyrics.value = LyricState(k, null, L_NONE, true, "")
+        Thread({
+            val r = runCatching { LrcLib.find(t.title, t.artist, t.album, t.durMs) }
+            synchronized(resolving) { resolving.remove(k) }
+            val text = r.getOrNull()
+            if (text != null) LyricStore.saveOnline(app, t.title, t.artist, text) else if (r.isSuccess) LyricStore.markMiss(app, t.title, t.artist)
+            val c = cur
+            if (c != null && c.key + "|" + c.accId == k) _lyrics.value = when {
+                text != null -> LyricState(k, Lrc.parse(text), L_ONLINE, false, "")
+                r.isFailure -> LyricState(k, null, L_NONE, false, tr("在线查找歌词失败：{0}", r.exceptionOrNull()?.message ?: "?"))
+                else -> LyricState(k, null, L_NONE, false, tr("在线没有找到这首歌的歌词"))
+            }
+        }, "lrclib").apply { isDaemon = true; start() }
+    }
+
+    /** 用户为当前曲目选了一个 .lrc（SAF）：按「歌名 + 歌手」记住 */
+    fun pickLrc(ctx: Context, uri: Uri): String? {
+        val t = cur ?: return tr("没有正在播放的曲目")
+        val text = runCatching { ctx.contentResolver.openInputStream(uri)?.use { LyricStore.decode(it.readBytes().let { b -> if (b.size > (2 shl 20)) b.copyOf(2 shl 20) else b }) } }.getOrNull()
+            ?: return tr("读不了这个文件")
+        val l = Lrc.parse(text)
+        if (l.isEmpty) return tr("这个文件里没有歌词")
+        LyricStore.saveManual(ctx, t.title, t.artist, text)
+        _lyrics.value = LyricState(t.key + "|" + t.accId, l, L_MANUAL, false, "")
+        return null
+    }
+    /** 取消手动选的 .lrc */
+    fun clearManual(ctx: Context) { val t = cur ?: return; LyricStore.clearManual(ctx, t.title, t.artist); resolve(t, false) }
+
+    private const val K_ONLINE = "lyric_online"
+}
+
+/** 歌词缓存：files/lyrics/<key>.m.lrc（手动选的）、<key>.o.lrc（在线结果）、<key>.miss（在线没找到的时间） */
+object LyricStore {
+    fun key(title: String, artist: String): String {
+        val md = MessageDigest.getInstance("SHA-1").digest((title.trim().lowercase() + "\u0001" + artist.trim().lowercase()).toByteArray())
+        return md.take(10).joinToString("") { "%02x".format(it) }
+    }
+    private fun dir(ctx: Context) = File(ctx.filesDir, "lyrics").apply { mkdirs() }
+    private fun f(ctx: Context, t: String, a: String, ext: String) = File(dir(ctx), key(t, a) + ext)
+    fun manual(ctx: Context, t: String, a: String): Lyrics? = read(f(ctx, t, a, ".m.lrc"))
+    fun online(ctx: Context, t: String, a: String): Lyrics? = read(f(ctx, t, a, ".o.lrc"))
+    fun saveManual(ctx: Context, t: String, a: String, text: String) = f(ctx, t, a, ".m.lrc").writeText(text)
+    fun clearManual(ctx: Context, t: String, a: String) { f(ctx, t, a, ".m.lrc").delete() }
+    fun saveOnline(ctx: Context, t: String, a: String, text: String) { f(ctx, t, a, ".o.lrc").writeText(text); f(ctx, t, a, ".miss").delete() }
+    fun markMiss(ctx: Context, t: String, a: String) = f(ctx, t, a, ".miss").writeText(System.currentTimeMillis().toString())
+    /** 一天内查过没找到就不再查（用户关掉再打开在线查找时强制重查） */
+    fun recentMiss(ctx: Context, t: String, a: String): Boolean =
+        runCatching { System.currentTimeMillis() - f(ctx, t, a, ".miss").readText().toLong() < 24 * 3600_000L }.getOrDefault(false)
+    private fun read(f: File): Lyrics? = if (!f.isFile) null else runCatching { Lrc.parse(f.readText()) }.getOrNull()?.takeIf { !it.isEmpty }
+    /** 文本解码：UTF-8（含 BOM）/ UTF-16（BOM）；UTF-8 解不通时按 GB18030（不少中文 .lrc 是 GBK） */
+    fun decode(b: ByteArray): String {
+        if (b.size >= 2 && (b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte() || b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte())) return String(b, Charsets.UTF_16)
+        val dec = Charsets.UTF_8.newDecoder()
+        return runCatching { dec.decode(java.nio.ByteBuffer.wrap(b)).toString() }.getOrElse { String(b, charset("GB18030")) }.removePrefix("\uFEFF")
+    }
+}
+
+/** LRCLIB（https://lrclib.net，开放 API，无需密钥）：先 /api/get（标题 + 歌手 + 专辑 + 时长精确匹配），没有再 /api/search 按时长 ±3 s 挑一条；优先同步歌词 */
+object LrcLib {
+    private const val BASE = "https://lrclib.net"
+    @Volatile private var retryAfter = 0L
+
+    /** 返回 LRC / 纯文本歌词；没找到 null；网络错误 / 限流抛异常 */
+    fun find(title: String, artist: String, album: String, durMs: Long): String? {
+        if (System.currentTimeMillis() < retryAfter) throw java.io.IOException(tr("请求太频繁，稍后再试"))
+        val sec = (durMs / 1000).toInt()
+        if (artist.isNotBlank()) {
+            val q = StringBuilder("/api/get?track_name=").append(enc(title)).append("&artist_name=").append(enc(artist))
+            if (album.isNotBlank()) q.append("&album_name=").append(enc(album))
+            if (sec in 1..3600) q.append("&duration=").append(sec)
+            get(q.toString())?.let { pick(JSONObject(it))?.let { l -> return l } }
+        }
+        val q = StringBuilder("/api/search?track_name=").append(enc(title))
+        if (artist.isNotBlank()) q.append("&artist_name=").append(enc(artist))
+        val arr = org.json.JSONArray(get(q.toString()) ?: return null)
+        var best: String? = null; var bestScore = Int.MAX_VALUE
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val l = pick(o) ?: continue
+            val d = if (sec > 0) kotlin.math.abs(o.optDouble("duration", 0.0).toInt() - sec) else 0
+            if (sec > 0 && d > 3) continue
+            val score = d * 2 + if (o.optString("syncedLyrics", "").isNotBlank()) 0 else 1
+            if (score < bestScore) { bestScore = score; best = l }
+        }
+        return best
+    }
+    private fun pick(o: JSONObject): String? {
+        if (o.optBoolean("instrumental", false)) return null
+        val s = o.optString("syncedLyrics", "").takeIf { it.isNotBlank() && it != "null" }
+        return s ?: o.optString("plainLyrics", "").takeIf { it.isNotBlank() && it != "null" }
+    }
+    private fun enc(s: String) = URLEncoder.encode(s.trim(), "UTF-8")
+    private fun get(path: String): String? {
+        val c = (URL(BASE + path).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10000; readTimeout = 15000
+            setRequestProperty("User-Agent", "MicMask/${BuildConfig.VERSION_NAME} (https://github.com/Taocrypt/MicMask)")
+        }
+        try {
+            val code = c.responseCode
+            if (code == 404) return null
+            if (code == 429 || code == 503) {
+                val ra = c.getHeaderField("Retry-After")?.toLongOrNull() ?: 60L
+                retryAfter = System.currentTimeMillis() + ra * 1000 + (ra * 300 * Math.random()).toLong()
+                throw java.io.IOException(tr("请求太频繁，稍后再试"))
+            }
+            if (code !in 200..299) throw java.io.IOException("HTTP $code")
+            return c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+        } finally { c.disconnect() }
+    }
+}
+
+/**
+ * 导入伴奏的元数据（导入时读一次，存 files/acc/<id>.meta / <id>.jpg / <id>.lrc）：MediaMetadataRetriever 取标题 / 歌手 / 专辑 / 内嵌封面（缩到 256 px），
+ * 内嵌歌词自己解析文件头（[EmbeddedLyrics]），没有就试同目录同名 .lrc（只在文件 Uri 或能直接打开同目录文档时成功）。
+ */
+object AccMeta {
+    class Meta(val title: String, val artist: String, val album: String)
+    private val cache = HashMap<String, Meta?>()
+    private val artCache = HashMap<String, Bitmap?>()
+
+    private fun dir(ctx: Context) = File(ctx.filesDir, "acc")
+    fun capture(ctx: Context, id: String, uri: Uri, fileName: String) {
+        val d = dir(ctx).apply { mkdirs() }
+        val mmr = android.media.MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(ctx, uri)
+            val o = JSONObject()
+            o.put("title", mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty().trim())
+            o.put("artist", (mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?: mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)).orEmpty().trim())
+            o.put("album", mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty().trim())
+            File(d, "$id.meta").writeText(o.toString())
+            mmr.embeddedPicture?.let { pic ->
+                val b = BitmapFactory.decodeByteArray(pic, 0, pic.size) ?: return@let
+                val sc = minOf(1f, MediaNow.ART_PX.toFloat() / maxOf(b.width, b.height, 1))
+                val s = if (sc < 1f) Bitmap.createScaledBitmap(b, (b.width * sc).toInt().coerceAtLeast(1), (b.height * sc).toInt().coerceAtLeast(1), true) else b
+                File(d, "$id.jpg").outputStream().use { s.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            }
+        } catch (e: Exception) { L.w("伴奏元数据读取失败（$fileName）：${e.message}") } finally { runCatching { mmr.release() } }
+        // 歌词：内嵌（读文件头 8 MB）→ 同目录同名 .lrc
+        val emb = runCatching { ctx.contentResolver.openInputStream(uri)?.use { s -> readUpTo(s, 8 shl 20) }?.let { EmbeddedLyrics.extract(it) } }.getOrNull()
+        val lrc = emb ?: siblingLrc(ctx, uri, fileName)
+        if (lrc != null && !Lrc.parse(lrc).isEmpty) File(d, "$id.lrc").writeText(lrc)
+        synchronized(cache) { cache.remove(id); artCache.remove(id) }
+    }
+    private fun readUpTo(s: java.io.InputStream, max: Int): ByteArray {
+        val o = java.io.ByteArrayOutputStream(); val buf = ByteArray(64 * 1024); var n = 0
+        while (n < max) { val r = s.read(buf, 0, minOf(buf.size, max - n)); if (r <= 0) break; o.write(buf, 0, r); n += r }
+        return o.toByteArray()
+    }
+    private fun siblingLrc(ctx: Context, uri: Uri, fileName: String): String? {
+        val base = fileName.substringBeforeLast('.', fileName)
+        runCatching {
+            if (uri.scheme == "file") { val f = File(File(uri.path!!).parentFile, "$base.lrc"); if (f.isFile) return LyricStore.decode(f.readBytes()) }
+            if (android.provider.DocumentsContract.isDocumentUri(ctx, uri)) {
+                val docId = android.provider.DocumentsContract.getDocumentId(uri)
+                if (docId.contains('/')) {
+                    val sib = docId.substringBeforeLast('/') + "/" + base + ".lrc"
+                    val u = android.provider.DocumentsContract.buildDocumentUri(uri.authority, sib)
+                    ctx.contentResolver.openInputStream(u)?.use { return LyricStore.decode(readUpTo(it, 2 shl 20)) }
+                }
+            }
+        }
+        return null
+    }
+    fun get(ctx: Context, id: String): Meta? = synchronized(cache) {
+        cache.getOrPut(id) { runCatching { JSONObject(File(dir(ctx), "$id.meta").readText()).let { Meta(it.optString("title"), it.optString("artist"), it.optString("album")) } }.getOrNull() }
+    }
+    fun art(ctx: Context, id: String): Bitmap? = synchronized(artCache) {
+        artCache.getOrPut(id) { File(dir(ctx), "$id.jpg").takeIf { it.isFile }?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() } }
+    }
+    fun lyrics(ctx: Context, id: String): Lyrics? = File(dir(ctx), "$id.lrc").takeIf { it.isFile }?.let { runCatching { Lrc.parse(it.readText()) }.getOrNull() }?.takeIf { !it.isEmpty }
+    fun delete(ctx: Context, id: String) { for (e in listOf(".meta", ".jpg", ".lrc")) File(dir(ctx), id + e).delete(); synchronized(cache) { cache.remove(id) }; synchronized(artCache) { artCache.remove(id) } }
+}

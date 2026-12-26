@@ -1,0 +1,114 @@
+package com.taocrypt.micmask
+
+import com.taocrypt.micmask.inject.MediaNow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+
+/** 播放器卡片：LRC 解析、车载歌词检测、内嵌歌词解析、队列窗口 */
+class LyricsTest {
+    @Test fun lrcParse() {
+        val l = Lrc.parse("\uFEFF[ti:歌]\n[ar:人]\n[offset:+500]\n[00:01.50][00:10.00]第一句\n[00:05.2]第二句\n[01:02.345]第三句\n")
+        assertTrue(l.synced)
+        assertEquals(listOf(1000L, 4700L, 9500L, 61845L), l.lines.map { it.ms })
+        assertEquals("第一句", l.lines[0].text); assertEquals("第二句", l.lines[1].text); assertEquals("第一句", l.lines[2].text)
+        assertEquals(-1, l.indexAt(500)); assertEquals(1, l.indexAt(5000)); assertEquals(3, l.indexAt(999999))
+        val p = Lrc.parse("\n\n第一行\n\n第二行\n\n")
+        assertFalse(p.synced); assertEquals(listOf("第一行", "", "第二行"), p.lines.map { it.text }); assertEquals(-1, p.indexAt(1000))
+        assertTrue(Lrc.parse("[ar:x]\n").isEmpty)
+        // 往返
+        assertEquals(l.lines.map { it.ms / 10 }, Lrc.parse(l.toLrc()).lines.map { it.ms / 10 })
+    }
+
+    @Test fun carLyric() {
+        val c = CarLyric()
+        var t = 0L
+        assertFalse(c.feed("真歌名", "专辑", 200_000, true, "", "", t))
+        assertEquals("真歌名", c.realTitle)
+        // 逐句换 TITLE（间隔 3 s）
+        for ((i, line) in listOf("第一句歌词", "第二句歌词", "第三句歌词", "第四句歌词").withIndex()) { t += 3000; c.feed(line, "专辑", 200_000, true, "", "", t); if (i < 2) assertFalse(c.active) }
+        assertTrue(c.active)
+        assertEquals("真歌名", c.realTitle)
+        assertEquals("第四句歌词", c.history.last())
+        // 换歌（时长变）→ 退出歌词模式
+        t += 3000; assertFalse(c.feed("下一首", "专辑", 180_000, true, "", "", t)); assertEquals("下一首", c.realTitle)
+        // 暂停时改 TITLE 不计数；间隔太短（< 1 s）不计数
+        val d = CarLyric(); var u = 0L
+        d.feed("A", "x", 1000, false, "", "", u)
+        for (k in 0 until 5) { u += 3000; d.feed("A$k", "x", 1000, false, "", "", u) }
+        assertFalse(d.active)
+        for (k in 0 until 5) { u += 300; d.feed("B$k", "x", 1000, true, "", "", u) }
+        assertFalse(d.active)
+        // 显示标题与 TITLE 不同 → 用显示标题当真歌名
+        val e = CarLyric(); var w = 0L
+        e.feed("s", "al", 1000, true, "", "", w)
+        for (k in 0 until 4) { w += 2000; e.feed("句$k", "al", 1000, true, "歌名X", "", w) }
+        assertTrue(e.active); assertEquals("歌名X", e.realTitle)
+    }
+
+    private fun be32(o: ByteArrayOutputStream, v: Int) { o.write(v ushr 24); o.write(v ushr 16); o.write(v ushr 8); o.write(v) }
+    private fun le32(o: ByteArrayOutputStream, v: Int) { o.write(v); o.write(v ushr 8); o.write(v ushr 16); o.write(v ushr 24) }
+    private fun syncsafe(v: Int) = byteArrayOf((v ushr 21 and 0x7f).toByte(), (v ushr 14 and 0x7f).toByte(), (v ushr 7 and 0x7f).toByte(), (v and 0x7f).toByte())
+
+    @Test fun embeddedId3Uslt() {
+        val text = "[00:01.00]你好\n[00:02.00]世界"
+        val fr = ByteArrayOutputStream().apply { write(3); write("chi".toByteArray()); write(0); write(text.toByteArray(Charsets.UTF_8)) }.toByteArray()
+        val frames = ByteArrayOutputStream().apply {
+            write("TIT2".toByteArray()); write(syncsafe(3)); write(0); write(0); write(byteArrayOf(3, 'a'.code.toByte(), 'b'.code.toByte()))
+            write("USLT".toByteArray()); write(syncsafe(fr.size)); write(0); write(0); write(fr)
+        }.toByteArray()
+        val f = ByteArrayOutputStream().apply { write("ID3".toByteArray()); write(4); write(0); write(0); write(syncsafe(frames.size + 20)); write(frames); write(ByteArray(20)) }.toByteArray()
+        assertEquals(text, EmbeddedLyrics.extract(f))
+        // UTF-16（带 BOM）v2.3
+        val fr16 = ByteArrayOutputStream().apply { write(1); write("eng".toByteArray()); write(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0, 0)); write("\uFEFF歌词".toByteArray(Charsets.UTF_16LE)) }.toByteArray()
+        val f3 = ByteArrayOutputStream().apply { write("ID3".toByteArray()); write(3); write(0); write(0)
+            val body = ByteArrayOutputStream().apply { write("USLT".toByteArray()); be32(this, fr16.size); write(0); write(0); write(fr16) }.toByteArray()
+            write(syncsafe(body.size)); write(body) }.toByteArray()
+        assertEquals("歌词", EmbeddedLyrics.extract(f3))
+    }
+
+    @Test fun embeddedId3Sylt() {
+        val fr = ByteArrayOutputStream().apply {
+            write(3); write("chi".toByteArray()); write(2); write(1); write(0)   // UTF-8、毫秒、歌词、空描述
+            write("一".toByteArray()); write(0); be32(this, 1500)
+            write("二".toByteArray()); write(0); be32(this, 62000)
+        }.toByteArray()
+        val f = ByteArrayOutputStream().apply { write("ID3".toByteArray()); write(4); write(0); write(0)
+            val body = ByteArrayOutputStream().apply { write("SYLT".toByteArray()); write(syncsafe(fr.size)); write(0); write(0); write(fr) }.toByteArray()
+            write(syncsafe(body.size)); write(body) }.toByteArray()
+        val l = Lrc.parse(EmbeddedLyrics.extract(f)!!)
+        assertEquals(listOf(1500L, 62000L), l.lines.map { it.ms }); assertEquals("二", l.lines[1].text)
+    }
+
+    @Test fun embeddedFlacAndMp4() {
+        val vc = ByteArrayOutputStream().apply {
+            val vendor = "ref".toByteArray(); le32(this, vendor.size); write(vendor); le32(this, 2)
+            for (c in listOf("TITLE=t", "UNSYNCEDLYRICS=纯文本歌词")) { val b = c.toByteArray(); le32(this, b.size); write(b) }
+        }.toByteArray()
+        val flac = ByteArrayOutputStream().apply {
+            write("fLaC".toByteArray())
+            write(0); write(0); write(0); write(34); write(ByteArray(34))          // STREAMINFO
+            write(0x84); write(vc.size ushr 16); write(vc.size ushr 8); write(vc.size); write(vc)   // 最后一块 VORBIS_COMMENT
+        }.toByteArray()
+        assertEquals("纯文本歌词", EmbeddedLyrics.extract(flac))
+        fun atom(t: String, body: ByteArray) = ByteArrayOutputStream().apply { be32(this, body.size + 8); write(t.toByteArray(Charsets.ISO_8859_1)); write(body) }.toByteArray()
+        val data = ByteArrayOutputStream().apply { be32(this, 1); be32(this, 0); write("MP4 歌词".toByteArray()) }.toByteArray()
+        val lyr = atom("\u00A9lyr", atom("data", data))
+        val meta = atom("meta", ByteArray(4) + atom("hdlr", ByteArray(25)) + atom("ilst", lyr))
+        val mp4 = atom("ftyp", "M4A ".toByteArray() + ByteArray(4)) + atom("moov", atom("udta", meta))
+        assertEquals("MP4 歌词", EmbeddedLyrics.extract(mp4))
+        assertNull(EmbeddedLyrics.extract(ByteArray(100)))
+    }
+
+    @Test fun queueWindow() {
+        val l = (0 until 300).toList()
+        assertEquals(l.subList(0, 101), MediaNow.window(l, 10))
+        assertEquals(l.subList(100, 201), MediaNow.window(l, 150))
+        assertEquals(l.subList(199, 300), MediaNow.window(l, 299))
+        assertEquals(l.subList(0, 101), MediaNow.window(l, -1))
+        assertEquals(listOf(1, 2), MediaNow.window(listOf(1, 2), 0))
+    }
+}

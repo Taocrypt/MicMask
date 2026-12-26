@@ -86,6 +86,8 @@ class ConsoleFloatService : Service() {
     private var panel: View? = null
     private var expanded = false
     private var page = 0
+    /** 播放器卡片：悬浮窗停在伴奏页且抓取播放中时占用 PlayerHub 轮询 */
+    private var hubHeld = false
     /** 主控页通道条改的是：0 通道推子、1 送发送、2 送耳返 */
     private var edit = 0
     private var ballSide = 1
@@ -150,6 +152,7 @@ class ConsoleFloatService : Service() {
     private val shyL: () -> Unit = { if (root != null) OverlayShy.apply(wm, root, lp) }
 
     private fun remove() {
+        if (hubHeld) { PlayerHub.release(); hubHeld = false }
         OverlayShy.unlisten(shyL)
         h.removeCallbacksAndMessages(null); ph.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(screenRx) }
@@ -682,6 +685,23 @@ class ConsoleFloatService : Service() {
         col.addView(srcRow)
         val info = tv("", 11f, SUB).apply { setSingleLine(false); maxLines = 3; setPadding(0, dp(6f), 0, dp(4f)) }
         col.addView(info)
+        // 精简播放器：小封面 + 歌名（· 歌手）+ 当前歌词行；抓取播放时下面再有上一首 / 播放暂停 / 下一首（导入文件用下面原有的控制行）
+        val mini = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2f), 0, dp(4f)) }
+        val cover = android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP; clipToOutline = true
+            background = GradientDrawable().apply { cornerRadius = dp(6f).toFloat(); setColor(TRACK) } }
+        val miniT = tv("", 12f, TXT).apply { setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END }
+        val miniL = tv("", 12f, ACCENT).apply { setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END }
+        val miniCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(miniT); addView(miniL) }
+        mini.addView(cover, LinearLayout.LayoutParams(dp(40f), dp(40f)))
+        mini.addView(miniCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8f) })
+        col.addView(mini)
+        val capCtl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2f), 0, dp(4f)) }
+        val cPrev = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PREV, tr("上一首"), dp(28f)) { PlayerHub.ctl(com.taocrypt.micmask.inject.MediaCmd.PREV) }
+        val cPlay = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PLAY, tr("播放"), dp(32f)) { PlayerHub.ctl(com.taocrypt.micmask.inject.MediaCmd.TOGGLE) }
+        val cNext = IconBtn(com.taocrypt.micmask.ui2.AccIcons.NEXT, tr("下一首"), dp(28f)) { PlayerHub.ctl(com.taocrypt.micmask.inject.MediaCmd.NEXT) }
+        for (v in listOf(cPrev, cPlay, cNext)) capCtl.addView(v, LinearLayout.LayoutParams(v.sz, v.sz).apply { rightMargin = dp(6f) })
+        col.addView(capCtl)
+        var miniArt: android.graphics.Bitmap? = null
         // 导入：列表 + 控制
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(list)
@@ -745,6 +765,40 @@ class ConsoleFloatService : Service() {
                 else -> tr("伴奏关闭")
             }
             val imp = src == 2 && s != null && s.accItems.isNotEmpty()
+            // 精简播放器（抓取：注入进程的当前播放，悬浮窗停在伴奏页时每秒读一次；导入：导入时读出的文件信息）
+            val capOn = src == 1 && s != null && s.liveOn && page == 1 && root != null
+            if (capOn != hubHeld) { if (capOn) PlayerHub.acquire(this) else PlayerHub.release(); hubHeld = capOn }
+            val c = if (src == 1) PlayerHub.cap.value else null
+            val lyr = PlayerHub.lyrics.value
+            var art: android.graphics.Bitmap? = null; var title = ""; var line = ""
+            if (src == 1 && c?.now != null) {
+                val n: com.taocrypt.micmask.inject.MediaNow = c.now
+                art = c.art; title = listOf(if (c.carLyric) c.realTitle else n.title.ifBlank { n.displayTitle }, n.artist).filter { it.isNotBlank() }.joinToString(" · ")
+                PlayerHub.track(PlayerHub.TrackRef(1, n.pkg, if (c.carLyric) c.realTitle else n.title.ifBlank { n.displayTitle }, n.artist.ifBlank { n.albumArtist }, n.album, n.durMs), carLines = c.carLyric)
+                line = if (lyr.lyrics != null) lyr.lyrics.lines.getOrNull(lyr.lyrics.indexAt(n.posNow(android.os.SystemClock.elapsedRealtime())))?.text.orEmpty()
+                    else if (c.carLyric) c.carLines.lastOrNull().orEmpty() else ""
+                cPlay.set(if (n.playing) com.taocrypt.micmask.ui2.AccIcons.PAUSE else com.taocrypt.micmask.ui2.AccIcons.PLAY, if (n.playing) tr("暂停") else tr("播放"), primary = true)
+            } else if (imp) {
+                val item = s.accItems.firstOrNull { it.id == s.accCur }
+                if (item != null) {
+                    val meta = AccMeta.get(this, item.id)
+                    art = AccMeta.art(this, item.id)
+                    val t0 = meta?.title?.ifBlank { null } ?: item.name.substringBeforeLast('.', item.name)
+                    title = listOf(t0, meta?.artist.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
+                    PlayerHub.init(this)
+                    PlayerHub.track(PlayerHub.TrackRef(2, item.id, t0, meta?.artist.orEmpty(), meta?.album.orEmpty(), item.lenMs.toLong(), accId = item.id))
+                    val pms = vm()?.accPlay(mt)?.posMs ?: 0
+                    line = lyr.lyrics?.let { l -> l.lines.getOrNull(l.indexAt(pms.toLong()))?.text }.orEmpty()
+                }
+            }
+            if (src == 1 && c != null && c.old) { title = tr("变声服务版本过旧，需重启变声服务才能控制播放器"); line = "" }
+            else if (src == 1 && c?.now == null && s?.liveOn == true) title = tr("没有检测到正在播放的媒体")
+            mini.visibility = if ((src == 1 && s?.liveOn == true) || imp) View.VISIBLE else View.GONE
+            capCtl.visibility = if (src == 1 && s?.liveOn == true) View.VISIBLE else View.GONE
+            for (b in listOf(cPrev, cPlay, cNext)) { b.isEnabled = c != null && !c.old && c.connected; b.alpha = if (b.isEnabled) 1f else 0.4f }
+            miniT.text = title; miniL.text = line; miniL.visibility = if (line.isBlank()) View.GONE else View.VISIBLE
+            if (art !== miniArt) { miniArt = art; if (art != null) cover.setImageBitmap(art) else cover.setImageDrawable(null) }
+            cover.visibility = if (art != null) View.VISIBLE else View.GONE
             list.visibility = if (imp) View.VISIBLE else View.GONE; ctl.visibility = list.visibility; progRow.visibility = list.visibility
             vol.parent.let { (it as View).visibility = list.visibility }
             trim.parent.let { (it as View).visibility = if (src != 0) View.VISIBLE else View.GONE }

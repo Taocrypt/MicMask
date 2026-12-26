@@ -284,6 +284,17 @@ class InjectorService : Binder {
                 accMonOnlyPref = on
                 reply?.writeInt(1)
             }
+            // 播放器卡片（伴奏 = 抓取播放）：12 = 控制 (String 偏好包名, int 命令 MediaCmd, long 参数, String 参数) → int 方式；
+            // 13 = 当前播放快照 (String 偏好包名, int App 已有封面哈希, int App 已有队列哈希) → MediaNow 线格式。旧注入进程不认识 → 应答只有 magic
+            12 -> {
+                val pkg = data.readString().orEmpty(); val cmd = data.readInt(); val arg = data.readLong(); val sa = data.readString().orEmpty()
+                val r = mediaPeek.control(pkg, cmd, arg, sa)
+                reply?.writeInt(r)
+            }
+            13 -> {
+                val pkg = data.readString().orEmpty(); val ha = data.readInt(); val hq = data.readInt()
+                if (reply != null) runCatching { mediaPeek.write(reply, pkg, ha, hq) }.onFailure { slog('W', "播放器卡片：读取当前播放失败：${it.message}") }
+            }
             // test19：10 = 实验「关闭对方录音的系统降噪 / 回声消除」开关 on(int)；诊断日志在伴奏来源 = 抓取时总是记录
             10 -> {
                 val on = data.readInt() == 1
@@ -457,6 +468,8 @@ class InjectorService : Binder {
         paused.removeAll(playing)
         return playing to paused
     }
+    /** 播放器卡片：当前播放读取与控制（TX_MIX op 12 / 13） */
+    private val mediaPeek by lazy { MediaPeek({ mediaControllers() }, { am }) { lv, msg -> slog(lv, msg) } }
     /** shell 有 MEDIA_CONTENT_CONTROL 时能拿到；拿不到 = 空表（续播退回 cmd media_session / 媒体键） */
     private fun mediaControllers(): List<android.media.session.MediaController> = runCatching {
         val msm = (shellCtx ?: ctx)?.getSystemService(Context.MEDIA_SESSION_SERVICE) as? android.media.session.MediaSessionManager
