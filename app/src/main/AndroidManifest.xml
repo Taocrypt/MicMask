@@ -257,6 +257,18 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/crash_paths" />
         </provider>
+        <!-- fb-crash-2240：WorkManager（LiteRT 间接依赖，MicMask 不用）不在启动时自动初始化；数据库文件权限坏了也不会让 App 打不开。
+             需要时按需初始化，配置由 MicMaskApp（Configuration.Provider）提供 -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
     </application>
 
 </manifest>

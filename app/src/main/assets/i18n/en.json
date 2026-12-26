@@ -3608,5 +3608,6 @@
   "语音识别录音读不到声音，已自动换成通话录音": "The voice-recognition mic source gives no audio on this device; switched to call recording automatically",
   "语音识别录音读不到声音，已自动换回原录音方式": "The voice-recognition mic source gives no audio on this device; switched back to the original recording mode automatically",
   "麦克风这条录音方式读不到声音，正在换录音方式": "This mic recording mode gives no audio; switching to another recording mode",
-  "本机不支持抓取，请用导入": "Capture isn't supported on this device; please use Import"
+  "本机不支持抓取，请用导入": "Capture isn't supported on this device; please use Import",
+  "数据目录异常，请清除数据或重装": "The app data directory is damaged; please clear the app's data or reinstall"
 }

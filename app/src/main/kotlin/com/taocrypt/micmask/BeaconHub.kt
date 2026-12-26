@@ -343,10 +343,24 @@ object BeaconHub {
 }
 
 /** 应用入口：只在主进程初始化 Beacon（Shizuku shell 进程用 app_process 启动，不会创建 Application） */
-class MicMaskApp : Application() {
+class MicMaskApp : Application(), androidx.work.Configuration.Provider {
+    /**
+     * fb-crash-2240：WorkManager 按需初始化时用的配置。初始化出错（数据库打不开等）只记日志，不再抛
+     * 「The file system on the device is in a bad state」把进程带崩
+     */
+    override val workManagerConfiguration: androidx.work.Configuration
+        get() = androidx.work.Configuration.Builder()
+            .setInitializationExceptionHandler { t ->
+                runCatching { L.init(this) }
+                L.e("WorkManager 初始化失败（应用数据目录异常），已忽略，不影响变声", t)
+            }
+            .build()
+
     override fun onCreate() {
         super.onCreate()
         if (!BeaconHub.isMainProcess(this)) return
+        // fb-crash-2240：no_backup 下 WorkManager 数据库不可读 → 删掉重建；删不掉首页提示
+        runCatching { WorkDbGuard.run(this) }
         // 崩溃守护最先装：未捕获异常记录器 + 整理上次的原生崩溃 / ANR（只用框架 API，不会拖垮启动）
         runCatching { CrashGuard.onAppCreate(this) }
         runCatching { BeaconHub.init(this) }.onFailure { android.util.Log.w("MicMask", "Beacon init", it) }

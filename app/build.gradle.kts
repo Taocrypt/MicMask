@@ -156,6 +156,9 @@ dependencies {
     // 版本与 perftest-1.3 实测一致（K70 至尊版 MT6989 / 2506BPN68G MT6991 都跑通）。flatbuffers-java 用来在手机上直接写 .tflite。
     implementation("com.google.ai.edge.litert:litert:2.4.2")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.2")
+    // fb-crash-2240：WorkManager 由 LiteRT（ai-delivery → asset-delivery）间接带进来，MicMask 自己不用。显式依赖同版本 2.9.1，
+    // 只为让 MicMaskApp 实现 Configuration.Provider（清单里去掉了启动自动初始化，改按需初始化 + 只记日志的初始化异常处理）
+    implementation("androidx.work:work-runtime:2.9.1")
     implementation("com.google.flatbuffers:flatbuffers-java:24.3.25")
     // 传音 MicMask 自有协议的 Opus 编解码：Concentus（libopus 纯 Java 移植，BSD-3-Clause），电脑版共用
     implementation("io.github.jaredmdobson:concentus:1.0.2")

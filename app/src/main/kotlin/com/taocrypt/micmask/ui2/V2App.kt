@@ -1106,6 +1106,11 @@ private fun PresetBar(vm: MainViewModel, st: UiState, mode: Int, builtins: List<
 // ------------------------------------------------------------------ 变声（AI / 音调 双模式）
 
 private fun LazyListScope.voicePage(vm: MainViewModel, st: UiState, open: (String) -> Unit) {
+    // fb-crash-2240：WorkManager 数据库不可读且删不掉
+    if (com.taocrypt.micmask.WorkDbGuard.broken) item(key = "workdb_broken") {
+        Text("⚠ " + tr("数据目录异常，请清除数据或重装"), Modifier.fillMaxWidth().padding(PagePad).padding(top = 8.dp),
+            fontSize = 14.sp, color = MiuixTheme.colorScheme.error)
+    }
     if (com.taocrypt.micmask.BeaconHub.banners.isNotEmpty()) item(key = "beacon_banners") { BeaconBanners() }
     // 推荐位 banner：复用横幅样式，排在公告横幅之后，标题前自动打「推广」
     item(key = "slot_banner") { BeaconSlotBanner(st.liveOn) }
