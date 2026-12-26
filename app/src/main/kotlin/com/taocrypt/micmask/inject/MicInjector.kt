@@ -1763,7 +1763,7 @@ object MicInjector {
         return runCatching { call(InjectorService.TX_MIX, { d -> d.writeInt(13); d.writeString(prefer); d.writeInt(haveArt); d.writeInt(haveQ) }) { r ->
             if (!mixOk(r)) return@call MediaRes.None
             if (r.dataAvail() < 8) return@call MediaRes.Old
-            r.readInt()   // 版本
+            val ver = r.readInt()
             if (r.readInt() == 0) return@call MediaRes.Ok(null)
             val pkg = r.readString().orEmpty(); val title = r.readString().orEmpty(); val artist = r.readString().orEmpty(); val album = r.readString().orEmpty()
             val aa = r.readString().orEmpty(); val dt = r.readString().orEmpty(); val ds = r.readString().orEmpty()
@@ -1778,7 +1778,10 @@ object MicInjector {
                 if (qt == null) null else { val act = r.readLong(); val n = r.readInt().coerceIn(0, 2 * MediaNow.QUEUE_SIDE + 1)
                     MediaQueue(qt, act, List(n) { MediaQItem(r.readLong(), r.readString().orEmpty(), r.readString().orEmpty()) }) }
             } else null
-            MediaRes.Ok(MediaNow(pkg, title, artist, album, aa, dt, ds, dur, state, pos, speed, at, actions, ca, ah, art, qh, q))
+            // 版本 2：循环 / 随机当前模式、扩展歌词键、来源
+            var rep = -1; var shf = -1; var lyr = ""; var via = MediaNow.VIA_API
+            if (ver >= 2 && r.dataAvail() >= 12) { rep = r.readInt(); shf = r.readInt(); lyr = r.readString().orEmpty(); if (r.dataAvail() >= 4) via = r.readInt() }
+            MediaRes.Ok(MediaNow(pkg, title, artist, album, aa, dt, ds, dur, state, pos, speed, at, actions, ca, ah, art, qh, q, rep, shf, lyr, via))
         } }.getOrDefault(MediaRes.None)
     }
     /** 播放器卡片：控制（TX_MIX op 12，命令见 [MediaCmd]）；返回 MediaCmd.VIA_*，旧注入进程 / 没在变声 -1 */

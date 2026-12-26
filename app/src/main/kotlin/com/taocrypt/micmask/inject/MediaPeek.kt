@@ -24,8 +24,10 @@ import java.lang.reflect.Method
  * MediaFrameworkInitializer.getMediaServiceManager() 为 null（API 31+）：Context 级 MediaSessionManager、
  * AudioManager.dispatchMediaKeyEvent（内部 MediaSessionLegacyHelper → MediaSessionManager）都会空指针。所以：
  *  1. [initFramework]：进程启动时补调 MediaFrameworkInitializer.setMediaServiceManager(MediaServiceManager())（仅当为 null）；
- *  2. 会话：先 MediaSessionManager.getActiveSessions(null)，失败再直接调 ServiceManager.getService("media_session") 的
- *     ISessionManager.getSessions(null, userId 0) 拿 Token，自己 new MediaController（shell 有 MEDIA_CONTENT_CONTROL）；
+ *  2. 会话：先直接调 ServiceManager.getService("media_session") 的 ISessionManager.getSessions(null, userId 0) 拿 Token，自己 new MediaController
+ *     （shell 有 MEDIA_CONTENT_CONTROL，AOSP enforceMediaPermissions 先查这个权限，ComponentName 传 null 不走通知监听校验）；
+ *     失败再试 MediaSessionManager.getActiveSessions(null)；都不行就解析 `dumpsys media_session`（[DumpSess]，只有标题 / 歌手 / 专辑 / 状态 / 位置）；
+ *     循环 / 随机当前模式经 androidx 兼容会话的额外 Binder 读（[CompatSess]），会话元数据里名字含 lyric 的扩展键原样带回（车载歌词）；
  *  3. 媒体键兜底（没有会话时）：AudioManager.dispatchMediaKeyEvent → ISessionManager.dispatchMediaKeyEvent →
  *     `cmd media_session dispatch …` → `input keyevent …`。
  * 每条路径首次成功 / 首次失败各记一次日志（[OnceLog]）。
@@ -52,16 +54,14 @@ class MediaPeek(private val ctx: () -> Context?, private val am: () -> AudioMana
     private fun overloads(o: Any, name: String): List<Pair<Method, List<String>>> =
         o.javaClass.methods.filter { it.name == name }.map { it to it.parameterTypes.map { t -> t.simpleName } }
 
-    /** 当前活动媒体会话（拿不到 = 空表）；InjectorService 的续播 / 播放器状态也用这里 */
+    /**
+     * 当前活动媒体会话（拿不到 = 空表）；InjectorService 的续播 / 播放器状态也用这里。
+     * 先直接调 ISessionManager.getSessions（ph-1603 vivo A14 实测可用）；它失败才试 Context 级 MediaSessionManager.getActiveSessions
+     * （同一份日志里补设 MediaServiceManager 后它仍空指针，原因未查清，见 [initFramework]；放在第二条避免每秒先失败一次）。
+     */
     fun controllers(): List<MediaController> {
         ensureInit()
         val c = ctx() ?: return emptyList()
-        val a = runCatching {
-            val msm = c.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: error("getSystemService 返回 null")
-            msm.getActiveSessions(null)
-        }
-        if (a.isSuccess) { once.note("msm", true, "播放器卡片：会话读取走 MediaSessionManager.getActiveSessions"); return a.getOrThrow() }
-        once.note("msm", false, "播放器卡片：MediaSessionManager.getActiveSessions 不可用（${a.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }}），改用 ISessionManager.getSessions")
         val b = runCatching {
             val sm = sessionManager() ?: error("拿不到 media_session 服务")
             val (m, args) = MediaSig.choose(overloads(sm, "getSessions")) { MediaSig.sessionsArgs(it, 0) } ?: error("getSessions 签名不认识：" + overloads(sm, "getSessions").joinToString { it.second.toString() })
@@ -70,9 +70,84 @@ class MediaPeek(private val ctx: () -> Context?, private val am: () -> AudioMana
             tokens.mapNotNull { t -> runCatching { MediaController(c, t) }.getOrNull() }
         }
         val err = b.exceptionOrNull()
-        if (err == null) once.note("ism", true, "播放器卡片：会话读取走 ISessionManager.getSessions（${b.getOrThrow().size} 个会话）")
-        else once.note("ism", false, "播放器卡片：ISessionManager.getSessions 失败：${(err as? java.lang.reflect.InvocationTargetException)?.targetException?.message ?: err.message ?: err.javaClass.simpleName}")
-        return b.getOrDefault(emptyList())
+        if (err == null) { once.note("ism", true, "播放器卡片：会话读取走 ISessionManager.getSessions（${b.getOrThrow().size} 个会话）"); return b.getOrThrow() }
+        once.note("ism", false, "播放器卡片：ISessionManager.getSessions 失败（${(err as? java.lang.reflect.InvocationTargetException)?.targetException?.message ?: err.message ?: err.javaClass.simpleName}），改试 MediaSessionManager.getActiveSessions")
+        val a = runCatching {
+            val msm = c.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: error("getSystemService 返回 null")
+            msm.getActiveSessions(null)
+        }
+        if (a.isSuccess) { once.note("msm", true, "播放器卡片：会话读取走 MediaSessionManager.getActiveSessions"); return a.getOrThrow() }
+        once.note("msm", false, "播放器卡片：MediaSessionManager.getActiveSessions 也不可用（${a.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }}），改为解析 dumpsys media_session（只有标题 / 歌手 / 专辑 / 状态 / 位置）")
+        return emptyList()
+    }
+
+    // ---- androidx 兼容会话的循环 / 随机当前模式 ----
+    private class Extra(val binder: IBinder?, val at: Long)
+    private val extras = HashMap<MediaSession.Token, Extra>()
+
+    /** 向会话要 androidx 的额外 Binder（MediaControllerCompat 也是这么要的）；最多等 300 ms，没有就 30 s 内不再要 */
+    private fun extraBinder(mc: MediaController): IBinder? {
+        val tok = mc.sessionToken
+        val now = SystemClock.elapsedRealtime()
+        synchronized(extras) { extras[tok]?.let { e -> if (e.binder?.isBinderAlive == true || (e.binder == null && now - e.at < 30_000)) return e.binder } }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var got: IBinder? = null
+        runCatching {
+            mc.sendCommand(CompatSess.CMD_GET_EXTRA_BINDER, null, object : android.os.ResultReceiver(null) {
+                override fun onReceiveResult(code: Int, data: Bundle?) {
+                    got = runCatching { data?.classLoader = MediaPeek::class.java.classLoader; data?.getBinder(CompatSess.KEY_EXTRA_BINDER) }.getOrNull()
+                    latch.countDown()
+                }
+            })
+            latch.await(300, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+        val b = got
+        synchronized(extras) { if (extras.size > 16) extras.clear(); extras[tok] = Extra(b, now) }
+        once.note("extra|${mc.packageName}", b != null, if (b != null) "播放器卡片：${mc.packageName} 是 androidx 兼容会话，循环 / 随机当前模式可读" else "播放器卡片：${mc.packageName} 没给 androidx 兼容会话的额外 Binder，循环 / 随机当前模式读不到（显示上次发出的）")
+        return b
+    }
+
+    private fun txInt(b: IBinder, code: Int): Int {
+        val d = Parcel.obtain(); val r = Parcel.obtain()
+        try {
+            d.writeInterfaceToken(CompatSess.DESCRIPTOR)
+            if (!b.transact(code, d, r, 0)) return -1
+            r.readException()
+            return r.readInt()
+        } finally { d.recycle(); r.recycle() }
+    }
+
+    /** (repeat, shuffle)，读不到 -1 */
+    private fun compatModes(mc: MediaController): Pair<Int, Int> {
+        val b = runCatching { extraBinder(mc) }.getOrNull() ?: return -1 to -1
+        val rep = runCatching { txInt(b, CompatSess.TX_GET_REPEAT) }.onFailure { once.note("rep|${mc.packageName}", false, "播放器卡片：${mc.packageName} 读循环模式失败：${it.message ?: it.javaClass.simpleName}") }.getOrDefault(-1)
+        val shf = runCatching { txInt(b, CompatSess.TX_GET_SHUFFLE) }.onFailure { once.note("shf|${mc.packageName}", false, "播放器卡片：${mc.packageName} 读随机模式失败：${it.message ?: it.javaClass.simpleName}") }.getOrDefault(-1)
+        return rep to shf
+    }
+
+    /** 会话元数据里名字含 lyric 的扩展键（各家私有；标准 MediaMetadata 没有歌词键）：返回 (键, 内容) */
+    private fun lyricExt(md: MediaMetadata?): Pair<String, String>? {
+        md ?: return null
+        val keys = runCatching { md.keySet() }.getOrNull() ?: return null
+        for (k in keys) {
+            if (!k.contains("lyric", ignoreCase = true)) continue
+            val v = runCatching { md.getText(k)?.toString() }.getOrNull() ?: runCatching { md.getString(k) }.getOrNull()
+            if (!v.isNullOrBlank()) return k to v.take(64 * 1024)
+        }
+        return null
+    }
+
+    // ---- 第三条路：dumpsys media_session ----
+    private var dumpAt = 0L; private var dumpCache: List<DumpSess.Sess> = emptyList()
+    private fun dumpSessions(): List<DumpSess.Sess> {
+        val now = SystemClock.elapsedRealtime()
+        if (now - dumpAt < 2000) return dumpCache   // 进程开销大，最多 2 s 一次
+        dumpAt = now
+        val o = sh("dumpsys media_session 2>&1")
+        val r = if (o.startsWith("ERR ")) emptyList() else DumpSess.parse(o)
+        once.note("dump", r.isNotEmpty(), if (r.isNotEmpty()) "播放器卡片：会话读取走 dumpsys media_session（${r.size} 个会话，控制只能发媒体键）" else "播放器卡片：dumpsys media_session 也读不到会话：${o.take(160)}")
+        dumpCache = r
+        return r
     }
 
     fun pick(prefer: String): MediaController? {
@@ -86,7 +161,7 @@ class MediaPeek(private val ctx: () -> Context?, private val am: () -> AudioMana
     fun write(reply: Parcel, prefer: String, haveArt: Int, haveQ: Int) {
         reply.writeInt(MediaNow.VERSION)
         val mc = runCatching { pick(prefer) }.getOrNull()
-        if (mc == null) { reply.writeInt(0); return }
+        if (mc == null) { writeDump(reply, prefer); return }
         val md = runCatching { mc.metadata }.getOrNull()
         val ps = runCatching { mc.playbackState }.getOrNull()
         fun s(k: String) = runCatching { md?.getString(k) }.getOrNull().orEmpty()
@@ -123,6 +198,32 @@ class MediaPeek(private val ctx: () -> Context?, private val am: () -> AudioMana
             reply.writeString(qt); reply.writeLong(active); reply.writeInt(win.size)
             for (it in win) { reply.writeLong(it.id); reply.writeString(it.title); reply.writeString(it.sub) }
         } else reply.writeInt(-1)
+        // 版本 2：循环 / 随机当前模式、扩展歌词键、来源
+        val (rep, shf) = compatModes(mc)
+        val lx = lyricExt(md)
+        reply.writeInt(rep); reply.writeInt(shf); reply.writeString(lx?.second.orEmpty()); reply.writeInt(MediaNow.VIA_API)
+        if (lx != null) once.note("lyrkey|${mc.packageName}|${lx.first}", true, "播放器卡片：${mc.packageName} 元数据里有歌词扩展键 ${lx.first}（${if (lx.second.contains('\n')) "整篇" else "单句"}）")
+        once.note("snap|${mc.packageName}", true, "播放器卡片：${mc.packageName} 首个快照：标题${if (s(MediaMetadata.METADATA_KEY_TITLE).isEmpty()) "无" else "有"}、歌手${if (s(MediaMetadata.METADATA_KEY_ARTIST).isEmpty()) "无" else "有"}、" +
+            "时长 ${dur / 1000} s、状态 ${ps?.state ?: -1}、位置${if ((ps?.position ?: -1L) < 0) "无" else "有"}、封面${if (bmp == null) "无" else " ${bmp.width}x${bmp.height}"}、" +
+            "队列 ${q?.size ?: -1} 项（当前 id ${active}）、循环 $rep、随机 $shf、动作 0x${java.lang.Long.toHexString(ps?.actions ?: 0L)}")
+    }
+
+    /** 会话 API 都读不到时：解析 dumpsys 文本写一份精简快照（没有时长 / 封面 / 队列） */
+    private fun writeDump(reply: Parcel, prefer: String) {
+        val d = runCatching { DumpSess.pick(dumpSessions(), prefer, SELF) }.getOrNull()
+        if (d == null) { reply.writeInt(0); return }
+        reply.writeInt(1)
+        reply.writeString(d.pkg)
+        reply.writeString(d.title); reply.writeString(d.artist); reply.writeString(d.album)
+        reply.writeString(""); reply.writeString(""); reply.writeString("")
+        reply.writeLong(0L)
+        reply.writeInt(d.state); reply.writeLong(d.posMs); reply.writeFloat(d.speed); reply.writeLong(d.updated)
+        reply.writeLong(d.actions)
+        reply.writeInt(0)
+        reply.writeInt(0); reply.writeInt(-1)   // 封面
+        reply.writeInt(0); reply.writeInt(-1)   // 队列
+        reply.writeInt(-1); reply.writeInt(-1); reply.writeString(""); reply.writeInt(MediaNow.VIA_DUMP)
+        once.note("snapd|${d.pkg}", true, "播放器卡片：${d.pkg} 首个快照（dumpsys）：标题${if (d.title.isEmpty()) "无" else "有"}、歌手${if (d.artist.isEmpty()) "无" else "有"}、状态 ${d.state}、位置${if (d.posMs < 0) "无" else "有"}")
     }
 
     /** op 12：返回 [MediaCmd.VIA_SESSION] / [MediaCmd.VIA_KEY] / [MediaCmd.VIA_FAIL] */
@@ -205,6 +306,8 @@ class MediaPeek(private val ctx: () -> Context?, private val am: () -> AudioMana
         /**
          * API 31+：shell 进程里 MediaFrameworkInitializer 的 MediaServiceManager 没人设置，补设一个（只在为 null 时；失败忽略）。
          * 在 App 进程（系统权限模式）里系统已设好，什么都不做。返回日志用的说明。
+         * 注：ph-1603（vivo A14）补设后 getMediaServiceManager() 已非空，但 Context 级 MediaSessionManager 构造仍报同一个空指针（原因未查清，
+         * 推断为厂商改动或读取的不是同一份静态字段），所以读会话改为 ISessionManager 优先；这里仍保留补设，AudioManager 媒体键兜底可能用得上。
          */
         fun initFramework(log: (Char, String) -> Unit): String {
             if (Build.VERSION.SDK_INT < 31) return "API ${Build.VERSION.SDK_INT} 不需要"

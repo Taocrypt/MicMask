@@ -8,6 +8,8 @@ package com.taocrypt.micmask.inject
  *  String pkg、title、artist、album、albumArtist、displayTitle、displaySubtitle；long durMs；int state；long posMs；float speed；long posAt（elapsedRealtime）；
  *  long actions；int 自定义动作数 + 每项 (String action, String name)；int artHash + （artHash 与 App 已有的不同且有封面时）int len + bytes，否则 int -1；
  *  int queueHash + （与 App 已有的不同时）String queueTitle、long activeId、int n、每项 (long id, String title, String sub)，否则 int -1。
+ *  版本 2 起再追加：int repeat（androidx 约定：-1 读不到 / 0 不循环 / 1 单曲 / 2 全部 / 3 分组）、int shuffle（-1 读不到 / 0 关 / 1 全部 / 2 分组）、
+ *  String lyric（会话元数据里名字含 lyric 的扩展键的内容，没有 = 空）、int via（[VIA_API] 经会话 API / [VIA_DUMP] 解析 dumpsys media_session 文本）。
  * 旧注入进程不认识 op 13：应答只有 MIX_MAGIC（dataAvail = 0）→ App 判为「不支持，需重启变声服务」。
  */
 data class MediaAction(val action: String, val name: String)
@@ -20,6 +22,7 @@ class MediaNow(
     val custom: List<MediaAction>,
     val artHash: Int, /** 本次带回来的封面 JPEG（null = 与上次相同或没有封面，看 [artHash]） */ val art: ByteArray?,
     val queueHash: Int, /** null = 与上次相同（看 [queueHash]） */ val queue: MediaQueue?,
+    val repeat: Int = -1, val shuffle: Int = -1, val lyric: String = "", val via: Int = VIA_API,
 ) {
     val playing: Boolean get() = state == STATE_PLAYING || state == STATE_BUFFERING
     /** 按 elapsedRealtime [now] 插值的当前位置（毫秒）；位置未知 = -1 */
@@ -31,7 +34,9 @@ class MediaNow(
     fun can(a: Long) = actions and a != 0L
 
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
+        /** 快照来源：经媒体会话 API（可控制、有封面 / 队列）；解析 dumpsys 文本（只有标题 / 歌手 / 专辑 / 状态 / 位置，控制只能发媒体键） */
+        const val VIA_API = 1; const val VIA_DUMP = 2
         // 与 android.media.session.PlaybackState 相同的取值（纯 Kotlin 侧不依赖框架）
         const val STATE_PAUSED = 2; const val STATE_PLAYING = 3; const val STATE_BUFFERING = 6
         const val A_PREV = 16L; const val A_NEXT = 32L; const val A_SEEK = 256L; const val A_QUEUE = 4096L

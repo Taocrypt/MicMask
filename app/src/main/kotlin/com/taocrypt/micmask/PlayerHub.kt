@@ -22,14 +22,19 @@ import java.security.MessageDigest
  * 伴奏播放器卡片的数据源（App 进程；状态都在这里的 StateFlow，不进 UiState 构造）。
  *
  * - 抓取播放：[acquire] 期间每秒经 TX_MIX op 13 读注入进程的当前播放（[MicInjector.mediaNow]），封面 / 队列只在变化时传；
- *   结果在 [cap]。车载 / 蓝牙歌词由 [CarLyric] 从 TITLE 的变化里识别。控制 [ctl] 走 TX_MIX op 12。
+ *   结果在 [cap]。车载 / 蓝牙歌词由 [CarLyric] 从 TITLE / ARTIST / ALBUM / 副标题的变化里识别，或用会话扩展键直接给的歌词。控制 [ctl] 走 TX_MIX op 12。
  * - 导入文件：元数据（标题 / 歌手 / 专辑 / 封面 / 内嵌或同目录歌词）在导入时由 [AccMeta.capture] 读出存到 files/acc/<id>.*，[AccMeta.get] 取。
  * - 歌词：[track] 告诉它当前曲目，按「手动选的 .lrc → 车载歌词（抓取）→ 内嵌 / 同目录 .lrc（导入）→ 在线 LRCLIB（默认关）」解析，结果在 [lyrics]。
  *   在线请求只在 App 进程、[onlineOn] 打开时发（标题、歌手、专辑、时长发给 lrclib.net），结果缓存在 files/lyrics/。
  */
 object PlayerHub {
+    /**
+     * [carLyric] / [carLines] / [carSeq]：车载歌词（逐句，[carSeq] 每来一句 +1）；[extLyrics] = 会话扩展键给的整篇带时间轴歌词；
+     * [realTitle] / [realArtist] = 去掉车载歌词后的真实歌名 / 歌手；[mode] = 播放模式（[PlayMode]，读不到时为上次发出的，再没有 = UNKNOWN），[modeReal] = 是读到的真实模式
+     */
     class Cap(val now: MediaNow?, val art: Bitmap?, val queue: MediaQueue?, val old: Boolean, val connected: Boolean,
-              val carLyric: Boolean, val carLines: List<String>, val realTitle: String, val at: Long)
+              val carLyric: Boolean, val carLines: List<String>, val realTitle: String, val at: Long,
+              val realArtist: String = "", val carSeq: Int = 0, val extLyrics: Lyrics? = null, val mode: Int = PlayMode.UNKNOWN, val modeReal: Boolean = false)
 
     class TrackRef(val src: Int, val id: String, val title: String, val artist: String, val album: String, val durMs: Long, val accId: String = "") {
         val key: String get() = LyricStore.key(title, artist)
@@ -86,8 +91,18 @@ object PlayerHub {
                 if (m.artHash == 0) { art = null; artHash = 0 }
                 else if (m.art != null) { art = runCatching { BitmapFactory.decodeByteArray(m.art, 0, m.art.size) }.getOrNull(); artHash = m.artHash }
                 if (m.queueHash == 0) { queue = null; qHash = 0 } else if (m.queue != null) { queue = m.queue; qHash = m.queueHash }
-                val lyr = car.feed(m.title, m.album, m.durMs, m.playing, m.displayTitle, m.displaySubtitle, now)
-                _cap.value = Cap(m, art, queue, false, true, lyr, ArrayList(car.history), car.realTitle, now)
+                val qa = queue?.activeId ?: -1L
+                val qt = queue?.items?.firstOrNull { it.id == qa }?.title.orEmpty()
+                val inp = CarLyric.In(m.pkg, m.title, m.artist, m.album, m.displayTitle, m.displaySubtitle, m.durMs, m.playing, qa, qt, now)
+                // 扩展歌词键：多行且有时间轴 = 整篇歌词（按进度跟随）；单行 = 当前句（逐句）；没有就从字段变化里猜
+                var ext: Lyrics? = null
+                val lyr = if (m.lyric.isNotBlank() && m.lyric.contains('\n')) { ext = extParse(m.lyric); car.feed(inp) && ext == null }
+                    else if (m.lyric.isNotBlank()) car.external(m.lyric.trim(), inp) else car.feed(inp)
+                val real = PlayMode.fromSession(m.repeat, m.shuffle)
+                if (real != PlayMode.UNKNOWN) sentMode.remove(m.pkg)
+                val mode = if (real != PlayMode.UNKNOWN) real else sentMode[m.pkg] ?: PlayMode.UNKNOWN
+                _cap.value = Cap(m, art, queue, false, true, lyr, ArrayList(car.history), if (ext != null) m.title else car.realTitle, now,
+                    realArtist = if (ext != null) m.artist else car.realArtist, carSeq = car.seq, extLyrics = ext, mode = mode, modeReal = real != PlayMode.UNKNOWN)
             }
         }
     }
@@ -103,19 +118,44 @@ object PlayerHub {
         }
     }
 
+    private var extText = ""; private var extLyr: Lyrics? = null
+    /** 扩展键整篇歌词：同一段文字只解析一次（每秒轮询不重复创建对象） */
+    private fun extParse(t: String): Lyrics? { if (t != extText) { extText = t; extLyr = Lrc.parse(t).takeIf { !it.isEmpty } }; return extLyr }
+
+    /** 读不到真实模式的播放器：上次发出的播放模式（按包名） */
+    private val sentMode = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** 抓取播放：播放模式切到下一档（列表循环、单曲循环、随机播放、顺序播放），发 SET_REPEAT_MODE + SET_SHUFFLE_MODE 组合 */
+    fun cycleMode() {
+        val c = _cap.value ?: return
+        val n = c.now ?: return
+        val next = PlayMode.next(c.mode)
+        val (rep, shf) = PlayMode.toSession(next)
+        sentMode[n.pkg] = next
+        _cap.value = Cap(c.now, c.art, c.queue, c.old, c.connected, c.carLyric, c.carLines, c.realTitle, c.at, c.realArtist, c.carSeq, c.extLyrics, next, false)
+        ctl(MediaCmd.REPEAT, rep.toLong()); ctl(MediaCmd.SHUFFLE, shf.toLong())
+    }
+
     // ---- 歌词 ----
     @Volatile private var cur: TrackRef? = null
     private val resolving = HashSet<String>()
 
     /** 当前曲目（卡片每次重组 / 悬浮窗刷新时调用；同一首不重复解析） */
-    fun track(t: TrackRef?, carLines: Boolean = false) {
+    fun track(t: TrackRef?, carLines: Boolean = false, ext: Lyrics? = null) {
         if (!::app.isInitialized) return
         if (t == null || (t.title.isBlank() && t.accId.isEmpty())) { cur = null; if (_lyrics.value.key.isNotEmpty()) _lyrics.value = LyricState("", null, L_NONE, false, ""); return }
         val k = t.key + "|" + t.accId
         val same = cur?.let { it.key + "|" + it.accId } == k
         cur = t
         val v = _lyrics.value
-        if (same && v.key == k && (v.source == L_MANUAL || carLines == (v.source == L_CAR))) return
+        val carSrc = carLines || ext != null
+        if (same && v.key == k && (v.source == L_MANUAL || (carSrc == (v.source == L_CAR) && (ext == null || v.lyrics === ext)))) return
+        if (ext != null) {
+            // 播放器在会话里给了整篇带时间轴的歌词：手动选过 .lrc 的仍以手动的为准
+            val man = LyricStore.manual(app, t.title, t.artist)
+            _lyrics.value = if (man != null) LyricState(k, man, L_MANUAL, false, "") else LyricState(k, ext, L_CAR, false, "")
+            return
+        }
         if (carLines) {
             // 车载歌词：手动选过 .lrc 的仍以手动的为准
             val man = LyricStore.manual(app, t.title, t.artist)

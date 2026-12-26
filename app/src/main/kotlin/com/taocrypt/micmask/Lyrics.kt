@@ -3,10 +3,12 @@ package com.taocrypt.micmask
 /**
  * 播放器卡片的歌词（纯 Kotlin，JVM 单测 LyricsTest）。
  * - [Lrc]：LRC 解析（[mm:ss.xx] 可多个时间标签、[offset:±ms]），没有时间轴的按纯文本（不同步，不滚动高亮）。
- * - [CarLyric]：车载 / 蓝牙歌词检测（播放器把当前句写进会话 TITLE 的做法）。
+ * - [CarLyric]：车载 / 蓝牙歌词检测（播放器把当前句写进会话 TITLE / ARTIST / ALBUM / 副标题的做法，或扩展键直接给出当前句）。
  * - [EmbeddedLyrics]：从音频文件头部取内嵌歌词：ID3v2 USLT / SYLT、FLAC Vorbis comment LYRICS / UNSYNCEDLYRICS、MP4 ©lyr。
  */
-data class LyricLine(val ms: Long, val text: String)
+/** [words]：增强 LRC 的逐字时间（`<mm:ss.xx>` 标签），每项 = 从 [text] 第 [LyricWord.at] 个字符起在 [LyricWord.ms] 开始唱；没有 = 空 */
+data class LyricLine(val ms: Long, val text: String, val words: List<LyricWord> = emptyList())
+data class LyricWord(val at: Int, val ms: Long)
 
 /** [synced] = 有时间轴；[lines] 按时间排序（不同步时 ms 全为 -1） */
 class Lyrics(val lines: List<LyricLine>, val synced: Boolean) {
@@ -18,6 +20,29 @@ class Lyrics(val lines: List<LyricLine>, val synced: Boolean) {
         while (lo <= hi) { val m = (lo + hi) ushr 1; if (lines[m].ms <= ms) { ans = m; lo = m + 1 } else hi = m - 1 }
         return ans
     }
+    /**
+     * 当前句 [i] 在 [ms] 时「划过」到第几个字符（可带小数，0..text.length；给歌词划过高亮用）。
+     * 有逐字时间按字；没有就按本句开始到下一句开始线性推进（最后一句按 4 秒）。不同步歌词 / 下标不对 = -1。
+     */
+    fun sweepChars(i: Int, ms: Long): Float {
+        if (!synced) return -1f
+        val l = lines.getOrNull(i) ?: return -1f
+        val n = l.text.length
+        if (n == 0) return 0f
+        val nextMs = lines.getOrNull(i + 1)?.ms ?: (l.ms + 4000)
+        if (l.words.isNotEmpty()) {
+            var k = -1
+            for (j in l.words.indices) if (l.words[j].ms <= ms) k = j else break
+            if (k < 0) return 0f
+            val w = l.words[k]
+            val endAt = l.words.getOrNull(k + 1)?.at ?: n
+            val endMs = l.words.getOrNull(k + 1)?.ms ?: maxOf(nextMs, w.ms + 1)
+            val f = ((ms - w.ms).toFloat() / (endMs - w.ms).coerceAtLeast(1)).coerceIn(0f, 1f)
+            return (w.at + f * (endAt - w.at)).coerceIn(0f, n.toFloat())
+        }
+        val f = ((ms - l.ms).toFloat() / (nextMs - l.ms).coerceAtLeast(1)).coerceIn(0f, 1f)
+        return f * n
+    }
     fun toLrc(): String = if (!synced) lines.joinToString("\n") { it.text } else lines.joinToString("\n") { l ->
         val t = l.ms.coerceAtLeast(0); "[%02d:%02d.%02d]%s".format(t / 60000, t / 1000 % 60, t % 1000 / 10, l.text) }
 }
@@ -25,7 +50,29 @@ class Lyrics(val lines: List<LyricLine>, val synced: Boolean) {
 object Lrc {
     private val TAG = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
     private val OFFSET = Regex("""\[offset:\s*([+-]?\d+)\s*]""", RegexOption.IGNORE_CASE)
+    private val WTAG = Regex("""<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>""")
     private val META = Regex("""^\[(ar|ti|al|by|re|ve|length|au|la|id|#):.*]$""", RegexOption.IGNORE_CASE)
+
+    private fun ms(m: MatchResult): Long {
+        val f = m.groupValues[3]; val frac = when (f.length) { 0 -> 0L; 1 -> f.toLong() * 100; 2 -> f.toLong() * 10; else -> f.take(3).toLong() }
+        return m.groupValues[1].toLong() * 60000 + m.groupValues[2].toLong() * 1000 + frac
+    }
+    /** 去掉增强 LRC 的 `<mm:ss.xx>` 逐字标签，记下每段开始的字符位置与时间 */
+    private fun words(body: String, off: Long): Pair<String, List<LyricWord>> {
+        if (!body.contains('<')) return body to emptyList()
+        val sb = StringBuilder(); val w = ArrayList<LyricWord>(); var i = 0
+        for (m in WTAG.findAll(body)) {
+            sb.append(body, i, m.range.first); i = m.range.last + 1
+            val t = (ms(m) - off).coerceAtLeast(0)
+            if (w.isNotEmpty() && w.last().at == sb.length) w[w.size - 1] = LyricWord(sb.length, t) else w += LyricWord(sb.length, t)
+        }
+        sb.append(body, i, body.length)
+        val text = sb.toString()
+        // 末尾的结束标签（指向串尾）只表示最后一个字唱完，不算一段
+        val ws = w.filter { it.at < text.length }
+        val lead = text.length - text.trimStart().length
+        return text.trim() to ws.map { LyricWord((it.at - lead).coerceAtLeast(0), it.ms) }
+    }
 
     fun parse(text: String): Lyrics {
         val src = text.replace("\r\n", "\n").replace('\r', '\n').removePrefix("\uFEFF")
@@ -45,8 +92,8 @@ object Lrc {
                 ts += mm * 60000 + ss * 1000 + frac
                 i = m.range.last + 1
             }
-            val body = line.substring(i).trim()
-            if (ts.isEmpty()) plain += line else { anyTag = true; for (t in ts) out += LyricLine((t - off).coerceAtLeast(0), body) }
+            val (body, words) = words(line.substring(i).trim(), off)
+            if (ts.isEmpty()) plain += line else { anyTag = true; for (t in ts) out += LyricLine((t - off).coerceAtLeast(0), body, words) }
         }
         if (anyTag) { out.sortBy { it.ms }; return Lyrics(out, true) }
         // 纯文本：去掉首尾空行
@@ -56,42 +103,91 @@ object Lrc {
 }
 
 /**
- * 车载 / 蓝牙歌词检测（启发式，未经各播放器真机验证）：网易云、QQ 音乐、酷狗、椒盐等打开「车载 / 蓝牙歌词」后，会把当前句写进会话 TITLE，
- * 原歌名常挪到专辑 / 歌手 / 副标题等字段（各家不同）。判定：同一首歌（时长与专辑不变）播放中 60 s 内 TITLE 变了 ≥ 3 次、
- * 相邻两次间隔 ≥ 1 s（像逐句换）→ 视为歌词模式，直到换歌（时长或专辑变）。
- * 真实歌名：这首歌第一次出现时的 TITLE（多数播放器换歌时先发一次真歌名再开始逐句）；若副标题 / 显示标题和 TITLE 不同且非空，优先用它们。
+ * 车载 / 蓝牙歌词检测（启发式，未经各播放器真机验证）：网易云、QQ 音乐、酷狗、汽水音乐等打开「车载 / 蓝牙歌词」后，把当前句写进会话的
+ * TITLE（多数），也有写进 ARTIST、ALBUM 或 DISPLAY_SUBTITLE 的。逐个字段看：同一首歌里某个字段在播放中 60 s 内变了 ≥ 3 次、相邻两次间隔 ≥ 1 s
+ * （像逐句换）→ 认定这个字段是歌词，之后它每变一次就是新的一句，直到换歌。
+ * 同一首歌 = 包名 + 时长 + 队列当前项 id 不变；另外歌词模式外 TITLE / ARTIST / ALBUM 有两个同时变、或歌词模式中歌词字段以外的歌手 / 专辑 / 歌名变了，也算换歌。
+ * 真实歌名（歌词在 TITLE 时）：DISPLAY_TITLE（与当前句不同且非空）→ 队列当前项标题 → 这首歌第一次出现时的 TITLE；歌词在 ARTIST 时歌手同理取第一次的值。
+ * 播放器直接给出当前句（会话元数据里名字含 lyric 的扩展键，单行）时用 [external]，不必猜。
  */
 class CarLyric {
+    class In(val pkg: String, val title: String, val artist: String, val album: String, val displayTitle: String, val displaySubtitle: String,
+             val durMs: Long, val playing: Boolean, val queueId: Long, val queueTitle: String, val nowMs: Long)
+
     private var key = ""
-    private var firstTitle = ""
-    private var lastTitle = ""
-    private var lastChange = 0L
-    private val changes = ArrayDeque<Long>()
-    var active = false; private set
+    private val first = Array(F_N) { "" }
+    private val last = Array(F_N) { "" }
+    private val lastChange = LongArray(F_N)
+    private val changes = Array(F_N) { ArrayDeque<Long>() }
+    private val recent = Array(F_N) { ArrayList<String>() }
+    /** 认定为歌词的字段（[F_TITLE] 等），-1 = 不是歌词模式 */
+    var lyricField = -1; private set
+    val active: Boolean get() = lyricField >= 0 || ext
+    private var ext = false
     /** 歌词模式下保留的最近几句（最后一项 = 当前句） */
     val history = ArrayList<String>()
+    /** 收到过的句数（每来一句 +1，界面据此判断「换下一句」做滚动过渡） */
+    var seq = 0; private set
     var realTitle = ""; private set
+    var realArtist = ""; private set
+
+    private fun vals(i: In) = arrayOf(i.title, i.artist, i.album, i.displaySubtitle)
+
+    private fun reset(k: String, v: Array<String>, now: Long) {
+        key = k; lyricField = -1; ext = false; history.clear()
+        for (f in 0 until F_N) { first[f] = v[f]; last[f] = v[f]; lastChange[f] = now; changes[f].clear(); recent[f].clear() }
+    }
 
     /** 每次读到快照调用；返回是否处于歌词模式 */
-    fun feed(title: String, album: String, durMs: Long, playing: Boolean, displayTitle: String, displaySubtitle: String, nowMs: Long): Boolean {
-        val k = "$album|$durMs"
-        if (k != key) { key = k; firstTitle = title; lastTitle = title; changes.clear(); active = false; history.clear(); lastChange = nowMs }
-        if (title != lastTitle) {
-            if (playing && nowMs - lastChange >= 1000) changes.addLast(nowMs)
-            lastChange = nowMs; lastTitle = title
-            if (active) push(title)
+    fun feed(i: In): Boolean {
+        val v = vals(i); val now = i.nowMs
+        val k = "${i.pkg}|${i.durMs}|${i.queueId}"
+        if (k != key) reset(k, v, now)
+        else {
+            val changed = (0 until F_N).filter { v[it] != last[it] }
+            val songChange = if (lyricField >= 0) changed.any { it != lyricField && it != F_SUB }
+                else changed.count { it == F_TITLE || it == F_ARTIST || it == F_ALBUM } >= 2
+            if (songChange && !ext) reset(k, v, now)
+            else for (f in changed) {
+                if (i.playing && now - lastChange[f] >= 1000) changes[f].addLast(now)
+                lastChange[f] = now; last[f] = v[f]
+                recent[f] += v[f]; while (recent[f].size > 6) recent[f].removeAt(0)
+                if (f == lyricField) push(v[f])
+            }
         }
-        while (changes.isNotEmpty() && nowMs - changes.first() > 60_000) changes.removeFirst()
-        if (!active && changes.size >= 3 && durMs > 0) { active = true; history.clear(); push(title) }
+        for (f in 0 until F_N) while (changes[f].isNotEmpty() && now - changes[f].first() > 60_000) changes[f].removeFirst()
+        if (lyricField < 0 && !ext && i.durMs > 0) {
+            val f = ORDER.firstOrNull { changes[it].size >= 3 }
+            if (f != null) { lyricField = f; history.clear(); for (t in recent[f]) push(t) }
+        }
         realTitle = when {
-            !active -> title
-            displayTitle.isNotBlank() && displayTitle != title -> displayTitle
-            displaySubtitle.isNotBlank() && displaySubtitle != title && !displaySubtitle.contains(title) -> displaySubtitle
-            else -> firstTitle
+            lyricField != F_TITLE -> i.title
+            i.displayTitle.isNotBlank() && i.displayTitle != i.title -> i.displayTitle
+            i.queueTitle.isNotBlank() && i.queueTitle != i.title -> i.queueTitle
+            else -> first[F_TITLE]
         }
+        realArtist = if (lyricField == F_ARTIST) first[F_ARTIST] else i.artist
         return active
     }
-    private fun push(t: String) { if (t.isBlank()) return; history += t; while (history.size > 6) history.removeAt(0) }
+
+    /** 播放器直接给出的当前句（单行）；空 = 没有 */
+    fun external(line: String, i: In): Boolean {
+        val k = "${i.pkg}|${i.durMs}|${i.queueId}"
+        if (k != key) reset(k, vals(i), i.nowMs)
+        ext = true
+        if (history.lastOrNull() != line) push(line)
+        realTitle = i.title; realArtist = i.artist
+        return true
+    }
+
+    private fun push(t: String) { if (t.isBlank()) return; history += t; seq++; while (history.size > 6) history.removeAt(0) }
+
+    companion object {
+        const val F_TITLE = 0; const val F_ARTIST = 1; const val F_ALBUM = 2; const val F_SUB = 3
+        private const val F_N = 4
+        /** 几个字段同时像歌词时的优先顺序 */
+        private val ORDER = intArrayOf(F_TITLE, F_SUB, F_ARTIST, F_ALBUM)
+    }
 }
 
 /** 内嵌歌词（只读文件头部若干 MB；读不到 = null） */

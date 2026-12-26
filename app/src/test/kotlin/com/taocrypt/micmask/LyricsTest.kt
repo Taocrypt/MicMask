@@ -23,30 +23,69 @@ class LyricsTest {
         assertEquals(l.lines.map { it.ms / 10 }, Lrc.parse(l.toLrc()).lines.map { it.ms / 10 })
     }
 
+    private fun ci(title: String, album: String, dur: Long, playing: Boolean, t: Long, artist: String = "歌手", dt: String = "", ds: String = "", qid: Long = -1, qt: String = "") =
+        CarLyric.In("p", title, artist, album, dt, ds, dur, playing, qid, qt, t)
+
     @Test fun carLyric() {
         val c = CarLyric()
         var t = 0L
-        assertFalse(c.feed("真歌名", "专辑", 200_000, true, "", "", t))
+        assertFalse(c.feed(ci("真歌名", "专辑", 200_000, true, t)))
         assertEquals("真歌名", c.realTitle)
         // 逐句换 TITLE（间隔 3 s）
-        for ((i, line) in listOf("第一句歌词", "第二句歌词", "第三句歌词", "第四句歌词").withIndex()) { t += 3000; c.feed(line, "专辑", 200_000, true, "", "", t); if (i < 2) assertFalse(c.active) }
-        assertTrue(c.active)
+        for ((i, line) in listOf("第一句歌词", "第二句歌词", "第三句歌词", "第四句歌词").withIndex()) { t += 3000; c.feed(ci(line, "专辑", 200_000, true, t)); if (i < 2) assertFalse(c.active) }
+        assertTrue(c.active); assertEquals(CarLyric.F_TITLE, c.lyricField)
         assertEquals("真歌名", c.realTitle)
         assertEquals("第四句歌词", c.history.last())
+        // 认定前的几句也补进历史
+        assertEquals(listOf("第一句歌词", "第二句歌词", "第三句歌词", "第四句歌词"), c.history)
+        val s0 = c.seq
+        t += 3000; c.feed(ci("第五句", "专辑", 200_000, true, t)); assertEquals(s0 + 1, c.seq)
         // 换歌（时长变）→ 退出歌词模式
-        t += 3000; assertFalse(c.feed("下一首", "专辑", 180_000, true, "", "", t)); assertEquals("下一首", c.realTitle)
+        t += 3000; assertFalse(c.feed(ci("下一首", "专辑", 180_000, true, t))); assertEquals("下一首", c.realTitle)
         // 暂停时改 TITLE 不计数；间隔太短（< 1 s）不计数
         val d = CarLyric(); var u = 0L
-        d.feed("A", "x", 1000, false, "", "", u)
-        for (k in 0 until 5) { u += 3000; d.feed("A$k", "x", 1000, false, "", "", u) }
+        d.feed(ci("A", "x", 1000, false, u))
+        for (k in 0 until 5) { u += 3000; d.feed(ci("A$k", "x", 1000, false, u)) }
         assertFalse(d.active)
-        for (k in 0 until 5) { u += 300; d.feed("B$k", "x", 1000, true, "", "", u) }
+        for (k in 0 until 5) { u += 300; d.feed(ci("B$k", "x", 1000, true, u)) }
         assertFalse(d.active)
-        // 显示标题与 TITLE 不同 → 用显示标题当真歌名
+        // 显示标题与 TITLE 不同 → 用显示标题当真歌名；否则队列当前项标题
         val e = CarLyric(); var w = 0L
-        e.feed("s", "al", 1000, true, "", "", w)
-        for (k in 0 until 4) { w += 2000; e.feed("句$k", "al", 1000, true, "歌名X", "", w) }
+        e.feed(ci("s", "al", 1000, true, w))
+        for (k in 0 until 4) { w += 2000; e.feed(ci("句$k", "al", 1000, true, w, dt = "歌名X")) }
         assertTrue(e.active); assertEquals("歌名X", e.realTitle)
+        w += 2000; e.feed(ci("句9", "al", 1000, true, w, qt = "队列歌名")); assertEquals("队列歌名", e.realTitle)
+        // 歌词写进 ARTIST：歌名不变，歌手取第一次的值
+        val f = CarLyric(); var x = 0L
+        f.feed(ci("歌", "al", 5000, true, x, artist = "真歌手"))
+        for (k in 0 until 4) { x += 2500; f.feed(ci("歌", "al", 5000, true, x, artist = "词$k")) }
+        assertEquals(CarLyric.F_ARTIST, f.lyricField); assertEquals("真歌手", f.realArtist); assertEquals("歌", f.realTitle); assertEquals("词3", f.history.last())
+        // 歌词模式中歌词字段以外的专辑也变 = 换歌
+        x += 2500; f.feed(ci("新歌", "新专辑", 5000, true, x, artist = "新歌手")); assertFalse(f.active)
+        // 扩展键直接给出当前句
+        val g = CarLyric()
+        assertTrue(g.external("当前句", ci("歌", "al", 5000, true, 0)))
+        g.external("当前句", ci("歌", "al", 5000, true, 100)); g.external("下一句", ci("歌", "al", 5000, true, 200))
+        assertEquals(listOf("当前句", "下一句"), g.history); assertEquals(2, g.seq)
+    }
+
+    @Test fun wordsAndSweep() {
+        val l = Lrc.parse("[00:01.00]<00:01.00>你<00:01.50>好<00:02.00>呀<00:03.00>\n[00:04.00]第二句")
+        assertTrue(l.synced)
+        assertEquals("你好呀", l.lines[0].text)
+        assertEquals(listOf(LyricWord(0, 1000), LyricWord(1, 1500), LyricWord(2, 2000)), l.lines[0].words)
+        assertEquals(0f, l.sweepChars(0, 900), 1e-3f)
+        assertEquals(0.5f, l.sweepChars(0, 1250), 1e-3f)
+        assertEquals(1f, l.sweepChars(0, 1500), 1e-3f)
+        // 最后一段到下一句开始
+        assertEquals(2.5f, l.sweepChars(0, 3000), 1e-3f)
+        assertEquals(3f, l.sweepChars(0, 5000), 1e-3f)
+        // 没有逐字：本句到下一句线性；最后一句按 4 秒
+        val m = Lrc.parse("[00:00.00]abcd\n[00:02.00]xy")
+        assertEquals(2f, m.sweepChars(0, 1000), 1e-3f)
+        assertEquals(1f, m.sweepChars(1, 4000), 1e-3f)
+        assertEquals(-1f, Lrc.parse("纯文本").sweepChars(0, 0), 0f)
+        assertEquals(-1f, m.sweepChars(5, 0), 0f)
     }
 
     private fun be32(o: ByteArrayOutputStream, v: Int) { o.write(v ushr 24); o.write(v ushr 16); o.write(v ushr 8); o.write(v) }
