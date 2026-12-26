@@ -43,7 +43,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  */
 object AccIcons {
     const val PLAY = 0; const val PAUSE = 1; const val PREV = 2; const val NEXT = 3
-    const val LOOP_OFF = 4; const val LOOP_ONE = 5; const val LOOP_ALL = 6
+    const val LOOP_OFF = 4; const val LOOP_ONE = 5; const val LOOP_ALL = 6; const val SHUFFLE = 7
+
+    /** 播放模式（[com.taocrypt.micmask.PlayMode]）对应的图标；不知道当前模式时画列表循环 */
+    fun modeKind(m: Int) = when (m) { com.taocrypt.micmask.PlayMode.ONE -> LOOP_ONE; com.taocrypt.micmask.PlayMode.SHUFFLE -> SHUFFLE; com.taocrypt.micmask.PlayMode.SEQ -> LOOP_OFF; else -> LOOP_ALL }
 
     fun loopKind(m: Int) = when (m) { com.taocrypt.micmask.AccLoop.REPEAT_ONE -> LOOP_ONE; com.taocrypt.micmask.AccLoop.REPEAT_ALL -> LOOP_ALL; else -> LOOP_OFF }
 
@@ -62,6 +65,15 @@ object AccIcons {
                 c.drawLine(cx - 7f * u, cy, cx + 3f * u, cy, st)
                 c.drawLine(cx - 0f * u, cy - 3.5f * u, cx + 3.5f * u, cy, st); c.drawLine(cx - 0f * u, cy + 3.5f * u, cx + 3.5f * u, cy, st)
                 c.drawLine(cx + 7f * u, cy - 6f * u, cx + 7f * u, cy + 6f * u, st)
+            }
+            SHUFFLE -> {   // 随机：两条交叉线，右端各一个箭头
+                val p = Path().apply {
+                    moveTo(cx - 8f * u, cy - 5f * u); cubicTo(cx - 2f * u, cy - 5f * u, cx + 1f * u, cy + 5f * u, cx + 6f * u, cy + 5f * u)
+                    moveTo(cx - 8f * u, cy + 5f * u); cubicTo(cx - 2f * u, cy + 5f * u, cx + 1f * u, cy - 5f * u, cx + 6f * u, cy - 5f * u)
+                }
+                c.drawPath(p, st)
+                c.drawPath(tri(5f, -8f, 9f, -5f, 5f, -2f), fill)
+                c.drawPath(tri(5f, 2f, 9f, 5f, 5f, 8f), fill)
             }
             else -> {      // 循环：上边向右、下边向左的回环箭头；单曲循环中间加「1」
                 val p = Path().apply {

@@ -181,8 +181,7 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             DuckSection(vm, st)
             EchoSection(vm, st)
             AccSection(vm, st, mt)
-            // 播放器卡片：紧接「伴奏」区下面的独立一块（抓取播放与导入文件共用，见 PlayerCard.kt）
-            PlayerSection(vm, st, mt) { appLabel(vm, it) }
+            // 播放器卡片不在这里：声卡页上紧接调音台卡之后单独一张卡（PlayerCard.kt PlayerCardBox）
             ConsoleSkinSection(vm)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.End) {
                 MiniBtn(tr("恢复默认")) { vm.resetMix() }
@@ -246,6 +245,7 @@ private fun Strip(mod: Modifier, name: String, db: Float, peak: Float, muted: Bo
 
 @Composable
 private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
+    val ctx = LocalContext.current
     val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val m = st.mix
     var askCap by remember { mutableStateOf(false) }
@@ -277,33 +277,47 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                     val way = if (mt.capPath == com.taocrypt.micmask.inject.AccCapPath.QUVE) tr("Quve 方式") else tr("scrcpy 方式")
                     Text(if (mt.capMode == com.taocrypt.micmask.inject.AccCapMode.AUTO) tr("抓取方式：自动（当前 {0}）", way) else tr("抓取方式：{0}", way), fontSize = 12.sp, color = summary)
                 }
-                // test19：防止伴奏被打断（只在这里；紧挨「耳返也混入抓取的伴奏」上面），说明一行
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("防止伴奏被打断"), Modifier.weight(1f), fontSize = 13.sp)
-                    Switch(checked = st.accFocusGuard, onCheckedChange = { vm.setAccFocusGuard(it) }, modifier = Modifier.scale(0.85f))
+                // 抓取选项：四个开关（含说明与「请佩戴耳机」）收进一个可折叠分组，默认折叠；展开状态记在 ui prefs fold_acc_cap_opts（与设置页可折叠分组同一种存法）
+                val uiPf = remember { ctx.getSharedPreferences("ui", 0) }
+                var capFold by remember { mutableStateOf(uiPf.getBoolean("fold_acc_cap_opts", true)) }
+                val capOnN = listOf(st.accFocusGuard, st.accPreprocOff, st.accMonOnly, m[ConsoleMix.P_CAP_MON] > 0.5f).count { it }
+                Row(Modifier.fillMaxWidth().clickable { capFold = !capFold; uiPf.edit().putBoolean("fold_acc_cap_opts", capFold).apply() }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("抓取选项"), Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    if (capFold) Text(tr("已开 {0} 项", capOnN), fontSize = 12.sp, color = summary, modifier = Modifier.padding(end = 4.dp))
+                    com.taocrypt.micmask.ui2.chrome.FoldArrow(!capFold, summary, size = 18.dp)
                 }
-                Text(tr("开麦的 App 不再抢音频焦点，避免音乐 App 自动暂停；若音乐 App 因检测录音而暂停则无效"), fontSize = 12.sp, color = summary)
-                // test19：实验：关闭对方录音的系统降噪 / 回声消除（紧挨「防止伴奏被打断」下面）
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("关闭对方录音的系统降噪/回声消除（实验）"), Modifier.weight(1f), fontSize = 13.sp)
-                    Switch(checked = st.accPreprocOff, onCheckedChange = { vm.setAccPreprocOff(it) }, modifier = Modifier.scale(0.85f))
+                com.taocrypt.micmask.ui2.chrome.FoldContent(!capFold) {
+                    Column(verticalArrangement = Arrangement.spacedBy(ConsoleSecGap)) {
+                        // test19：防止伴奏被打断（只在这里；紧挨「耳返也混入抓取的伴奏」上面），说明一行
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr("防止伴奏被打断"), Modifier.weight(1f), fontSize = 13.sp)
+                            Switch(checked = st.accFocusGuard, onCheckedChange = { vm.setAccFocusGuard(it) }, modifier = Modifier.scale(0.85f))
+                    }
+                    Text(tr("开麦的 App 不再抢音频焦点，避免音乐 App 自动暂停；若音乐 App 因检测录音而暂停则无效"), fontSize = 12.sp, color = summary)
+                    // test19：实验：关闭对方录音的系统降噪 / 回声消除（紧挨「防止伴奏被打断」下面）
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("关闭对方录音的系统降噪/回声消除（实验）"), Modifier.weight(1f), fontSize = 13.sp)
+                        Switch(checked = st.accPreprocOff, onCheckedChange = { vm.setAccPreprocOff(it) }, modifier = Modifier.scale(0.85f))
+                    }
+                    Text(tr("尝试关掉系统给开麦 App 挂的降噪/回声消除；App 自带的处理关不掉"), fontSize = 12.sp, color = summary)
+                    // 3.0.x：伴奏只进耳返（紧挨「耳返也混入抓取的伴奏」上面）
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("伴奏只进耳返（不外放）"), Modifier.weight(1f), fontSize = 13.sp)
+                        Switch(checked = st.accMonOnly, onCheckedChange = { vm.setAccMonOnly(it) }, modifier = Modifier.scale(0.85f))
+                    }
+                    Text(tr("耳返开着时，抓到的音乐不再外放、只送进耳返；关掉耳返、关掉这个开关或停止抓取就恢复外放。切换时音乐会断一下"), fontSize = 12.sp, color = summary)
+                    if (st.accMonOnly && !st.liveMonitor) Text(tr("耳返没开：伴奏仍会外放，打开耳返后才只进耳返。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("耳返也混入抓取的伴奏"), Modifier.weight(1f), fontSize = 13.sp)
+                        Switch(checked = m[ConsoleMix.P_CAP_MON] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_CAP_MON, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))
+                    }
+                    Text(tr("请佩戴耳机：外放的伴奏会被麦克风再录一次。"), fontSize = 12.sp, color = summary)
+                    }
                 }
-                Text(tr("尝试关掉系统给开麦 App 挂的降噪/回声消除；App 自带的处理关不掉"), fontSize = 12.sp, color = summary)
-                // 3.0.x：伴奏只进耳返（紧挨「耳返也混入抓取的伴奏」上面）
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("伴奏只进耳返（不外放）"), Modifier.weight(1f), fontSize = 13.sp)
-                    Switch(checked = st.accMonOnly, onCheckedChange = { vm.setAccMonOnly(it) }, modifier = Modifier.scale(0.85f))
-                }
-                Text(tr("耳返开着时，抓到的音乐不再外放、只送进耳返；关掉耳返、关掉这个开关或停止抓取就恢复外放。切换时音乐会断一下"), fontSize = 12.sp, color = summary)
-                if (st.accMonOnly && !st.liveMonitor) Text(tr("耳返没开：伴奏仍会外放，打开耳返后才只进耳返。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("耳返也混入抓取的伴奏"), Modifier.weight(1f), fontSize = 13.sp)
-                    Switch(checked = m[ConsoleMix.P_CAP_MON] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_CAP_MON, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))
-                }
-                Text(tr("请佩戴耳机：外放的伴奏会被麦克风再录一次。"), fontSize = 12.sp, color = summary)
             }
             2 -> {
-                AccListSection(vm, st) { picker.launch(arrayOf("audio/*")) }
+                AccListSection(st) { picker.launch(arrayOf("audio/*")) }
                 if (st.accDecoding >= 0f) {
                     Text(tr("正在解码… {0}%", (st.accDecoding * 100).roundToInt()), fontSize = 12.sp, color = summary)
                     LinearProgressIndicator(progress = st.accDecoding)
@@ -336,7 +350,6 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
         }
     }
     // test20：第一次切到「抓取」先弹伴奏抓取使用须知（「我已了解」后记住；取消不切换），之后照旧弹佩戴耳机提示
-    val ctx = LocalContext.current
     var noticeOk by remember { mutableStateOf(com.taocrypt.micmask.AccCapNotice.acked(ctx)) }
     if (askCap && !noticeOk) WindowDialog(show = true, title = com.taocrypt.micmask.AccCapNotice.title(), summary = com.taocrypt.micmask.AccCapNotice.text(),
         onDismissRequest = { askCap = false }) {
@@ -470,36 +483,15 @@ private fun MiniSeg(labels: List<String>, sel: Int, onSel: (Int) -> Unit) {
 
 internal fun accLoopLabel(m: Int) = when (m) { com.taocrypt.micmask.AccLoop.REPEAT_ONE -> tr("单曲循环"); com.taocrypt.micmask.AccLoop.REPEAT_ALL -> tr("列表循环"); else -> tr("播完停止") }
 
-/** test14：导入伴奏列表：标题「伴奏文件（N）」+ 添加（可多选）/ 清空；每行 名称 + 时长，点一行切换（保持播放状态），× 删除；当前首高亮 */
+/**
+ * test14：导入伴奏：标题「伴奏文件（N 首）」+ 添加（可多选）。曲目列表、切换、删除、清空都在播放器卡片的「播放列表」弹窗里（PlayerCard.kt），这里不再重复列出。
+ */
 @Composable
-private fun AccListSection(vm: MainViewModel, st: UiState, add: () -> Unit) {
-    val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
-    val primary = MiuixTheme.colorScheme.primary
-    var askClear by remember { mutableStateOf(false) }
+private fun AccListSection(st: UiState, add: () -> Unit) {
     SetRow(tr("伴奏文件"), if (st.accItems.isEmpty()) tr("未选择") else tr("{0} 首", st.accItems.size)) {
         SmallBtn(tr("添加"), outline = true, onClick = add)
-        if (st.accItems.isNotEmpty()) SmallBtn(tr("清空")) { askClear = true }
     }
-    if (st.accItems.isNotEmpty()) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        st.accItems.forEachIndexed { i, it ->
-            val cur = it.id == st.accCur
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (cur) primary.copy(alpha = 0.14f) else androidx.compose.ui.graphics.Color.Transparent)
-                .clickable { if (!cur) vm.selectAcc(it.id) }.padding(start = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (cur) "▶" else "${i + 1}", fontSize = 12.sp, color = if (cur) primary else summary, modifier = Modifier.width(22.dp))
-                Text(it.name, Modifier.weight(1f), fontSize = 13.sp, color = if (cur) primary else androidx.compose.ui.graphics.Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(fmtMs(it.lenMs), fontSize = 11.sp, color = summary, modifier = Modifier.padding(horizontal = 6.dp))
-                Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).clickable { vm.removeAcc(it.id) }, contentAlignment = Alignment.Center) {
-                    Text("×", fontSize = 14.sp, color = summary)
-                }
-            }
-        }
-    }
-    if (askClear) WindowDialog(show = true, title = tr("清空伴奏列表？"), summary = tr("会删除已导入的 {0} 首伴奏（原文件不受影响）。", st.accItems.size), onDismissRequest = { askClear = false }) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TextButton(tr("取消"), onClick = { askClear = false }, modifier = Modifier.weight(1f))
-            TextButton(tr("清空"), onClick = { askClear = false; vm.clearAcc() }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
-        }
-    }
+    if (st.accItems.isNotEmpty()) Text(tr("曲目列表在下方播放器卡片的「播放列表」里，可切换、删除和清空。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
 }
 
 private fun appLabel(vm: MainViewModel, pkg: String): String = runCatching {
