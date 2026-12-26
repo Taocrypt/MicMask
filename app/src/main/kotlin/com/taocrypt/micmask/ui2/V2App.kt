@@ -861,7 +861,13 @@ private fun HeroCard(vm: MainViewModel, st: UiState, mode: Int) {
                         Text(st.liveMsg.lines().first(), fontSize = 11.sp, color = fg2, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
-            } else if (st.liveMsg.isNotEmpty() && (mine || !st.liveOn)) Text(st.liveMsg, fontSize = 12.sp, color = fg2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            } else if (st.liveMsg.isNotEmpty() && (mine || !st.liveOn)) {
+                // 状态行最多 2 行（放不下省略）；「⚠」开头的提示行单独完整显示（不限行数、不省略），与上面 perf 分支的 warn 行一致
+                val ls = st.liveMsg.lines()
+                val plain = ls.filterNot { it.startsWith("⚠") }.joinToString("\n")
+                if (plain.isNotBlank()) Text(plain, fontSize = 12.sp, color = fg2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                ls.filter { it.startsWith("⚠") }.forEach { Text(it, fontSize = 12.sp, color = fg2) }
+            }
             Button(
                 onClick = { vm.startMode(mode) },
                 enabled = !otherMode && !st.liveBenching,
