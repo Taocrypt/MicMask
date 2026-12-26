@@ -2434,6 +2434,7 @@ class InjectorService : Binder {
         val armed = running || policy != null || shmActive
         slog('W', "注入进程自清理并退出：pid=${Process.myPid()} 原因=$why 注入中=$armed")
         InjectorGuard.record("自清理并退出：$why；退出前注入中=$armed")
+        InjectorGuard.markExiting(why)
         guardCleanup(why)
         runCatching { engine?.stop() }
         // mtknpu5：正在编译天玑 / 骁龙 NPU 模型时被这里结束（App 退出 / 划掉）不算编译崩溃

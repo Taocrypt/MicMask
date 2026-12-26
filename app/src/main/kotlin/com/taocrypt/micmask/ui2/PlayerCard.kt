@@ -391,8 +391,11 @@ internal fun CapturePlayer(vm: MainViewModel, appLabel: (String) -> String) {
             PlayerActions({ 0L }, {}, {}, {}, {}), null)
         return
     }
-    val title = when { n == null -> tr("没有检测到正在播放的媒体"); else -> cap.realTitle.ifBlank { n.title.ifBlank { n.displayTitle } } }
-    val artist = (if (n != null && (cap.carLyric || cap.extLyrics != null || cap.realArtist.isNotBlank())) cap.realArtist else n?.artist).orEmpty().ifBlank { n?.albumArtist.orEmpty() }
+    // 拿不到真歌名（车载歌词规则定出的歌名为空）时歌名行只显示歌手，不回退到可能是歌词的原始标题
+    val title0 = when { n == null -> tr("没有检测到正在播放的媒体"); cap.titleFixed -> cap.realTitle; else -> cap.realTitle.ifBlank { n.title.ifBlank { n.displayTitle } } }
+    val artist0 = (if (n != null && (cap.carLyric || cap.extLyrics != null || cap.realArtist.isNotBlank())) cap.realArtist else n?.artist).orEmpty().ifBlank { n?.albumArtist.orEmpty() }
+    val title = title0.ifBlank { artist0 }
+    val artist = if (title0.isBlank()) "" else artist0
     val dump = n?.via == MediaNow.VIA_DUMP
     val note = when {
         cap == null || !cap.connected -> null
@@ -401,7 +404,7 @@ internal fun CapturePlayer(vm: MainViewModel, appLabel: (String) -> String) {
         cap.mode != PlayMode.UNKNOWN && !cap.modeReal -> tr("这个播放器不公开当前播放模式，按钮显示的是上次切换的模式。")
         else -> null
     }
-    val ref = n?.let { PlayerHub.TrackRef(1, it.pkg, title, artist, it.album, it.durMs) }
+    val ref = n?.let { PlayerHub.TrackRef(1, it.pkg, title0, artist0, it.album, it.durMs) }
     androidx.compose.runtime.SideEffect { PlayerHub.track(ref, carLines = cap?.carLyric == true, ext = cap?.extLyrics) }
     val q = cap?.queue
     PlayerCard(

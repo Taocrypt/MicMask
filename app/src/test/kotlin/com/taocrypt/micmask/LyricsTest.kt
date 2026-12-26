@@ -32,7 +32,8 @@ class LyricsTest {
         assertFalse(c.feed(ci("真歌名", "专辑", 200_000, true, t)))
         assertEquals("真歌名", c.realTitle)
         // 逐句换 TITLE（间隔 3 s）
-        for ((i, line) in listOf("第一句歌词", "第二句歌词", "第三句歌词", "第四句歌词").withIndex()) { t += 3000; c.feed(ci(line, "专辑", 200_000, true, t)); if (i < 2) assertFalse(c.active) }
+        // 真歌名停留 20 s（前奏）后逐句换 TITLE（间隔 3 s）
+        for ((i, line) in listOf("第一句歌词", "第二句歌词", "第三句歌词", "第四句歌词").withIndex()) { t += if (i == 0) 20_000 else 3000; c.feed(ci(line, "专辑", 200_000, true, t)); if (i < 2) assertFalse(c.active) }
         assertTrue(c.active); assertEquals(CarLyric.F_TITLE, c.lyricField)
         assertEquals("真歌名", c.realTitle)
         assertEquals("第四句歌词", c.history.last())
@@ -40,8 +41,8 @@ class LyricsTest {
         assertEquals(listOf("第一句歌词", "第二句歌词", "第三句歌词", "第四句歌词"), c.history)
         val s0 = c.seq
         t += 3000; c.feed(ci("第五句", "专辑", 200_000, true, t)); assertEquals(s0 + 1, c.seq)
-        // 换歌（时长变）→ 歌词模式保持（同一播放器），只清这首歌的句子；开头那帧当真歌名
-        t += 3000; assertTrue(c.feed(ci("下一首", "专辑", 180_000, true, t))); assertEquals("下一首", c.realTitle); assertTrue(c.history.isEmpty())
+        // 换歌（时长变）→ 歌词模式保持（同一播放器）；开头那帧当真歌名；歌词区保留上一首最后几句直到新歌第一句
+        t += 3000; assertTrue(c.feed(ci("下一首", "专辑", 180_000, true, t))); assertEquals("下一首", c.realTitle); assertEquals("第五句", c.history.last()); assertEquals(c.history, c.lines)
         // 暂停时改 TITLE 不计数；间隔太短（< 1 s）不计数
         val d = CarLyric(); var u = 0L
         d.feed(ci("A", "x", 1000, false, u))
@@ -58,10 +59,10 @@ class LyricsTest {
         // 歌词写进 ARTIST：歌名不变，歌手取第一次的值
         val f = CarLyric(); var x = 0L
         f.feed(ci("歌", "al", 5000, true, x, artist = "真歌手"))
-        for (k in 0 until 4) { x += 2500; f.feed(ci("歌", "al", 5000, true, x, artist = "词$k")) }
+        for (k in 0 until 4) { x += if (k == 0) 20_000 else 2500; f.feed(ci("歌", "al", 5000, true, x, artist = "词$k")) }
         assertEquals(CarLyric.F_ARTIST, f.lyricField); assertEquals("真歌手", f.realArtist); assertEquals("歌", f.realTitle); assertEquals("词3", f.history.last())
-        // 歌词模式中歌词字段以外的专辑也变 = 换歌：歌词模式保持，句子清空
-        x += 2500; assertTrue(f.feed(ci("新歌", "新专辑", 5000, true, x, artist = "新歌手"))); assertTrue(f.history.isEmpty()); assertEquals("新歌", f.realTitle)
+        // 歌词模式中歌词字段以外的专辑也变 = 换歌：歌词模式保持，歌词区先保留上一首最后一句
+        x += 2500; assertTrue(f.feed(ci("新歌", "新专辑", 5000, true, x, artist = "新歌手"))); assertEquals("词3", f.history.last()); assertEquals("新歌", f.realTitle)
         // 扩展键直接给出当前句
         val g = CarLyric()
         assertTrue(g.external("当前句", ci("歌", "al", 5000, true, 0)))
@@ -73,7 +74,7 @@ class LyricsTest {
     @Test fun carLyricSticky() {
         val c = CarLyric(); var t = 0L
         c.feed(ci("真歌名", "专辑", 200_000, true, t, artist = "歌手"))
-        for (k in 0 until 3) { t += 3000; c.feed(ci("词$k", "专辑", 200_000, true, t, artist = "歌手")) }
+        for (k in 0 until 3) { t += if (k == 0) 20_000 else 3000; c.feed(ci("词$k", "专辑", 200_000, true, t, artist = "歌手")) }
         assertTrue(c.active); assertEquals("真歌名", c.realTitle)
         // 一帧时长读不到（0）、标题换成下一句：仍在歌词模式，真歌名不变
         t += 3000; assertTrue(c.feed(ci("词3", "专辑", 0, true, t, artist = "歌手"))); assertEquals("真歌名", c.realTitle); assertEquals("词3", c.history.last())
@@ -83,14 +84,21 @@ class LyricsTest {
         assertEquals("真歌名", c.realTitle); assertEquals("词5", c.history.last())
         // 时长差 1 s 以内不算换歌
         t += 3000; assertTrue(c.feed(ci("词6", "专辑", 200_800, true, t, artist = "歌手")))
-        // 换歌（时长变）→ 歌词模式保持；下一句进来就显示，开头那帧当真歌名
+        // 换歌（时长变）→ 歌词模式保持；换歌那帧先当真歌名，歌词区仍是上一首最后几句
         t += 3000; assertTrue(c.feed(ci("下一首", "专辑2", 150_000, true, t, artist = "歌手2")))
+        assertEquals("下一首", c.realTitle); assertEquals("词6", c.history.last())
+        // 3 s 后就变了 = 换歌那帧也是一句（不到一句的上限）：补进歌词区，歌名行不再用它 → 拿不到真歌名，只显示歌手
         t += 3000; assertTrue(c.feed(ci("新词1", "专辑2", 150_000, true, t, artist = "歌手2")))
-        assertEquals("下一首", c.realTitle); assertEquals(listOf("新词1"), c.history)
+        assertEquals(listOf("下一首", "新词1"), c.history); assertEquals("", c.realTitle); assertTrue(c.titleFixed); assertEquals("歌手2", c.realArtist)
+        // 再下一首：换歌那帧停留 20 s 才变 → 可信，是真歌名
+        t += 3000; c.feed(ci("第三首", "专辑3", 170_000, true, t, artist = "歌手3"))
+        t += 20_000; c.feed(ci("三词1", "专辑3", 170_000, true, t, artist = "歌手3"))
+        assertEquals("第三首", c.realTitle); assertEquals(listOf("三词1"), c.history)
         // 另一个播放器没有记忆：仍要 3 次
         val d = CarLyric(); var u = 0L
         d.feed(CarLyric.In("q", "歌", "人", "辑", "", "", 100_000, true, -1, "", u))
-        u += 3000; assertFalse(d.feed(CarLyric.In("q", "句1", "人", "辑", "", "", 100_000, true, -1, "", u)))
+        u += 3000; d.feed(CarLyric.In("q", "句1", "人", "辑", "", "", 100_000, true, -1, "", u))
+        assertFalse(d.active); assertTrue(d.suspect)   // 只算疑似（歌词区先显示），没进歌词模式
     }
 
     /** cd1c4f1 真机：仍在三行与「歌词 · 歌名」单行间跳、暂停再播放能恢复——别的包名 / 全空帧 / 暂停都不能让识别状态丢失 */
@@ -100,7 +108,7 @@ class LyricsTest {
         fun p(title: String, playing: Boolean = true, pkg: String = "k", dur: Long = 200_000, artist: String = "歌手") =
             c.feed(CarLyric.In(pkg, title, artist, "专辑", "", "", dur, playing, -1, "", t))
         p("真歌名")
-        for (k in 0 until 3) { t += 3000; p("词$k") }
+        for (k in 0 until 3) { t += if (k == 0) 20_000 else 3000; p("词$k") }
         assertTrue(c.active); assertEquals(1, logs.count { it.contains("进入歌词模式") })
         // telecom 的空帧（dumpsys）：不改状态
         t += 1000; assertTrue(c.feed(CarLyric.In("com.android.server.telecom", "", "", "", "", "", 0, false, -1, "", t)))
@@ -118,7 +126,9 @@ class LyricsTest {
     @Test fun titleRowNeverLyric() {
         val c = CarLyric(); var t = 0L
         c.feed(ci("真歌名", "专辑", 200_000, true, t))
-        t += 3000; assertFalse(c.feed(ci("第一句", "专辑", 200_000, true, t)))
+        // 疑似阶段：变化的标题先放进歌词区，歌名行仍是原名（原名停留 20 s，可信）
+        t += 20_000; assertTrue(c.feed(ci("第一句", "专辑", 200_000, true, t)))
+        assertFalse(c.active); assertTrue(c.suspect); assertEquals(listOf("第一句"), c.lines)
         assertEquals("真歌名", c.realTitle)
         // 有显示标题时优先用显示标题
         t += 3000; c.feed(ci("第二句", "专辑", 200_000, true, t, dt = "显示歌名")); assertEquals("显示歌名", c.realTitle)
@@ -144,6 +154,94 @@ class LyricsTest {
         assertTrue(d.active)
         for (k in 0 until 91) { u += 1000; d.feed(ci("句2", "x", 300_000, true, u)) }
         assertFalse(d.active); assertTrue(logs.any { it.contains("退出歌词模式") })
+    }
+
+    /** 修法 2：记住过歌词字段的播放器，新状态第一帧就按歌词模式处理（不预热），这一帧当一句；暂停中的第一帧不当歌词 */
+    @Test fun hintFirstFrame() {
+        val logs = ArrayList<String>()
+        val c = CarLyric { logs += it }
+        c.hint["p"] = CarLyric.F_TITLE
+        assertTrue(c.feed(ci("当前句A", "专辑", 200_000, true, 0)))
+        assertTrue(c.active); assertEquals(listOf("当前句A"), c.history)
+        // 没有显示标题 / 队列项、首帧又当成了歌词 → 歌名行只显示歌手
+        assertEquals("", c.realTitle); assertTrue(c.titleFixed); assertEquals("歌手", c.realArtist)
+        assertTrue(logs.any { it.contains("第一帧就按歌词模式处理") })
+        // 下一句 3 s 后进来：直接接上，首帧不重复
+        assertTrue(c.feed(ci("当前句B", "专辑", 200_000, true, 3000)))
+        assertEquals(listOf("当前句A", "当前句B"), c.history); assertEquals("", c.realTitle)
+        // 有显示标题（且不是歌词）→ 用显示标题
+        val d = CarLyric(); d.hint["p"] = CarLyric.F_TITLE
+        d.feed(ci("某句", "专辑", 200_000, true, 0, dt = "真歌名")); assertEquals("真歌名", d.realTitle); assertEquals(listOf("某句"), d.history)
+        // 暂停中的第一帧：进入歌词模式但不当一句（有的播放器暂停时写回真歌名），歌名行可以用它
+        val e = CarLyric(); e.hint["p"] = CarLyric.F_TITLE
+        assertTrue(e.feed(ci("真歌名", "专辑", 200_000, false, 0))); assertTrue(e.history.isEmpty()); assertEquals("真歌名", e.realTitle)
+        // 别的播放器没有记忆：不受影响
+        val f = CarLyric(); f.hint["other"] = CarLyric.F_TITLE
+        assertFalse(f.feed(ci("歌名", "专辑", 200_000, true, 0))); assertEquals("歌名", f.realTitle); assertFalse(f.titleFixed)
+    }
+
+    /** 修法 3：歌名行不放本首出现过的任何歌词句，显示标题 / 队列项是歌词时也不用；都拿不到只显示歌手 */
+    @Test fun titleRowNeverSeenLyric() {
+        val c = CarLyric(); c.hint["p"] = CarLyric.F_TITLE
+        c.feed(ci("句1", "专辑", 200_000, true, 0))
+        // 显示标题是上一句歌词（有的播放器显示标题落后一帧）
+        c.feed(ci("句2", "专辑", 200_000, true, 3000, dt = "句1")); assertEquals("", c.realTitle)
+        // 队列当前项也是歌词：跳过
+        c.feed(ci("句3", "专辑", 200_000, true, 6000, dt = "句2", qt = "句1")); assertEquals("", c.realTitle)
+        // 队列当前项是真歌名：用它
+        c.feed(ci("句4", "专辑", 200_000, true, 9000, qt = "队列真名")); assertEquals("队列真名", c.realTitle)
+        // 换歌后：上一首的歌词也不进歌名行
+        c.feed(ci("句4", "新专辑", 150_000, true, 12_000, artist = "新歌手", dt = "句3")); assertEquals("句4", c.history.last())
+        assertEquals("", c.realTitle); assertEquals("新歌手", c.realArtist)
+        // 不在歌词模式的普通播放器：当前标题就是歌名
+        val d = CarLyric(); d.feed(ci("普通歌", "专辑", 200_000, true, 0)); assertEquals("普通歌", d.realTitle); assertFalse(d.titleFixed)
+    }
+
+    /** 修法 4：疑似阶段变化的标题放进歌词区；确认后接成歌词模式；换歌时歌词区保留上一首直到新歌第一句，任何时刻都不出现「没有歌词」 */
+    @Test fun suspectInLyricArea() {
+        val c = CarLyric(); var t = 0L
+        c.feed(ci("歌名", "专辑", 200_000, true, t)); assertTrue(c.lines.isEmpty()); assertEquals("歌名", c.realTitle)
+        t += 20_000; assertTrue(c.feed(ci("句1", "专辑", 200_000, true, t)))
+        assertTrue(c.suspect); assertEquals(listOf("句1"), c.lines); assertEquals("歌名", c.realTitle)
+        val s1 = c.seq
+        t += 3000; assertTrue(c.feed(ci("句2", "专辑", 200_000, true, t)))
+        assertFalse(c.active); assertEquals(listOf("句1", "句2"), c.lines); assertTrue(c.seq > s1); assertEquals("歌名", c.realTitle)
+        t += 3000; assertTrue(c.feed(ci("句3", "专辑", 200_000, true, t)))
+        assertTrue(c.active); assertEquals(listOf("句1", "句2", "句3"), c.lines); assertEquals("歌名", c.realTitle)
+        // 换歌（时长变）：歌词区仍是上一首最后几句
+        t += 3000; assertTrue(c.feed(ci("新歌名", "专辑", 180_000, true, t)))
+        assertEquals("句3", c.lines.last()); assertEquals("新歌名", c.realTitle)
+        for (k in 0 until 5) { t += 1000; assertTrue(c.feed(ci("新歌名", "专辑", 180_000, true, t))); assertTrue(c.lines.isNotEmpty()) }
+        // 新歌第一句（新歌名停留 15 s）：歌词区换成新歌
+        t += 10_000; assertTrue(c.feed(ci("新句1", "专辑", 180_000, true, t)))
+        assertEquals(listOf("新句1"), c.lines); assertEquals("新歌名", c.realTitle)
+        // 疑似但歌手也变了（普通播放器换歌）：不算疑似
+        val d = CarLyric(); var u = 0L
+        d.feed(ci("歌一", "专辑", 0, true, u, artist = "甲"))
+        u += 20_000; d.feed(ci("歌二", "专辑", 0, true, u, artist = "甲"))
+        u += 3000; assertFalse(d.feed(ci("歌二", "专辑", 0, true, u, artist = "乙")))
+    }
+
+    /** 修法 5：字段级诊断，每首歌前 10 次变化各一行（旧 / 新值截断 30 字、距上次变化），整体限频 */
+    @Test fun fieldDiag() {
+        val logs = ArrayList<String>()
+        val c = CarLyric { logs += it }; var t = 0L
+        val long = "很长的一句歌词".repeat(10)
+        c.feed(ci("歌", "专辑", 300_000, true, t))
+        for (k in 0 until 15) { t += 3000; c.feed(ci("$long$k", "专辑", 300_000, true, t)) }
+        val d = logs.filter { it.startsWith("车载歌词字段") }
+        assertEquals(CarLyric.DIAG_PER_SONG, d.size)
+        assertTrue(d[0].contains("首帧"))
+        assertTrue(d[1].contains("标题「歌」改为「" + long.take(30) + "…」") && d[1].contains("距上次变化 3000 ms") && d[1].contains("播放中"))
+        // 换歌后重新计数
+        t += 3000; c.feed(ci("下一首", "专辑", 200_000, true, t))
+        t += 3000; c.feed(ci("x1", "专辑", 200_000, true, t))
+        val d2 = logs.filter { it.startsWith("车载歌词字段") }
+        assertEquals(CarLyric.DIAG_PER_SONG + 2, d2.size); assertTrue(d2[CarLyric.DIAG_PER_SONG].contains("换歌帧"))
+        // 一分钟内换很多首：整体最多 DIAG_PER_MIN 行
+        val e = ArrayList<String>(); val g = CarLyric { e += it }; var u = 0L
+        for (k in 0 until 100) { u += 300; g.feed(ci("歌$k", "辑$k", 100_000L + k * 5000, true, u, artist = "人$k")) }
+        assertEquals(CarLyric.DIAG_PER_MIN, e.count { it.startsWith("车载歌词字段") })
     }
 
     /** 间奏空行保持上一句（导入文件歌词「一会有一会没有」） */

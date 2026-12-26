@@ -21,7 +21,8 @@ import java.security.MessageDigest
 /**
  * 伴奏播放器卡片的数据源（App 进程；状态都在这里的 StateFlow，不进 UiState 构造）。
  *
- * - 抓取播放：[acquire] 期间每秒经 TX_MIX op 13 读注入进程的当前播放（[MicInjector.mediaNow]），封面 / 队列只在变化时传；
+ * - 抓取播放：[acquire] 期间（界面可见），以及伴奏来源为抓取且正在变声时（[background]，后台也读，识别在打开伴奏页前完成），
+ *   每秒经 TX_MIX op 13 读注入进程的当前播放（[MicInjector.mediaNow]），封面 / 队列只在变化时传；Binder 调用不持任何界面会等的锁；
  *   结果在 [cap]。车载 / 蓝牙歌词由 [CarLyric] 从 TITLE / ARTIST / ALBUM / 副标题的变化里识别，或用会话扩展键直接给的歌词。控制 [ctl] 走 TX_MIX op 12。
  * - 导入文件：元数据（标题 / 歌手 / 专辑 / 封面 / 内嵌或同目录歌词）在导入时由 [AccMeta.capture] 读出存到 files/acc/<id>.*，[AccMeta.get] 取。
  * - 歌词：[track] 告诉它当前曲目，按「手动选的 .lrc → 车载歌词（抓取）→ 内嵌 / 同目录 .lrc（导入）→ 在线 LRCLIB（默认关）」解析，结果在 [lyrics]。
@@ -34,7 +35,9 @@ object PlayerHub {
      */
     class Cap(val now: MediaNow?, val art: Bitmap?, val queue: MediaQueue?, val old: Boolean, val connected: Boolean,
               val carLyric: Boolean, val carLines: List<String>, val realTitle: String, val at: Long,
-              val realArtist: String = "", val carSeq: Int = 0, val extLyrics: Lyrics? = null, val mode: Int = PlayMode.UNKNOWN, val modeReal: Boolean = false)
+              val realArtist: String = "", val carSeq: Int = 0, val extLyrics: Lyrics? = null, val mode: Int = PlayMode.UNKNOWN, val modeReal: Boolean = false,
+              /** [realTitle] 已按车载歌词规则定好（可能为空 = 拿不到真歌名，只显示歌手），界面不要再回退到原始 TITLE */
+              val titleFixed: Boolean = false)
 
     class TrackRef(val src: Int, val id: String, val title: String, val artist: String, val album: String, val durMs: Long, val accId: String = "") {
         val key: String get() = LyricStore.key(title, artist)
@@ -53,6 +56,8 @@ object PlayerHub {
     val onlineOn: StateFlow<Boolean> = _onlineOn
 
     @Volatile private var users = 0
+    /** 伴奏来源为抓取且正在变声：没人看也每秒读（[background]） */
+    @Volatile private var bg = false
     @Volatile private var thread: Thread? = null
     @Volatile private var prefer = ""
     private var artHash = 0; private var art: Bitmap? = null
@@ -76,31 +81,73 @@ object PlayerHub {
 
     fun setOnline(on: Boolean) { _onlineOn.value = on; Prefs.main(app).edit().putBoolean(K_ONLINE, on).apply(); cur?.let { resolve(it, true) } }
 
-    /** 界面可见时 acquire / 离开时 release；有人在看才轮询 */
+    /** 界面可见时 acquire / 离开时 release；有人在看或 [background] 打开时轮询。这把锁里只改计数 / 起线程，不做 Binder（主线程调用不会被卡） */
     @Synchronized fun acquire(ctx: Context) {
         init(ctx); users++
-        if (thread?.isAlive == true) return
-        thread = Thread({ loop() }, "player-hub").apply { isDaemon = true; start() }
+        startLocked("界面可见")
     }
     @Synchronized fun release() { users = (users - 1).coerceAtLeast(0) }
 
+    /**
+     * 伴奏来源为抓取且正在变声（MainViewModel 按 UiState 的 accSrc / liveOn 调用）：后台每秒读一次，车载歌词识别在用户打开伴奏页 / 播放器卡之前完成。
+     * 开销：每秒一次 TX_MIX op 13（封面 / 队列只在变化时传、变化时才解码），没人看时不做别的。
+     */
+    @Synchronized fun background(ctx: Context, on: Boolean) {
+        init(ctx)
+        if (bg == on) return
+        bg = on
+        if (on) startLocked("抓取来源 + 变声中（后台）")
+    }
+
+    private fun startLocked(why: String) {
+        if (thread?.isAlive == true) return
+        L.i("播放器卡片：开始每秒读当前播放（$why；界面 $users 处、后台 ${if (bg) "开" else "关"}）")
+        thread = Thread({ loop() }, "player-hub").apply { isDaemon = true; start() }
+    }
+
     private fun loop() {
+        var n = 0L
         while (true) {
-            // 退出判断与 acquire 同一把锁：避免「刚判定没人看要退出」时 acquire 看到线程还活着就不再起新线程
-            // 没人看了：清掉快照与防抖状态，下次打开（或换回抓取来源）不先显示上一次的旧内容
-            synchronized(this) { if (users <= 0) { thread = null; _cap.value = null; apiAt = 0L; return } }
-            pollOnce()
-            try { Thread.sleep(1000) } catch (_: InterruptedException) { synchronized(this) { thread = null }; return }
+            // 退出判断与 acquire / background 同一把锁：避免「刚判定没人看要退出」时 acquire 看到线程还活着就不再起新线程
+            // 没人看、后台也关了：清掉快照与防抖状态，下次打开（或换回抓取来源）不先显示上一次的旧内容
+            synchronized(this) {
+                if (users <= 0 && !bg) {
+                    thread = null; _cap.value = null; apiAt = 0L
+                    L.i("播放器卡片：停止读当前播放（界面都已关闭、后台已关：不是抓取来源或没在变声；本次共读 $n 次）")
+                    return
+                }
+            }
+            pollOnce(); n++
+            try { Thread.sleep(1000) } catch (_: InterruptedException) {
+                synchronized(this) { thread = null }
+                L.i("播放器卡片：停止读当前播放（线程被中断；本次共读 $n 次）")
+                return
+            }
         }
     }
 
     /** 上一次经会话 API 读到快照的时间与包名（防抖用） */
     private var apiAt = 0L; private var apiPkg = ""
 
-    @Synchronized private fun pollOnce() {
-        val now = SystemClock.elapsedRealtime()
-        if (src >= 0 && src != 1) return   // 已切到别的来源：抓取轮询不再写快照（线程在没人看后自己退出）
-        when (val r = MicInjector.mediaNow(prefer, artHash, qHash)) {
+    /** 处理快照用的锁（只在内存里算，不做 Binder）；轮询线程与控制线程各自发 Binder，结果按发出顺序处理，过期的丢掉 */
+    private val pollLock = Any()
+    private val reqSeq = java.util.concurrent.atomic.AtomicLong()
+    private var doneSeq = 0L
+
+    private fun pollOnce() {
+        if (src >= 0 && src != 1) return   // 已切到别的来源：抓取轮询不再写快照（线程在没人看、后台关后自己退出）
+        val seq = reqSeq.incrementAndGet()
+        val r = MicInjector.mediaNow(prefer, artHash, qHash)   // Binder：不持锁
+        synchronized(pollLock) {
+            if (seq <= doneSeq) return   // 更晚发出的那次已经先处理了
+            doneSeq = seq
+            if (src >= 0 && src != 1) return
+            apply(r, SystemClock.elapsedRealtime())
+        }
+    }
+
+    private fun apply(r: MicInjector.MediaRes, now: Long) {
+        when (r) {
             is MicInjector.MediaRes.None -> _cap.value = Cap(null, null, null, false, false, false, emptyList(), "", now)
             is MicInjector.MediaRes.Old -> _cap.value = Cap(null, null, null, true, true, false, emptyList(), "", now)
             is MicInjector.MediaRes.Ok -> {
@@ -134,8 +181,9 @@ object PlayerHub {
                 val real = PlayMode.fromSession(m.repeat, m.shuffle)
                 if (real != PlayMode.UNKNOWN) sentMode.remove(m.pkg)
                 val mode = if (real != PlayMode.UNKNOWN) real else sentMode[m.pkg] ?: PlayMode.UNKNOWN
-                _cap.value = Cap(m, art, queue, false, true, lyr, ArrayList(car.history), if (ext != null) m.title else car.realTitle, now,
-                    realArtist = if (ext != null) m.artist else car.realArtist, carSeq = car.seq, extLyrics = ext, mode = mode, modeReal = real != PlayMode.UNKNOWN)
+                _cap.value = Cap(m, art, queue, false, true, lyr, ArrayList(car.lines), if (ext != null) m.title else car.realTitle, now,
+                    realArtist = if (ext != null) m.artist else car.realArtist, carSeq = car.seq, extLyrics = ext, mode = mode, modeReal = real != PlayMode.UNKNOWN,
+                    titleFixed = ext == null && car.titleFixed)
             }
         }
     }
@@ -166,7 +214,7 @@ object PlayerHub {
         val next = PlayMode.next(c.mode)
         val (rep, shf) = PlayMode.toSession(next)
         sentMode[n.pkg] = next
-        _cap.value = Cap(c.now, c.art, c.queue, c.old, c.connected, c.carLyric, c.carLines, c.realTitle, c.at, c.realArtist, c.carSeq, c.extLyrics, next, false)
+        _cap.value = Cap(c.now, c.art, c.queue, c.old, c.connected, c.carLyric, c.carLines, c.realTitle, c.at, c.realArtist, c.carSeq, c.extLyrics, next, false, c.titleFixed)
         ctl(MediaCmd.REPEAT, rep.toLong()); ctl(MediaCmd.SHUFFLE, shf.toLong())
     }
 

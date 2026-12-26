@@ -535,6 +535,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var last: Boolean? = null
             state.collect { st -> if (st.liveOn != last) { last = st.liveOn; LiveTileService.requestUpdate(ctx) } }
         }
+        // 伴奏播放器：伴奏来源为抓取且正在变声时后台每秒读当前播放（车载歌词识别不再只在悬浮窗伴奏页 / 播放器卡可见时进行）
+        viewModelScope.launch {
+            var last: Boolean? = null
+            state.collect { st ->
+                val on = st.accSrc == 1 && st.liveOn
+                if (on != last) { last = on; if (on) PlayerHub.source(1); PlayerHub.background(ctx, on) }
+            }
+        }
         // 传音：接收端注入沿用实时变声的目标应用与录音源
         com.taocrypt.micmask.link.LinkHub.init(ctx)
         com.taocrypt.micmask.link.LinkHub.vcEngineFactory = { linkVcEngine() }
@@ -7290,6 +7298,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         if (current === this) current = null
+        PlayerHub.background(ctx, false)
         stopVoicePreview()
         AccPreview.unload()
         bench.sessionChanged()

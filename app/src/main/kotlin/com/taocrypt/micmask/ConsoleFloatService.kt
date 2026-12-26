@@ -832,8 +832,9 @@ class ConsoleFloatService : Service() {
                 val n: com.taocrypt.micmask.inject.MediaNow = c.now
                 val dump = n.via == com.taocrypt.micmask.inject.MediaNow.VIA_DUMP
                 val carOn = c.carLyric || c.extLyrics != null
-                // 歌名行只放真实歌名：车载歌词未识别 / 疑似时 CarLyric 也给出真实歌名（显示标题 → 队列当前项 → 这首歌第一次的标题），不再出现「歌词 · 歌手」
-                val t0 = c.realTitle.ifBlank { n.title.ifBlank { n.displayTitle } }
+                // 歌名行只放真实歌名：车载歌词未识别 / 疑似时 CarLyric 也给出真实歌名（显示标题、队列当前项、这首歌第一次的标题，都不能是歌词），不再出现「歌词 · 歌手」
+                // 拿不到真歌名（显示标题 / 队列当前项 / 元数据标题都缺或都是歌词）时 t0 为空，歌名行只显示歌手
+                val t0 = if (c.titleFixed) c.realTitle else c.realTitle.ifBlank { n.title.ifBlank { n.displayTitle } }
                 val a0 = (if (carOn || c.realArtist.isNotBlank()) c.realArtist else n.artist).ifBlank { n.albumArtist }
                 art = c.art; title = listOf(t0, a0).filter { it.isNotBlank() }.joinToString(" · ")
                 val ref = PlayerHub.TrackRef(1, n.pkg, t0, a0, n.album, n.durMs); lyrKey = ref.stateKey

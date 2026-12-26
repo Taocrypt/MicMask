@@ -127,6 +127,11 @@ object InjectorGuard {
     fun crashFile(pid: Int) = File(DIR, "crash-$pid.txt")
 
     fun markStart() { runCatching { File(DIR).mkdirs(); startMark(Process.myPid()).writeText("$startWallMs\n") } }
+    /**
+     * 开始自清理：在登记里追加一行 exit（清理可能中途被系统结束而走不到 [markCleanExit]；清理记录文件又会被 App 导入后清空），
+     * 下次启动看到这一行就知道它是自清理退出的，不报「异常结束」（ph-0616 误报）。
+     */
+    fun markExiting(why: String) { runCatching { val f = startMark(Process.myPid()); if (f.exists()) f.appendText("${GuardPostmortem.EXIT_TAG} ${System.currentTimeMillis()} ${why.replace('\n', ' ').take(120)}\n") } }
     /** 正常自清理退出：删登记和 stdio（没有异常，不必留） */
     fun markCleanExit() { runCatching { startMark(Process.myPid()).delete() }; runCatching { stdioFile(Process.myPid()).delete() } }
 
@@ -153,14 +158,17 @@ object InjectorGuard {
     /**
      * 抓某个注入进程相关 logcat 的 shell 命令（注入进程 uid 2000 / App 经 Shizuku、su 都能跑；shell 有 READ_LOGS）。
      * 取 [sinceWallMs] 之后 main/system/crash/events 缓冲，按 pid 或关键词过滤：tombstone（DEBUG / crash_dump）、libc Fatal、
-     * AndroidRuntime FATAL、lmkd 查杀、shell 域的 avc denied、Shizuku 用户服务、kill 信号。[pid] ≤ 0 时只按关键词。
+     * AndroidRuntime FATAL、lmkd 查杀、shell 域的 avc denied（有 pid 时只收这个 pid 的）、Shizuku 用户服务、kill 信号。[pid] ≤ 0 时只按关键词。
      */
     fun crashLogCmd(pid: Int, sinceWallMs: Long, maxLines: Int = 300): String {
         val t = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date(sinceWallMs))
-        val byPid = if (pid > 0) "(^|[^0-9.:])$pid([^0-9]|\$)|" else ""
+        // 按 pid 精确匹配（threadtime 的 pid 列 / 「pid N」「pid=N」/ am_kill 等事件的 pid 字段 / Killing N:），不再裸数字搜（ph-0616：撞上同号的 uid）
+        val byPid = if (pid > 0) GuardPostmortem.pidRegex(pid) + "|" else ""
+        // 有 pid 时 shell 域的 avc 拒绝只看这个 pid 的（pid 列已匹配）；别的 shell 进程的拒绝不收
         val re = byPid + "crash_dump|tombstone|DEBUG +:|libc +:.*(Fatal|abort|FORTIFY)|AndroidRuntime|FATAL EXCEPTION|lowmemorykiller|lmkd|killinfo|" +
-            "avc: +denied.*u:r:(shell|su|magisk)|ShizukuServer|UserService|micmask:injector|SIGKILL|SIGSEGV|SIGABRT|SIGBUS"
-        return "logcat -d -b main,system,crash,events -v threadtime -T '$t' 2>&1 | grep -E '$re' | tail -n $maxLines"
+            (if (pid > 0) "" else "avc: +denied.*u:r:(shell|su|magisk)|") + "ShizukuServer|UserService|micmask:injector|SIGKILL|SIGSEGV|SIGABRT|SIGBUS"
+        // 注入进程探测 CPU 信息时每秒都有的 sysfs_rsc 拒绝（无害，ph-0616 crash 文件 300 行里 296 行是它）去掉，免得把有用的行挤出尾部
+        return "logcat -d -b main,system,crash,events -v threadtime -T '$t' 2>&1 | grep -E '$re' | grep -v 'tcontext=u:object_r:sysfs_rsc:' | tail -n $maxLines"
     }
 
     private fun exec(cmd: String, timeoutMs: Long = 6000): String = runCatching {
@@ -184,7 +192,16 @@ object InjectorGuard {
             val m = Regex("inj\\.(\\d+)\\.start").matchEntire(f.name) ?: continue
             val pid = m.groupValues[1].toInt()
             if (pid == me || alive(pid)) continue
-            val started = runCatching { f.readText().trim().toLong() }.getOrDefault(f.lastModified())
+            val markText = runCatching { f.readText() }.getOrDefault("")
+            val started = markText.lineSequence().firstOrNull()?.trim()?.toLongOrNull() ?: f.lastModified()
+            // 先查清理记录：已经开始自清理（登记里有 exit 行，或清理记录文件里有这个 pid 的「自清理并退出」）就不是异常结束，只是没走到删登记
+            val cleanLog = runCatching { File(LOG).takeIf { it.exists() }?.readText() }.getOrNull().orEmpty()
+            val self = GuardPostmortem.selfCleaned(markText, cleanLog, pid)
+            if (self != null) {
+                runCatching { f.delete() }; runCatching { stdioFile(pid).delete() }
+                log('I', "上次注入进程 pid=$pid 已自清理退出（$self），只是清理没走完就结束、登记未删，不算异常结束，不抓 logcat")
+                continue
+            }
             val lc = exec(crashLogCmd(pid, started - 1000))
             val so = stdioFile(pid).takeIf { it.exists() }?.let { s -> runCatching { s.readLines().takeLast(80).joinToString("\n") }.getOrDefault("") }.orEmpty()
             val n = lc.lines().count { it.isNotBlank() }
@@ -252,4 +269,34 @@ object InjectorGuard {
         }
         return null
     }
+}
+
+/**
+ * 注入进程死后诊断的纯逻辑（无 Android 依赖，单测用）：判断上一个注入进程是不是自清理退出的、logcat 按 pid 精确匹配的正则。
+ */
+object GuardPostmortem {
+    const val EXIT_TAG = "exit"
+
+    /**
+     * 上一个注入进程 [pid] 是否已经开始自清理：登记文件 [markText] 里有 exit 行（新版 guardExit 写），或清理记录 [cleanLog] 里有
+     * 「[pid N uid …] 自清理并退出」（旧版也有，但 App 导入后会清空）。是 → 返回说明；否 → null（按异常结束处理）。
+     */
+    fun selfCleaned(markText: String, cleanLog: String, pid: Int): String? {
+        markText.lineSequence().firstOrNull { it.startsWith("$EXIT_TAG ") }?.let { l ->
+            val why = l.removePrefix("$EXIT_TAG ").substringAfter(' ', "").trim()
+            return "登记里有自清理开始记录" + if (why.isNotEmpty()) "：$why" else ""
+        }
+        val tag = "[pid $pid "
+        cleanLog.lineSequence().lastOrNull { it.contains(tag) && it.contains("自清理并退出") }?.let { l ->
+            return "清理记录：" + l.substringAfter("] ", l).trim().take(120)
+        }
+        return null
+    }
+
+    /**
+     * logcat（-v threadtime）里属于 [pid] 的行：pid 列、「pid N」「pid=N」「pid: N」、am_kill / am_proc_died / am_proc_start 事件的 pid 字段、
+     * ActivityManager 的「Killing N:」。grep -E 与 Java 正则都能用（只用两者共有的语法）。
+     */
+    fun pidRegex(pid: Int): String =
+        "^[0-9-]+ [0-9:.]+ +$pid +[0-9]+ |[^0-9A-Za-z_]pid[ =:]+$pid([^0-9]|\$)|am_(kill|proc_died|proc_start) *: \\[[0-9]+,$pid,|Killing $pid:"
 }
