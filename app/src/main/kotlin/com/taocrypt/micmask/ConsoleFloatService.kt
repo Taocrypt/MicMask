@@ -690,7 +690,7 @@ class ConsoleFloatService : Service() {
         val cover = android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP; clipToOutline = true
             background = GradientDrawable().apply { cornerRadius = dp(6f).toFloat(); setColor(TRACK) } }
         val miniT = tv("", 12f, TXT).apply { setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END }
-        val miniL = tv("", 12f, ACCENT).apply { setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END }
+        val miniL = tv("", 12f, ACCENT).apply { setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END; gravity = Gravity.START or Gravity.CENTER_VERTICAL; textAlignment = View.TEXT_ALIGNMENT_VIEW_START }   // 歌词左对齐
         val miniCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(miniT); addView(miniL) }
         mini.addView(cover, LinearLayout.LayoutParams(dp(40f), dp(40f)))
         mini.addView(miniCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8f) })

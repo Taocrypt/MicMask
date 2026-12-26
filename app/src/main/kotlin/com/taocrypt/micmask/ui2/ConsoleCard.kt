@@ -171,6 +171,8 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             DuckSection(vm, st)
             EchoSection(vm, st)
             AccSection(vm, st, mt)
+            // 播放器卡片：紧接「伴奏」区下面的独立一块（抓取播放与导入文件共用，见 PlayerCard.kt）
+            PlayerSection(vm, st, mt) { appLabel(vm, it) }
             ConsoleSkinSection(vm)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.End) {
                 MiniBtn(tr("恢复默认")) { vm.resetMix() }
@@ -250,8 +252,6 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when (st.accSrc) {
             1 -> {
-                // 播放器卡片（变声中才有：数据来自注入进程）
-                if (st.liveOn) CapturePlayer(vm) { appLabel(vm, it) }
                 val label = if (st.accCapPkgs.isEmpty()) tr("全部媒体（自动排除本 App 与目标聊天 App）") else st.accCapPkgs.joinToString("、") { appLabel(vm, it) }
                 SetRow(tr("抓取范围"), label) { SmallBtn(tr("选择"), outline = true) { pickApps = true } }
                 val capMsg = when {
@@ -299,8 +299,6 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                     LinearProgressIndicator(progress = st.accDecoding)
                 }
                 if (st.accCur.isNotEmpty()) {
-                    // 播放器卡片：封面 / 歌词 / 列表 + 歌名歌手 + 进度 + 上一首 / 播放暂停 / 下一首 / 循环方式（直接控制本 App 的伴奏播放；没在变声时为本机预览）
-                    ImportPlayer(vm, st, mt)
                     if (st.liveOn && !st.liveMonitor) Text(tr("耳返没开：本机听不到伴奏。在设置里打开耳返（请戴耳机）。"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
                     if (!st.liveOn) Text(tr("没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播"), fontSize = 12.sp, color = summary)
                 }
