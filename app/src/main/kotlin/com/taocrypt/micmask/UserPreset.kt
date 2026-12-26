@@ -72,7 +72,7 @@ data class CardExtra(
     val mix: List<Float>? = null,
 ) {
     fun toMap(): LinkedHashMap<String, Any?> = linkedMapOf<String, Any?>("modBak" to LinkedHashMap(modBak), "jdsp" to jdsp?.let { SkinJson.parse(it, 8, BIG) },
-        "kxOn" to kxOn, "kx" to kx?.toMap(), "files" to files.map { it.toMap() }).also { m -> mix?.let { m["mix"] = it.map { v -> v.toDouble() } } }
+        "kxOn" to kxOn, "kx" to kx?.toMap(), "files" to files.map { it.toMap() }).also { m -> mix?.let { m["mix"] = it.map { v -> v.toDouble() }; m["mixV"] = MIX_V } }
 
     /** 文本码用：去掉 Liveprog 正文（只留名字，sha256 在 files 里） */
     fun forText(): CardExtra = copy(jdsp = jdsp?.let { stripLive(it) })
@@ -90,8 +90,19 @@ data class CardExtra(
             o["kxOn"] == true,
             com.taocrypt.micmask.skin.J.obj(o["kx"])?.let { KxRef.fromMap(it) },
             (o["files"] as? List<*>).orEmpty().mapNotNull { com.taocrypt.micmask.skin.J.obj(it)?.let { m -> ExtFile.fromMap(m) } },
-            (o["mix"] as? List<*>)?.let { l -> mixFrom(l) },
+            (o["mix"] as? List<*>)?.let { l -> mixFrom(l).let { m -> if (((o["mixV"] as? Number)?.toInt() ?: 0) >= MIX_V) m else migrateSfxMon(m) } },
         )
+        /** 调音台参数版本：20 = test20 起音效送耳返默认 0 dB。没有这个键的是旧预设（test13–test19 保存） */
+        const val MIX_V = 20
+        /**
+         * test20 前保存的预设里音效送耳返是旧默认 -60 dB（= 关），套用后变声中本机听不到音效。
+         * 和设置里的迁移（MainViewModel.migrateEcho，mix_sfxmon20）同口径：≤ -60 dB 改成 0 dB，用户调过的其他值保留。
+         */
+        fun migrateSfxMon(m: List<Float>): List<Float> {
+            val CM = com.taocrypt.micmask.inject.ConsoleMix
+            val i = CM.idx(CM.CH_SFX, CM.O_MON)
+            return if (i < m.size && m[i] <= CM.OFF_DB) m.toMutableList().also { it[i] = 0f } else m
+        }
         /** 调音台参数：按 ConsoleMix.N 补齐 / 截断，非数字项取默认，数值钳到合法范围 */
         fun mixFrom(l: List<*>): List<Float> {
             val d = com.taocrypt.micmask.inject.ConsoleMix.defaults()
