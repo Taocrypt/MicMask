@@ -391,8 +391,8 @@ internal fun CapturePlayer(vm: MainViewModel, appLabel: (String) -> String) {
             PlayerActions({ 0L }, {}, {}, {}, {}), null)
         return
     }
-    val title = when { n == null -> tr("没有检测到正在播放的媒体"); cap.carLyric || cap.extLyrics != null -> cap.realTitle; else -> n.title.ifBlank { n.displayTitle } }
-    val artist = (if (n != null && (cap.carLyric || cap.extLyrics != null)) cap.realArtist else n?.artist).orEmpty().ifBlank { n?.albumArtist.orEmpty() }
+    val title = when { n == null -> tr("没有检测到正在播放的媒体"); else -> cap.realTitle.ifBlank { n.title.ifBlank { n.displayTitle } } }
+    val artist = (if (n != null && (cap.carLyric || cap.extLyrics != null || cap.realArtist.isNotBlank())) cap.realArtist else n?.artist).orEmpty().ifBlank { n?.albumArtist.orEmpty() }
     val dump = n?.via == MediaNow.VIA_DUMP
     val note = when {
         cap == null || !cap.connected -> null

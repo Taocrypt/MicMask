@@ -113,101 +113,188 @@ object Lrc {
 
 /**
  * 车载 / 蓝牙歌词检测（启发式，未经各播放器真机验证）：网易云、QQ 音乐、酷狗、汽水音乐等打开「车载 / 蓝牙歌词」后，把当前句写进会话的
- * TITLE（多数），也有写进 ARTIST、ALBUM 或 DISPLAY_SUBTITLE 的。逐个字段看：同一首歌里某个字段在播放中 60 s 内变了 ≥ 3 次、相邻两次间隔 ≥ 1 s
- * （像逐句换）→ 认定这个字段是歌词，之后它每变一次就是新的一句，直到换歌。
- * 同一首歌 = 包名不变、队列当前项 id 不变（两次都读到时才比）、时长不变（两次都 > 0 且相差 > 1.5 s 才算变；读不到时长的一帧不算换歌）；
- * 另外 TITLE / ARTIST / ALBUM 里歌词字段以外的有两个同时变，也算换歌。歌词模式中只有一个非歌词字段变了（有的播放器会在歌名 / 歌手间来回写）不算换歌，
- * 保持歌词模式（粘滞），避免歌名行与歌词区来回跳。同一个播放器认出过歌词字段后记住（[hint]），换歌后该字段变 1 次就直接进入歌词模式。
- * 真实歌名（歌词在 TITLE 时）：DISPLAY_TITLE（与当前句不同且非空）→ 队列当前项标题 → 这首歌第一次出现时的 TITLE；歌词在 ARTIST 时歌手同理取第一次的值。
+ * TITLE（多数），也有写进 ARTIST、ALBUM 或 DISPLAY_SUBTITLE 的。逐个字段看：播放中某个字段 60 s 内变了 ≥ 3 次、相邻两次间隔 1–[MAX_GAP_MS]
+ * （像逐句换），且 TITLE / ARTIST / ALBUM 里其它字段这段时间没变 → 认定这个字段是歌词，之后它每变一次就是新的一句。
+ *
+ * 状态按包名分开保存（cd1c4f1 真机：悬浮窗仍在三行与「歌词 · 歌名」单行之间跳，暂停再播放能恢复）：
+ * - 别的包名的一帧（getSessions 一时返回 0 个会话、掉到 dumpsys 读到 telecom 等）不再清掉当前播放器的识别状态；
+ * - 全空的一帧（标题 / 歌手 / 专辑都没有）不改任何状态；
+ * - 换歌（包名不变、队列 id / 时长变，或歌词字段以外两个字段同时变）只清这首歌的句子和计数，**歌词模式保持**；
+ * - 暂停中歌词字段变了不当成一句（有的播放器暂停时把真歌名写回 TITLE）。
+ * 退出只有一种：歌词模式下累计播放 [EXIT_QUIET_MS] 歌词字段一次都没变（可能用户关了车载歌词）。
+ * 同一个播放器认出过歌词字段后记住（[hint]，可由调用方持久化），之后该字段变 1 次就进入。
+ *
+ * 歌名行永远不放歌词：[realTitle] 在歌词在 TITLE、或 TITLE 这首歌里已变过（疑似歌词、还没凑够次数）时，取 DISPLAY_TITLE（与当前 TITLE 不同且非空）
+ * → 队列当前项标题（同上）→ 这首歌第一次出现时的 TITLE；否则就是 TITLE。歌词在 ARTIST 时歌手取这首歌第一次的值。
  * 播放器直接给出当前句（会话元数据里名字含 lyric 的扩展键，单行）时用 [external]，不必猜。
  */
-class CarLyric {
+class CarLyric(
+    /** 识别进入 / 退出等事件（同一原因 [LOG_GAP_MS] 内只记一次）；null = 不记 */
+    var log: ((String) -> Unit)? = null,
+) {
     class In(val pkg: String, val title: String, val artist: String, val album: String, val displayTitle: String, val displaySubtitle: String,
              val durMs: Long, val playing: Boolean, val queueId: Long, val queueTitle: String, val nowMs: Long)
 
-    private var kPkg = ""; private var kQ = -1L; private var kDur = 0L
-    private val first = Array(F_N) { "" }
-    private val last = Array(F_N) { "" }
-    private val lastChange = LongArray(F_N)
-    private val changes = Array(F_N) { ArrayDeque<Long>() }
-    private val recent = Array(F_N) { ArrayList<String>() }
-    /** 每个播放器（包名）认出过的歌词字段：之后换歌只要这个字段变 1 次就进入歌词模式 */
-    private val hint = HashMap<String, Int>()
-    /** 认定为歌词的字段（[F_TITLE] 等），-1 = 不是歌词模式 */
-    var lyricField = -1; private set
-    val active: Boolean get() = lyricField >= 0 || ext
-    private var ext = false
-    /** 歌词模式下保留的最近几句（最后一项 = 当前句） */
-    val history = ArrayList<String>()
+    private class St {
+        var kQ = -1L; var kDur = 0L
+        val first = Array(F_N) { "" }
+        val last = Array(F_N) { "" }
+        val lastChange = LongArray(F_N)
+        val changes = Array(F_N) { ArrayDeque<Long>() }
+        val recent = Array(F_N) { ArrayList<String>() }
+        /** 这首歌里 TITLE 第一次变化前，原值停留了多久（逐句歌词通常 < 45 s；换歌是整首歌长） */
+        var firstGap = Long.MAX_VALUE
+        var lyricField = -1; var ext = false
+        val history = ArrayList<String>()
+        var lastNow = -1L
+        /** 歌词模式下累计播放而歌词字段没变的毫秒数 */
+        var quietMs = 0L
+    }
+    private val states = HashMap<String, St>()
+    private var curPkg = ""
+    private fun st(): St? = states[curPkg]
+
+    /** 每个播放器（包名）认出过的歌词字段：之后只要这个字段变 1 次就进入歌词模式 */
+    val hint = HashMap<String, Int>()
+    /** 认定为歌词的字段（[F_TITLE] 等），-1 = 不是歌词模式（当前播放器） */
+    val lyricField: Int get() = st()?.lyricField ?: -1
+    val active: Boolean get() = st()?.let { it.lyricField >= 0 || it.ext } ?: false
+    /** 歌词模式下保留的最近几句（最后一项 = 当前句；当前播放器） */
+    val history: List<String> get() = st()?.history ?: emptyList()
     /** 收到过的句数（每来一句 +1，界面据此判断「换下一句」做滚动过渡） */
     var seq = 0; private set
     var realTitle = ""; private set
     var realArtist = ""; private set
 
+    private val logAt = HashMap<String, Long>()
+    private fun note(key: String, now: Long, msg: () -> String) {
+        val l = log ?: return
+        val t = logAt[key]
+        if (t != null && now - t < LOG_GAP_MS) return
+        logAt[key] = now; l(msg())
+    }
+
     private fun vals(i: In) = arrayOf(i.title, i.artist, i.album, i.displaySubtitle)
 
-    /** 是否换了一首（包名 / 队列 id / 时长，见类说明；读不到的值不参与比较） */
-    private fun newSong(i: In): Boolean =
-        i.pkg != kPkg || (i.queueId >= 0 && kQ >= 0 && i.queueId != kQ) || (i.durMs > 0 && kDur > 0 && kotlin.math.abs(i.durMs - kDur) > 1500)
+    /** 同一播放器里是否换了一首（队列 id / 时长，读不到的值不参与比较） */
+    private fun newSong(s: St, i: In): Boolean =
+        (i.queueId >= 0 && s.kQ >= 0 && i.queueId != s.kQ) || (i.durMs > 0 && s.kDur > 0 && kotlin.math.abs(i.durMs - s.kDur) > 1500)
 
-    private fun reset(i: In, v: Array<String>, now: Long) {
-        kPkg = i.pkg; kQ = i.queueId; kDur = i.durMs; lyricField = -1; ext = false; history.clear()
-        for (f in 0 until F_N) { first[f] = v[f]; last[f] = v[f]; lastChange[f] = now; changes[f].clear(); recent[f].clear() }
+    /** 换歌：清这首歌的句子与计数，歌词模式与外部歌词标记保持 */
+    private fun songReset(s: St, i: In, v: Array<String>, now: Long) {
+        s.kQ = i.queueId; s.kDur = i.durMs; s.history.clear(); s.quietMs = 0; s.firstGap = Long.MAX_VALUE
+        for (f in 0 until F_N) { s.first[f] = v[f]; s.last[f] = v[f]; s.lastChange[f] = now; s.changes[f].clear(); s.recent[f].clear() }
     }
+
+    private fun blank(i: In) = i.title.isBlank() && i.artist.isBlank() && i.album.isBlank()
 
     /** 每次读到快照调用；返回是否处于歌词模式 */
     fun feed(i: In): Boolean {
+        if (blank(i)) return active          // 全空的一帧：不改状态（显示由调用方决定）
         val v = vals(i); val now = i.nowMs
-        if (kPkg.isEmpty() || newSong(i)) reset(i, v, now)
+        val fresh = !states.containsKey(i.pkg)
+        val s = states.getOrPut(i.pkg) { St() }
+        if (i.pkg != curPkg) {
+            if (curPkg.isNotEmpty()) note("pkg|${i.pkg}", now) { "车载歌词：播放器 $curPkg → ${i.pkg}（各自的识别状态保留，${i.pkg} ${if (s.lyricField >= 0) "沿用歌词模式（${FN[s.lyricField]}）" else "未在歌词模式"}）" }
+            curPkg = i.pkg
+        }
+        val dt = if (s.lastNow in 0..now) minOf(now - s.lastNow, 3000L) else 0L
+        s.lastNow = now
+        if (fresh) songReset(s, i, v, now)
         else {
-            if (kQ < 0 && i.queueId >= 0) kQ = i.queueId
-            if (kDur <= 0 && i.durMs > 0) kDur = i.durMs
-            val changed = (0 until F_N).filter { v[it] != last[it] }
-            val songChange = changed.count { it != lyricField && (it == F_TITLE || it == F_ARTIST || it == F_ALBUM) } >= 2
-            if (songChange && !ext) reset(i, v, now)
-            else for (f in changed) {
-                if (i.playing && now - lastChange[f] >= 1000) changes[f].addLast(now)
-                lastChange[f] = now; last[f] = v[f]
-                recent[f] += v[f]; while (recent[f].size > 6) recent[f].removeAt(0)
-                if (f == lyricField) push(v[f])
+            if (s.kQ < 0 && i.queueId >= 0) s.kQ = i.queueId
+            if (s.kDur <= 0 && i.durMs > 0) s.kDur = i.durMs
+            val changed = (0 until F_N).filter { v[it] != s.last[it] }
+            val twoFields = changed.count { it != s.lyricField && (it == F_TITLE || it == F_ARTIST || it == F_ALBUM) } >= 2
+            if (newSong(s, i) || (twoFields && !s.ext)) {
+                songReset(s, i, v, now)
+                if (s.lyricField >= 0) note("song|${i.pkg}", now) { "车载歌词：${i.pkg} 换歌（${if (twoFields) "两个非歌词字段同时变" else "队列 / 时长变"}），保持歌词模式（${FN[s.lyricField]}）" }
+            } else for (f in changed) {
+                val gap = now - s.lastChange[f]
+                if (i.playing && gap >= 1000) { if (f == F_TITLE && s.changes[f].isEmpty()) s.firstGap = gap; s.changes[f].addLast(now) }
+                s.lastChange[f] = now; s.last[f] = v[f]
+                if (i.playing) { s.recent[f] += v[f]; while (s.recent[f].size > 6) s.recent[f].removeAt(0) }
+                if (f == s.lyricField) { s.quietMs = 0; if (i.playing) push(s, v[f]) }
             }
         }
-        for (f in 0 until F_N) while (changes[f].isNotEmpty() && now - changes[f].first() > 60_000) changes[f].removeFirst()
-        if (lyricField < 0 && !ext && i.durMs > 0) {
+        for (f in 0 until F_N) while (s.changes[f].isNotEmpty() && now - s.changes[f].first() > 60_000) s.changes[f].removeFirst()
+        if (s.lyricField >= 0 && i.playing) {
+            s.quietMs += dt
+            if (s.quietMs >= EXIT_QUIET_MS) {
+                val f = s.lyricField
+                s.lyricField = -1; s.history.clear(); s.quietMs = 0; hint.remove(i.pkg)
+                note("exit|${i.pkg}", now) { "车载歌词：${i.pkg} 退出歌词模式（播放 ${EXIT_QUIET_MS / 1000} s ${FN[f]} 一次都没变，可能关了车载歌词）" }
+            }
+        }
+        if (s.lyricField < 0 && !s.ext) {
             val h = hint[i.pkg]
-            val f = ORDER.firstOrNull { changes[it].size >= (if (it == h) 1 else 3) }
+            val f = ORDER.firstOrNull { cand(s, it, if (it == h) 1 else 3) }
             if (f != null) {
-                lyricField = f; hint[i.pkg] = f; history.clear()
-                // 记住过的字段只变了 1 次就进入：这首歌开头那一帧多半是真歌名，不当歌词
-                for (t in recent[f]) push(t)
+                s.lyricField = f; hint[i.pkg] = f; s.history.clear(); s.quietMs = 0
+                // 记住过的字段只变了 1 次就进入：这首歌开头那一帧多半是真歌名，不当歌词（recent 只收变化后的值）
+                for (t in s.recent[f]) push(s, t)
+                note("enter|${i.pkg}", now) { "车载歌词：${i.pkg} 进入歌词模式（${FN[f]}，${if (f == h) "记住过的字段变了 1 次" else "播放中逐句变 ${s.changes[f].size} 次"}）" }
             }
         }
-        realTitle = when {
-            lyricField != F_TITLE -> i.title
+        realTitle = titleOf(s, i)
+        realArtist = if (s.lyricField == F_ARTIST) s.first[F_ARTIST] else i.artist
+        return active
+    }
+
+    /** 字段 [f] 像歌词：最近 [need] 次变化相邻间隔都在 1–[MAX_GAP_MS]，且这段时间 TITLE / ARTIST / ALBUM 里别的字段没变 */
+    private fun cand(s: St, f: Int, need: Int): Boolean {
+        val c = s.changes[f]
+        if (c.size < need) return false
+        val from = c[c.size - need]
+        for (k in c.size - need + 1 until c.size) if (c[k] - c[k - 1] > MAX_GAP_MS) return false
+        for (o in intArrayOf(F_TITLE, F_ARTIST, F_ALBUM)) if (o != f && s.lastChange[o] >= from && s.last[o] != s.first[o]) return false
+        return true
+    }
+
+    /** 歌名行：只放真实歌名（见类说明） */
+    private fun titleOf(s: St, i: In): String {
+        val c = s.changes[F_TITLE]
+        // 疑似（还没凑够次数）：记住过 TITLE 是歌词且这首歌里 TITLE 变过；或最近两次变化相隔不超过 MAX_GAP_MS；
+        // 或只变了 1 次、原标题只停留了不到 FIRST_GAP_MS 且离现在不超过 MAX_GAP_MS（像逐句换，不像换歌）
+        val suspect = s.lyricField < 0 && !s.ext && i.title != s.first[F_TITLE] && c.isNotEmpty() &&
+            (hint[i.pkg] == F_TITLE || (c.size >= 2 && c[c.size - 1] - c[c.size - 2] <= MAX_GAP_MS) ||
+                (c.size == 1 && s.firstGap <= FIRST_GAP_MS && i.nowMs - c.last() <= MAX_GAP_MS))
+        val lyricInTitle = s.lyricField == F_TITLE || suspect
+        if (!lyricInTitle) return i.title
+        return when {
             i.displayTitle.isNotBlank() && i.displayTitle != i.title -> i.displayTitle
             i.queueTitle.isNotBlank() && i.queueTitle != i.title -> i.queueTitle
-            else -> first[F_TITLE]
+            s.first[F_TITLE].isNotBlank() -> s.first[F_TITLE]
+            else -> i.title
         }
-        realArtist = if (lyricField == F_ARTIST) first[F_ARTIST] else i.artist
-        return active
     }
 
     /** 播放器直接给出的当前句（单行）；空 = 没有 */
     fun external(line: String, i: In): Boolean {
-        if (kPkg.isEmpty() || newSong(i)) reset(i, vals(i), i.nowMs)
-        ext = true
-        if (history.lastOrNull() != line) push(line)
+        val s = states.getOrPut(i.pkg) { St().also { st0 -> songReset(st0, i, vals(i), i.nowMs) } }
+        curPkg = i.pkg
+        if (!s.ext) note("ext|${i.pkg}", i.nowMs) { "车载歌词：${i.pkg} 会话扩展键直接给出当前句" }
+        s.ext = true
+        if (s.history.lastOrNull() != line) push(s, line)
         realTitle = i.title; realArtist = i.artist
         return true
     }
 
-    private fun push(t: String) { if (t.isBlank()) return; history += t; seq++; while (history.size > 6) history.removeAt(0) }
+    private fun push(s: St, t: String) { if (t.isBlank()) return; s.history += t; seq++; while (s.history.size > 6) s.history.removeAt(0) }
 
     companion object {
         const val F_TITLE = 0; const val F_ARTIST = 1; const val F_ALBUM = 2; const val F_SUB = 3
         private const val F_N = 4
+        private val FN = arrayOf("标题", "歌手", "专辑", "副标题")
         /** 几个字段同时像歌词时的优先顺序 */
         private val ORDER = intArrayOf(F_TITLE, F_SUB, F_ARTIST, F_ALBUM)
+        /** 逐句换的相邻间隔上限（歌词一句 1–10 s，留一点余量） */
+        const val MAX_GAP_MS = 12_000L
+        /** 歌词模式下累计播放这么久歌词字段没变 → 退出 */
+        const val EXIT_QUIET_MS = 90_000L
+        /** 只变了 1 次时，原标题停留不超过这么久才算疑似歌词（否则更像换歌） */
+        const val FIRST_GAP_MS = 45_000L
+        const val LOG_GAP_MS = 10_000L
     }
 }
 

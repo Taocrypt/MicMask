@@ -57,10 +57,22 @@ object PlayerHub {
     @Volatile private var prefer = ""
     private var artHash = 0; private var art: Bitmap? = null
     private var qHash = 0; private var queue: MediaQueue? = null
-    private val car = CarLyric()
+    private val car = CarLyric { L.i("播放器卡片：$it") }
+    /** 上次收到非空快照（有标题 / 歌手 / 专辑）的时间（防抖用） */
+    private var contentAt = 0L
     private lateinit var app: Context
 
-    fun init(ctx: Context) { if (!::app.isInitialized) { app = ctx.applicationContext; _onlineOn.value = Prefs.main(app).getBoolean(K_ONLINE, false) } }
+    fun init(ctx: Context) {
+        if (::app.isInitialized) return
+        app = ctx.applicationContext; _onlineOn.value = Prefs.main(app).getBoolean(K_ONLINE, false)
+        // 车载歌词字段记忆（包名=字段），跨进程保留：重开 App 后同一播放器变 1 次就进入歌词模式
+        runCatching { Prefs.main(app).getString(K_CAR_HINT, "").orEmpty().split(';').forEach { e -> val k = e.substringBefore('=', ""); val f = e.substringAfter('=', "").toIntOrNull(); if (k.isNotEmpty() && f != null) car.hint[k] = f } }
+    }
+    private var hintSaved = ""
+    private fun saveHint() {
+        val s = car.hint.entries.sortedBy { it.key }.joinToString(";") { "${it.key}=${it.value}" }
+        if (s != hintSaved && ::app.isInitialized) { hintSaved = s; Prefs.main(app).edit().putString(K_CAR_HINT, s).apply() }
+    }
 
     fun setOnline(on: Boolean) { _onlineOn.value = on; Prefs.main(app).edit().putBoolean(K_ONLINE, on).apply(); cur?.let { resolve(it, true) } }
 
@@ -97,7 +109,12 @@ object PlayerHub {
                 if (m == null) { if (now - apiAt < 3000 && _cap.value?.now != null) return; _cap.value = Cap(null, null, null, false, true, false, emptyList(), "", now); return }
                 // 同理，这一帧掉到 dumpsys 兜底（没有时长 / 封面 / 队列，标题可能是显示标题）：5 s 内经会话 API 读到过就丢掉这一帧，
                 // 免得时长、歌名、歌词来源和进度条在两条路之间来回跳（实测 ph-0433：同一秒 getSessions 0 个会话后落到 dumpsys）
-                if (m.via == MediaNow.VIA_DUMP && now - apiAt < 5000 && _cap.value?.now != null) return
+                // cd1c4f1 真机：悬浮窗歌词仍在三行与单行间跳，暂停再播放能恢复 → 别的包名的 dumpsys 帧（如 telecom）30 s 内同样丢掉；
+                // 全空的一帧（标题 / 歌手 / 专辑都没有，如荣耀云音乐空会话、telecom）10 s 内保持上一帧，不让歌名行和歌词区来回换
+                if (m.via == MediaNow.VIA_DUMP && _cap.value?.now != null && (now - apiAt < 5000 || (m.pkg != apiPkg && now - apiAt < 30_000))) return
+                val blank = m.title.isBlank() && m.artist.isBlank() && m.album.isBlank()
+                if (blank && _cap.value?.now != null && now - contentAt < 10_000) return
+                if (!blank) contentAt = now
                 if (m.via != MediaNow.VIA_DUMP) { apiAt = now; apiPkg = m.pkg }
                 prefer = m.pkg
                 if (m.artHash == 0) { art = null; artHash = 0 }
@@ -113,6 +130,7 @@ object PlayerHub {
                 // 整篇歌词粘滞：同一首歌里某一帧扩展键没带歌词，沿用这首歌上次的整篇歌词，不在「整篇歌词」和「没有歌词 / 车载」之间来回换
                 val sk = m.pkg + "|" + qa + "|" + (m.durMs / 2000) + "|" + m.title
                 if (ext != null) { extKeepKey = sk; extKeep = ext } else if (sk == extKeepKey && !lyr) ext = extKeep
+                saveHint()
                 val real = PlayMode.fromSession(m.repeat, m.shuffle)
                 if (real != PlayMode.UNKNOWN) sentMode.remove(m.pkg)
                 val mode = if (real != PlayMode.UNKNOWN) real else sentMode[m.pkg] ?: PlayMode.UNKNOWN
@@ -233,6 +251,7 @@ object PlayerHub {
     fun clearManual(ctx: Context) { val t = cur ?: return; LyricStore.clearManual(ctx, t.title, t.artist); resolve(t, false) }
 
     private const val K_ONLINE = "lyric_online"
+    private const val K_CAR_HINT = "car_lyric_hint"
 }
 
 /** 歌词缓存：files/lyrics/<key>.m.lrc（手动选的）、<key>.o.lrc（在线结果）、<key>.miss（在线没找到的时间） */
