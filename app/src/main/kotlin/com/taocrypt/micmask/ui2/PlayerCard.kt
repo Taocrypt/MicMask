@@ -92,8 +92,8 @@ class PlayerActions(
 @Composable
 internal fun PlayerSection(vm: MainViewModel, st: UiState, mt: MixMeter?, appLabel: (String) -> String) {
     when {
-        st.accSrc == 1 && st.liveOn -> Box(Modifier.padding(horizontal = 16.dp)) { CapturePlayer(vm, appLabel) }
-        st.accSrc == 2 && st.accCur.isNotEmpty() -> Box(Modifier.padding(horizontal = 16.dp)) { ImportPlayer(vm, st, mt) }
+        st.accSrc == 1 && st.liveOn -> Box(Modifier.padding(horizontal = ConsoleSecPadH)) { CapturePlayer(vm, appLabel) }
+        st.accSrc == 2 && st.accCur.isNotEmpty() -> Box(Modifier.padding(horizontal = ConsoleSecPadH)) { ImportPlayer(vm, st, mt) }
     }
 }
 
@@ -113,13 +113,15 @@ internal fun PlayerCard(m: PlayerModel, a: PlayerActions, carLines: List<String>
     val shownPos = if (drag >= 0f) (drag * len).toLong() else pos
     val lyr by PlayerHub.lyrics.collectAsState()
 
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cs.secondaryContainer.copy(alpha = 0.45f)).padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // 版式与调音台其它分区一致：外层左右边距 / 浅底分组圆角、底色、内边距、行距都用 ConsoleCard.kt 里的 Console* 常量；
+    // 视图区、歌名歌手、进度条、三键行、小按钮行共用同一左右边界（分组内边距以内），封面铺满视图区，左缘与歌名对齐
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(ConsoleGroupCorner)).background(cs.secondaryContainer.copy(alpha = ConsoleGroupAlpha)).padding(ConsoleGroupPad),
+        verticalArrangement = Arrangement.spacedBy(ConsoleSecGap)) {
         // ---- 视图区：封面 / 歌词，点一下切换 ----
-        Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp))) {
+        Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(ConsoleGroupCorner))) {
             if (!lyricView) Box(Modifier.fillMaxSize().clickable(onClickLabel = tr("显示歌词")) { lyricView = true }, contentAlignment = Alignment.Center) {
-                if (m.art != null) Image(m.art.asImageBitmap(), tr("封面"), Modifier.size(212.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
-                else Box(Modifier.size(180.dp).clip(RoundedCornerShape(12.dp)).background(cs.secondaryContainer), contentAlignment = Alignment.Center) {
+                if (m.art != null) Image(m.art.asImageBitmap(), tr("封面"), Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                else Box(Modifier.fillMaxSize().background(cs.secondaryContainer), contentAlignment = Alignment.Center) {
                     Text("♪", fontSize = 56.sp, color = summary)
                 }
             } else Box(Modifier.fillMaxSize().clickable(onClickLabel = tr("显示封面")) { lyricView = false }) { LyricPane(lyr, carLines, shownPos) }
@@ -130,12 +132,15 @@ internal fun PlayerCard(m: PlayerModel, a: PlayerActions, carLines: List<String>
         if (sub.isNotEmpty()) Text(sub, fontSize = 13.sp, color = summary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (m.durMs > 0) AccProgress((shownPos.toFloat() / len).coerceIn(0f, 1f), fmt(shownPos), fmt(m.durMs), m.enabled && m.canSeek,
             onDrag = { drag = it }, onSeek = { if (drag >= 0f) a.onSeek((drag * len).toLong()); drag = -1f })
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally)) {
-            AccIconBtn(AccIcons.PREV, tr("上一首"), enabled = m.enabled && m.canPrev) { a.onPrev() }
-            AccIconBtn(if (m.playing) AccIcons.PAUSE else AccIcons.PLAY, if (m.playing) tr("暂停") else tr("播放"), primary = true, btn = 44.dp, enabled = m.enabled) { a.onToggle() }
-            AccIconBtn(AccIcons.NEXT, tr("下一首"), enabled = m.enabled && m.canNext) { a.onNext() }
+        // 三键与下面「循环 / 随机 / 列表」同一三等分栅格（同间距、每格等宽、按钮在格内居中），两行的三个中心上下对齐
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PillGap)) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { AccIconBtn(AccIcons.PREV, tr("上一首"), enabled = m.enabled && m.canPrev) { a.onPrev() } }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                AccIconBtn(if (m.playing) AccIcons.PAUSE else AccIcons.PLAY, if (m.playing) tr("暂停") else tr("播放"), primary = true, btn = 44.dp, enabled = m.enabled) { a.onToggle() }
+            }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { AccIconBtn(AccIcons.NEXT, tr("下一首"), enabled = m.enabled && m.canNext) { a.onNext() } }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(PillGap), verticalAlignment = Alignment.CenterVertically) {
             PillBtn(m.loopLabel ?: tr("循环"), Modifier.weight(1f), enabled = m.enabled && m.loopLabel != null, on = m.loopOn) { a.onLoop() }
             PillBtn(m.shuffleLabel ?: tr("随机"), Modifier.weight(1f), enabled = m.enabled && m.shuffleLabel != null, on = m.shuffleOn) { a.onShuffle() }
             PillBtn(tr("列表"), Modifier.weight(1f), enabled = m.enabled && hasQ) { showList = true }
@@ -144,6 +149,9 @@ internal fun PlayerCard(m: PlayerModel, a: PlayerActions, carLines: List<String>
     }
     if (showList && hasQ) QueueSheet(m, { showList = false }) { id -> a.onQueue(id); showList = false }
 }
+
+/** 三键行与小按钮行共用的格间距 */
+private val PillGap = 8.dp
 
 private fun fmt(ms: Long): String { val s = (ms.coerceAtLeast(0) / 1000); return "%d:%02d".format(s / 60, s % 60) }
 
@@ -193,7 +201,8 @@ private fun LyricPane(st: PlayerHub.LyricState, carLines: List<String>?, posMs: 
     var askOnline by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) msg = PlayerHub.pickLrc(ctx, u) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
+    // 不加左右内边距：歌词左缘与封面、歌名同一条线
+    Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val l: Lyrics? = st.lyrics
             when {

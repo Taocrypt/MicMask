@@ -83,6 +83,16 @@ internal object MixFader {
     fun label(db: Float): String = if (db <= ConsoleMix.OFF_DB) "-∞" else (if (db > 0) "+" else "") + if (db == db.roundToInt().toFloat()) "${db.roundToInt()}" else "%.1f".format(db)
 }
 
+/**
+ * 调音台卡各分区共用的版式常量（数值与原来各分区写死的相同，集中在这里，播放器卡片 PlayerCard.kt 复用同一组）：
+ * 分区左右内边距、分区内行距、浅底分组的圆角 / 底色透明度 / 内边距。
+ */
+internal val ConsoleSecPadH = 16.dp
+internal val ConsoleSecGap = 6.dp
+internal val ConsoleGroupCorner = 12.dp
+internal const val ConsoleGroupAlpha = 0.45f
+internal val ConsoleGroupPad = 10.dp
+
 private fun fmtMs(ms: Int): String { val s = (ms.coerceAtLeast(0) / 1000); return "%d:%02d".format(s / 60, s % 60) }
 
 /**
@@ -130,7 +140,7 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
     Card(Modifier.fillMaxWidth().padding(PaddingValues(horizontal = 12.dp)).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // test15：标题栏与其他模块卡一致：延迟胶囊（调音台实际附加的延迟 = 发送里伴奏对齐延后，无伴奏为 0）+ 开关（= 调音台悬浮窗开 / 关；无悬浮窗权限时去授权，回来自动打开）
-            Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(start = 16.dp, end = ModHeadEnd), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clickable { setOpen(!open) }.padding(start = ConsoleSecPadH, end = ModHeadEnd), verticalAlignment = Alignment.CenterVertically) {
                 ModHeadTitle((if (open) "▾ " else "▸ ") + tr("调音台"), emptyList())
                 LatencyChip(tr("{0} ms", if (st.accSrc != 0 && mt != null) mt.delayMs else 0))
                 Switch(checked = st.consoleFloat, onCheckedChange = {
@@ -183,7 +193,7 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
 
 @Composable
 private fun Segmented(labels: List<String>, sel: Int, onSel: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer).padding(3.dp)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = ConsoleSecPadH).clip(RoundedCornerShape(ConsoleGroupCorner)).background(MiuixTheme.colorScheme.secondaryContainer).padding(3.dp)) {
         labels.forEachIndexed { i, t ->
             val on = i == sel
             Box(Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(10.dp)).background(if (on) MiuixTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
@@ -245,11 +255,11 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
     val miss = rememberImportMiss()
     ImportMissDialog(miss)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { us -> if (us.isNotEmpty()) vm.importAccs(us) else miss.value = tr("伴奏") }
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.padding(horizontal = ConsoleSecPadH), verticalArrangement = Arrangement.spacedBy(ConsoleSecGap)) {
         Text(tr("伴奏"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
     Segmented(listOf(tr("关"), tr("抓取播放"), tr("导入文件")), st.accSrc) { i -> if (i == 1 && st.accSrc != 1) askCap = true else vm.setAccSrc(i) }
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.padding(horizontal = ConsoleSecPadH), verticalArrangement = Arrangement.spacedBy(ConsoleSecGap)) {
         when (st.accSrc) {
             1 -> {
                 val label = if (st.accCapPkgs.isEmpty()) tr("全部媒体（自动排除本 App 与目标聊天 App）") else st.accCapPkgs.joinToString("、") { appLabel(vm, it) }
@@ -307,8 +317,8 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
         if (st.accSrc != 0) {
             val trim = m[ConsoleMix.P_ACC_TRIM]
             // test17：音量 / 对齐微调放进一块浅底分组（与进度条区分）：标签同宽、− 滑块 +、数值右对齐同宽；微调为居中滑块，点数值归零
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
-                .padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(ConsoleGroupCorner)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = ConsoleGroupAlpha))
+                .padding(start = ConsoleGroupPad, end = 6.dp, top = 2.dp, bottom = 2.dp)) {
                 if (st.accSrc == 2 && st.accCur.isNotEmpty())
                     ParamRow(tr("音量"), "${(st.accVol * 100).roundToInt()}%", st.accVol / 1.5f, onStep = { d -> vm.accCtl(5, ((st.accVol * 100).roundToInt() + d * 5).coerceIn(0, 150) / 100f) },
                         onValue = { vm.accCtl(5, (it * 150f).roundToInt() / 100f) })
@@ -370,7 +380,7 @@ private fun StepKey(t: String, onClick: () -> Unit) {
 @Composable
 private fun QuickRow(vm: MainViewModel, st: UiState) {
     val cs = MiuixTheme.colorScheme
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = ConsoleSecPadH), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (q in com.taocrypt.micmask.ConsoleQuick.items(st)) {
             Box(Modifier.clip(RoundedCornerShape(14.dp)).background(if (q.on) cs.primary else cs.secondaryContainer)
                 .clickable { com.taocrypt.micmask.ConsoleQuick.toggle(vm, q.id, fromFloat = false) }.padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -386,7 +396,7 @@ private fun DuckSection(vm: MainViewModel, st: UiState) {
     val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val m = st.mix
     val on = m.getOrElse(ConsoleMix.P_DUCK) { 0f } > 0.5f
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.padding(horizontal = ConsoleSecPadH), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(tr("说话闪避"), Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Switch(checked = on, onCheckedChange = { vm.setMix(ConsoleMix.P_DUCK, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))
@@ -395,8 +405,8 @@ private fun DuckSection(vm: MainViewModel, st: UiState) {
         if (on) {
             val lo = com.taocrypt.micmask.inject.Ducker.DEPTH_MIN; val hi = com.taocrypt.micmask.inject.Ducker.DEPTH_MAX
             val d = m.getOrElse(ConsoleMix.P_DUCK_DB) { com.taocrypt.micmask.inject.Ducker.DEPTH_DEFAULT }.coerceIn(lo, hi)
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
-                .padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(ConsoleGroupCorner)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = ConsoleGroupAlpha))
+                .padding(start = ConsoleGroupPad, end = 6.dp, top = 2.dp, bottom = 2.dp)) {
                 // 滑块往右 = 压得更多
                 ParamRow(tr("压低"), "${d.roundToInt()} dB", (hi - d) / (hi - lo), onStep = { k -> vm.setMix(ConsoleMix.P_DUCK_DB, (d - k).coerceIn(lo, hi)) },
                     onTapValue = { vm.setMix(ConsoleMix.P_DUCK_DB, com.taocrypt.micmask.inject.Ducker.DEPTH_DEFAULT) },
@@ -418,15 +428,15 @@ private fun EchoSection(vm: MainViewModel, st: UiState) {
     val on = Q.echoOn(st)
     val a = Q.echoAmt(vm)
     val set = { v: Float -> Q.setEchoAmt(vm, v) }
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.padding(horizontal = ConsoleSecPadH), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(tr("回荡"), Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Switch(checked = on, onCheckedChange = { Q.setEcho(vm, it) }, modifier = Modifier.scale(0.85f))
         }
         Text(tr("给人声加回音（延迟回声），不是混响；和效果页里的回声互不影响"), fontSize = 12.sp, color = summary)
         if (on) {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
-                .padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(ConsoleGroupCorner)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = ConsoleGroupAlpha))
+                .padding(start = ConsoleGroupPad, end = 6.dp, top = 2.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ParamRow(tr("回荡程度"), "${com.taocrypt.micmask.ConsoleEcho.pct(a)}%", a, onStep = { k -> set(com.taocrypt.micmask.ConsoleEcho.step(a, k)) },
                     onTapValue = { set(com.taocrypt.micmask.ConsoleEcho.DEFAULT) }, onValue = { set(it) })
                 Text(tr("作用位置"), fontSize = 12.sp, color = summary)
