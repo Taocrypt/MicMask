@@ -97,7 +97,7 @@ object PlayerHub {
     fun ctl(cmd: Int, arg: Long = 0L, s: String = "") {
         ctlExec.execute {
             val r = MicInjector.mediaCtl(prefer, cmd, arg, s)
-            if (r != MediaCmd.VIA_SESSION) L.i("播放器卡片：控制 $cmd → ${when (r) { MediaCmd.VIA_KEY -> "系统媒体键"; -1 -> "注入服务不支持或没在变声"; else -> "失败" }}")
+            if (r != MediaCmd.VIA_SESSION) L.i("播放器卡片：控制 $cmd → ${when (r) { MediaCmd.VIA_KEY -> "系统媒体键"; -1 -> "注入服务不支持或没在变声"; else -> if (cmd >= MediaCmd.SEEK) "失败（拖动进度 / 切队列 / 循环 / 随机 / 自定义动作需要读到媒体会话，读不到时不支持）" else "失败（媒体会话与各级媒体键兜底都没成功，详见注入端日志）" }}")
             try { Thread.sleep(250) } catch (_: InterruptedException) {}
             pollOnce()
         }

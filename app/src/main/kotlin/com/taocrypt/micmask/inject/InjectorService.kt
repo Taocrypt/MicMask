@@ -42,8 +42,10 @@ class InjectorService : Binder {
 
     private val ctx: Context?
 
-    constructor() : super() { ctx = null; guardStart(null) }
-    constructor(context: Context) : super() { ctx = context; guardStart(context.packageName) }
+    constructor() : super() { ctx = null; guardStart(null); mediaInit() }
+    constructor(context: Context) : super() { ctx = context; guardStart(context.packageName); mediaInit() }
+    /** shell 进程（app_process）里补设 MediaFrameworkInitializer 的 MediaServiceManager，否则媒体会话 / 媒体键相关 API 空指针（见 [MediaPeek]） */
+    private fun mediaInit() { runCatching { MediaPeek.initFramework { lv, msg -> runCatching { slog(lv, msg) } } } }
     /**
      * 系统权限模式（[inApp]=true）：App 已是 priv-app、自带 MODIFY_AUDIO_ROUTING，服务直接在 App 进程里实例化。
      * 与 shell 进程的差别只在：模型目录改到 App 私有目录、不 System.exit、不接管 App 日志、本机试听不把自己设成目标。
@@ -469,12 +471,9 @@ class InjectorService : Binder {
         return playing to paused
     }
     /** 播放器卡片：当前播放读取与控制（TX_MIX op 12 / 13） */
-    private val mediaPeek by lazy { MediaPeek({ mediaControllers() }, { am }) { lv, msg -> slog(lv, msg) } }
-    /** shell 有 MEDIA_CONTENT_CONTROL 时能拿到；拿不到 = 空表（续播退回 cmd media_session / 媒体键） */
-    private fun mediaControllers(): List<android.media.session.MediaController> = runCatching {
-        val msm = (shellCtx ?: ctx)?.getSystemService(Context.MEDIA_SESSION_SERVICE) as? android.media.session.MediaSessionManager
-        msm?.getActiveSessions(null).orEmpty()
-    }.getOrDefault(emptyList())
+    private val mediaPeek by lazy { MediaPeek({ shellCtx ?: ctx }, { am }, { c -> focusSh(c) }) { lv, msg -> slog(lv, msg) } }
+    /** shell 有 MEDIA_CONTENT_CONTROL 时能拿到；拿不到 = 空表（续播退回 cmd media_session / 媒体键）。读取路径见 [MediaPeek.controllers] */
+    private fun mediaControllers(): List<android.media.session.MediaController> = runCatching { mediaPeek.controllers() }.getOrDefault(emptyList())
 
     /** test20：兜底自动续播：目标开麦后 3 s 内原本在播的播放器变成暂停 → 发 play（最多重试 2 次，间隔 500 ms） */
     private fun resumeTick() {
