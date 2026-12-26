@@ -4657,7 +4657,9 @@ class InjectorService : Binder {
                     (if (rec != null) " micPk=${lvlHist.lastOrNull()?.let { "%.0f".format(it) } ?: "?"}dB src=$liveSource" + (if (agc.enabled) " 增益=+${"%.0f".format(agc.gainNowDb())}dB" else "") else "") +
                     // round7 N6：传音接收 追速=本秒平均读取速率（1.000 = 不变速，>1 = 追积压）、起拍+N = 本秒单调时钟重新起拍次数
                     (if (rs != null) " 追速=${"%.3f".format(rs.first)} 起拍+$rxResyncSec" else "") +
-                    (if (liveDropSamples != liveDrop0) " 写不进=${(liveDropSamples - liveDrop0) * 1000 / SR}ms" else ""))
+                    (if (liveDropSamples != liveDrop0) " 写不进=${(liveDropSamples - liveDrop0) * 1000 / SR}ms" else "") +
+                    // airwindows：每槽单独计时（每块平均 / 最大 ms，本秒没处理过则为空），真机据此看哪个插槽重
+                    aws.diag())
                 rxResyncSec = 0; liveDrop0 = liveDropSamples
                 // fb-0038：系统录屏等非目标录音（uid < 10000）不进目标数，开 / 关时以前没有记录；会话列表变了也记一行（每秒最多一行）
                 val recDet = recDetail()
@@ -6372,8 +6374,10 @@ class InjectorService : Binder {
     private fun fxAutoOffPoll(): Int {
         val e = engine
         // GTCRN 的触发日志由 LiveRvc 采集线程自己写
-        for (g in arrayOf(fx.guardRn, fx.guardEq, jds.guard, kxs.guard, aws.guard)) if (g.takeReport())
+        for (g in arrayOf(fx.guardRn, fx.guardEq, jds.guard, kxs.guard)) if (g.takeReport())
             slog('W', "超时自动旁路：${g.describeTrip()}；音频流不中断，界面重新打开该模块可恢复")
+        // airwindows 不整组旁路：超时只暂停最后开启的那个插槽（AwStage 自己记，经 awoff= 报给 App）
+        aws.takeTripLog()?.let { slog('W', it) }
         val bits = fx.autoOffBits() or jds.autoOffBits() or aws.autoOffBits() or (if (e?.gtGuard?.bypassed == true) OverrunGuard.BIT_GTCRN else 0) or (if (kxs.guard.bypassed) OverrunGuard.BIT_KX else 0)
         val cleared = fxOffLast and bits.inv()
         if (cleared != 0) slog('I', "超时自动旁路已清零恢复：位=$cleared（用户重新打开了模块）")
@@ -6416,6 +6420,7 @@ class InjectorService : Binder {
             "note=${outHint.ifEmpty { if (tuneFocus != 0 && liveExternal) focus.note else "" }.ifEmpty { engine?.tierNote.orEmpty() }}",
             "muted=${if (micMuted) 1 else 0}",
             "fxoff=${fxAutoOffPoll()}",
+            "awoff=${aws.autoOffStatus()}",
             "mdir=${modelDirErr.orEmpty().replace('|', '/')}",
             "err=$lastError",
         ).joinToString("|")

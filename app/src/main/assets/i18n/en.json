@@ -3420,7 +3420,7 @@
   "带失真的数字带通均衡，灵感来自复古采样器的 DSP，可做电话 / 对讲机音色。": "A distorted digital bandpass EQ inspired by retro sampler DSP; good for telephone / walkie-talkie tones.",
   "声卡「高级」卡的 airwindows 效果插槽：磁带、调音台、温暖、压缩、混响等人声效果的算法与源码（Chris Johnson，MIT），单独原生库，按需加载": "the airwindows effect slots in the sound card's Advanced card: algorithms and source code of the tape, console, warmth, compression, reverb and other vocal effects (Chris Johnson, MIT); separate native library, loaded on demand",
   "airwindows 效果的统一接口改写版（AirwinConsolidated），MicMask 内置的效果源码取自此项目（baconpaul，MIT）": "the unified-interface adaptation of the airwindows effects (AirwinConsolidated); the effect sources built into MicMask are taken from this project (baconpaul, MIT)",
-  "airwindows 效果接在 JamesDSP 之后（不受上面 JamesDSP 总开关影响），三个插槽按顺序串联，之后再过一次输出限幅。单声道处理：两个声道送入同一路声音，输出取两声道平均。参数名称与数值为插件原文。": "The airwindows effects come after JamesDSP (not affected by the JamesDSP master switch above); the three slots run in order, followed by another output limiter. Mono processing: the same signal is fed to both channels and the output is the average of the two. Parameter names and values are the plugins' own text.",
+  "airwindows 效果接在 JamesDSP 之后（不受上面 JamesDSP 总开关影响），各插槽按列表顺序串联，之后再过一次输出限幅。单声道处理：两个声道送入同一路声音，输出取两声道平均。参数名称与数值为插件原文。": "The airwindows effects come after JamesDSP (not affected by the JamesDSP master switch above); the slots run in list order, followed by another output limiter. Mono processing: the same signal is fed to both channels and the output is the average of the two. Parameter names and values are the plugins' own text.",
   "磁带": "Tape",
   "温暖 / 谐波": "Warmth / harmonics",
   "性格压缩": "Character compression",
@@ -3435,5 +3435,15 @@
   "不使用": "None",
   "airwindows 已开 {0} 个插槽": "airwindows: {0} slot(s) on",
   "airwindows 效果": "airwindows effects",
-  "airwindows 插槽已因超时自动跳过：本机处理不过来，为保证声音不断已跳过。关掉再打开任一插槽可重试。": "The airwindows slots were skipped after timing out: this device can't keep up, so they were bypassed to keep the audio flowing. Turn any slot off and on again to retry."
+  "airwindows 插槽已因超时自动跳过：本机处理不过来，为保证声音不断已跳过。关掉再打开任一插槽可重试。": "The airwindows slots were skipped after timing out: this device can't keep up, so they were bypassed to keep the audio flowing. Turn any slot off and on again to retry.",
+  "设备算力不够，已暂停 airwindows 插槽 {0}，详见声卡「高级」卡": "Not enough processing power: airwindows slot {0} was paused. See the sound card \"Advanced\" card for details",
+  "设备算力不够，已暂停 airwindows 插槽 {0}（{1}）": "Not enough processing power: airwindows slot {0} ({1}) was paused",
+  "实测本插槽每 10 ms 音频约耗时 {0} ms，airwindows 合计 {1} ms，超过预算 {2} ms。为保证声音不断，已自动关掉这个插槽的开关，其余插槽照常工作。": "Measured: this slot took about {0} ms per 10 ms of audio, airwindows {1} ms in total, over the {2} ms budget. To keep the sound uninterrupted, this slot's switch was turned off automatically; the other slots keep working.",
+  "恢复：在下面「airwindows 效果」里重新打开插槽 {0} 的开关即可。建议先关掉别的插槽或换更轻的效果，否则可能再次被暂停。": "To restore: turn slot {0} back on under \"airwindows effects\" below. Turn off another slot or pick a lighter effect first, otherwise it may be paused again.",
+  "还没有添加效果。点「添加效果」选一个，可添加多个（最多 {0} 个），按顺序串联。": "No effects yet. Tap \"Add effect\" to pick one; you can add several (up to {0}), chained in order.",
+  "按住左侧 ≡ 拖动可调整处理顺序": "Hold ≡ on the left and drag to change the processing order",
+  "添加效果": "Add effect",
+  "最多 {0} 个效果": "Up to {0} effects",
+  "换效果": "Change effect",
+  "未添加": "None added"
 }

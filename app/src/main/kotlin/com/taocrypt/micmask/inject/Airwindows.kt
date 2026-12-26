@@ -83,123 +83,278 @@ object AwCatalog {
     fun find(name: String): AwFx? = byName[name]
 }
 
-/** 一个插槽：[fx] 效果原名（空 = 未选），[on] 开关，[p] 参数（0..1，空或项数不对时缺的按插件默认值） */
-data class AwSlot(val fx: String = "", val on: Boolean = false, val p: List<Float> = emptyList()) {
+/**
+ * 一个插槽：[fx] 效果原名（空 = 未选），[on] 开关，[p] 参数（0..1，空或项数不对时缺的按插件默认值），
+ * [id] 插槽在本设置内的唯一编号（≥ 1；界面拖动排序的键，注入进程按它认实例，排序 / 删别的插槽时不重建）。
+ */
+data class AwSlot(val fx: String = "", val on: Boolean = false, val p: List<Float> = emptyList(), val id: Int = 0) {
     val active get() = on && fx.isNotEmpty()
 }
 
 /**
- * 声卡 airwindows 插槽设置（3 个，按顺序串联）。存 Prefs aw_card、预设 card.aw（JSON 见 [toJson]）、
- * 经 TX_LIVE_FX 在 JamesDSP 设置之后追加（魔数开头，旧注入进程不读、旧 App 不带 = 注入进程保持关闭）。
+ * 声卡 airwindows 插槽设置：0–[MAX_SLOTS] 个插槽，按列表顺序串联（= 处理顺序，界面可拖动排序）。
+ * 存 Prefs aw_card、预设 card.aw、分享码（JSON 见 [toJson]，v2）；经 TX_LIVE_FX 在 JamesDSP 设置之后追加（见 [write]）。
+ *
+ * 兼容：
+ * - JSON v1（旧版固定 3 个插槽，含空插槽）：读入时丢掉没选效果的插槽，其余按原顺序，编号 1、2、3…；v2 写出时带 id，旧版 App 读 v2 只认前 3 项（多出的忽略）。
+ * - Binder：先写旧格式 AWX1 段（只含前 3 个插槽，不足补空，给没重启的旧注入进程用：它只处理前 3 个插槽），紧接着写新格式 AWX2 段
+ *   （带版本号与全部插槽）；新注入进程读到 AWX2 就以它为准。
  */
-data class AwCfg(val slots: List<AwSlot> = List(SLOTS) { AwSlot() }) {
+data class AwCfg(val slots: List<AwSlot> = emptyList()) {
     val anyOn get() = slots.any { it.active }
+    val size get() = slots.size
     fun slot(i: Int): AwSlot = slots.getOrElse(i) { AwSlot() }
-    fun with(i: Int, s: AwSlot): AwCfg = AwCfg(List(SLOTS) { if (it == i) s else slot(it) })
+    fun indexOfId(id: Int): Int = slots.indexOfFirst { it.id == id }
+    /** 替换第 [i] 个插槽（保留原 id）；越界不变 */
+    fun with(i: Int, s: AwSlot): AwCfg = if (i !in slots.indices) this else AwCfg(slots.mapIndexed { j, x -> if (j == i) s.copy(id = x.id) else x })
+    /** 按 id 改一个插槽；找不到不变 */
+    fun withId(id: Int, f: (AwSlot) -> AwSlot): AwCfg = indexOfId(id).let { i -> if (i < 0) this else with(i, f(slots[i])) }
+    fun nextId(): Int = (slots.maxOfOrNull { it.id } ?: 0) + 1
+    /** 末尾加一个插槽（分配新 id）；满 [MAX_SLOTS] 个时不变 */
+    fun add(s: AwSlot): AwCfg = if (slots.size >= MAX_SLOTS) this else AwCfg(slots + s.copy(id = nextId()))
+    fun removeId(id: Int): AwCfg = AwCfg(slots.filter { it.id != id })
+    /** 第 [from] 个移到第 [to] 个（拖动排序） */
+    fun move(from: Int, to: Int): AwCfg {
+        if (from !in slots.indices || to !in slots.indices || from == to) return this
+        val m = slots.toMutableList(); val x = m.removeAt(from); m.add(to, x); return AwCfg(m)
+    }
 
-    /** 紧凑 JSON（纯 Kotlin，JVM 单测可跑）：{"v":1,"slots":[{"fx":"ToTape9","on":true,"p":[0.5,…]},…]} */
-    fun toMap(): LinkedHashMap<String, Any?> = linkedMapOf<String, Any?>("v" to 1, "slots" to slots.map { s -> linkedMapOf<String, Any?>("fx" to s.fx, "on" to s.on, "p" to s.p.map { it.toDouble() }) })
+    /** 紧凑 JSON（纯 Kotlin，JVM 单测可跑）：{"v":2,"slots":[{"id":1,"fx":"ToTape9","on":true,"p":[0.5,…]},…]} */
+    fun toMap(): LinkedHashMap<String, Any?> = linkedMapOf<String, Any?>("v" to VERSION, "slots" to slots.map { s -> linkedMapOf<String, Any?>("id" to s.id, "fx" to s.fx, "on" to s.on, "p" to s.p.map { it.toDouble() }) })
     fun toJson(): String = com.taocrypt.micmask.Jc.str(toMap())
 
-    fun write(d: android.os.Parcel) {
-        d.writeInt(MAGIC); d.writeInt(SLOTS)
-        for (i in 0 until SLOTS) {
-            val s = slot(i)
-            d.writeString(s.fx); d.writeInt(if (s.on) 1 else 0)
-            val n = s.p.size.coerceAtMost(MAX_PARAMS); d.writeInt(n); for (k in 0 until n) d.writeFloat(s.p[k])
-        }
+    fun write(d: android.os.Parcel) = writeTo(AwWire.of(d))
+    /** Binder 段（与 Parcel 无关的写法，JVM 单测可跑） */
+    fun writeTo(d: AwWire.Out) {
+        // 旧格式（给旧注入进程）：固定 3 个插槽（不足补空插槽；超过 3 个时旧注入进程只拿到前 3 个）
+        d.int(MAGIC); d.int(LEGACY_SLOTS)
+        for (i in 0 until LEGACY_SLOTS) writeSlot(d, slot(i))
+        // 新格式：魔数 + 版本 + 插槽数 + 各插槽（id 在前）
+        d.int(MAGIC2); d.int(VERSION); d.int(slots.size.coerceAtMost(MAX_SLOTS))
+        for (s in slots.take(MAX_SLOTS)) { d.int(s.id); writeSlot(d, s) }
+    }
+    private fun writeSlot(d: AwWire.Out, s: AwSlot) {
+        d.str(s.fx); d.int(if (s.on) 1 else 0)
+        val n = s.p.size.coerceAtMost(MAX_PARAMS); d.int(n); for (k in 0 until n) d.flt(s.p[k])
     }
 
     companion object {
-        const val SLOTS = 3
+        /** 最多插槽数 */
+        const val MAX_SLOTS = 8
+        /** 旧版固定插槽数（JSON v1 / Binder AWX1） */
+        const val LEGACY_SLOTS = 3
         const val MAX_PARAMS = 32
-        const val MAGIC = 0x41575831   // "AWX1"
-        /** 旧预设 / 没设置过 = 全部关闭 */
+        const val MAGIC = 0x41575831   // "AWX1"（旧格式）
+        const val MAGIC2 = 0x41575832  // "AWX2"（新格式，带版本号）
+        const val VERSION = 2
+        /** 旧预设 / 没设置过 = 没有插槽 */
         val OFF = AwCfg()
         fun fromJson(s: String?): AwCfg = runCatching { fromMap(com.taocrypt.micmask.skin.J.obj(com.taocrypt.micmask.skin.SkinJson.parse(s ?: return OFF, 8, 64 shl 10))) }.getOrDefault(OFF)
+        private fun validFx(v: Any?): String = (v as? String).orEmpty().takeIf { it.length <= 40 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' } }.orEmpty()
+        private fun clampP(v: Float): Float = if (v.isNaN()) 0.5f else v.coerceIn(0f, 1f)
         fun fromMap(o: Map<String, Any?>?): AwCfg {
             val a = o?.get("slots") as? List<*> ?: return OFF
-            return AwCfg(List(SLOTS) { i ->
-                val e = com.taocrypt.micmask.skin.J.obj(a.getOrNull(i)) ?: return@List AwSlot()
-                val fx = (e["fx"] as? String).orEmpty().takeIf { it.length <= 40 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' } }.orEmpty()
-                val p = (e["p"] as? List<*>).orEmpty().take(MAX_PARAMS).map { v -> ((v as? Number)?.toFloat() ?: 0.5f).let { f -> if (f.isNaN()) 0.5f else f.coerceIn(0f, 1f) } }
-                AwSlot(fx, e["on"] == true && fx.isNotEmpty(), p)
-            })
+            val v = (o["v"] as? Number)?.toInt() ?: 1
+            val raw = a.mapNotNull { com.taocrypt.micmask.skin.J.obj(it) }.map { e ->
+                val fx = validFx(e["fx"])
+                val p = (e["p"] as? List<*>).orEmpty().take(MAX_PARAMS).map { x -> clampP((x as? Number)?.toFloat() ?: 0.5f) }
+                AwSlot(fx, e["on"] == true && fx.isNotEmpty(), p, (e["id"] as? Number)?.toInt() ?: 0)
+            }
+            // v1：固定 3 个插槽（空插槽也占位）→ 只取前 3 个里选了效果的；v2 起：按原样，最多 8 个
+            val l = if (v < 2) raw.take(LEGACY_SLOTS).filter { it.fx.isNotEmpty() } else raw.take(MAX_SLOTS)
+            return normalized(l)
+        }
+        /** 给缺 id（≤ 0）或重复 id 的插槽补上唯一编号，其余保持 */
+        fun normalized(l: List<AwSlot>): AwCfg {
+            val used = HashSet<Int>()
+            var next = (l.maxOfOrNull { it.id } ?: 0).coerceAtLeast(0) + 1
+            return AwCfg(l.map { s -> if (s.id > 0 && used.add(s.id)) s else s.copy(id = next++).also { used.add(it.id) } })
         }
     }
 }
 
-/** TX_LIVE_FX 末尾的 airwindows 段；没有（旧 App）返回 null */
-fun readAwCfg(d: android.os.Parcel): AwCfg? {
-    if (d.dataAvail() < 8) return null
-    val pos = d.dataPosition()
-    if (d.readInt() != AwCfg.MAGIC) { d.setDataPosition(pos); return null }
+/** airwindows Binder 段的读写抽象：真机用 Parcel，JVM 单测用内存列表（[AwCfgTest]） */
+object AwWire {
+    interface Out { fun int(v: Int); fun str(v: String?); fun flt(v: Float) }
+    interface In { fun avail(): Int; fun pos(): Int; fun seek(p: Int); fun int(): Int; fun str(): String?; fun flt(): Float }
+    fun of(d: android.os.Parcel): Out = object : Out {
+        override fun int(v: Int) = d.writeInt(v)
+        override fun str(v: String?) = d.writeString(v)
+        override fun flt(v: Float) = d.writeFloat(v)
+    }
+    fun from(d: android.os.Parcel): In = object : In {
+        override fun avail() = d.dataAvail()
+        override fun pos() = d.dataPosition()
+        override fun seek(p: Int) = d.setDataPosition(p)
+        override fun int() = d.readInt()
+        override fun str(): String? = d.readString()
+        override fun flt() = d.readFloat()
+    }
+}
+
+/**
+ * TX_LIVE_FX 末尾的 airwindows 段；没有（旧 App）返回 null。
+ * 新 App 先写旧格式 AWX1（前 3 个插槽）再写新格式 AWX2：读到 AWX2 以它为准；只有 AWX1（旧 App）按旧格式（空插槽丢掉）。
+ */
+fun readAwCfg(d: android.os.Parcel): AwCfg? = readAwCfg(AwWire.from(d))
+
+fun readAwCfg(d: AwWire.In): AwCfg? {
+    if (d.avail() < 8) return null
+    val pos = d.pos()
+    val magic = d.int()
+    if (magic != AwCfg.MAGIC && magic != AwCfg.MAGIC2) { d.seek(pos); return null }
     return runCatching {
-        val n = d.readInt().coerceIn(0, 8)
-        val l = List(n) {
-            val fx = d.readString().orEmpty().take(40)
-            val on = d.readInt() != 0
-            val np = d.readInt().coerceIn(0, AwCfg.MAX_PARAMS)
-            AwSlot(fx, on && fx.isNotEmpty(), List(np) { d.readFloat().let { v -> if (v.isNaN()) 0.5f else v.coerceIn(0f, 1f) } })
+        fun slot(id: Int): AwSlot {
+            val fx = d.str().orEmpty().take(40)
+            val on = d.int() != 0
+            val np = d.int().coerceIn(0, AwCfg.MAX_PARAMS)
+            return AwSlot(fx, on && fx.isNotEmpty(), List(np) { d.flt().let { v -> if (v.isNaN()) 0.5f else v.coerceIn(0f, 1f) } }, id)
         }
-        AwCfg(List(AwCfg.SLOTS) { l.getOrElse(it) { AwSlot() } })
+        fun v2(): AwCfg {
+            d.int()   // 版本号（目前 2；以后的版本只在各段末尾追加字段，这里按 2 的布局读）
+            val n = d.int().coerceIn(0, AwCfg.MAX_SLOTS)
+            return AwCfg.normalized(List(n) { val id = d.int(); slot(id) })
+        }
+        if (magic == AwCfg.MAGIC2) return@runCatching v2()
+        val n = d.int().coerceIn(0, 8)
+        val legacy = AwCfg.normalized(List(n) { slot(it + 1) }.filter { it.fx.isNotEmpty() })
+        if (d.avail() >= 8) {
+            val p2 = d.pos()
+            if (d.int() == AwCfg.MAGIC2) return@runCatching v2()
+            d.seek(p2)
+        }
+        legacy
     }.getOrNull()
 }
 
 /**
- * 注入线程上的 airwindows 三插槽（结构同 [JdspStage]）。
+ * 注入进程 → App：被超时自动暂停的插槽（status 的 awoff= 字段；多项用逗号分隔，每项「插槽id:效果名:本槽µs:合计µs:预算µs」，
+ * 耗时都是每 10 ms 音频块的处理耗时）。只在注入进程还认为该插槽开着时报；App 把该插槽开关关掉（或用户重新打开 / 换效果 / 删掉）后不再报。
+ */
+data class AwAutoOff(val id: Int, val fx: String, val slotUs: Int, val totalUs: Int, val budgetUs: Int) {
+    fun encode() = "$id:$fx:$slotUs:$totalUs:$budgetUs"
+    companion object {
+        fun parse(s: String?): List<AwAutoOff> = s.orEmpty().split(',').mapNotNull { e ->
+            val p = e.split(':')
+            if (p.size < 5) return@mapNotNull null
+            val id = p[0].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            AwAutoOff(id, p[1].take(40).filter { it.isLetterOrDigit() }, p[2].toIntOrNull() ?: 0, p[3].toIntOrNull() ?: 0, p[4].toIntOrNull() ?: 0)
+        }
+    }
+}
+
+/**
+ * 注入线程上的 airwindows 插槽（0–8 个，结构同 [JdspStage]）。
  *
- * - 设置：Binder 线程 [set] 换算成音频线程用的快照（FloatArray，分配在这里），放进原子引用；音频线程下一块开头取走（最新覆盖旧值）。
+ * - 通道（lane）：固定 [LANES] = 16 个，每个插槽 id 占一个通道，实例按通道存；排序 / 删别的插槽时通道不变、实例不重建。
+ *   [set]（Binder 线程，互斥）给新出现的 id 分配空通道（不复用本次刚空出来的通道，16 = 2 × 8 保证总有），消失的 id 释放通道（实例由音频线程淡出后释放）。
+ * - 设置：[set] 换算成音频线程用的快照（按通道的数组 + 处理顺序，分配在这里），放进原子引用；音频线程下一块开头取走（最新覆盖旧值）。
  * - 参数：音频线程每块开头（控制速率，10 ms）对比快照与已下发的值，只对变了的项 nSetParam（不分配）。airwindows 的效果大多自带参数平滑。
  * - 换效果 / 打开：后台线程「aw-build」新建实例、下发全部参数后放进 [ready]；音频线程下一块开头原子换上，旧实例与新实例交叉淡化一块后交回后台线程释放。
- *   从无到有时与原声交叉淡化一块；插槽关掉时湿声淡出一块后释放。音频线程从不创建 / 释放实例。
- * - 位置：InjectorService 里接在 JamesDSP 之后（内置链、kX、JamesDSP 都处理完），其后再过一次与 FxChain 同款的输出限幅
- *   （FxChain 的限幅在它自己的末尾，插槽里的饱和 / 混响可能再推高峰值）；三个插槽都没开时整段直接返回，现有声音逐样本不变。
- * - 超时自动旁路：处理计时，连续超预算 → 跳过（[guard]），用户在界面重新打开任一插槽时清零恢复。
+ *   从无到有时与原声交叉淡化一块；插槽关掉 / 删掉时湿声淡出一块后释放（删掉的插槽排在最后淡出）。音频线程从不创建 / 释放实例。交叉淡化只占一块，之后不再同时跑两个实例。
+ * - 位置：InjectorService 里接在 JamesDSP 之后（内置链、kX、JamesDSP 都处理完），按插槽顺序串联，其后再过一次与 FxChain 同款的输出限幅
+ *   （FxChain 的限幅在它自己的末尾，插槽里的饱和 / 混响可能再推高峰值）；没有开着的插槽时整段直接返回，现有声音逐样本不变。
+ * - 超时自动暂停（只停一个插槽，不整组旁路）：整段处理计时进 [guard]（预算 = 块时长 35%，连续 20 块超预算触发）。触发时只暂停
+ *   「最后开启」的那个插槽（每次插槽从关到开、或开着时换效果，记一个递增序号 seq，取 seq 最大的；同时打开的按插槽顺序，后面的算后开），
+ *   湿声淡出一块后跳过，其余插槽照常；看门狗重新预热 1 s 后若仍超时再暂停下一个。被暂停的插槽经 status 的 awoff= 报给 App（按插槽 id），
+ *   App 把该插槽开关显示为关并提示；App 发来该插槽关 / 删掉 → 释放实例；用户重新打开该插槽（seq 变了）→ 清零恢复。
+ * - 每槽单独计时：live/s 行里输出每槽每块平均 / 最大耗时（[diag]）。
+ * - 音频线程全程不分配、不加锁（暂停状态用原子数组回传，status / 日志字符串在 Binder / 日志线程拼）。
  */
 class AwStage(private val sr: Int, private val block: Int = 480) {
-    private class Snap(val fx: Array<String>, val active: BooleanArray, val p: Array<FloatArray>)
-    private class Built(val slot: Int, val inst: Airwindows?, val fx: String)
+    companion object { const val LANES = 16 }
+    /** 快照：按通道的数组（不在本设置里的通道 active = false、id = 0）；[order] = 处理顺序里的通道（前 [n] 个是插槽顺序，其后是其余通道） */
+    private class Snap(val fx: Array<String>, val active: BooleanArray, val p: Array<FloatArray>, val seq: LongArray, val id: IntArray, val order: IntArray, val n: Int)
+    private class Built(val lane: Int, val inst: Airwindows?, val fx: String)
     private val snapBox = java.util.concurrent.atomic.AtomicReference<Snap?>(null)
-    private val ready = java.util.concurrent.atomic.AtomicReferenceArray<Built?>(AwCfg.SLOTS)
+    private val ready = java.util.concurrent.atomic.AtomicReferenceArray<Built?>(LANES)
     private val buildReq = java.util.concurrent.atomic.AtomicReference<Snap?>(null)
     /** 最新一份快照（后台线程建实例时以它为准：含最新参数） */
     @Volatile private var latest: Snap? = null
     /** 音频线程因插槽关掉而淡出释放了实例 → 置 1，后台线程据此忘掉「已交付」记录，按最新快照决定是否重建（防止关了又马上开时插槽没声） */
-    private val dropped = java.util.concurrent.atomic.AtomicIntegerArray(AwCfg.SLOTS)
-    private val retire = java.util.concurrent.atomic.AtomicReferenceArray<Airwindows?>(8)
+    private val dropped = java.util.concurrent.atomic.AtomicIntegerArray(LANES)
+    private val retire = java.util.concurrent.atomic.AtomicReferenceArray<Airwindows?>(LANES)
     @Volatile private var worker: Thread? = null
     // 写方（set，已互斥）
-    private var lastSet: AwCfg? = null
-    // 后台线程：最近交给音频线程的各插槽效果名（"" = 无）
-    private val builtFx = Array(AwCfg.SLOTS) { "" }
+    private val laneIdW = IntArray(LANES)          // 通道当前归属的插槽 id（0 = 空）
+    private val laneFxW = Array(LANES) { "" }       // 上次设置里该通道的效果名 / 开关（判断「从关到开 / 换效果」）
+    private val laneOnW = BooleanArray(LANES)
+    /** 各通道最近一次「开启」（从关到开，或开着时换效果）的序号；越大越晚开 */
+    private val seqW = LongArray(LANES)
+    private var seqN = 0L
+    private var setOnce = false
+    // 后台线程：最近交给音频线程的各通道效果名（"" = 无）
+    private val builtFx = Array(LANES) { "" }
     // 音频线程
     private var cur: Snap? = null
-    private val inst = arrayOfNulls<Airwindows>(AwCfg.SLOTS)
-    private val applied = Array(AwCfg.SLOTS) { FloatArray(AwCfg.MAX_PARAMS) }
-    private val appliedN = IntArray(AwCfg.SLOTS)
-    private val fading = arrayOfNulls<Airwindows>(AwCfg.SLOTS)
+    private val inst = arrayOfNulls<Airwindows>(LANES)
+    private val applied = Array(LANES) { FloatArray(AwCfg.MAX_PARAMS) }
+    private val appliedN = IntArray(LANES)
+    private val fading = arrayOfNulls<Airwindows>(LANES)
     /** 本块要从原声淡入（新开的插槽） */
-    private val fadeIn = BooleanArray(AwCfg.SLOTS)
+    private val fadeIn = BooleanArray(LANES)
+    /** 被超时自动暂停时该通道的 seq（0 = 没暂停）；快照里的 seq 变了（用户重新打开 / 换效果）即失效 */
+    private val aoSeq = LongArray(LANES)
+    /** 刚被暂停：下一块把湿声淡出（再跑这一块），之后跳过 */
+    private val aoFadeOut = BooleanArray(LANES)
+    /** 每通道每块耗时的平滑值（ns），触发时报给 App */
+    private val slotEma = FloatArray(LANES)
     private var retireLater: Airwindows? = null
     private var fadeBuf = FloatArray(block)
     private var dryBuf = FloatArray(block)
     private var wasOn = false
-    /** 超时自动旁路看门狗 */
+    /** 超时看门狗（整段 airwindows 计时；触发后由本类只暂停一个插槽并 [OverrunGuard.clearTripLocal]） */
     val guard = OverrunGuard.card("airwindows")
     /** 累计置零的非法样本数（日志用） */
     @Volatile var badSamples = 0L; private set
+    // 回传给 Binder / 日志线程（音频线程只写原子量，不拼字符串）
+    /** 1 = 该通道的插槽被自动暂停且 App 还没把它关掉 */
+    private val aoFlag = java.util.concurrent.atomic.AtomicIntegerArray(LANES)
+    /** 每通道 4 项：插槽 id、触发时本槽 µs、整段 µs、预算 µs */
+    private val aoInfo = java.util.concurrent.atomic.AtomicIntegerArray(LANES * 4)
+    private val aoFx = arrayOfNulls<String>(LANES)   // 触发时的效果名（引用快照里已有的字符串，不分配）
+    private val tripGen = java.util.concurrent.atomic.AtomicInteger(0)
+    private val tripLane = java.util.concurrent.atomic.AtomicInteger(-1)
+    private var tripReported = 0
+    // 每秒诊断（live/s 行）：每通道 / 整段的耗时累计
+    private val dSum = LongArray(LANES); private val dMax = LongArray(LANES); private val dN = IntArray(LANES)
+    private var tSum = 0L; private var tMax = 0L; private var tN = 0
 
     @Synchronized fun set(c: AwCfg) {
-        val last = lastSet
-        if (c.anyOn && (last == null || (0 until AwCfg.SLOTS).any { c.slot(it).active && !last.slot(it).active })) guard.rearm()
-        val s = Snap(Array(AwCfg.SLOTS) { c.slot(it).fx }, BooleanArray(AwCfg.SLOTS) { c.slot(it).active },
-            Array(AwCfg.SLOTS) { i -> c.slot(i).p.toFloatArray().copyOf(c.slot(i).p.size.coerceAtMost(AwCfg.MAX_PARAMS)) })
+        val slots = c.slots.take(AwCfg.MAX_SLOTS)
+        val ids = HashSet<Int>(); for (sl in slots) ids.add(sl.id)
+        // 消失的 id → 通道空出来（本次不复用）
+        val freedNow = BooleanArray(LANES)
+        for (l in 0 until LANES) if (laneIdW[l] != 0 && laneIdW[l] !in ids) { laneIdW[l] = 0; freedNow[l] = true }
+        val order = IntArray(LANES)
+        val inOrder = BooleanArray(LANES)
+        var n = 0
+        for (sl in slots) {
+            var l = (0 until LANES).firstOrNull { laneIdW[it] == sl.id } ?: -1
+            if (l < 0) l = (0 until LANES).firstOrNull { laneIdW[it] == 0 && !freedNow[it] && !inOrder[it] } ?: -1
+            if (l < 0 || inOrder[l]) continue   // 不会发生（16 通道 ≥ 8 + 8）
+            laneIdW[l] = sl.id; order[n++] = l; inOrder[l] = true
+        }
+        var k = n
+        for (l in 0 until LANES) if (!inOrder[l]) order[k++] = l
+        val fx = Array(LANES) { "" }; val act = BooleanArray(LANES); val pp = Array(LANES) { FloatArray(0) }; val id = IntArray(LANES)
+        for (j in 0 until n) {
+            val l = order[j]; val sl = slots[j]
+            fx[l] = sl.fx; act[l] = sl.active; id[l] = sl.id
+            pp[l] = sl.p.toFloatArray().copyOf(sl.p.size.coerceAtMost(AwCfg.MAX_PARAMS))
+        }
+        var newlyOn = false; var heavy = !setOnce
+        for (l in 0 until LANES) {
+            if (act[l] && (!laneOnW[l] || laneFxW[l] != fx[l])) { seqW[l] = ++seqN; newlyOn = true }
+            if (act[l] != laneOnW[l] || (act[l] && laneFxW[l] != fx[l])) heavy = true
+            laneOnW[l] = act[l]; laneFxW[l] = fx[l]
+        }
+        if (newlyOn) guard.rearm()
+        val s = Snap(fx, act, pp, seqW.copyOf(), id, order, n)
         latest = s
         snapBox.set(s)
-        val heavy = last == null || (0 until AwCfg.SLOTS).any { i -> c.slot(i).active != last.slot(i).active || (c.slot(i).active && c.slot(i).fx != last.slot(i).fx) }
         if (heavy) { buildReq.set(s); wake() }
-        lastSet = c
+        setOnce = true
     }
 
     private fun wake() {
@@ -213,17 +368,17 @@ class AwStage(private val sr: Int, private val block: Int = 480) {
         while (true) {
             for (i in 0 until retire.length()) retire.getAndSet(i, null)?.let { runCatching { it.release() } }
             var trig = buildReq.getAndSet(null) != null
-            for (i in 0 until AwCfg.SLOTS) if (dropped.getAndSet(i, 0) != 0) { builtFx[i] = ""; trig = true }
+            for (l in 0 until LANES) if (dropped.getAndSet(l, 0) != 0) { builtFx[l] = ""; trig = true }
             val s = latest
             if (!trig || s == null) { java.util.concurrent.locks.LockSupport.parkNanos(200_000_000L); continue }
-            for (i in 0 until AwCfg.SLOTS) {
-                val want = if (s.active[i]) s.fx[i] else ""
-                if (want == builtFx[i]) continue
-                builtFx[i] = want
+            for (l in 0 until LANES) {
+                val want = if (s.active[l]) s.fx[l] else ""
+                if (want == builtFx[l]) continue
+                builtFx[l] = want
                 if (want.isEmpty()) continue   // 关掉：音频线程自己淡出后交回释放
                 val a = if (Airwindows.available) runCatching { Airwindows(want, sr, block) }.getOrNull()?.takeIf { it.ok } else null
-                if (a != null) { val p = s.p[i]; for (k in 0 until minOf(p.size, a.numParams)) a.set(k, p[k]) }
-                ready.getAndSet(i, Built(i, a, want))?.inst?.let { runCatching { it.release() } }   // 上一份音频线程还没取走，直接丢
+                if (a != null) { val p = s.p[l]; for (k in 0 until minOf(p.size, a.numParams)) a.set(k, p[k]) }
+                ready.getAndSet(l, Built(l, a, want))?.inst?.let { runCatching { it.release() } }   // 上一份音频线程还没取走，直接丢
             }
         }
     }
@@ -233,65 +388,114 @@ class AwStage(private val sr: Int, private val block: Int = 480) {
         retireLater = a   // 槽满（极少）：下一块再交
     }
 
+    private fun clearAo(l: Int) { aoSeq[l] = 0L; aoFadeOut[l] = false; aoFlag.set(l, 0) }
+
+    /** 记一通道本块耗时（每秒诊断 + 平滑值） */
+    private fun noteSlot(l: Int, dt: Long) {
+        dSum[l] += dt; dN[l]++; if (dt > dMax[l]) dMax[l] = dt
+        slotEma[l] = if (slotEma[l] <= 0f) dt.toFloat() else slotEma[l] * 0.8f + dt * 0.2f
+    }
+
     /** 音频线程：原地处理一块；[ceil] = 输出限幅天花板（线性，取 FxChain 当前的限幅阈值） */
     fun process(x: FloatArray, n: Int, ceil: Float) {
         retireLater?.let { retireLater = null; toRetire(it) }
         guard.rearmIfAsked()
         snapBox.getAndSet(null)?.let { cur = it }
         val s = cur ?: return
-        for (i in 0 until AwCfg.SLOTS) ready.getAndSet(i, null)?.let { b ->
-            val old = inst[i]
-            inst[i] = b.inst
-            appliedN[i] = 0
-            b.inst?.let { a -> val p = s.p[i]; val m = minOf(p.size, a.numParams); System.arraycopy(p, 0, applied[i], 0, m); appliedN[i] = m }
-            if (old != null) { if (b.inst != null && fading[i] == null) fading[i] = old else toRetire(old) }
-            else if (b.inst != null) fadeIn[i] = true
+        // 自动暂停的收尾：App 把插槽关了 / 删了 → 直接释放（湿声早已淡出，不再跑一块）；用户重新打开 / 换了效果（seq 变了）→ 恢复，从原声淡入
+        for (l in 0 until LANES) if (aoSeq[l] != 0L && (!s.active[l] || aoSeq[l] != s.seq[l])) {
+            if (!s.active[l]) {
+                inst[l]?.let { inst[l] = null; fadeIn[l] = false; dropped.set(l, 1); toRetire(it) }
+                fading[l]?.let { fading[l] = null; toRetire(it) }
+            } else fadeIn[l] = true
+            clearAo(l)
+        }
+        for (l in 0 until LANES) ready.getAndSet(l, null)?.let { b ->
+            val old = inst[l]
+            inst[l] = b.inst
+            appliedN[l] = 0
+            b.inst?.let { a -> val p = s.p[l]; val m = minOf(p.size, a.numParams); System.arraycopy(p, 0, applied[l], 0, m); appliedN[l] = m }
+            if (old != null) { if (b.inst != null && fading[l] == null) fading[l] = old else toRetire(old) }
+            else if (b.inst != null) fadeIn[l] = true
         }
         var any = false
-        for (i in 0 until AwCfg.SLOTS) {
-            val a = inst[i] ?: continue
-            if (s.fx[i] == a.name) {
+        for (l in 0 until LANES) {
+            val a = inst[l] ?: continue
+            if (s.fx[l] == a.name) {
                 // 控制速率：只下发变了的参数（不分配）；换效果还没建好时旧实例不吃新效果的参数
-                val p = s.p[i]; val m = minOf(p.size, a.numParams); val ap = applied[i]
-                for (k in 0 until m) if (k >= appliedN[i] || ap[k] != p[k]) { a.set(k, p[k]); ap[k] = p[k] }
-                if (m > appliedN[i]) appliedN[i] = m
+                val p = s.p[l]; val m = minOf(p.size, a.numParams); val ap = applied[l]
+                for (k in 0 until m) if (k >= appliedN[l] || ap[k] != p[k]) { a.set(k, p[k]); ap[k] = p[k] }
+                if (m > appliedN[l]) appliedN[l] = m
             }
-            any = true
+            if (aoSeq[l] == 0L || aoFadeOut[l]) any = true
         }
-        if (!any || guard.bypassed) {
-            for (i in 0 until AwCfg.SLOTS) fading[i]?.let { fading[i] = null; toRetire(it) }
+        if (!any) {
+            for (l in 0 until LANES) if (aoSeq[l] == 0L) fading[l]?.let { fading[l] = null; toRetire(it) }
             wasOn = false
             return
         }
         val t0 = System.nanoTime()
         if (fadeBuf.size < n) { fadeBuf = FloatArray(n); dryBuf = FloatArray(n) }
-        for (i in 0 until AwCfg.SLOTS) {
-            val a = inst[i] ?: continue
-            val f = fading[i]
-            if (!s.active[i] && f == null) {
-                // 插槽关掉：湿声淡出一块，然后交回释放
+        // 按插槽顺序处理（order 前 n 个），之后是不在设置里的通道（删掉的插槽：淡出一块后释放）
+        for (j in 0 until LANES) {
+            val l = s.order[j]
+            val a = inst[l] ?: continue
+            val ts = System.nanoTime()
+            if (aoSeq[l] != 0L) {
+                if (!aoFadeOut[l]) continue   // 已暂停：跳过（实例留着，等 App 关掉后释放 / 用户重新打开后恢复）
+                // 刚暂停：湿声淡出一块（与关掉插槽同样的过渡）
+                aoFadeOut[l] = false
+                fading[l]?.let { fading[l] = null; toRetire(it) }
                 System.arraycopy(x, 0, dryBuf, 0, n)
                 badSamples += a.process(x, n)
                 for (k in 0 until n) { val w = (k + 0.5f) / n; x[k] = x[k] * (1f - w) + dryBuf[k] * w }
-                inst[i] = null; fadeIn[i] = false; dropped.set(i, 1); toRetire(a)
+                noteSlot(l, System.nanoTime() - ts)
+                continue
+            }
+            val f = fading[l]
+            if (!s.active[l] && f == null) {
+                // 插槽关掉 / 删掉：湿声淡出一块，然后交回释放
+                System.arraycopy(x, 0, dryBuf, 0, n)
+                badSamples += a.process(x, n)
+                for (k in 0 until n) { val w = (k + 0.5f) / n; x[k] = x[k] * (1f - w) + dryBuf[k] * w }
+                inst[l] = null; fadeIn[l] = false; dropped.set(l, 1); toRetire(a)
+                noteSlot(l, System.nanoTime() - ts)
                 continue
             }
             if (f != null) {
-                fading[i] = null
+                fading[l] = null
                 System.arraycopy(x, 0, fadeBuf, 0, n)
                 badSamples += f.process(fadeBuf, n) + a.process(x, n)
                 for (k in 0 until n) { val w = (k + 0.5f) / n; x[k] = fadeBuf[k] * (1f - w) + x[k] * w }
                 toRetire(f)
-            } else if (fadeIn[i]) {
-                fadeIn[i] = false
+            } else if (fadeIn[l]) {
+                fadeIn[l] = false
                 System.arraycopy(x, 0, dryBuf, 0, n)
                 badSamples += a.process(x, n)
                 for (k in 0 until n) { val w = (k + 0.5f) / n; x[k] = dryBuf[k] * (1f - w) + x[k] * w }
             } else badSamples += a.process(x, n)
+            noteSlot(l, System.nanoTime() - ts)
         }
         limit(x, n, ceil)
         wasOn = true
-        guard.feed(System.nanoTime() - t0, n * 1_000_000_000L / sr)
+        val el = System.nanoTime() - t0
+        tSum += el; tN++; if (el > tMax) tMax = el
+        if (guard.feed(el, n * 1_000_000_000L / sr)) {
+            // 只暂停最后开启的那个插槽（seq 最大、开着、还没被暂停的）；其余继续。看门狗重新预热后若仍超时再停下一个
+            var v = -1
+            for (l in 0 until LANES) if (inst[l] != null && s.active[l] && aoSeq[l] == 0L && (v < 0 || s.seq[l] > s.seq[v])) v = l
+            if (v >= 0) {
+                aoSeq[v] = s.seq[v]; aoFadeOut[v] = true; fadeIn[v] = false
+                aoFx[v] = s.fx[v]
+                aoInfo.set(v * 4, s.id[v])
+                aoInfo.set(v * 4 + 1, (slotEma[v] / 1000f).toInt())
+                aoInfo.set(v * 4 + 2, (guard.tripElapsedNs / 1000L).toInt())
+                aoInfo.set(v * 4 + 3, (guard.tripBudgetNs / 1000L).toInt())
+                aoFlag.set(v, 1)
+                tripLane.set(v); tripGen.incrementAndGet()
+            }
+            guard.clearTripLocal()
+        }
     }
 
     // ---- 插槽之后的输出限幅（与 FxChain 末尾同款：约 0.5 ms 起音 / 80 ms 释放的峰值限幅 + 0.8 以上的平滑软限幅） ----
@@ -311,8 +515,56 @@ class AwStage(private val sr: Int, private val block: Int = 480) {
         }
     }
 
-    /** 当前被自动旁路的位 */
-    fun autoOffBits(): Int = if (guard.bypassed) OverrunGuard.BIT_AW else 0
+    /** 整组旁路位：新注入进程不再整组旁路（超时只暂停一个插槽，经 [autoOffStatus] 报），恒为 0 */
+    fun autoOffBits(): Int = 0
+
+    /** Binder 线程：status 的 awoff= 值（见 [AwAutoOff]）；没有被暂停的插槽时为空 */
+    fun autoOffStatus(): String {
+        var sb: StringBuilder? = null
+        for (l in 0 until LANES) if (aoFlag.get(l) == 1) {
+            val b = sb ?: StringBuilder().also { sb = it }
+            if (b.isNotEmpty()) b.append(',')
+            b.append(AwAutoOff(aoInfo.get(l * 4), aoFx[l].orEmpty(), aoInfo.get(l * 4 + 1), aoInfo.get(l * 4 + 2), aoInfo.get(l * 4 + 3)).encode())
+        }
+        return sb?.toString().orEmpty()
+    }
+
+    /** 通道 [l] 在最新设置里的位置（1 起；不在设置里 = 0） */
+    private fun posOf(l: Int): Int { val s = latest ?: return 0; for (j in 0 until s.n) if (s.order[j] == l) return j + 1; return 0 }
+
+    /** 日志线程：有一次还没写过日志的自动暂停就返回日志文本（每次触发只返回一次） */
+    @Synchronized fun takeTripLog(): String? {
+        val g = tripGen.get()
+        if (g == tripReported) return null
+        tripReported = g
+        val v = tripLane.get().takeIf { it in 0 until LANES } ?: return null
+        return "超时自动暂停：airwindows 插槽${posOf(v)}（id=${aoInfo.get(v * 4)} ${aoFx[v].orEmpty()}）本槽约 ${"%.2f".format(aoInfo.get(v * 4 + 1) / 1000.0)}ms，" +
+            "airwindows 合计 ${"%.2f".format(aoInfo.get(v * 4 + 2) / 1000.0)}ms/10ms 预算=${"%.2f".format(aoInfo.get(v * 4 + 3) / 1000.0)}ms" +
+            "（${(guard.budgetFrac * 100).toInt()}%）连续 ${guard.limit} 窗超时；只停这一个插槽（最后开启的），其余继续，界面重新打开该插槽可恢复"
+    }
+
+    /** live/s 行：每槽（按当前插槽顺序编号）每块平均 / 最大耗时（ms）与整段合计，读完清零；本秒没处理过时为空 */
+    fun diag(): String {
+        val n = tN
+        val paused = (0 until LANES).filter { aoFlag.get(it) == 1 }
+        if (n == 0 && paused.isEmpty()) return ""
+        val sb = StringBuilder(" | airwindows 耗时(平均/最大)")
+        val s = latest
+        val lanes = (s?.order?.take(s.n).orEmpty()) + (0 until LANES).filter { l -> s == null || (0 until s.n).none { s.order[it] == l } }
+        for (l in lanes) {
+            val c = dN[l]; val sum = dSum[l]; val mx = dMax[l]
+            dN[l] = 0; dSum[l] = 0L; dMax[l] = 0L
+            if (c > 0) {
+                val pos = posOf(l)
+                sb.append(if (pos > 0) " 槽$pos" else " 已删").append('=').append("%.2f".format(sum / c / 1e6)).append('/').append("%.2f".format(mx / 1e6)).append("ms")
+            }
+        }
+        val ts = tSum; val tm = tMax
+        tN = 0; tSum = 0L; tMax = 0L
+        if (n > 0) sb.append(" 合计=").append("%.2f".format(ts / n / 1e6)).append('/').append("%.2f".format(tm / 1e6)).append("ms")
+        if (paused.isNotEmpty()) sb.append(" 已暂停=").append(paused.joinToString(",") { "槽${posOf(it)}" })
+        return sb.toString()
+    }
 
     /** 全部关掉（实例由音频线程淡出后在后台释放） */
     fun release() = set(AwCfg.OFF)

@@ -1114,6 +1114,8 @@ object MicInjector {
                     engGen = kv["gen"]?.toIntOrNull() ?: -1
                     kv["muted"]?.let { micMuted = it == "1" }
                     (kv["fxoff"]?.toIntOrNull() ?: 0).let { fo -> if (fo != fxAutoOff) { fxAutoOff = fo; main.post { onFxAutoOff?.invoke(fo) } } }
+                    // airwindows：超时只暂停最后开启的插槽，注入进程经 awoff= 报（旧注入进程没有这一项）；内容变了才回调
+                    kv["awoff"].orEmpty().let { ao -> if (ao != awAutoOff) { awAutoOff = ao; val l = AwAutoOff.parse(ao); main.post { onAwAutoOff?.invoke(l) } } }
                     engState = kv["eng"].orEmpty()
                     noteCorrupt(engState)
                     // round7 R1：注入进程报推理加载卡住（engineLock 30 s 无进展）→ 交给界面自动重启注入进程（每次变声只触发一次）
@@ -1147,7 +1149,13 @@ object MicInjector {
     /** 注入进程报的「超时自动旁路」模块位（OverrunGuard.BIT_*；0 = 没有）；变化时在主线程回调 [onFxAutoOff] */
     @Volatile var fxAutoOff = 0; private set
     @Volatile var onFxAutoOff: ((Int) -> Unit)? = null
-    private fun clearFxAutoOff() { if (fxAutoOff != 0) { fxAutoOff = 0; main.post { onFxAutoOff?.invoke(0) } } }
+    private fun clearFxAutoOff() {
+        if (fxAutoOff != 0) { fxAutoOff = 0; main.post { onFxAutoOff?.invoke(0) } }
+        if (awAutoOff.isNotEmpty()) { awAutoOff = ""; main.post { onAwAutoOff?.invoke(emptyList()) } }
+    }
+    /** 注入进程报的被超时自动暂停的 airwindows 插槽（status 的 awoff= 原文；空 = 没有）；变化时在主线程回调 [onAwAutoOff] */
+    @Volatile private var awAutoOff = ""
+    @Volatile var onAwAutoOff: ((List<AwAutoOff>) -> Unit)? = null
 
     // ------------------------------------------------------------ shell 没有音频路由权限的记忆（alpha.32）
 

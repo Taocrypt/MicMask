@@ -54,6 +54,8 @@ object ReorderMath {
 @Composable
 fun <T> ReorderList(items: List<T>, key: (T) -> Any, onMove: (Int, Int) -> Unit,
                     onTap: ((T) -> Unit)? = null, onLongPress: ((T) -> Unit)? = null,
+                    /** false = 只能按住 ≡ 拖动（行里有滑块等控件时用，免得长按滑块再拖被当成排序） */
+                    dragOnLongPress: Boolean = true,
                     row: @Composable (item: T, handle: Modifier, dragging: Boolean) -> Unit) {
     var list by remember(items) { mutableStateOf(items) }
     var dragKey by remember { mutableStateOf<Any?>(null) }
@@ -98,6 +100,7 @@ fun <T> ReorderList(items: List<T>, key: (T) -> Any, onMove: (Int, Int) -> Unit,
                 1 -> { if (!upConsumed) tap?.invoke(l0[i0]); return@awaitEachGesture }
                 3 -> return@awaitEachGesture
             }
+            if (res == 0 && !dragOnLongPress && !onHandle) return@awaitEachGesture   // 按住 ≡ 不动再拖仍可排序
             if (res == 0) {
                 // 长按到了：震一下；接着移动 = 拖动，不动松手 = 多选
                 buzz(HapticFeedbackConstants.LONG_PRESS)

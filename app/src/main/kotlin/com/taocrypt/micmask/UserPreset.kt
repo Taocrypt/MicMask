@@ -61,7 +61,7 @@ data class UserPreset(val name: String, val mode: Int, val semis: Float, val fx:
  * - [jdsp]：JamesDSP 整份设置（JdspCfg.toJson，键 on / rv / … / lo / ln / lp）；lp = Liveprog 脚本正文。
  * - [kxOn] / [kx]：kX 总开关与当前机架引用。
  * - [mix]（test13）：调音台各通道 / 总线推子、静音、伴奏对齐微调（ConsoleMix.P_*）；旧预设没有 → null，套用时调音台保持不变。伴奏来源与文件不进预设。
- * - [aw]（feat/airwindows）：声卡 airwindows 三插槽（AwCfg.toJson：{"v":1,"slots":[{"fx":效果原名,"on":开关,"p":[参数 0..1…]}…]}）；旧预设没有 → null，套用时全部关闭。
+ * - [aw]（feat/airwindows）：声卡 airwindows 插槽，0–8 个（AwCfg.toJson：{"v":2,"slots":[{"id":编号,"fx":效果原名,"on":开关,"p":[参数 0..1…]}…]}；旧 v1 固定 3 项照常可读）；旧预设没有 → null，套用时清空。
  * - [files]：引用的外部文件（kX 机架 .kxrack、Liveprog 脚本），打包 .mvscp 时放进 files/，文本码里只留名字与 sha256。
  */
 data class CardExtra(

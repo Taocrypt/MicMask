@@ -2440,6 +2440,7 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
     val subs = listOf(j.reverbOn, j.bassOn, j.tubeOn, j.liveOn)
     // feat/airwindows：airwindows 插槽（单独 StateFlow，不进 UiState）；原生库加载失败时整组不显示
     val aw by vm.aw.collectAsStateWithLifecycle()
+    val awOff by vm.awOff.collectAsStateWithLifecycle()
     val awOk = com.taocrypt.micmask.inject.Airwindows.available
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2454,6 +2455,8 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
                 (if (awOk && aw.anyOn) listOf(tr("airwindows 已开 {0} 个插槽", aw.slots.count { it.active })) else emptyList()) +
                 listOf(tr("作用于发送（对方能听到）"))).joinToString(" · ")
             Text(status, Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary, maxLines = 2)
+            // airwindows 插槽被超时自动暂停：卡片收起时也显示（放在 !open 之前）
+            if (awOk) for (e in awOff.values.sortedBy { aw.indexOfId(it.id) }) { val i = aw.indexOfId(e.id); if (i >= 0) AwOffNotice(i + 1, e) { vm.dismissAwOff(e.id) } }
             if (j.on && autoOff) AutoOffHint(tr("已因超时自动关闭：本机处理不过来，为保证声音不断已跳过此模块。关掉再打开此卡可重试。"))
             if (!com.taocrypt.micmask.inject.JamesDsp.available) Text(tr("本机加载 JamesDSP 引擎失败，此卡不生效。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
             if (!open) return@Column
@@ -2481,10 +2484,12 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
                 Text(tr("liveprog 是 EEL2 脚本（@init / @sample），部分立体声脚本在单声道下效果会不同。"), fontSize = 12.sp, color = Summary)
             }
             // feat/airwindows：airwindows 效果分组（接在 JamesDSP 之后，不受 JamesDSP 总开关影响）；组开关 = 打开 / 关闭所有已选效果的插槽
-            if (awOk) JdspGroup("aw", tr("airwindows 效果"), aw.slots.map { it.active }, { on ->
+            // 插槽数可变（0–8）：没有插槽时组标题显示「未添加」、不显示组开关
+            if (awOk) JdspGroup("aw", tr("airwindows 效果"), aw.slots.map { it.active }, if (aw.slots.isEmpty()) null else { on ->
                 val c = vm.aw.value
                 if (!on || c.slots.any { it.fx.isNotEmpty() }) vm.setAw(com.taocrypt.micmask.inject.AwCfg(c.slots.map { it.copy(on = on && it.fx.isNotEmpty()) }))
-            }) {
+            }, badge = if (aw.slots.isEmpty()) tr("未添加") else null) {
+                // 旧注入进程（更新 App 后没重启注入服务）仍是整组旁路，报 BIT_AW；新注入进程只暂停一个插槽，提示在卡片顶部
                 if (aw.anyOn && st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_AW != 0)
                     AutoOffHint(tr("airwindows 插槽已因超时自动跳过：本机处理不过来，为保证声音不断已跳过。关掉再打开任一插槽可重试。"))
                 AwSlots(vm, aw)
@@ -2496,7 +2501,7 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
 
 /** JamesDSP 卡的一组：标题（▸/▾ + 名称 + 启用计数 + 组开关）；[ons] 为空 = 常开无开关。默认展开已启用的组，记在 jdsp_grp_<key> */
 @Composable
-private fun JdspGroup(key: String, title: String, ons: List<Boolean>, onToggle: ((Boolean) -> Unit)?, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+private fun JdspGroup(key: String, title: String, ons: List<Boolean>, onToggle: ((Boolean) -> Unit)?, badge: String? = null, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val pf = remember { com.taocrypt.micmask.Prefs.main(ctx) }
     val anyOn = ons.isEmpty() || ons.any { it }
@@ -2504,7 +2509,7 @@ private fun JdspGroup(key: String, title: String, ons: List<Boolean>, onToggle: 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))) {
         Row(Modifier.fillMaxWidth().clickable { open = !open; pf.edit().putBoolean("jdsp_grp_$key", open).apply() }.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text((if (open) "▾ " else "▸ ") + title, Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Text(if (ons.isEmpty()) tr("常开") else "${ons.count { it }}/${ons.size}", fontSize = 12.sp, color = Summary, modifier = Modifier.padding(horizontal = 8.dp))
+            Text(badge ?: if (ons.isEmpty()) tr("常开") else "${ons.count { it }}/${ons.size}", fontSize = 12.sp, color = Summary, modifier = Modifier.padding(horizontal = 8.dp))
             if (onToggle != null) Switch(checked = ons.any { it }, onCheckedChange = { onToggle(it); if (it && !open) { open = true; pf.edit().putBoolean("jdsp_grp_$key", true).apply() } }, modifier = Modifier.scale(0.85f))
         }
         if (open) Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }

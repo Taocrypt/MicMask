@@ -502,6 +502,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val _aw = MutableStateFlow(com.taocrypt.micmask.inject.AwCfg.OFF)
     val aw: StateFlow<com.taocrypt.micmask.inject.AwCfg> = _aw.asStateFlow()
+    /**
+     * airwindows 被超时自动暂停的插槽（插槽 id → 注入进程报的耗时），「高级」卡据此显示提示；同样不进 UiState。
+     * 用户重新打开该插槽（或换效果 / 套用打开它的预设）时清掉，也可点「知道了」清掉。
+     */
+    private val _awOff = MutableStateFlow<Map<Int, com.taocrypt.micmask.inject.AwAutoOff>>(emptyMap())
+    val awOff: StateFlow<Map<Int, com.taocrypt.micmask.inject.AwAutoOff>> = _awOff.asStateFlow()
+    /** 各插槽最近一次被用户打开的时间（elapsedRealtime）：注入进程打开后要预热 1 s + 连续 20 块超时才会暂停，1.5 s 内收到的暂停报告是旧的，不理 */
+    private val awUserOnAt = HashMap<Int, Long>()
 
     private var ttsEngine: TtsEngine? = null
     private var pendingSrc: Uri? = null
@@ -588,6 +596,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 外放回音（两台外放、同时开麦 → 对方声音被收进麦克风再变声送回、越来越尖）：每次变声最多提示一次，可「不再提示」
         // 注入进程把太慢的重模块自动旁路了（RNNoise / 15 段 EQ / JamesDSP / AI 输入降噪）：界面在对应模块旁提示
         com.taocrypt.micmask.inject.MicInjector.onFxAutoOff = { bits -> _state.value = _state.value.copy(fxAutoOff = bits) }
+        // airwindows：注入进程超时只暂停最后开启的那个插槽 → 把该插槽开关关掉并提示
+        com.taocrypt.micmask.inject.MicInjector.onAwAutoOff = { l -> onAwAutoOff(l) }
         com.taocrypt.micmask.inject.MicInjector.onEchoRisk = {
             if (prefs.getBoolean("echo_hint_off", false)) L.i("UI 外放回音提示：已设「不再提示」，不弹")
             else {
@@ -1938,7 +1948,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             applyFxPreset(p.mode, p.name, p.fx.toFloatArray())
             // test13：旧预设没有调音台 → 保持不变；test20：回荡是调音台自己的设置，不随预设变
             card.mix?.let { setMixAll(com.taocrypt.micmask.inject.ConsoleMix.keepEcho(it.toFloatArray(), _state.value.mix.toFloatArray()).toList()) }
-            // feat/airwindows：旧预设没有 airwindows 插槽 → 全部关闭
+            // feat/airwindows：旧预设没有 airwindows 插槽 → 清空（0 个插槽）
             setAw(card.aw?.let { com.taocrypt.micmask.inject.AwCfg.fromJson(it) } ?: com.taocrypt.micmask.inject.AwCfg.OFF)
             Thread {
                 val missing = ArrayList<String>()
@@ -2797,18 +2807,61 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAw(c: com.taocrypt.micmask.inject.AwCfg) {
         val old = _aw.value
         _aw.value = c; prefs.edit().putString("aw_card", c.toJson()).apply()
-        for (i in 0 until com.taocrypt.micmask.inject.AwCfg.SLOTS) {
-            val a = old.slot(i); val b = c.slot(i)
-            if (a.fx != b.fx || a.on != b.on) L.i("UI 声卡 airwindows 插槽${i + 1} → ${if (b.fx.isEmpty()) "未选" else b.fx} ${if (b.on) "开" else "关"}")
+        val now = android.os.SystemClock.elapsedRealtime()
+        for ((i, b) in c.slots.withIndex()) {
+            val a = old.slots.firstOrNull { it.id == b.id }
+            if (a == null || a.fx != b.fx || a.on != b.on) L.i("UI 声卡 airwindows 插槽${i + 1}（id=${b.id}）→ ${if (b.fx.isEmpty()) "未选" else b.fx} ${if (b.on) "开" else "关"}${if (a == null) "（新增）" else ""}")
+            // 重新打开（或开着换了效果）= 用户要恢复：清掉该插槽的超时暂停提示（注入进程按新的开启序号清零）
+            if (b.active && (a == null || !a.active || a.fx != b.fx)) {
+                awUserOnAt[b.id] = now
+                if (_awOff.value.containsKey(b.id)) _awOff.value = _awOff.value - b.id
+            }
         }
+        for (a in old.slots) if (c.indexOfId(a.id) < 0) {
+            L.i("UI 声卡 airwindows 删除插槽（id=${a.id} ${a.fx.ifEmpty { "未选" }}）")
+            if (_awOff.value.containsKey(a.id)) _awOff.value = _awOff.value - a.id
+        }
+        if (old.slots.map { it.id } != c.slots.map { it.id } && old.slots.size == c.slots.size && old.slots.map { it.id }.toSet() == c.slots.map { it.id }.toSet())
+            L.i("UI 声卡 airwindows 插槽顺序 → " + c.slots.joinToString(" → ") { it.fx.ifEmpty { "未选" } })
         pushIfActive(2)
     }
-    /** 插槽 [i] 换效果：参数取插件默认值（临时建一个实例读出后释放），选了效果就打开；[name] 空 = 清空插槽 */
-    fun setAwFx(i: Int, name: String) {
-        val d = if (name.isEmpty() || !com.taocrypt.micmask.inject.Airwindows.available) emptyList()
-            else runCatching { com.taocrypt.micmask.inject.Airwindows(name, 48000).let { a -> try { a.defaults().toList() } finally { a.release() } } }.getOrDefault(emptyList())
-        setAw(_aw.value.with(i, com.taocrypt.micmask.inject.AwSlot(name, name.isNotEmpty(), d)))
+
+    /** 注入进程报某些 airwindows 插槽被超时自动暂停：把这些插槽的开关关掉（存 Prefs 并下发），记下提示，弹一次 Toast */
+    private fun onAwAutoOff(l: List<com.taocrypt.micmask.inject.AwAutoOff>) {
+        for (e in l) {
+            val i = _aw.value.indexOfId(e.id)
+            if (i < 0) continue   // 已经删了
+            val sl = _aw.value.slot(i)
+            if (!sl.active || sl.fx != e.fx) continue   // 已经关了 / 换了效果：这条是旧的
+            if (android.os.SystemClock.elapsedRealtime() - (awUserOnAt[e.id] ?: 0L) < 1500L) { L.i("UI airwindows 插槽${i + 1} 刚被重新打开，忽略旧的超时暂停报告"); continue }
+            setAw(_aw.value.with(i, sl.copy(on = false)))
+            _awOff.value = _awOff.value + (e.id to e)
+            L.w("UI airwindows 插槽${i + 1}（id=${e.id} ${e.fx}）超时被自动暂停：本槽约 ${"%.2f".format(e.slotUs / 1000.0)}ms，airwindows 合计 ${"%.2f".format(e.totalUs / 1000.0)}ms/10ms，预算 ${"%.2f".format(e.budgetUs / 1000.0)}ms → 开关已关，其余插槽照常")
+            toast(tr("设备算力不够，已暂停 airwindows 插槽 {0}，详见声卡「高级」卡", i + 1))
+        }
     }
+
+    /** 「高级」卡上的超时暂停提示点「知道了」（[id] = 插槽 id） */
+    fun dismissAwOff(id: Int) { if (_awOff.value.containsKey(id)) _awOff.value = _awOff.value - id }
+    /** 效果 [name] 的插件默认参数（临时建一个实例读出后释放） */
+    private fun awDefaults(name: String): List<Float> = if (name.isEmpty() || !com.taocrypt.micmask.inject.Airwindows.available) emptyList()
+        else runCatching { com.taocrypt.micmask.inject.Airwindows(name, 48000).let { a -> try { a.defaults().toList() } finally { a.release() } } }.getOrDefault(emptyList())
+    /** 插槽 [id] 换效果：参数取插件默认值，选了效果就打开；[name] 空 = 清空插槽（插槽保留、关闭） */
+    fun setAwFx(id: Int, name: String) {
+        setAw(_aw.value.withId(id) { com.taocrypt.micmask.inject.AwSlot(name, name.isNotEmpty(), awDefaults(name), it.id) })
+    }
+    /** 末尾加一个插槽并选上效果 [name]（打开）；返回新插槽 id，满 8 个时返回 0 */
+    fun addAwSlot(name: String): Int {
+        val c = _aw.value
+        if (c.size >= com.taocrypt.micmask.inject.AwCfg.MAX_SLOTS || name.isEmpty()) return 0
+        val n = c.add(com.taocrypt.micmask.inject.AwSlot(name, true, awDefaults(name)))
+        setAw(n)
+        return n.slots.last().id
+    }
+    fun removeAwSlot(id: Int) = setAw(_aw.value.removeId(id))
+    fun setAwOn(id: Int, on: Boolean) = setAw(_aw.value.withId(id) { it.copy(on = on && it.fx.isNotEmpty()) })
+    /** 拖动排序：第 [from] 个移到第 [to] 个（= 处理顺序） */
+    fun moveAwSlot(from: Int, to: Int) = setAw(_aw.value.move(from, to))
     /** 声卡 JamesDSP 设置（保存并即时下发） */
     fun setJdsp(c: com.taocrypt.micmask.inject.JdspCfg) {
         _state.value = _state.value.copy(jdsp = c); prefs.edit().putString("jdsp_card", c.toJson()).apply()

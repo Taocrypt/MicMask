@@ -3,6 +3,7 @@
  *  Copyright (c) airwindows, Airwindows uses the MIT license
  * ======================================== */
 
+#include "../aw_dither.h" // MicMask 修补：32 位浮点抖动的逐位等价快速版
 #ifndef __PurestWarm3_H
 #include "PurestWarm3.h"
 #endif
@@ -52,12 +53,12 @@ void PurestWarm3::processReplacing(float **inputs, float **outputs, VstInt32 sam
 		//begin 32 bit stereo floating point dither
 		int expon; frexpf((float)inputSampleL, &expon);
 		fpdL ^= fpdL << 13; fpdL ^= fpdL >> 17; fpdL ^= fpdL << 5;
-		inputSampleL += ((double(fpdL)-uint32_t(0x7fffffff))  * 3.553e-44l *  pow(2,expon+62));
+		MMAW_DITHER(inputSampleL, fpdL, 3.553e-44l); // MicMask 修补：逐位等价快速版，原式：inputSampleL += ((double(fpdL)-uint32_t(0x7fffffff))  * 3.553e-44l *  pow(2,expon+62));
 		frexpf((float)inputSampleR, &expon);
 		fpdR ^= fpdR << 13; fpdR ^= fpdR >> 17; fpdR ^= fpdR << 5;
 		if (fpdL-fpdR < 1073741824 || fpdR-fpdL < 1073741824) {
 			fpdR ^= fpdR << 13; fpdR ^= fpdR >> 17; fpdR ^= fpdR << 5;}
-		inputSampleR += ((double(fpdR)-uint32_t(0x7fffffff))  * 3.553e-44l *  pow(2,expon+62));
+		MMAW_DITHER(inputSampleR, fpdR, 3.553e-44l); // MicMask 修补：逐位等价快速版，原式：inputSampleR += ((double(fpdR)-uint32_t(0x7fffffff))  * 3.553e-44l *  pow(2,expon+62));
 		
 		*out1 = inputSampleL;
 		*out2 = inputSampleR;

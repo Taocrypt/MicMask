@@ -24,11 +24,11 @@
 | `kxOn` | kX 总开关（悬浮调音台跟随它）。 |
 | `kx` | 当前机架引用：`name` 名字、`sig` 结构签名、`file` 对应外部文件路径、`state` 每个插件 `{id, p: 参数数组, m: 0 运行 / 1 旁路 / 2 静音}`、`pins` 固定到首页（`pgm:参数下标` 用 `|` 分隔，空位留空）。 |
 | `files` | 引用的外部文件：`{kind: "kx" | "liveprog", path, name, sha256, size}`。 |
-| `aw` | airwindows 三插槽（与 App 内 `aw_card` 相同）：`{"v": 1, "slots": [{"fx": 效果原名, "on": 开关, "p": [参数 0..1…]}, …]}`，按插槽顺序 3 项；`fx` 为空 = 未选；`p` 缺的项按插件默认值，多于 32 项丢弃。本机不认识的效果名保留在预设里，该插槽不生效。没有此键（旧预设）= 套用时三个插槽全部关闭。 |
+| `aw` | airwindows 插槽（与 App 内 `aw_card` 相同）：`{"v": 2, "slots": [{"id": 插槽编号, "fx": 效果原名, "on": 开关, "p": [参数 0..1…]}, …]}`，0–8 项，按列表顺序串联（= 处理顺序）；`id` 为本设置内唯一的正整数（缺失或重复时读入方重新编号）；`fx` 为空 = 未选；`p` 缺的项按插件默认值，多于 32 项丢弃；多于 8 项只取前 8 项。本机不认识的效果名保留在预设里，该插槽不生效。旧格式 `"v": 1`（固定 3 项、含空插槽、无 `id`）照常可读：没选效果的插槽丢掉，其余按原顺序。没有此键（旧预设）= 套用时没有插槽。 |
 
 **结构签名 `sig`**：保存的机架 JSON 中每个插件的 `id`、`g`（GUID）、`n`（实例名）、`c`（连线）拼接后 SHA-256 的前 32 位十六进制。参数与旁路不参与，所以同一份 .kx 导入后改过参数仍视为同一套机架。
 
-**向下兼容**：读 v1 时没有 `card`；套用 v1 声卡预设时 JamesDSP 关闭（其余 JamesDSP 参数不动）、kX 关闭，模块备份清空。v1 文本码照常可导入。`card` 里没有 `aw` 的预设（加入 airwindows 之前保存的）套用时 airwindows 插槽全部关闭；旧版 App 读到 `aw` 会忽略。
+**向下兼容**：读 v1 时没有 `card`；套用 v1 声卡预设时 JamesDSP 关闭（其余 JamesDSP 参数不动）、kX 关闭，模块备份清空。v1 文本码照常可导入。`card` 里没有 `aw` 的预设（加入 airwindows 之前保存的）套用时 airwindows 插槽清空；不认识 `aw` 的旧版 App 会忽略它；只认 `"v": 1` 的测试版 App 读 `"v": 2` 时只取前 3 项。
 
 ### 2. 文本分享码
 
@@ -92,11 +92,11 @@ files/liveprog/<脚本名>     Liveprog（EEL2）脚本
 | `kxOn` | kX master switch (the floating mixer follows it). |
 | `kx` | Current rack reference: `name`, `sig` structure signature, `file` external file path, `state` per plugin `{id, p: params, m: 0 run / 1 bypass / 2 mute}`, `pins` home-pinned params (`pgm:index` joined with `|`, empty slots left blank). |
 | `files` | Referenced external files: `{kind: "kx" | "liveprog", path, name, sha256, size}`. |
-| `aw` | The three airwindows slots (same as the in-app `aw_card`): `{"v": 1, "slots": [{"fx": effect name, "on": on, "p": [params 0..1…]}, …]}`, 3 entries in slot order; empty `fx` = no effect; missing `p` entries use the plugin defaults, entries beyond 32 are dropped. Unknown effect names are kept in the preset and that slot does nothing. Without this key (older presets) all three slots are switched off when applied. |
+| `aw` | airwindows slots (same as the in-app `aw_card`): `{"v": 2, "slots": [{"id": slot id, "fx": effect name, "on": on, "p": [params 0..1…]}, …]}`, 0–8 entries chained in list order (= processing order); `id` is a positive integer unique within the setting (readers renumber missing or duplicate ids); empty `fx` = no effect; missing `p` entries use the plugin defaults, entries beyond 32 are dropped; only the first 8 entries are used. Unknown effect names are kept in the preset and that slot does nothing. The old `"v": 1` format (always 3 entries, empty slots included, no `id`) still reads: slots without an effect are dropped, the rest keep their order. Without this key (older presets) there are no slots after applying. |
 
 **Structure signature `sig`**: the first 32 hex digits of SHA-256 over each plugin's `id`, `g` (GUID), `n` (instance name) and `c` (connections) in the saved rack JSON. Parameters and bypass are excluded, so a rack imported from the same `.kx` and then tweaked is still the same rack.
 
-**Backward compatibility**: v1 has no `card`. Applying a v1 sound-card preset switches JamesDSP off (other JamesDSP values unchanged) and kX off, and clears module backups. v1 text codes still import. Presets whose `card` has no `aw` (saved before airwindows was added) switch all airwindows slots off when applied; older app versions ignore `aw`.
+**Backward compatibility**: v1 has no `card`. Applying a v1 sound-card preset switches JamesDSP off (other JamesDSP values unchanged) and kX off, and clears module backups. v1 text codes still import. Presets whose `card` has no `aw` (saved before airwindows was added) clear the airwindows slots when applied; app versions that don't know `aw` ignore it; test builds that only know `"v": 1` read just the first 3 entries of `"v": 2`.
 
 ### 2. Text share code
 

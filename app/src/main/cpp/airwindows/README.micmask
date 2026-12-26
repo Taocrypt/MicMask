@@ -16,12 +16,18 @@ airwindows 效果 — MicMask 随附副本
   原式在反馈调大时会有符号整型溢出（UBSan 实测触发）；(3) 拼接平滑 (temp + 2·lasttemp − thirdtemp)/2 同理改 64 位并钳到 ±134213632（连续拼接时会逐次放大，
   读码推断可能溢出，未实测触发）。float 与 double 两条处理路径同样修改。只有原来就会溢出 / 越界的情况下输出才与上游不同。
 - autogen_airwin/GlitchShifter.cpp：构造函数先把各整型数组整块清零（原循环少清末尾几个元素）。
+- 全部 23 个 *Proc.cpp 的 processReplacing（float 路径）末尾「32 位浮点抖动」两行：
+  inputSample += ((double(fpd)-uint32_t(0x7fffffff)) * 5.5e-36l * pow(2,expon+62));（PurestWarm3 为 3.553e-44l）
+  换成 MMAW_DITHER(...)（aw_dither.h），原式保留在同行注释里。arm64 的 long double 是软件四精度，原式每样本每声道 3 次软件四精度运算 + 1 次 pow，
+  占单个效果约一半耗时。快速版先用双精度 + TwoSum 算出结果，只在离舍入边界不够远时（约 1/65536 样本，及 0 / 2 的整数次幂 / 非有限值）回退原式，
+  因此输出与原式逐位相同：沙箱 23 个效果 1500 块输出哈希与改前一致；另对拍 2.5 亿组随机 / 边界值（0 例不一致）。long double 不足 113 位尾数的平台一律走原式。
 
 自写文件（GPL-3.0，随本项目）
+- aw_dither.h：上面抖动行的逐位等价快速版。
 - aw_core.h / aw_core.cpp：效果工厂、单声道包装（L=R 送入，输出取 (L+R)/2，NaN / Inf 置零并计数）。
 - jni_airwindows.cpp：JNI（Kotlin 侧 app/src/main/kotlin/com/taocrypt/micmask/inject/Airwindows.kt）。
 
 编译
-- 单独的 libmicmask_aw.so（见 ../CMakeLists.txt），-O2，不加 -march（arm64-v8a 基线 armv8-a，无 SVE），不加 -ffast-math。
+- 单独的 libmicmask_aw.so（见 ../CMakeLists.txt），-O3（沙箱对拍输出与 -O2 逐位相同），不加 -march（arm64-v8a 基线 armv8-a，无 SVE），不加 -ffast-math。
 - 关于「-O2 一跑就 Illegal instruction」：那是沙箱里用 zig c++ 不带 -mcpu 编译时按宿主 CPU（Neoverse V2）生成了 SVE/SVE2 指令，
   而沙箱内核没开 SVE 所致，不是源码的未定义行为；按 armv8-a 基线（-mcpu=generic）编译 -O2 / -O3 均正常。

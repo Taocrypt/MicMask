@@ -2,6 +2,8 @@ package com.taocrypt.micmask.ui2
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -15,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,15 +41,38 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 
 /**
- * feat/airwindows：声卡「高级（JamesDSP）」卡里的「airwindows 效果」分组内容：3 个插槽，每个选择效果（按分类分组，中文名 + 一句中文说明）、
- * 开关、通用参数滑块（参数名与数值文本取插件自带，界面不翻译）。分组外框与组开关用 V2App 的 JdspGroup。
- * 参数名 / 显示文本由 App 进程里的探针实例查询（[Airwindows]，每个已选插槽一个，离开界面时释放），不碰注入进程里的实例。
+ * feat/airwindows：声卡「高级（JamesDSP）」卡里的「airwindows 效果」分组内容：0–8 个插槽（默认没有，「添加效果」按需加），
+ * 按顺序串联（= 处理顺序），按住左侧 ≡ 拖动排序（ReorderList，与音色 / 机架列表同一套交互）。
+ * 每个插槽默认折叠成一行（≡、序号 + 效果名、▸、开关、×）；打开开关时自动展开显示说明与参数滑块，点标题行可手动折叠 / 展开（折叠状态只在界面里，不进预设）。
+ * 参数名 / 显示文本由 App 进程里的探针实例查询（[Airwindows]，每个展开的插槽一个，折叠 / 离开界面时释放），不碰注入进程里的实例。
  */
 @Composable
 internal fun ColumnScope.AwSlots(vm: MainViewModel, aw: AwCfg) {
-    for (i in 0 until AwCfg.SLOTS) AwSlotUi(vm, aw.slot(i), i)
-    Text(tr("airwindows 效果接在 JamesDSP 之后（不受上面 JamesDSP 总开关影响），三个插槽按顺序串联，之后再过一次输出限幅。单声道处理：两个声道送入同一路声音，输出取两声道平均。参数名称与数值为插件原文。"),
+    // 折叠状态：插槽 id → 是否展开（只在界面里）
+    val open = remember { mutableStateMapOf<Int, Boolean>() }
+    // 选择效果弹窗：插槽 id；-1 = 添加新插槽
+    var pickFor by remember { mutableStateOf<Int?>(null) }
+    if (aw.slots.isEmpty()) Text(tr("还没有添加效果。点「添加效果」选一个，可添加多个（最多 {0} 个），按顺序串联。", AwCfg.MAX_SLOTS),
         fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    else ReorderList(aw.slots, key = { it.id }, onMove = { a, b -> vm.moveAwSlot(a, b) }, dragOnLongPress = false) { s, handle, dragging ->
+        val i = aw.indexOfId(s.id)
+        AwSlotUi(vm, s, i, handle, dragging, open[s.id] == true, { open[s.id] = it }) { pickFor = s.id }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (aw.slots.size > 1) tr("按住左侧 ≡ 拖动可调整处理顺序") else "", Modifier.weight(1f), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        if (aw.slots.size < AwCfg.MAX_SLOTS) SmallBtn(tr("添加效果"), primary = true) { pickFor = -1 }
+        else Text(tr("最多 {0} 个效果", AwCfg.MAX_SLOTS), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    }
+    Text(tr("airwindows 效果接在 JamesDSP 之后（不受上面 JamesDSP 总开关影响），各插槽按列表顺序串联，之后再过一次输出限幅。单声道处理：两个声道送入同一路声音，输出取两声道平均。参数名称与数值为插件原文。"),
+        fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    pickFor?.let { id ->
+        val curFx = if (id > 0) aw.slots.firstOrNull { it.id == id }?.fx.orEmpty() else ""
+        AwPicker(curFx, allowNone = id > 0, onDismiss = { pickFor = null }) { name ->
+            pickFor = null
+            if (id > 0) { vm.setAwFx(id, name); if (name.isNotEmpty()) open[id] = true }
+            else if (name.isNotEmpty()) { val nid = vm.addAwSlot(name); if (nid > 0) open[nid] = true }
+        }
+    }
 }
 
 /** 分类名 */
@@ -70,31 +96,40 @@ internal fun awFxLabel(name: String): String {
 }
 
 @Composable
-private fun AwSlotUi(vm: MainViewModel, s: AwSlot, i: Int) {
-    var pick by remember { mutableStateOf(false) }
+private fun AwSlotUi(vm: MainViewModel, s: AwSlot, i: Int, handle: Modifier, dragging: Boolean, expanded: Boolean, setExpanded: (Boolean) -> Unit, onPick: () -> Unit) {
+    val cs = MiuixTheme.colorScheme
     val supported = s.fx.isNotEmpty() && s.fx in Airwindows.builtIn
-    Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(10.dp))
+        .background(if (dragging) cs.secondaryContainer else cs.surfaceContainer.copy(alpha = 0f))) {
+        // 折叠时只有这一行：≡（拖动）· 序号 + 效果名（点击展开 / 折叠）· ▸ · 开关 · ×（删除）
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(tr("插槽 {0}", i + 1), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(awFxLabel(s.fx), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Box(handle.size(30.dp), contentAlignment = Alignment.Center) { Text("≡", fontSize = 16.sp, color = cs.onSurfaceVariantSummary) }
+            Row(Modifier.weight(1f).clickable { setExpanded(!expanded) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${i + 1}  " + awFxLabel(s.fx), Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (s.active) cs.onSurface else cs.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (expanded) "▾" else "▸", fontSize = 13.sp, color = cs.onSurfaceVariantSummary, modifier = Modifier.padding(horizontal = 6.dp))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                SmallBtn(tr("选择"), outline = true) { pick = true }
-                if (s.fx.isNotEmpty()) SmallBtn("×") { vm.setAwFx(i, "") }
-            }
-            Switch(checked = s.active, onCheckedChange = { on -> if (s.fx.isEmpty()) { if (on) pick = true } else vm.setAw(vm.aw.value.with(i, vm.aw.value.slot(i).copy(on = on))) },
-                modifier = Modifier.scale(0.78f))
+            Switch(checked = s.active, onCheckedChange = { on ->
+                if (s.fx.isEmpty()) { if (on) onPick() }
+                else { vm.setAwOn(s.id, on); if (on) setExpanded(true) }
+            }, modifier = Modifier.scale(0.78f))
+            SmallBtn("×") { vm.removeAwSlot(s.id) }
         }
-        if (supported) AwParams(vm, s, i)
+        if (expanded) Column(Modifier.fillMaxWidth().padding(start = 30.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("插槽 {0}", i + 1), Modifier.weight(1f), fontSize = 12.sp, color = cs.onSurfaceVariantSummary, maxLines = 1)
+                SmallBtn(tr("换效果"), outline = true, onClick = onPick)
+            }
+            if (supported) AwParams(vm, s)
+            else if (s.fx.isEmpty()) Text(tr("未选择"), fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
+        }
     }
-    if (pick) AwPicker(s.fx, onDismiss = { pick = false }) { name -> pick = false; vm.setAwFx(i, name) }
 }
 
-/** 已选效果的说明 + 参数滑块（0..1，名称 / 数值取插件自带）+ 恢复插件默认值 */
+/** 已选效果的说明 + 参数滑块（0..1，名称 / 数值取插件自带）+ 恢复插件默认值；按插槽 id 改，拖动排序后不会改错插槽 */
 @Composable
-private fun AwParams(vm: MainViewModel, s: AwSlot, i: Int) {
-    // 探针实例：只在界面线程用；换效果时重建，离开组合时释放
+private fun AwParams(vm: MainViewModel, s: AwSlot) {
+    // 探针实例：只在界面线程用；换效果时重建，离开组合（折叠 / 删除 / 离开页面）时释放
     val probe = remember(s.fx) { Airwindows(s.fx, 48000) }
     DisposableEffect(probe) { onDispose { probe.release() } }
     val defaults = remember(probe) { probe.defaults() }
@@ -111,27 +146,28 @@ private fun AwParams(vm: MainViewModel, s: AwSlot, i: Int) {
                 Text(shown, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1)
             }
             ThinSlider(value = v, onValueChange = { x ->
-                val c = vm.aw.value; val cs = c.slot(i)
-                if (cs.fx == s.fx) {
-                    val full = FloatArray(n) { cs.p.getOrElse(it) { defaults.getOrElse(it) { 0.5f } } }
-                    full[k] = x.coerceIn(0f, 1f)
-                    vm.setAw(c.with(i, cs.copy(p = full.toList())))
-                }
+                vm.setAw(vm.aw.value.withId(s.id) { cs ->
+                    if (cs.fx != s.fx) cs else {
+                        val full = FloatArray(n) { cs.p.getOrElse(it) { defaults.getOrElse(it) { 0.5f } } }
+                        full[k] = x.coerceIn(0f, 1f)
+                        cs.copy(p = full.toList())
+                    }
+                })
             }, enabled = s.active)
         }
     }
     if (n > 0) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        SmallBtn(tr("恢复插件默认值")) { val c = vm.aw.value; val cs = c.slot(i); if (cs.fx == s.fx) vm.setAw(c.with(i, cs.copy(p = defaults.toList()))) }
+        SmallBtn(tr("恢复插件默认值")) { vm.setAw(vm.aw.value.withId(s.id) { cs -> if (cs.fx == s.fx) cs.copy(p = defaults.toList()) else cs }) }
     }
 }
 
-/** 选择效果：按分类分组，每项中文名（原名）+ 一句中文说明；顶部「不使用」 */
+/** 选择效果：按分类分组，每项中文名（原名）+ 一句中文说明；给已有插槽换效果时顶部有「不使用」（清空该插槽，插槽保留） */
 @Composable
-private fun AwPicker(cur: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+private fun AwPicker(cur: String, allowNone: Boolean, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     val cs = MiuixTheme.colorScheme
     WindowDialog(show = true, title = tr("选择 airwindows 效果"), onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            AwPickRow(tr("不使用"), null, cur.isEmpty()) { onPick("") }
+            if (allowNone) AwPickRow(tr("不使用"), null, cur.isEmpty()) { onPick("") }
             for (c in AwCatalog.CATS) {
                 val list = AwCatalog.ALL.filter { it.cat == c && it.name in Airwindows.builtIn }
                 if (list.isEmpty()) continue
@@ -150,5 +186,26 @@ private fun AwPickRow(title: String, desc: String?, sel: Boolean, onClick: () ->
         .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp)) {
         Text(title, fontSize = 14.sp, color = if (sel) cs.primary else cs.onSurface, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
         if (desc != null) Text(desc, fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
+    }
+}
+
+/**
+ * 超时自动暂停提示（「高级」卡顶部，卡片收起时也显示）：注入进程处理不过来时只暂停最后开启的那个插槽并把开关关掉，
+ * 这里告诉用户暂停了哪个插槽、实测耗时多少、怎么恢复。用户重新打开该插槽或点「知道了」后消失。
+ */
+@Composable
+internal fun AwOffNotice(pos: Int, e: com.taocrypt.micmask.inject.AwAutoOff, onDismiss: () -> Unit) {
+    val ms = { us: Int -> "%.1f".format(us / 1000.0) }
+    val name = AwCatalog.find(e.fx)?.let { tr(it.zh) } ?: e.fx
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp))
+        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("⚠ " + tr("设备算力不够，已暂停 airwindows 插槽 {0}（{1}）", pos, name), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            color = MiuixTheme.colorScheme.primary)
+        Text(tr("实测本插槽每 10 ms 音频约耗时 {0} ms，airwindows 合计 {1} ms，超过预算 {2} ms。为保证声音不断，已自动关掉这个插槽的开关，其余插槽照常工作。", ms(e.slotUs), ms(e.totalUs), ms(e.budgetUs)),
+            fontSize = 12.sp)
+        Text(tr("恢复：在下面「airwindows 效果」里重新打开插槽 {0} 的开关即可。建议先关掉别的插槽或换更轻的效果，否则可能再次被暂停。", pos),
+            fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { SmallBtn(tr("知道了"), outline = true, onClick = onDismiss) }
     }
 }

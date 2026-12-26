@@ -78,6 +78,14 @@ class OverrunGuard(
         return was
     }
 
+    /**
+     * 处理线程：调用方已自行处理了这次触发（例如 airwindows 只停掉最后开启的那个插槽），清掉旁路状态继续计时；
+     * 重新预热 [warmupWindows] 窗后才再判，之后若仍连续超时会再次触发。不影响 [takeReport]（调用方自己报）
+     */
+    fun clearTripLocal() {
+        bypassed = false; streak = 0; windows = 0; accElapsed = 0L; accAudio = 0L
+    }
+
     /** 日志线程：有一次还没报过的触发就返回 true（每次触发只返回一次） */
     fun takeReport(): Boolean {
         val g = reportGen.get(); val r = reported.get()
@@ -117,7 +125,7 @@ class OverrunGuard(
         const val BIT_JDSP = 4
         const val BIT_GTCRN = 8
         const val BIT_KX = 16
-        /** feat/airwindows：声卡 airwindows 插槽（AwStage） */
+        /** feat/airwindows：声卡 airwindows 插槽（AwStage）。只有旧注入进程会整组旁路报这一位；新注入进程超时只停最后开启的插槽，经 status 的 awoff= 单独报 */
         const val BIT_AW = 32
     }
 }
