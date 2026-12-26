@@ -109,6 +109,38 @@ class CpuPin(private val taskDir: File = processTasks) {
             s.substring(s.lastIndexOf(')') + 2).split(' ')[36].toInt()
         }.getOrDefault(-1)
 
+        /**
+         * fb-0612-timbre：性能测试用的大核（线程候选上限）。与 [legacyBigCores] 同一判定（[RvcDefaultPin.legacyBig]），但按硬件全部核心算：
+         * 不按当前线程掩码 / 在线核过滤（天玑 cpu7 常被暂停，按掩码只数到 3 个大核 → 线程候选只剩 1/2），频率读 cpufreq 策略（离线核的策略目录还在），
+         * 离线核在 /proc/cpuinfo 里缺 CPU part 时借同一策略里其它核的（[RvcDefaultPin.fillParts]）
+         */
+        fun legacyBigCoresHw(): List<Int> = runCatching {
+            val root = File("/sys/devices/system/cpu")
+            val cpuDirs = children(root).filter { it.name.matches(Regex("cpu\\d+")) }.map { it.name.removePrefix("cpu").toInt() }.toSet()
+            val possible = parseCpus(read(File(root, "possible"))) ?: cpuDirs
+            val freqs = mutableMapOf<Int, Long>(); val group = mutableMapOf<Int, String>()
+            for (p in children(File(root, "cpufreq")).filter { it.name.matches(Regex("policy\\d+")) }) {
+                val ids = parseCpus(read(File(p, "related_cpus"))) ?: parseCpus(read(File(p, "affected_cpus"))) ?: continue
+                val f = read(File(p, "cpuinfo_max_freq"))?.toLongOrNull()?.takeIf { it > 0 } ?: continue
+                ids.forEach { freqs[it] = f; group[it] = p.name }
+            }
+            for (id in possible) if (id !in freqs) read(File(root, "cpu$id/cpufreq/cpuinfo_max_freq"))?.toLongOrNull()?.takeIf { it > 0 }?.let { freqs[id] = it }
+            val parts = mutableMapOf<Int, Int>()
+            var id: Int? = null
+            runCatching {
+                File("/proc/cpuinfo").forEachLine { line ->
+                    val value = line.substringAfter(':', "").trim()
+                    when (line.substringBefore(':').trim()) {
+                        "processor" -> id = value.toIntOrNull()
+                        "CPU part" -> value.removePrefix("0x").toIntOrNull(16)?.let { part -> id?.let { parts[it] = part } }
+                    }
+                }
+            }
+            val ids = freqs.keys.filter { it in possible }
+            RvcDefaultPin.legacyBig(freqs.filterKeys { it in possible }, RvcDefaultPin.fillParts(ids, parts, group).filterKeys { it in possible }, littleParts)
+                .takeIf { it.size >= 2 }.orEmpty()
+        }.getOrDefault(emptyList())
+
         /** 无测速配置时「推理绑大核」用的大核：沿用 alpha.27 的判定（[RvcDefaultPin.legacyBig]），只取本线程允许的核心 */
         fun legacyBigCores(layout: CpuTopology): List<Int> = runCatching {
             val freqs = children(File("/sys/devices/system/cpu")).filter { it.name.matches(Regex("cpu\\d+")) }.mapNotNull { d ->
@@ -131,7 +163,11 @@ class CpuPin(private val taskDir: File = processTasks) {
     }
 
     private fun mask(tid: Int) = mask(taskDir, tid)
-    private data class Helper(val tag: String, val stage: String, val target: Set<Int>, val born: Long?, val owner: WeakReference<Any>)
+    /** [target] = 建池时创建线程实际绑上的核（目标核被暂停时是目标的子集，fb-0612-timbre）；[full] = 配置的目标核 */
+    private data class Helper(val tag: String, val stage: String, val target: Set<Int>, val born: Long?, val owner: WeakReference<Any>, val full: Set<Int> = target)
+    /** 辅助线程掩码在「实际绑上的核」与「配置的目标核」之间都算对（ORT 线程按配置的目标核自己设亲和性） */
+    private fun fits(actual: Set<Int>?, applied: Set<Int>, full: Set<Int>) = actual == applied || actual == full ||
+        (actual != null && full.containsAll(actual) && actual.containsAll(applied))
     private val helpers = ConcurrentHashMap<Int, Helper>()
     private val active = ConcurrentHashMap<Int, Pair<String, Set<Int>?>>()
     private val exited = Object()
@@ -218,17 +254,19 @@ class CpuPin(private val taskDir: File = processTasks) {
                 val result = create()
                 val owner = WeakReference<Any>(result)
                 val own = Process.myTid()
+                // fb-0612-timbre：目标核有被暂停的，AffinityScope 只绑了交集 → 辅助线程继承的是交集
+                val applied = if (effective == CpuPolicy.SYSTEM) target else mask(own)?.takeIf { it.isNotEmpty() && target.containsAll(it) } ?: target
                 val children = children(taskDir).mapNotNull { dir ->
                     val tid = dir.name.toIntOrNull() ?: return@mapNotNull null
                     if (tid == own || read(File(dir, "comm")) != tag) return@mapNotNull null
-                    helpers[tid] = Helper(tag, name, target, born(dir), owner)
+                    helpers[tid] = Helper(tag, name, applied, born(dir), owner, target)
                     tid to mask(tid)
                 }
                 L.i("RVC_AFFINITY pool=$name tag=$tag expectedHelpers=${threads - 1} observed=$children")
                 if (effective == CpuPolicy.SYSTEM) {
                     if (children.size < threads - 1 || children.any { it.second == null }) partialSystemPools = true
-                } else if (children.size < threads - 1 || children.any { it.second != target }) {
-                    fail("pool $name expected ${threads - 1} inherited helpers at $target, observed $children")
+                } else if (children.size < threads - 1 || children.any { !fits(it.second, applied, target) }) {
+                    fail("pool $name expected ${threads - 1} inherited helpers at $applied, observed $children")
                 }
                 result
             }
@@ -270,7 +308,7 @@ class CpuPin(private val taskDir: File = processTasks) {
         if (effective == CpuPolicy.SYSTEM) return issue == null
         for ((tid, helper) in liveHelpers()) {
             val actual = mask(tid)
-            if (actual != helper.target) fail("pool ${helper.stage} tid=$tid mask=$actual expected=${helper.target}")
+            if (!fits(actual, helper.target, helper.full)) fail("pool ${helper.stage} tid=$tid mask=$actual expected=${helper.target}")
         }
         for ((tid, observed) in active) {
             val actual = mask(tid)

@@ -5163,7 +5163,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // round10 P1（7 Gen 3）：特征 / 合成是分开单测的，实际两段并行跑。绑大核时两段合计线程不超过大核数（4 大核上 4/4 = 8 线程互相抢核，实测慢 1.7–2 倍）；
             // 不绑或大核不可区分时以核心数为上限。当前设置本身超限（旧版测出的手动 4/4）时不作为候选
             // 大核数与平时「默认绑大核」用的是同一套判定（RvcDefaultPin.legacyBig），避免测出的线程按另一套核心数取上限
-            val nBig = if (aiPin()) CpuPin.legacyBigCores(CpuPin.topology()).size else 0
+            // fb-0612-timbre：按硬件全部核心数大核（不按当前线程掩码，天玑 cpu7 被暂停时以前只数到 3 个 → 候选只剩 1/2）
+            val nBig = if (aiPin()) CpuPin.legacyBigCoresHw().size else 0
             val thLim = if (nBig >= 2) nBig else cores
             val curF = _state.value.aiFeatTh; val curS = _state.value.aiSynTh
             val curDefault = curF == LiveRvc.FEAT_THREADS && curS == LiveRvc.SYN_THREADS   // 默认 3/4 由 LiveRvc.effThreads 自动串行 / 自适应，不算超限
@@ -5191,8 +5192,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // 基线 = 当前设置在平时的跑法（ai_pin 开时绑大核；默认 3/4 在大核少时按 alpha.27 规则串行，摘要里带「· 串行」）。
                 // 每块耗时：并行取两段较慢者，串行取两段之和（RvcDefaultPin.benchCost），以前一律按并行算会把串行基线算得过快
                 val curSerial = r.contains("· 串行")
+                // 主测速（当前设置在引擎里实际的跑法）的每块耗时：寻优结果比它慢就不采用
+                val mainCost = (ms(r, "特征") to ms(r, "合成")).let { (a, b) -> if (a != null && b != null) RvcDefaultPin.benchCost(a, b, curSerial) else null }
                 best = Triple(curF, curS, if (curOk) (ms(r, "特征") ?: 9999) to (ms(r, "合成") ?: 9999) else 99999 to 99999)
                 var bestCost = if (curOk) RvcDefaultPin.benchCost(best.third.first, best.third.second, curSerial) else 99999
+                if (!curOk) {
+                    // fb-0612-timbre：当前设置超限（如手动 8/8）时不再记 99999：按引擎实际会降成的线程测一次当基线
+                    val eff = RvcDefaultPin.benchBaseThreads(curF, curS, LiveRvc.FEAT_THREADS, LiveRvc.SYN_THREADS, nBig, cores)
+                    val x = runCatching { inj.liveBench(ctx, ModelStore.liveNames(ctx), tier = _state.value.aiTier, voc = inj.tuneVoc, feat = eff.feat, syn = eff.syn) }.getOrDefault("失败").substringBefore('§')
+                    val a = ms(x, "特征"); val b = ms(x, "合成")
+                    if (a != null && b != null) {
+                        best = Triple(curF, curS, a to b); bestCost = RvcDefaultPin.benchCost(a, b, x.contains("· 串行"))
+                        L.i("UI 性能测试：当前 $curF/$curS 超限，引擎实际按 ${eff.feat}/${eff.syn}${if (x.contains("· 串行")) " 串行" else ""} 跑，以它为基线：特征 ${a}ms 合成 ${b}ms")
+                    } else if (mainCost != null) {
+                        best = Triple(curF, curS, (ms(r, "特征") ?: 9999) to (ms(r, "合成") ?: 9999)); bestCost = mainCost
+                        L.i("UI 性能测试：当前 $curF/$curS 超限，按引擎实际线程测基线失败（$x），改用主测速的耗时当基线")
+                    }
+                }
                 L.i("UI 性能测试：基线 $curF/$curS${if (curSerial) " 串行" else " 并行"}${if (nBig >= 2) " 绑大核" else ""} 每块 ${bestCost}ms")
                 val tier = _state.value.aiTier; val voc = inj.tuneVoc
                 var stopped = false
@@ -5208,6 +5224,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (RvcDefaultPin.benchBetter(cost, a + b, bestCost, pa + pb)) { best = Triple(f, s, a to b); bestCost = cost }
                 }
                 if (stopped || threadTune.shouldStop()) L.i("UI 性能测试：线程寻优被中断（开始变声或界面关闭），按已测的最快一组采用")
+                if ((best.first != curF || best.second != curS) && mainCost != null && bestCost > mainCost + 5) {
+                    // fb-0612-timbre：寻优结果比主测速（当前设置的实际跑法）慢 → 不采用，保持当前线程
+                    L.i("UI 性能测试：最快候选 ${best.first}/${best.second} 每块 ${bestCost}ms 比主测速 ${mainCost}ms 慢，不采用，保持 $curF/$curS")
+                    best = Triple(curF, curS, best.third)
+                }
                 val fresh2 = bench.publish(ticket) {
                     val nowF = _state.value.aiFeatTh; val nowS = _state.value.aiSynTh
                     if (BenchThreadTune.userChanged(curF, curS, nowF, nowS)) {

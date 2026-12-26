@@ -152,40 +152,60 @@ class CpuTopology(online: Set<Int>?, allowedByKernel: Set<Int>?, cores: List<Cpu
 
 /** A scoped, current-thread affinity change. A failed verification invalidates the trial. */
 object AffinityScope {
+    /**
+     * fb-0612-timbre：sched_getaffinity 读回的是「写入掩码 ∩ 当前活动核」。核被系统暂停（天玑 cpu7）时，
+     * 写入成功、读回是写入值的非空子集也算生效（[min] = 至少几个核）。
+     */
+    fun accepted(wanted: Set<Int>, wrote: Boolean, actual: Set<Int>?, min: Int): Boolean =
+        actual == wanted || (wrote && actual != null && actual.size >= min && wanted.containsAll(actual))
+
+    /**
+     * 实际要绑的核：当前掩码含全部目标核 → 目标本身；否则（有目标核被暂停 / 不在掩码里）取交集，≥ 2 核照绑；不够返回 null。
+     * 例：当前 [0–6]、目标 [4–7] → [4,5,6]
+     */
+    fun effectiveTarget(target: Set<Int>, original: Set<Int>?): Set<Int>? {
+        if (original == null || target.isEmpty()) return null
+        if (original.containsAll(target)) return target
+        return (target intersect original).takeIf { it.size >= 2 }
+    }
+
     fun <T> run(
         target: Set<Int>, read: () -> Set<Int>?, write: (Set<Int>) -> Boolean,
         observed: (Set<Int>?) -> Unit, failure: (String) -> Unit, work: () -> T,
         restored: (Set<Int>, Set<Int>?) -> Unit = { _, _ -> }
     ): T {
         val original = read()
-        if (original == null || target.isEmpty() || !original.containsAll(target)) {
+        val eff = effectiveTarget(target, original)
+        if (original == null || eff == null) {
             observed(original)
             failure("target $target unavailable in $original")
             return work()
         }
-        if (original == target) {
+        if (original == eff) {
             observed(original)
             return work()
         }
         fun restore(report: Boolean) {
             var actual = read()
+            var wrote = false
             if (actual != original) {
-                write(original)
+                wrote = write(original)
                 actual = read()
             }
             if (report) restored(original, actual)
-            if (actual != original) {
+            // 恢复读回 = 原掩码 ∩ 当前活动核（期间有核被暂停）也算恢复成功
+            if (!(actual == original || accepted(original, wrote, actual, 1))) {
                 // Only an owned thread enters this scope. Retire its pool if the OS refuses
                 // the original mask; its executor must still run its stop/cleanup tasks.
                 failure("restore expected $original, read $actual")
             }
         }
         try {
-            val ok = write(target)
+            val ok = write(eff)
             val actual = read()
             observed(actual)
-            if (!ok || actual != target) {
-                failure("set $target, read $actual")
+            if (!ok || !accepted(eff, ok, actual, minOf(2, eff.size))) {
+                failure("set $eff, read $actual")
                 restore(false)
             }
             return work()

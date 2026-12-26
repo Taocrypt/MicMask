@@ -83,6 +83,31 @@ object RvcDefaultPin {
      */
     fun benchCost(featMs: Int, synMs: Int, serial: Boolean): Int = if (serial) featMs + synMs else maxOf(featMs, synMs)
 
+    /**
+     * fb-0612-timbre：离线 / 被暂停的核不在 /proc/cpuinfo 里，读不到 CPU part；同一频率策略（related_cpus）里的核微架构相同，
+     * 缺的从同组其它核借。借不到的保持缺失（[legacyBig] 会改用频率规则）
+     */
+    fun fillParts(ids: Collection<Int>, parts: Map<Int, Int>, group: Map<Int, String>): Map<Int, Int> {
+        val out = parts.toMutableMap()
+        for (id in ids) {
+            if (id in out) continue
+            val g = group[id] ?: continue
+            group.entries.firstOrNull { it.value == g && it.key != id && parts.containsKey(it.key) }?.let { out[id] = parts.getValue(it.key) }
+        }
+        return out
+    }
+
+    /**
+     * fb-0612-timbre：性能测试的线程上限要与引擎实际跑的一致，不受核暂停影响。用户手动线程超过上限时，
+     * 引擎按 [threads] 降成的线程才是基线（以前直接记 99999 ms，任何候选都会胜出）
+     */
+    fun benchBaseThreads(feat: Int, syn: Int, defaultFeat: Int, defaultSyn: Int, big: Int, cores: Int): Threads =
+        if (big >= 2) threads(feat, syn, defaultFeat, defaultSyn, big)
+        else if (feat + syn > cores && cores >= 2) {
+            val f = (cores * feat.toFloat() / (feat + syn)).roundToInt().coerceIn(1, cores - 1)
+            Threads(f, cores - f, false)
+        } else Threads(feat, syn, false)
+
     /** 候选比当前最好的明显更快（每块快 5 ms 以上），或相差 5 ms 内但两段合计省 5 ms 以上 */
     fun benchBetter(cost: Int, sum: Int, bestCost: Int, bestSum: Int): Boolean =
         cost < bestCost - 5 || (cost <= bestCost + 5 && sum < bestSum - 5)
