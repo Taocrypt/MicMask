@@ -32,7 +32,7 @@ internal class MonitorOutput(
     inline fun offer(pcm: ShortArray, n: Int, head: Long, underrun: Boolean,
                      write: (ShortArray, Int, Int) -> Int): Boolean {
         val queued = if (head < 0) -1L else (align.written - head).coerceAtLeast(0L) + pending
-        queue.plan(queued, underrun, n, headMoving = head > 0)
+        queue.plan(queued, underrun, n, headMoving = head > 0, pending = pending.toLong(), written = align.written)
         val offset = queue.skip.coerceIn(0, n)
         val count = n - offset
         val pad = minOf(queue.prefill, (samples.size - pending - count).coerceAtLeast(0))

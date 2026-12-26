@@ -3841,6 +3841,8 @@ class InjectorService : Binder {
     private var monStartAt = 0L
     private var monDiagAt = 0L
     private var monDiagWritten = 0L
+    /** 播放头偏差修正日志节流（elapsedRealtime ms） */
+    private var monBiasLogAt = 0L
     /** 耳返每秒一行：路由、播放状态、播放头、累计写入、排队、欠载、丢弃、短写、写法、音量（liveLoop 线程） */
     private fun monDiag(t: AudioTrack, head: Long, queued: Long, ur: Int) {
         val now = android.os.SystemClock.elapsedRealtime()
@@ -3854,7 +3856,9 @@ class InjectorService : Binder {
         if (route != monRouteLast) { if (monRouteLast != null) { monQ.resetAdaptive(); slog('I', "耳返输出设备变了（$monRouteLast → $route）：排队目标回到 ${monQ.targetMs} ms 重新自适应") }; monRouteLast = route }
         slog('M', "耳返/s 路由=$route 播放=${runCatching { t.playState }.getOrDefault(-1)} 播放头=$head 累计写=$w(+${w - monDiagWritten}) " +
             "排队=${if (queued >= 0) queued * 1000 / SR else -1}ms 目标=${monQ.targetMs}ms 欠载=$ur 写法=${if (out != null && !monOutOff) "骁龙" else "通用"}" +
-            (if (out != null) " 丢=${out.dropped} 短写=${out.partialWrites} 待写=${out.pending}" else "") + " 音量=${monVolPct()}%" + latDiag(t) + accDiag())
+            (if (out != null) " 丢=${out.dropped} 短写=${out.partialWrites} 待写=${out.pending}" else "") +
+            " 削减=${monQ.trimmedTotal * 1000 / SR}ms" + (if (monQ.biasFixes > 0) " 头偏差=${monQ.headBias * 1000 / SR}ms(修正${monQ.biasFixes}次)" else "") +
+            " 音量=${monVolPct()}%" + latDiag(t) + accDiag())
         monDiagWritten = w
     }
 
@@ -3921,6 +3925,7 @@ class InjectorService : Binder {
                 slog('I', "耳返：播放头开始走（打开后 ${android.os.SystemClock.elapsedRealtime() - monStartAt} ms）")
             }
             monDiag(t, head, queued, ur)
+            val fixesBefore = monQ.biasFixes
             val output = if (monOutOff) null else monitorOutput
             if (output != null) {
                 val before = output.dropped
@@ -3934,7 +3939,7 @@ class InjectorService : Binder {
                 }
             } else {
                 // round16：播放头还没走（新 AudioTrack 头几十 ms）时不预填、限量写，走了才预填；开始后 300 ms 内的排队不计入统计
-                monQ.plan(queued, underran, n, headMoving = head > 0)
+                monQ.plan(queued, underran, n, headMoving = head > 0, written = aecAlign.written)
                 var pre = monQ.prefill
                 while (pre > 0) {
                     val zw = t.write(monZeros, 0, minOf(pre, monZeros.size), AudioTrack.WRITE_NON_BLOCKING)
@@ -3950,6 +3955,11 @@ class InjectorService : Binder {
                     // 不论 AEC 开没开都记（记的是这个 AudioTrack 的帧号，排队和对齐都靠它）
                     if (w > 0) aecAlign.write(mono, off, w)
                 }
+            }
+            if (monQ.biasFixes > fixesBefore && (fixesBefore == 0 || nowMs - monBiasLogAt >= 10_000L)) {
+                monBiasLogAt = nowMs
+                slog('W', "耳返：已写 − 播放头 = ${queued * 1000 / SR} ms 时仍欠载（播放头少算了已写的样本），排队估计扣除偏差 ${monQ.headBias * 1000 / SR} ms" +
+                    "（第 ${monQ.biasFixes} 次修正，不再按假排队削减）")
             }
         }
         val done = synchronized(capLock) {
