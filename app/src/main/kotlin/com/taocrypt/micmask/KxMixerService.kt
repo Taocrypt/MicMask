@@ -671,6 +671,8 @@ class KxMixerService : Service() {
                     st.kxCur.isEmpty() -> tr("先在声卡页导入 .kx")
                     st.kxGainHigh -> "⚠ " + tr("增益过高（估计 {0} dB）", fmtDb(st.kxGainDb))
                     !st.kxOn -> tr("已关闭")
+                    // batch34：效果来源选了 App 效果：kX 不处理
+                    st.mix.getOrElse(com.taocrypt.micmask.inject.ConsoleMix.P_FX_SRC) { 0f } > 0.5f -> "⚠ " + tr("当前不生效（效果来源：App 效果）")
                     !MicInjector.liveOn || !(st.liveMode == 2 || (st.liveMode == 0 && st.aiPostFx == AiPostFx.CARD)) -> tr("声卡模式下生效")
                     shownBypass || (st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_KX != 0) -> "⚠ " + tr("处理超时，已自动旁路（关掉总开关再打开可重试）")
                     else -> listOf(loadText(), latencyText()).filter { it.isNotEmpty() }.joinToString(" · ").let { tr("运行中") + if (it.isEmpty()) "" else " · $it" }

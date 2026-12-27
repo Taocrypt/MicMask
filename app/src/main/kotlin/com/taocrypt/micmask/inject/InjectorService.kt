@@ -118,6 +118,11 @@ class InjectorService : Binder {
 
     // ---- test13：调音台（人声 / 音效包·TTS / 伴奏三通道，发送 / 耳返两条总线）与伴奏 ----
     private val console = ConsoleMix(SR)
+    /** batch34：声卡效果链 + 调音台编排（效果来源互斥，见 FxPipe） */
+    private val fxPipe = FxPipe(fx, console, kxs, object : FxPipe.Stages {
+        override fun jdsp(x: FloatArray, n: Int) = jds.process(x, n)
+        override fun aw(x: FloatArray, n: Int, ceil: Float) = aws.process(x, n, ceil)
+    })
     private val accPlayer = AccPlayer(SR)
     private val sfxF = FloatArray(SR / 100)
     private val accIn = FloatArray(SR / 100)
@@ -173,23 +178,9 @@ class InjectorService : Binder {
         val accOn = when (src) { 2 -> accPlayer.read(accIn, n); 1 -> accCap?.read(accIn, n) == true; else -> false }
         lastAccOn = accOn
         console.accPrepare(accIn, accOn, src == 1, n)
-        // batch33 A：效果来源只在 kX 在跑（总开关开且机架已载入）时起作用：选 kX → App 音色类效果 / 回荡 / JamesDSP / airwindows 跳过；选 App → kX 直通
-        val kxOn = kxs.running
-        val kxTake = kxOn && !console.fxSrcApp
-        fx.toneBypass = kxTake
-        fx.process(buf, n)
-        if (!kxTake) console.echoStage(EchoRack.POS_FX, buf, n)
-        val kxRun = !kxOn || !console.fxSrcApp
-        if (kxRun) kxs.process(buf, n, if (console.kxAcc && console.accSendLive) console.accSend else null)
-        if (!kxTake) {
-            console.echoStage(EchoRack.POS_KX, buf, n)
-            jds.process(buf, n)
-            aws.process(buf, n, fx.outCeil)
-            console.echoStage(EchoRack.POS_JDSP, buf, n)
-        }
         val sfxOn = sfxRead(sfxF, n)
-        // batch33 B：伴奏这块确实送进了在跑的 kX 且静态检查判定能到输出 → 发送里不再直接混伴奏（耳返照旧）
-        console.mix(buf, sfxF, sfxOn, monF, n, kxTookAux = kxRun && kxs.tookAux, echoOff = kxTake)
+        // batch34：效果来源 kX → 只跑 kX 微码 + 输出过载保护；App → kX 不处理、伴奏直接混入（见 FxPipe）
+        fxPipe.run(buf, n, sfxF, sfxOn, monF)
         voiceTap(monF, n)
     }
 
@@ -4913,7 +4904,7 @@ class InjectorService : Binder {
             /** round7 N13：每秒统计（AI / 普通 / 传音共用）：live/s、目标录音数变化、供音状态 */
             fun secStat(now: Long) {
                 // test6：kX 机架每 5 s 一行（on / 运行块数 / 句柄 / 指令数 / 单块耗时 / 峰值 in→out / NaN 拦截），真机据此确认是否生效
-                if (now - kxDiagT >= 5_000_000_000L) { kxDiagT = now; kxs.diag(console.kxAcc)?.let { slog('I', it + " | 效果来源=${if (console.fxSrcApp) "App（kX 直通）" else "kX"} 伴奏经kX送出=${if (console.accViaKxNow) "是（发送不再直接混伴奏）" else "否"}") } }
+                if (now - kxDiagT >= 5_000_000_000L) { kxDiagT = now; kxs.diag(console.kxAcc)?.let { slog('I', it + " | 效果来源=${if (console.fxSrcApp) "App（kX 不处理）" else "kX（App 效果全部不处理）"} 伴奏经kX送出=${if (console.accViaKxNow) "是（发送不再直接混伴奏）" else "否"} 过载保护动作=${KxOutGuard.takeHits()} 样本") } }
                 val rc = recCount()
                 // 设备欠载：注入轨道的系统累计欠载数，每秒读一次（共享通道 / 没有轨道时记为断开）
                 val injTk = track

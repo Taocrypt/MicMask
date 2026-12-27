@@ -179,7 +179,8 @@ internal fun ConsoleCard(vm: MainViewModel, st: UiState) {
             Text(when (edit) { 1 -> tr("正在调：各通道送进「发送」总线的电平（对方听到）"); 2 -> tr("正在调：各通道送进「耳返」总线的电平（本机耳机）"); else -> tr("正在调：通道推子（同时作用于两条总线）。M = 静音（发送 / 耳返的 M 只静那条总线，推子位置保留），双击推子复位") },
                 Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = summary)
             DuckSection(vm, st)
-            EchoSection(vm, st)
+            // batch34：效果来源选 kX 机架时回荡（App 效果）不显示
+            if (!kxTakesFx(st)) EchoSection(vm, st)
             AccSection(vm, st, mt)
             // 播放器卡片：紧接「伴奏」区下面（抓取播放与导入文件共用同一个组件，见 PlayerCard.kt；导入文件的添加 / 切换 / 删除 / 清空都在它的「播放列表」里）
             PlayerSection(vm, st)
@@ -446,8 +447,6 @@ private fun EchoSection(vm: MainViewModel, st: UiState) {
             Text(tr("回荡"), Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Switch(checked = on, onCheckedChange = { Q.setEcho(vm, it) }, modifier = Modifier.scale(0.85f))
         }
-        // batch33 A：效果来源选了 kX 机架且 kX 在用时回荡不生效（四个位置都跳过）
-        if (kxTakesFx(st)) Text("⚠ " + tr("已由 kX 机架接管，当前不生效"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
         Text(tr("给人声加回音（延迟回声），不是混响；和效果页里的回声互不影响"), fontSize = 12.sp, color = summary)
         if (on) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(ConsoleGroupCorner)).background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = ConsoleGroupAlpha))

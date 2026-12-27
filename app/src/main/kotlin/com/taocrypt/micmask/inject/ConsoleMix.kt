@@ -47,8 +47,9 @@ class ConsoleMix(private val sr: Int = 48000, maxDelayMs: Int = 2000, private va
         const val P_SEND_MUTE = 23
         const val P_MON_MUTE = 24
         /**
-         * batch33 A：效果来源（0 = kX 机架，默认；1 = App 效果）。只在 kX 总开关开且机架已载入（注入进程 kX 在跑）时起作用：
-         * 选 kX 时 App 的音色类效果（FxChain 音色部分、回荡、JamesDSP、airwindows）跳过，降噪 / 去嗡 / 噪声门 / 低切 / AGC / 输出增益与限幅照常；选 App 时 kX 本级直通。
+         * batch33 A / batch34：效果来源（0 = kX 机架，默认；1 = App 效果）。只在 kX 总开关开、机架已载入、未被超时旁路（注入进程 kX 在跑）时起作用：
+         * 选 kX 时 App 效果器一个都不处理（FxChain 整条、回荡四处、JamesDSP、airwindows），只跑 kX 微码 + 不显示的输出过载保护（KxOutGuard）；
+         * 选 App 时 kX 不处理、伴奏不进 FX 总线（发送里直接混入）。编排见 FxPipe。
          * 随预设的 kX 段保存（套用预设的调音台参数时保留当前值，见 [keepEcho]）。
          */
         const val P_FX_SRC = 25

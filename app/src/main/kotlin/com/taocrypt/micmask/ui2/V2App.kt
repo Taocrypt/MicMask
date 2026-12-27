@@ -874,7 +874,7 @@ private fun HeroCard(vm: MainViewModel, st: UiState, mode: Int) {
             if (mine && hints.nsOff) {
                 // batch33（追加）：AI 变声不论后期选不选声卡卡片都提示「输入降噪」（清理卡在模型之后，噪声已被模型唱出来）；输入降噪已开不提示
                 when (com.taocrypt.micmask.inject.NsOffHint.pick(mode, vm.aiDnIn())) {
-                    com.taocrypt.micmask.inject.NsOffHint.CLEAN_CARD -> Text("⚠ " + tr("系统降噪没生效，请用「清理」卡"), fontSize = 12.sp, color = fg2)
+                    com.taocrypt.micmask.inject.NsOffHint.CLEAN_CARD -> Text("⚠ " + (if (kxTakesFx(st)) tr("系统降噪没生效，请在 kX 机架里加降噪 / 噪声门，或把效果来源切到 App 效果后用「清理」卡") else tr("系统降噪没生效，请用「清理」卡")), fontSize = 12.sp, color = fg2)
                     com.taocrypt.micmask.inject.NsOffHint.AI_DN_IN -> Text("⚠ " + tr("系统降噪没生效，请打开 AI 页「高级」里的「输入降噪」"), fontSize = 12.sp, color = fg2)
                 }
             }
@@ -2442,7 +2442,7 @@ private fun FxModule.isOn(p: List<Float>): Boolean { val n = FxChain.neutral(); 
 
 @Composable
 private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Boolean) -> Unit, autoOff: Boolean = false, menu: List<Pair<String, () -> Unit>> = emptyList(),
-                    takeover: Boolean = false, takeoverKeep: String? = null, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+                    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     var open by rememberSaveable(title) { mutableStateOf(on) }
     Card(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp).animateContentSize()) {
         Column(Modifier.padding(vertical = 12.dp)) {
@@ -2451,7 +2451,6 @@ private fun ModCard(title: String, latency: String, on: Boolean, onToggle: (Bool
                 LatencyChip(latency)
                 top.yukonga.miuix.kmp.basic.Switch(checked = on, onCheckedChange = { onToggle(it); if (it) open = true })
             }
-            if (takeover) KxTakeoverHint(takeoverKeep)
             if (on && autoOff) AutoOffHint(tr("已因超时自动关闭：本机处理不过来，为保证声音不断已跳过此模块。关掉再打开此卡可重试。"))
             if (open) Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
         }
@@ -2486,8 +2485,6 @@ private fun JdspCard(vm: MainViewModel, st: UiState, onImport: () -> Unit, onEel
                 LatencyChip(if (j.on) tr("约 +0 ms") else tr("0 ms"))
                 Switch(checked = j.on, onCheckedChange = { vm.setJdsp(j.copy(on = it)); if (it) setOpen(true) })
             }
-            // batch33 A：JamesDSP 与 airwindows 都由 kX 接管
-            if (kxTakesFx(st)) KxTakeoverHint()
             val status = (listOf(tr("已启用 {0} / {1} 个子效果", subs.count { it }, subs.size)) +
                 (if (awOk && aw.anyOn) listOf(tr("airwindows 已开 {0} 个插槽", aw.slots.count { it.active })) else emptyList()) +
                 listOf(tr("作用于发送（对方能听到）"))).joinToString(" · ")
@@ -2698,6 +2695,8 @@ private fun KxRackCard(vm: MainViewModel, st: UiState) {
                     if (it && !com.taocrypt.micmask.Prefs.main(ctx).getBoolean("kx_mixer_tip_off", false)) mixerTip = true
                 })
             }
+            // batch34：效果来源选 App 时 kX 不处理：只留「效果来源」选择与「当前不生效」，机架 / 插件 / 外观与运行提示都不显示
+            if (kxIdleByApp(st)) { KxFxSrcRow(vm, st, on); return@Column }
             if (!open) { KxStatusLine(vm, st, on); KxMuteStrip(vm, st, has); return@Column }
             // 当前机架名（test11：去掉两侧上一套 / 下一套，切换在「机架」页点选）
             Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
@@ -2753,16 +2752,15 @@ private fun KxStatusLine(vm: MainViewModel, st: UiState, on: Boolean) {
     Text(text, Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
 }
 
-/** batch33 A：kX 是否接管了 App 的音色类效果（kX 开、有机架、效果来源 = kX 机架）；界面提示用 */
-internal fun kxTakesFx(st: UiState) = st.kxOn && st.kxCur.isNotEmpty() && st.mix.getOrElse(com.taocrypt.micmask.inject.ConsoleMix.P_FX_SRC) { 0f } < 0.5f
+/**
+ * batch34：kX 是否接管了全部效果（kX 开、有机架、效果来源 = kX 机架、没被超时旁路）。为真时 App 效果器卡片 / 分组整块不显示
+ * （清理、均衡、动态、音色、空间、输出、调音台回荡、JamesDSP / airwindows、作用范围开关），参数原样保留。
+ */
+internal fun kxTakesFx(st: UiState) = st.kxOn && st.kxCur.isNotEmpty() && st.mix.getOrElse(com.taocrypt.micmask.inject.ConsoleMix.P_FX_SRC) { 0f } < 0.5f &&
+    (st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_KX) == 0
+/** batch34：效果来源选了 App 效果且 kX 开着、有机架：kX 不处理，kX 卡只留「效果来源」与「当前不生效」 */
+internal fun kxIdleByApp(st: UiState) = st.kxOn && st.kxCur.isNotEmpty() && kxFxApp(st)
 internal fun kxFxApp(st: UiState) = st.mix.getOrElse(com.taocrypt.micmask.inject.ConsoleMix.P_FX_SRC) { 0f } > 0.5f
-
-/** batch33：效果卡标题下第一行「已由 kX 机架接管，当前不生效」（[keep] = 卡里仍生效的项，没有就不加括号） */
-@Composable
-internal fun KxTakeoverHint(keep: String? = null) {
-    Text("⚠ " + tr("已由 kX 机架接管，当前不生效") + (if (keep != null) tr("（{0}仍生效）", keep) else ""),
-        Modifier.padding(horizontal = 16.dp).padding(top = 6.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
-}
 
 /** batch33：二选一分段（字号与标签页相同；[enabled] = false 时置灰、不可点） */
 @Composable
@@ -2787,8 +2785,8 @@ private fun KxFxSrcRow(vm: MainViewModel, st: UiState, on: Boolean) {
             Text(tr("效果来源"), Modifier.padding(start = 6.dp, end = 10.dp).alpha(if (on) 1f else 0.45f), fontSize = 13.sp)
             KxChoice(listOf(tr("kX 机架"), tr("App 效果")), if (app) 1 else 0, on, Modifier.weight(1f)) { vm.setKxFxSrc(it == 1) }
         }
-        Text(tr("降噪、去嗡、噪声门、低切、AGC、限幅始终生效"), Modifier.padding(horizontal = 6.dp), fontSize = 12.sp, color = Summary)
         if (on && app) Text("⚠ " + tr("当前不生效"), Modifier.padding(horizontal = 6.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+        else Text(tr("选 kX 时只运行 kX 机架自己的微码，App 效果器全部不处理也不显示"), Modifier.padding(horizontal = 6.dp), fontSize = 12.sp, color = Summary)
     }
 }
 
@@ -2832,7 +2830,7 @@ private fun KxHintStrip(st: UiState, has: Boolean, autoOff: Boolean) {
     if (st.kxJustImported) msgs += tr("已导入并设为当前机架。")
     // batch31 D（fb-1239）：变声中实测这套机架在不说话时把底噪抬高 ≥ 10 dB（注入进程每 5 s 判定，见 kx/KxNoiseLift）
     val lift = com.taocrypt.micmask.inject.LiveHints.state.collectAsStateWithLifecycle().value.kxLift
-    if (st.kxOn && has && lift > 0) msgs += tr("这套机架在不说话时把底噪抬高了约 {0} dB（电流声、底噪会更明显）：建议在「插件」里调低输出 / 增益类参数，或打开清理卡的噪声门。", lift)
+    if (st.kxOn && has && lift > 0) msgs += tr("这套机架在不说话时把底噪抬高了约 {0} dB（电流声、底噪会更明显）：建议在「插件」里调低输出 / 增益类参数，或在机架里加噪声门；也可以把效果来源切到 App 效果，用清理卡的噪声门。", lift)
     // batch32 B / C（fb-1415）：载入时估计增益 ≤ -40 dB；静态检查没有插件读话筒 / 所选输出没有插件写入
     if (has && com.taocrypt.micmask.kx.KxUi.lowDb(st.kxGainDb.toDouble())) msgs += tr("估计这套机架会把声音压低约 {0} dB，可能没声音。", Math.round(-st.kxGainDb))
     val chk = com.taocrypt.micmask.kx.KxLoadCheck.state.collectAsStateWithLifecycle().value
@@ -3133,7 +3131,9 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
                 }
             }
         }
-        ModCard(modClean.title, if (p[FxChain.P_DENOISE] > 0f) tr("+10 ms") else tr("0 ms"), modClean.isOn(p), { vm.setFxModule(modClean.idxs, it, modClean.defaults) },
+        // batch34：效果来源选 kX 机架（且 kX 在跑）时 App 效果器整块不显示，参数原样保留
+        val kxOwn = kxTakesFx(st)
+        if (!kxOwn) ModCard(modClean.title, if (p[FxChain.P_DENOISE] > 0f) tr("+10 ms") else tr("0 ms"), modClean.isOn(p), { vm.setFxModule(modClean.idxs, it, modClean.defaults) },
             autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_RNNOISE != 0) {
             KnobRow(vm, st, listOf(ctlDenoise, ctlHum, ctlGate))
             KnobRow(vm, st, listOf(ctlGateHp, ctlGateVad))
@@ -3143,8 +3143,8 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
             if (dnv > 0.005f) Text(tr("降噪强度表示不说话时最多压低多少：当前 {0}。0–100% 对应 0 到约 40 dB，100% 全部交给 RNNoise。", if (dnv >= 0.995f) tr("全部交给 RNNoise") else tr("最多压低约 {0} dB", com.taocrypt.micmask.inject.DnMap.maxAttDb(dnv).roundToInt())),
                 Modifier.padding(horizontal = 18.dp).padding(top = 4.dp), fontSize = 12.sp, color = Summary)
         }
-        ModCard(modEq.title, tr("0 ms"), modEq.isOn(p), { vm.setFxModule(modEq.idxs, it, modEq.defaults) },
-            autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_EQ15 != 0, takeover = kxTakesFx(st), takeoverKeep = tr("低切")) {
+        if (!kxOwn) ModCard(modEq.title, tr("0 ms"), modEq.isOn(p), { vm.setFxModule(modEq.idxs, it, modEq.defaults) },
+            autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_EQ15 != 0) {
             KnobRow(vm, st, listOf(ctlLowCut, ctlLow, ctlMid, ctlHigh))
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 for (k in 0 until FxChain.EQ_N) {
@@ -3155,7 +3155,7 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
             }
             Text(tr("15 段均衡：25 Hz – 16 kHz，每段 ±12 dB（与 JamesDSP 的 15 段频点相同）。左右滑动查看全部频段。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
         }
-        ModCard(modDyn.title, tr("0 ms"), modDyn.isOn(p), { vm.setFxModule(modDyn.idxs, it, modDyn.defaults) }, takeover = kxTakesFx(st), takeoverKeep = tr("自动增益（AGC）")) {
+        if (!kxOwn) ModCard(modDyn.title, tr("0 ms"), modDyn.isOn(p), { vm.setFxModule(modDyn.idxs, it, modDyn.defaults) }) {
             KnobRow(vm, st, listOf(ctlComp, ctlDesAmt, ctlDesTh, ctlDesF))
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("自动增益（AGC）"), Modifier.weight(1f), fontSize = 14.sp)
@@ -3164,16 +3164,16 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
             if (p[FxChain.P_AGC] > 0.5f) KnobRow(vm, st, listOf(ctlAgcTgt, ctlAgcMax, ctlAgcSpd))
             Text(tr("AGC 只在你说话时调整音量，不说话时保持不动，不会把底噪慢慢拉上来；去齿音只压高频段的「嘶」声。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
         }
-        ModCard(modTone.title, tr("0 ms"), modTone.isOn(p), { vm.setFxModule(modTone.idxs, it, modTone.defaults) }, takeover = kxTakesFx(st)) {
+        if (!kxOwn) ModCard(modTone.title, tr("0 ms"), modTone.isOn(p), { vm.setFxModule(modTone.idxs, it, modTone.defaults) }) {
             KnobRow(vm, st, listOf(ctlDrive, ctlTube, ctlBass))
             KnobRow(vm, st, listOf(ctlPre, ctlCrush, ctlSub))
         }
-        ModCard(modSpace.title, tr("0 ms"), modSpace.isOn(p), { vm.setFxModule(modSpace.idxs, it, modSpace.defaults) }, takeover = kxTakesFx(st)) {
+        if (!kxOwn) ModCard(modSpace.title, tr("0 ms"), modSpace.isOn(p), { vm.setFxModule(modSpace.idxs, it, modSpace.defaults) }) {
             KnobRow(vm, st, listOf(ctlReverb, ctlRoom, ctlChorus))
             KnobRow(vm, st, listOf(ctlEcho, ctlEchoMs, ctlEchoFb))
             Text(tr("合唱 / 回声 / 混响为单声道，对方能听到；立体声类效果（声场展宽、交叉馈送）仅耳返，麦克风是单声道，这里不提供。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
         }
-        ModCard(modOut.title, tr("0 ms"), modOut.isOn(p), { vm.setFxModule(modOut.idxs, it, modOut.defaults) }) {
+        if (!kxOwn) ModCard(modOut.title, tr("0 ms"), modOut.isOn(p), { vm.setFxModule(modOut.idxs, it, modOut.defaults) }) {
             // test11：四个旋钮一行等宽四列；窄屏缩小旋钮而不换行，标签 / 数值单行不溢出
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                 listOf(ctlOutWide, ctlSoftClip, ctlLimTh, ctlLimRel).forEach { c ->
@@ -3186,7 +3186,7 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
         }
         ConsoleCard(vm, st)
         KxRackCard(vm, st)
-        JdspCard(vm, st, onImport = { presetPicker.launch(arrayOf("application/x-tar", "application/octet-stream", "*/*")) }, onEel = { eelPicker.launch(arrayOf("*/*")) })
+        if (!kxOwn) JdspCard(vm, st, onImport = { presetPicker.launch(arrayOf("application/x-tar", "application/octet-stream", "*/*")) }, onEel = { eelPicker.launch(arrayOf("*/*")) })
         Text(tr("未启用的模块默认收起，点标题展开。双击旋钮或推子复位。耳返开关在设置里，外放会啸叫，请戴耳机。"), Modifier.padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 12.sp, color = Summary)
     }
 }

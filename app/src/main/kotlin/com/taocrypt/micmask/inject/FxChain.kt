@@ -359,18 +359,29 @@ class FxChain(private val sr: Int = 48000) {
     private fun lcosh(v: Float): Float { val a = abs(v); return a + ln1p(exp(-2f * a)) - 0.6931472f }
 
     /**
-     * batch33 A：音色类效果跳过（效果来源选了 kX 机架且 kX 在跑时由注入线程每块设置）。
-     * 跳过：三段 EQ、15 段 EQ、去齿音、低音炮、动态低音、爆音、全损、激励、电子管、压缩、合唱、回声、混响；
-     * 照常：降噪、去嗡、噪声门、低切、AGC、输出增益、软削波与限幅（安全与清理类），处理顺序不变。
+     * batch34：效果来源选了 kX 机架且 kX 在跑时由注入线程每块设置为 true——整条 App 效果链一个都不处理（原样输出），
+     * 包括 batch33 里「始终生效」的降噪、去嗡、噪声门、低切、AGC、输出增益、软削波与限幅；参数照常接收、保留。
+     * 切回（false）时清掉滤波器 / 包络 / 限幅 / 降噪缓冲的旧状态，从干净状态起；合唱 / 回声 / 混响缓冲不清（可能带一小段旧尾巴，推断）。
+     * （batch33 的 toneBypass「只跳音色类」已删。）
      */
-    @Volatile var toneBypass = false
-    private var tbLast = false
+    @Volatile var kxOwns = false
+    private var koLast = false
+
+    private fun resetForResume() {
+        for (q in arrayOf(hpf, lo, mid, hi, sub, bassLp, bassLp2, bandLp, desHp, gateHp)) q.reset()
+        for (q in hum) q.reset(); for (q in eq) q.reset()
+        gateEnv = 0f; gateG = 1f; gateOpen = false; gateHold = 0
+        limEnv = 0f; limG = 1f; desEnv = 0f; desG = 1f
+        compEnv = 0f; drvX1 = 0f; drvF1 = 0f; drvEnv = 0f; tubeX1 = 0f; tubeF1 = 0f; bassEnv = 0f; fullEnv = 0f; bassG = 0f
+        dnInN = 0; dnOutN = 0; dnPrimed = false; dnC = 0f; java.util.Arrays.fill(dnDryPrev, 0f); vaN = 0; vad = -1f
+    }
 
     /** 原地处理一块 float（-1..1） */
     fun process(x: FloatArray, n: Int) {
         if (box.poll(pIn)) apply(pIn)
-        val tb = toneBypass
-        if (tb != tbLast) { tbLast = tb; lo.reset(); mid.reset(); hi.reset(); for (k in 0 until EQ_N) eq[k].reset() }   // 切换时清滤波器状态，免得带着旧状态出声
+        val ko = kxOwns
+        if (ko != koLast) { koLast = ko; if (!ko) resetForResume() }
+        if (ko) return
         guardRn.rearmIfAsked()
         if (guardEq.rearmIfAsked()) for (k in 0 until EQ_N) eq[k].reset()
         // 全部中性时直接返回——但要等平滑都走完（否则从「有效果」切回「原声」时会卡在半路的系数上）
@@ -401,15 +412,13 @@ class FxChain(private val sr: Int = 48000) {
                 gateG += (tgt - gateG) * (if (tgt > gateG) gateAtk else gateRelC); s *= gateG
             }
             if (lcOn) s = hpf.run(s)
-            if (!tb) {
-                if (curLow != 0f) s = lo.run(s)
-                if (curMid != 0f) s = mid.run(s)
-                if (curHigh != 0f) s = hi.run(s)
-            }
+            if (curLow != 0f) s = lo.run(s)
+            if (curMid != 0f) s = mid.run(s)
+            if (curHigh != 0f) s = hi.run(s)
             x[i] = s
         }
         // 15 段 EQ：单独一段、单独计时
-        if (!tb && !guardEq.bypassed && !eqIdle()) {
+        if (!guardEq.bypassed && !eqIdle()) {
             val t0 = System.nanoTime()
             c = c0
             for (i in 0 until n) {
@@ -424,7 +433,7 @@ class FxChain(private val sr: Int = 48000) {
         for (i in 0 until n) {
             if (++c >= CTRL) { c = 0; ctrlC(); if (agcOn) agcCtrl() }
             var s = x[i]
-            if (!tb && desAmt > 0f) {
+            if (desAmt > 0f) {
                 val h = desHp.run(s); val ah = abs(h)
                 desEnv += (ah - desEnv) * (if (ah > desEnv) desAtk else desRel)
                 var tg = 1f
@@ -437,9 +446,6 @@ class FxChain(private val sr: Int = 48000) {
                 agcG += (10f.pow(agcDb / 20f) - agcG) * 0.002f
                 s *= agcG
             }
-            if (tb) {
-                // 音色类全部跳过，直接到输出增益 / 软削波 / 限幅
-            } else {
             if (subAmt > 0f) s += sub.run(s) * subAmt * 2.5f
             if (bass > 0f) {
                 // 动态低音：低频包络不足时最多补 +12 dB，低频已经够 / 整体太小（底噪）时不补
@@ -506,7 +512,6 @@ class FxChain(private val sr: Int = 48000) {
                 }
                 for (a in 0 until 2) { val b = aps[a]; val bo = b[apI[a]]; val y = -acc + bo; b[apI[a]] = acc + bo * 0.5f; apI[a] = (apI[a] + 1) % b.size; acc = y }
                 s = s * (1f - rev * 0.35f) + acc * rev * 0.9f
-            }
             }
             s *= curOut
             if (sclip > 0f) {
