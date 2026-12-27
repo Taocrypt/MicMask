@@ -18,6 +18,7 @@ class KxSlot(
      * 没有可靠来源时为 null（跳过的插件、参数换算未移植的、版本不符按直通的）。参数比定义多出的尾部保持导入值。
      */
     val defaults: IntArray? get() {
+        if (hw) return null
         val d = def ?: return null
         if (status == KxRack.SKIP || d is KxDefaultsOnly || note == KxRack.VARIANT_NOTE || d.params.isEmpty()) return null
         return IntArray(params.size) { k -> if (k < d.params.size) d.params[k].def else orig.getOrElse(k) { params[k] } }
@@ -25,7 +26,9 @@ class KxSlot(
     fun isImported() = params.contentEquals(orig)
     fun isDefault() = defaults?.contentEquals(params) ?: false
     val name get() = def?.kxName?.takeIf { it.isNotBlank() } ?: mc.name.ifBlank { guid.take(8) }
-    val paramDefs: List<KxP> get() = def?.params ?: emptyList()
+    /** batch35：硬件插件（AC97 / k1lt / MX6 / Mixer 6 / Src）手机上直通、不可调：参数不显示、不能固定到首页 */
+    val hw: Boolean get() = KxHw.isHw(guid)
+    val paramDefs: List<KxP> get() = if (hw) emptyList() else def?.params ?: emptyList()
     /** 按当前参数算出的实例状态 */
     fun state(): KxInst {
         val i = KxInst(pgm, mc)
@@ -149,7 +152,7 @@ class KxLive(val rack: KxRack, val accDirect: Boolean = false) {
     }
     fun setMode(pgm: Int, mode: Int): IntArray {
         val si = rack.slots.indexOfFirst { it.pgm == pgm }; if (si < 0) return IntArray(0)
-        val s = rack.slots[si]; if (s.status == KxRack.SKIP) return IntArray(0)
+        val s = rack.slots[si]; if (s.status == KxRack.SKIP || s.hw) return IntArray(0)
         s.mode = mode
         return refresh(si)
     }

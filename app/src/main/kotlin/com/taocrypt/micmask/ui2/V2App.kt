@@ -2995,12 +2995,14 @@ private fun KxPluginTab(vm: MainViewModel, st: UiState) {
                             if (!it2.imported) tr("已改") else null)
                         if (tags.isNotEmpty()) Text(tags.joinToString(" · "), fontSize = 11.sp, color = Summary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
-                    if (slot != null && it2.status != com.taocrypt.micmask.kx.KxRack.SKIP) {
+                    if (slot != null && it2.status != com.taocrypt.micmask.kx.KxRack.SKIP && !it2.hw) {
                         var run by remember(slot, st.kxRev) { mutableStateOf(slot.mode == 0) }
                         Switch(checked = run, onCheckedChange = { r -> run = r; vm.setKxMode(it2.pgm, if (r) 0 else 1) })
                     }
                 }
-                if (it2.note.isNotEmpty() && it2.status != com.taocrypt.micmask.kx.KxRack.OK) Text(tr(it2.note), fontSize = 12.sp, color = Summary)
+                // batch35：硬件插件（AC97 / k1lt / MX6 / Mixer 6 / Src）标「硬件插件，手机上直通」，没有运行开关和参数
+                if (it2.hw) Text(tr("硬件插件，手机上直通"), fontSize = 12.sp, color = Summary)
+                else if (it2.note.isNotEmpty() && it2.status != com.taocrypt.micmask.kx.KxRack.OK) Text(tr(it2.note), fontSize = 12.sp, color = Summary)
                 if (isOpen) {
                     slot?.paramDefs?.forEachIndexed { i, p ->
                         if (p.max <= p.min || p.name == "保留" || i !in slot.params.indices) return@forEachIndexed

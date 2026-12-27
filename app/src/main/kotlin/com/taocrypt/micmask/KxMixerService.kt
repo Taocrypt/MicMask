@@ -717,14 +717,14 @@ class KxMixerService : Service() {
             if (shown.isEmpty()) out += SkinView.Row.Title(tr("没有匹配「{0}」的插件", q), "", null, null)
             for (s in shown) {
                 val kind = when (KxUi.tailKind(s)) { KxUi.TAIL_REVERB -> tr("混响"); KxUi.TAIL_ECHO -> tr("回声"); else -> "" }
-                val sub = listOf(kind, when (s.status) { KxRack.APPROX -> tr("近似"); KxRack.SKIP -> tr("跳过"); else -> "" }).filter { it.isNotEmpty() }.joinToString(" · ")
+                val sub = if (s.hw) tr("硬件插件，手机上直通") else listOf(kind, when (s.status) { KxRack.APPROX -> tr("近似"); KxRack.SKIP -> tr("跳过"); else -> "" }).filter { it.isNotEmpty() }.joinToString(" · ")
                 // 搜索时匹配到的插件自动展开（不改记住的折叠状态）
                 val isFolded = q.isEmpty() && s.pgm in fs
                 val hasParams = s.paramDefs.any { it.name != "保留" && it.max > it.min }
                 // 目标值只算一次：setKxMode 在 kx-ui 线程里异步改同一个 slot.mode，旧写法点完后再按 s.mode 取反一次，
                 // 若后台先跑完就会把界面状态翻回「运行」，下一次点击变成「旁路 → 旁路」不下发命令（看起来像旁路没生效）。
-                out += SkinView.Row.Title(s.name, sub, if (s.status == KxRack.SKIP) null else s.mode == 0,
-                    if (s.status == KxRack.SKIP) null else ({ val m = if (s.mode == 0) 1 else 0; s.mode = m; vm()?.setKxMode(s.pgm, m); skinView?.invalidate() }),
+                out += SkinView.Row.Title(s.name, sub, if (s.status == KxRack.SKIP || s.hw) null else s.mode == 0,
+                    if (s.status == KxRack.SKIP || s.hw) null else ({ val m = if (s.mode == 0) 1 else 0; s.mode = m; vm()?.setKxMode(s.pgm, m); skinView?.invalidate() }),
                     folded = if (hasParams && q.isEmpty()) isFolded else null,
                     fold = if (hasParams && q.isEmpty()) ({ if (!fs.remove(s.pgm)) fs += s.pgm; saveFold(); skinView?.invalidate() }) else null,
                     restore = if (hasParams && s.status != KxRack.SKIP) ({ restoreOpen = if (restoreOpen == s.pgm) -1 else s.pgm; skinView?.invalidate() }) else null,

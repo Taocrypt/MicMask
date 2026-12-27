@@ -177,15 +177,22 @@ object KxCheck {
             val reads = LinkedHashSet<String>()
             for (k in s.conns.keys.sorted()) { val src = s.conns[k]!!; reads += if (src.pgm < 0) phys(src.num) ?: "0x" + Integer.toHexString(src.num) else idx[src.pgm]?.let { "#$it" } ?: "?" }
             val writes = LinkedHashSet<String>()
-            if (inst != null) for (c in inst.code) {
+            if (s.hw) when (KxHw.kind(s.guid)) {
+                // batch35：按直通后的实际读写记（k1lt 写主输出，Src / AC97 读话筒或 FX 总线）
+                KxHw.K1LT -> writes += phys(if (rack.outSel in 1..KxCompiler.OUT_CHOICES.size) KxCompiler.OUT_CHOICES[rack.outSel - 1].first else KxConst.KX_OUT(0))!! + "/" + phys((if (rack.outSel in 1..KxCompiler.OUT_CHOICES.size) KxCompiler.OUT_CHOICES[rack.outSel - 1].first else KxConst.KX_OUT(0)) + 1)!!
+                KxHw.SRC -> { val x = inst?.code?.getOrNull(0)?.get(3) ?: 0; reads += if (KxBp.isFxPhys(x)) phys(x)!! else "IN0" }
+                KxHw.AC97 -> { reads += "IN0"; reads += "IN1" }
+                else -> {}
+            } else if (inst != null) for (c in inst.code) {
                 for (j in 2..4) phys(c[j])?.let { reads += it }
                 phys(c[1])?.let { writes += it }
             }
             users[s.pgm]?.forEach { writes += "#$it" }
             val zf = zeroFaders(s)
-            val stat = when (s.status) { KxRack.OK -> "已支持"; KxRack.APPROX -> "近似"; else -> "跳过" }
-            val mode = when (s.mode) { 1 -> "旁路"; 2 -> "静音"; else -> "运行" }
-            val l = "kX 插件 ${i + 1}/$n「${s.name.take(32)}」$stat $mode 静音=${if (s.mode == 2) "是" else "否"} 推子为0=${if (zf.isEmpty()) "否" else zf.take(3).joinToString("、")}" +
+            val stat = if (s.hw) "硬件直通" else when (s.status) { KxRack.OK -> "已支持"; KxRack.APPROX -> "近似"; else -> "跳过" }
+            // batch35：硬件插件手机上固定直通，导入时的旁路 / 静音被忽略（日志里标出来，便于对照）
+            val mode = if (s.hw) "直通" + (if (s.mode != 0) "（导入为${if (s.mode == 1) "旁路" else "静音"}，已忽略）" else "") else when (s.mode) { 1 -> "旁路"; 2 -> "静音"; else -> "运行" }
+            val l = "kX 插件 ${i + 1}/$n「${s.name.take(32)}」$stat $mode 静音=${if (s.mode == 2 && !s.hw) "是" else "否"} 推子为0=${if (zf.isEmpty()) "否" else zf.take(3).joinToString("、")}" +
                 " 读 ${reads.joinToString(",").ifEmpty { "无" }} 写 ${writes.joinToString(",").ifEmpty { "无" }}"
             lines += if (l.length > MAX_LINE) l.take(MAX_LINE - 1) + "…" else l
         }

@@ -11,7 +11,9 @@ class KxStore(private val ctx: Context) {
     class Entry(val id: String, val name: String, val counts: IntArray, val changed: Boolean = false)
     /** 一个插件在 kX 卡里的一行；[pgm] 插件 id，[hasDefaults] 有插件默认值来源，[imported] / [atDefault] 当前是否等于导入值 / 默认值 */
     class Item(val name: String, val status: Int, val note: String, val tail: Int = KxUi.TAIL_NONE,
-               val pgm: Int = -1, val hasDefaults: Boolean = false, val imported: Boolean = true, val atDefault: Boolean = false, val hasParams: Boolean = false)
+               val pgm: Int = -1, val hasDefaults: Boolean = false, val imported: Boolean = true, val atDefault: Boolean = false, val hasParams: Boolean = false,
+               /** batch35：硬件插件，手机上直通（运行开关与参数不显示） */
+               val hw: Boolean = false)
 
     private val dir = File(ctx.filesDir, "kx/racks")
     private val prefs = com.taocrypt.micmask.Prefs.main(ctx)
@@ -94,7 +96,8 @@ class KxStore(private val ctx: Context) {
         if (current == id) current = list().firstOrNull()?.id.orEmpty()
     }
 
-    fun items(rack: KxRack): List<Item> = rack.slots.map { Item(it.name, it.status, it.note, KxUi.tailKind(it), it.pgm, it.defaults != null, it.isImported(), it.isDefault(), it.params.isNotEmpty() && it.status != KxRack.SKIP) }
+    fun items(rack: KxRack): List<Item> = rack.slots.map { Item(it.name, it.status, if (it.hw) KxHw.NOTE else it.note, KxUi.tailKind(it), it.pgm, it.defaults != null, it.isImported(), it.isDefault(),
+        it.params.isNotEmpty() && it.status != KxRack.SKIP && !it.hw, it.hw) }
 
     companion object {
         const val RACK_EXT = ".kxrack"

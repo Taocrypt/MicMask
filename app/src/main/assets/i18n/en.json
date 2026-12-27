@@ -3644,7 +3644,6 @@
   "数字输出": "Digital output",
   "按机架连线": "Follow rack wiring",
   "直通": "Direct",
-  "直通：机架里关掉（旁路或静音）的调音台、AC97、FXBus 不再挡住伴奏；调音台旁路时各路输入合到主输出。": "Direct: mixers, AC97 and FXBus that are switched off in the rack (bypassed or muted) no longer block the backing track; a bypassed mixer sums its inputs to the main output.",
   "效果来源": "Effects source",
   "App 效果": "App effects",
   "当前不生效": "Not active now",
@@ -3662,5 +3661,7 @@
   "只人声": "Voice only",
   "总线": "Bus",
   "均衡、动态、音色、空间、回荡、JamesDSP、airwindows 作用在人声、伴奏、音效混合后的发送总线；清理类只处理人声，输出限幅在最后。耳返有均衡、动态、音色、空间与回荡，不含 JamesDSP 和 airwindows。": "EQ, Dynamics, Tone, Space, Echo, JamesDSP and airwindows act on the send bus after voice, backing track and sound effects are mixed; Cleanup still processes only your voice, and the output limiter comes last. The monitor gets EQ, Dynamics, Tone, Space and Echo, but not JamesDSP or airwindows.",
-  "App 效果只处理人声，伴奏和音效不经过效果。": "App effects process only your voice; the backing track and sound effects bypass them."
+  "App 效果只处理人声，伴奏和音效不经过效果。": "App effects process only your voice; the backing track and sound effects bypass them.",
+  "硬件插件，手机上直通": "Hardware plugin, passed through on phones",
+  "直通：机架里关掉（旁路或静音）的 FXBus 不再挡住伴奏。调音台、AC97、k1lt、Src 是硬件插件，手机上始终直通。": "Pass-through: a bypassed or muted FXBus in the rack no longer blocks the backing track. Mixers, AC97, k1lt and Src are hardware plugins and are always passed through on phones."
 }

@@ -52,11 +52,15 @@ class KxCompiled(val image: IntArray, private val insts: List<KxInst>, private v
                  private val progPos: IntArray = IntArray(insts.size) { it },
                  private val shadows: List<List<KxShadow>> = insts.map { emptyList() },
                  /** 编译时的伴奏方式：true = 直通（[KxBp]） */
-                 val accDirect: Boolean = false) {
+                 val accDirect: Boolean = false,
+                 /** batch35：硬件插件（[KxHw]）编成的直通指令条数；-1 = 不是硬件插件 */
+                 private val hwLen: IntArray = IntArray(insts.size) { -1 }) {
+    /** batch35：第 [pi] 个插件是硬件插件（手机上直通，运行方式与参数忽略） */
+    fun isHw(pi: Int) = hwLen.getOrElse(pi) { -1 } >= 0
     val progCount get() = insts.size
     fun progIndex(pgm: Int) = insts.indexOfFirst { it.pgm == pgm }
     fun slot(pi: Int, num: Int, isR: Boolean): Int = KxCompiler.operand(num, slotOf[pi], glob, isR)
-    fun instrCount(): Int = insts.indices.sumOf { pi -> (if (insts[pi].mode == 0) insts[pi].code.size else 0) +
+    fun instrCount(): Int = insts.indices.sumOf { pi -> (if (hwLen[pi] >= 0) hwLen[pi] else if (insts[pi].mode == 0) insts[pi].code.size else 0) +
         shadows[pi].sumOf { if (KxBp.active(it.kind, it.bpKind, insts[pi].mode, accDirect)) it.len else 0 } }
     /** Image 程序号 → 插件下标（影子程序归到所属插件）；越界 -1 */
     fun instOfProg(img: Int): Int {
@@ -68,6 +72,8 @@ class KxCompiled(val image: IntArray, private val insts: List<KxInst>, private v
 
     /** old → new 的差异命令（四元组），new 必须与 old 同一插件 */
     fun diff(pi: Int, old: KxInst, new: KxInst): IntArray {
+        // batch35：硬件插件编译期固定为直通，参数 / 运行方式变化一律不下发
+        if (isHw(pi)) return IntArray(0)
         val out = ArrayList<Int>()
         val sm = slotOf[pi]
         for ((num, v) in new.regVal) if (old.regVal[num] != v) sm[num]?.let { out += listOf(KxEngineCmd.SETREG, it, v, 0) }
@@ -213,11 +219,18 @@ object KxCompiler {
             src.pgm < 0 -> glob[src.num] ?: operand(src.num, emptyMap(), glob, false)
             else -> { val si = insts.indexOfFirst { it.pgm == src.pgm }; if (si < 0) S_ZERO else slotOf[si][src.num] ?: S_ZERO }
         }
-        insts.forEachIndexed { pi, inst -> for (r in inst.mc.inputs) slotOf[pi][r.num] = resolve(inst.conns[r.num]) }
+        insts.forEachIndexed { pi, inst -> for (r in inst.mc.inputs) slotOf[pi][r.num] = resolve(inst.conns[r.num])
+            // batch35：硬件插件连了微码里没有的输入（输入数不符的 MX6 变体）也按连线解析，直通时一起求和
+            if (KxHw.isHw(inst.mc.guid)) for (k in inst.conns.keys) if (k in 0x4000..0x7fff && slotOf[pi][k] == null) slotOf[pi][k] = resolve(inst.conns[k]) }
         val code = ArrayList<IntArray>(); val codeStart = IntArray(insts.size); val progs = ArrayList<IntArray>()
+        val hwLen = IntArray(insts.size) { -1 }
         insts.forEachIndexed { pi, inst ->
             codeStart[pi] = code.size
-            for (c in inst.code) code += intArrayOf(c[0] and 0xf, operand(c[1], slotOf[pi], glob, true), operand(c[2], slotOf[pi], glob, false),
+            val hk = KxHw.kind(inst.mc.guid)
+            if (hk != KxHw.NONE) {
+                val hc = hwCode(hk, inst, slotOf[pi], glob, outSel, ::alloc)
+                code += hc; hwLen[pi] = hc.size
+            } else for (c in inst.code) code += intArrayOf(c[0] and 0xf, operand(c[1], slotOf[pi], glob, true), operand(c[2], slotOf[pi], glob, false),
                 operand(c[3], slotOf[pi], glob, false), operand(c[4], slotOf[pi], glob, false))
         }
         // batch33 B：影子程序（多输入调音台旁路求和 / 伴奏直通），代码放在所有插件代码之后，程序排在所属插件之后
@@ -236,7 +249,9 @@ object KxCompiler {
             val bk = KxBp.kind(inst.mc.guid)
             val outs = inst.mc.outputs.mapNotNull { slotOf[pi][it.num] }
             val l = ArrayList<ShDraft>()
-            if (bk == KxBp.FXBUS) {
+            // batch35：调音台 / AC97 是硬件插件，手机上始终直通，不再需要旁路求和 / 直通影子程序
+            if (KxHw.isHw(inst.mc.guid)) Unit
+            else if (bk == KxBp.FXBUS) {
                 if (accDirect) {
                     val c = inst.mc.outputs.mapNotNull { r -> val k = r.num - 0x8000; val o = slotOf[pi][r.num]
                         if (k in 0 until 0x40 && o != null) intArrayOf(KxConst.ACC3, o, S_ZERO, glob[KxConst.KX_FX(k)]!!, S_ZERO) else null }
@@ -267,9 +282,11 @@ object KxCompiler {
         val shBase = code.size
         insts.forEachIndexed { pi, inst ->
             val p = IntArray(PROG_INTS)
-            p[0] = codeStart[pi]; p[1] = inst.code.size; p[2] = inst.mode
+            val hw = hwLen[pi] >= 0
+            p[0] = codeStart[pi]; p[1] = if (hw) hwLen[pi] else inst.code.size; p[2] = if (hw) 0 else inst.mode
             val ins = inst.mc.inputs.map { slotOf[pi][it.num] ?: S_ZERO }; val outs = inst.mc.outputs.map { slotOf[pi][it.num]!! }
-            val nbp = minOf(MAX_BP, outs.size)
+            // batch35：硬件插件固定运行、不留旁路对（nbp = 0）
+            val nbp = if (hw) 0 else minOf(MAX_BP, outs.size)
             p[3] = nbp
             for (j in 0 until nbp) { p[4 + j] = ins.getOrElse(j) { S_ZERO }; p[4 + MAX_BP + j] = outs[j] }
             progPos[pi] = progs.size
@@ -298,6 +315,50 @@ object KxCompiler {
         for (p in progs) img += p.toList()
         img += trams
         for (a in accs) img += a.toList()
-        return KxCompiled(img.toIntArray(), insts, slotOf, codeStart, glob, outL to outR, chosen.second, progPos, shadows, accDirect)
+        return KxCompiled(img.toIntArray(), insts, slotOf, codeStart, glob, outL to outR, chosen.second, progPos, shadows, accDirect, hwLen)
+    }
+
+    /**
+     * batch35：硬件插件（[KxHw]）的直通指令，直接用槽位编号生成（[sm] = 该插件寄存器 → 槽位）。说明见 [KxHw]。
+     * 求和用 ACC3（饱和），同一侧重复的来源槽位只算一次；超过两路先累加到临时槽位再写输出（防输入即输出时的反馈）。
+     */
+    internal fun hwCode(kind: Int, inst: KxInst, sm: Map<Int, Int>, glob: Map<Int, Int>, outSel: Int, alloc: (Int) -> Int): List<IntArray> {
+        val c = ArrayList<IntArray>()
+        fun g(n: Int) = glob[n] ?: S_ZERO
+        fun sum(list: List<Int>, dst: Int) {
+            val l = list.distinct().filter { it != S_ZERO }
+            if (l.size <= 2) { c += intArrayOf(KxConst.ACC3, dst, S_ZERO, l.getOrElse(0) { S_ZERO }, l.getOrElse(1) { S_ZERO }); return }
+            var k = 0
+            while (k < l.size) { c += intArrayOf(KxConst.ACC3, dst, if (k == 0) S_ZERO else dst, l[k], l.getOrElse(k + 1) { S_ZERO }); k += 2 }
+        }
+        fun lr(): Pair<List<Int>, List<Int>> {
+            val nums = sm.keys.filter { it in 0x4000..0x7fff }.sorted()
+            val ls = ArrayList<Int>(); val rs = ArrayList<Int>()
+            for (n in nums) { val s = sm[n] ?: continue; if ((n - 0x4000) % 2 == 0) ls += s else rs += s }
+            return ls to rs
+        }
+        when (kind) {
+            KxHw.AC97 -> for (x in inst.mc.code) c += intArrayOf(x[0] and 0xf, operand(x[1], sm, glob, true), operand(x[2], sm, glob, false), operand(x[3], sm, glob, false), operand(x[4], sm, glob, false))
+            KxHw.SRC -> {
+                val x0 = inst.code.getOrNull(0)?.get(3) ?: 0
+                val fx = KxBp.isFxPhys(x0)
+                val (xl, y) = if (fx) x0 to KxConst.C_7FFFFFFF else KxConst.KX_IN(0) to KxConst.C_20000000
+                val outs = inst.mc.outputs.sortedBy { it.num }
+                outs.forEachIndexed { k, r -> sm[r.num]?.let { o -> c += intArrayOf(KxConst.MACS, o, S_ZERO, g(xl + (k and 1)), g(y)) } }
+            }
+            KxHw.MIXER -> {
+                val (ls, rs) = lr(); val tL = alloc(0); val tR = alloc(0)
+                sum(ls, tL); sum(rs, tR)
+                for (r in inst.mc.outputs.sortedBy { it.num }) sm[r.num]?.let { o -> c += intArrayOf(KxConst.ACC3, o, if ((r.num - 0x8000) % 2 == 0) tL else tR, S_ZERO, S_ZERO) }
+            }
+            KxHw.K1LT -> {
+                val (ls, rs) = lr(); val tL = alloc(0); val tR = alloc(0)
+                sum(ls, tL); sum(rs, tR)
+                val pair = if (outSel in 1..OUT_CHOICES.size) OUT_CHOICES[outSel - 1].first else KxConst.KX_OUT(0)
+                c += intArrayOf(KxConst.MACINTS, g(pair), S_ZERO, tL, g(KxConst.C_4))
+                c += intArrayOf(KxConst.MACINTS, g(pair + 1), S_ZERO, tR, g(KxConst.C_4))
+            }
+        }
+        return c
     }
 }
