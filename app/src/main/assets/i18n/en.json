@@ -3656,5 +3656,6 @@
   "这套机架在不说话时把底噪抬高了约 {0} dB（电流声、底噪会更明显）：建议在「插件」里调低输出 / 增益类参数，或在机架里加噪声门；也可以把效果来源切到 App 效果，用清理卡的噪声门。": "This rack raises the noise floor by about {0} dB while you're not speaking (hum and hiss become more noticeable). Lower its output / gain parameters under \"Plugins\" or add a noise gate to the rack; or switch the effects source to App effects and use the noise gate in the Cleanup card.",
   "选 kX 时只运行 kX 机架自己的微码，App 效果器全部不处理也不显示": "With kX selected, only the kX rack's own microcode runs; the app's effects are all skipped and hidden",
   "当前不生效（效果来源：App 效果）": "Not active now (effects source: App effects)",
-  "系统降噪没生效，请在 kX 机架里加降噪 / 噪声门，或把效果来源切到 App 效果后用「清理」卡": "System noise suppression isn't active; add noise reduction / a noise gate to the kX rack, or switch the effects source to App effects and use the \"Cleanup\" card"
+  "系统降噪没生效，请在 kX 机架里加降噪 / 噪声门，或把效果来源切到 App 效果后用「清理」卡": "System noise suppression isn't active; add noise reduction / a noise gate to the kX rack, or switch the effects source to App effects and use the \"Cleanup\" card",
+  "FX 总线不接收任何外部设备的声音，只接收调音台送来的伴奏；伴奏没在放或这里关着时 FX 总线是静音。": "The FX bus takes no sound from any external device, only the accompaniment sent by the mixer; it is silent when no accompaniment is playing or this is off."
 }

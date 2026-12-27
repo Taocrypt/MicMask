@@ -16,12 +16,12 @@ class FxPipeTest {
 
     /** 假 kX：乘 [g]；带伴奏时把伴奏加进输出（模拟 FX 总线接到输出） */
     private class FakeKx(val g: Float) : KxBackend {
-        var calls = 0; var auxCalls = 0
+        var calls = 0; var auxCalls = 0; var lastAux: FloatArray? = null
         override val available = true
         override fun create(img: IntArray) = 0x1000L
         override fun free(h: Long) {}
         override fun process(h: Long, buf: FloatArray, n: Int) { calls++; for (i in 0 until n) buf[i] *= g }
-        override fun processAux(h: Long, buf: FloatArray, aux: FloatArray, n: Int) { calls++; auxCalls++; for (i in 0 until n) buf[i] = buf[i] * g + aux[i] }
+        override fun processAux(h: Long, buf: FloatArray, aux: FloatArray, n: Int) { calls++; auxCalls++; lastAux = aux.copyOf(n); for (i in 0 until n) buf[i] = buf[i] * g + aux[i] }
         override fun push(h: Long, cmds: IntArray) = 0
         override fun instr(h: Long) = 1L
         override val auxOk = true
@@ -116,5 +116,27 @@ class FxPipeTest {
         assertTrue(KxOutGuard.soft(1f) < 0.995f && KxOutGuard.soft(1f) > KxOutGuard.KNEE)
         assertTrue(KxOutGuard.soft(5f) <= 1f)
         assertTrue(abs(KxOutGuard.soft(KxOutGuard.KNEE + 1e-4f) - (KxOutGuard.KNEE + 1e-4f)) < 1e-5f)   // 拐点处连续
+    }
+
+    /** batch34 追加：FX 总线只接收调音台送来的伴奏 —— 伴奏没在放或「伴奏送入 kX」关时不送 aux（原生每个样本把 KX_FX(0/1) 写 0），在放时送的就是调音台伴奏发送（已乘伴奏推子） */
+    @Test fun fxBusFedOnlyByConsoleAccompaniment() {
+        // 伴奏没在放：不送
+        val be = FakeKx(1f)
+        val r = Rig(be, fxSrcApp = false) { m -> m[ConsoleMix.P_ECHO_ON] = 0f; m[ConsoleMix.P_KX_ACC] = 1f }
+        repeat(5) { r.block(FloatArray(hop) { 0.3f }) }
+        assertEquals(0, be.auxCalls); assertEquals(5, be.calls)
+        // 「伴奏送入 kX」关：伴奏在放也不送
+        val be2 = FakeKx(1f)
+        val r2 = Rig(be2, fxSrcApp = false) { m -> m[ConsoleMix.P_ECHO_ON] = 0f; m[ConsoleMix.P_KX_ACC] = 0f }
+        repeat(5) { r2.block(FloatArray(hop) { 0.3f }, FloatArray(hop) { 0.2f }) }
+        assertEquals(0, be2.auxCalls)
+        // 在放且开着：送的 = 调音台伴奏发送（伴奏推子 -6 dB）
+        val be3 = FakeKx(1f)
+        val r3 = Rig(be3, fxSrcApp = false) { m -> m[ConsoleMix.P_ECHO_ON] = 0f; m[ConsoleMix.P_KX_ACC] = 1f; m[ConsoleMix.idx(ConsoleMix.CH_ACC, ConsoleMix.O_FADER)] = -6f }
+        r3.block(FloatArray(hop) { 0.3f }, FloatArray(hop) { 0.2f })
+        val a = be3.lastAux!!
+        val g = ConsoleMix.gain(-6f)
+        for (i in 0 until hop) assertEquals(0.2f * g, a[i], 1e-6f)
+        assertArrayEquals(r3.console.accSend.copyOf(hop), a, 0f)
     }
 }

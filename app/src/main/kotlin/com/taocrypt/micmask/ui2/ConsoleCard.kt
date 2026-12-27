@@ -342,6 +342,8 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
                 Text(tr("伴奏送入 kX 机架（FX 总线）"), Modifier.weight(1f), fontSize = 13.sp)
                 Switch(checked = m[ConsoleMix.P_KX_ACC] > 0.5f, onCheckedChange = { vm.setMix(ConsoleMix.P_KX_ACC, if (it) 1f else 0f) }, modifier = Modifier.scale(0.85f))
             }
+            // batch34：FX 总线只接收调音台送来的伴奏
+            Text(tr("FX 总线不接收任何外部设备的声音，只接收调音台送来的伴奏；伴奏没在放或这里关着时 FX 总线是静音。"), fontSize = 12.sp, color = summary)
             // batch33 B：伴奏进 kX 后的走法（「伴奏送入 kX」关时置灰）
             val accKx = m[ConsoleMix.P_KX_ACC] > 0.5f
             KxChoice(listOf(tr("按机架连线"), tr("直通")), if (m.getOrElse(ConsoleMix.P_ACC_ROUTE) { 0f } > 0.5f) 1 else 0, accKx, Modifier.fillMaxWidth()) { vm.setKxAccDirect(it == 1) }

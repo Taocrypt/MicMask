@@ -157,6 +157,9 @@ object KxCompiler {
             else -> glob[num] ?: S_ZERO
         }
         if (!isR) return s
+        // batch34：FX 总线只接收调音台送来的伴奏——物理 KX_FX(0..0x3f) 只由宿主每个样本写入（KX_FX(0/1) = 伴奏发送，没有伴奏时写 0；其余恒 0），
+        // 任何插件指令（含运行时 PATCH）写 KX_FX 的结果一律丢弃，断开「插件输出 → FX 总线 → FXBus → …」的内环
+        if (KxBp.isFxPhys(num)) return S_SINK
         // 结果写到常量 / 未知 / 累加器 → 丢弃；物理输出、CCR 照写
         return if (s == S_CCR || (s >= S_FIRST && glob[num] != null && !isConstNum(num))) s else S_SINK
     }
