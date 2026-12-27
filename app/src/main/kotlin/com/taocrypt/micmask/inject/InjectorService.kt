@@ -58,6 +58,8 @@ class InjectorService : Binder {
     @Volatile private var inApp = false
 
     private val fx = FxChain(SR)
+    /** batch34：App 效果作用范围「总线」时处理耳返总线的第二份（音色 / 空间类 + 输出级；不建 RNNoise，参数与 [fx] 同步） */
+    private val fxMon = FxChain(SR, noRn = true)
     /** 声卡末端可选 JamesDSP（关着时不加载原生库） */
     private val jds = JdspStage(SR)
     /** feat/kx-rack：声卡「kX 机架」（FX8010 解释器，逐样本、零延迟；FxChain 之后、JamesDSP 之前） */
@@ -122,7 +124,7 @@ class InjectorService : Binder {
     private val fxPipe = FxPipe(fx, console, kxs, object : FxPipe.Stages {
         override fun jdsp(x: FloatArray, n: Int) = jds.process(x, n)
         override fun aw(x: FloatArray, n: Int, ceil: Float) = aws.process(x, n, ceil)
-    })
+    }, fxMon)
     private val accPlayer = AccPlayer(SR)
     private val sfxF = FloatArray(SR / 100)
     private val accIn = FloatArray(SR / 100)
@@ -1341,7 +1343,7 @@ class InjectorService : Binder {
                 TX_LIVE_FX -> {
                     val n = data.readInt().coerceIn(0, 64)
                     val a = FloatArray(n) { data.readFloat() }
-                    fx.set(a); fxLast = a
+                    fx.set(a); fxMon.set(a); fxLast = a
                     fxCleanDiag(a)
                     // after-211：App 追加的 AI 后期来源（旧 App 不传 → -2）；变化时记一行
                     val pf = if (data.dataAvail() >= 4) data.readInt() else -2

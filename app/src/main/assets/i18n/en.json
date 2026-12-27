@@ -3657,5 +3657,10 @@
   "选 kX 时只运行 kX 机架自己的微码，App 效果器全部不处理也不显示": "With kX selected, only the kX rack's own microcode runs; the app's effects are all skipped and hidden",
   "当前不生效（效果来源：App 效果）": "Not active now (effects source: App effects)",
   "系统降噪没生效，请在 kX 机架里加降噪 / 噪声门，或把效果来源切到 App 效果后用「清理」卡": "System noise suppression isn't active; add noise reduction / a noise gate to the kX rack, or switch the effects source to App effects and use the \"Cleanup\" card",
-  "FX 总线不接收任何外部设备的声音，只接收调音台送来的伴奏；伴奏没在放或这里关着时 FX 总线是静音。": "The FX bus takes no sound from any external device, only the accompaniment sent by the mixer; it is silent when no accompaniment is playing or this is off."
+  "FX 总线不接收任何外部设备的声音，只接收调音台送来的伴奏；伴奏没在放或这里关着时 FX 总线是静音。": "The FX bus takes no sound from any external device, only the accompaniment sent by the mixer; it is silent when no accompaniment is playing or this is off.",
+  "作用范围": "Scope",
+  "只人声": "Voice only",
+  "总线": "Bus",
+  "均衡、动态、音色、空间、回荡、JamesDSP、airwindows 作用在人声、伴奏、音效混合后的发送总线；清理类只处理人声，输出限幅在最后。耳返有均衡、动态、音色、空间与回荡，不含 JamesDSP 和 airwindows。": "EQ, Dynamics, Tone, Space, Echo, JamesDSP and airwindows act on the send bus after voice, backing track and sound effects are mixed; Cleanup still processes only your voice, and the output limiter comes last. The monitor gets EQ, Dynamics, Tone, Space and Echo, but not JamesDSP or airwindows.",
+  "App 效果只处理人声，伴奏和音效不经过效果。": "App effects process only your voice; the backing track and sound effects bypass them."
 }

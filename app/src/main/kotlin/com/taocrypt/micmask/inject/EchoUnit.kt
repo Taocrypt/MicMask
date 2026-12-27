@@ -114,12 +114,16 @@ class EchoRack(sr: Int, maxBlock: Int) {
     /** 0..2 = 人声各位置，3 = 混音后发送，4 = 混音后耳返 */
     val units = Array(5) { EchoUnit(sr, maxBlock) }
 
-    fun set(on: Boolean, amt: Float, pos: Int, mon: Boolean) {
+    /**
+     * [busScope]（batch34，App 效果作用范围「总线」）：人声位置的回荡改在发送总线上做（FxPipe 在总线上按位置顺序调 [stage]），
+     * 耳返总线不再带着已加过回荡的人声，所以回荡开着且位置不是「混音后」时耳返也加一份（units[4]）；「混音后」仍按「耳返也加回荡」。
+     */
+    fun set(on: Boolean, amt: Float, pos: Int, mon: Boolean, busScope: Boolean = false) {
         val a = ConsoleEcho.amt(amt)
         for (i in 0 until 5) {
             val u = units[i]
             u.amt = a
-            u.enabled = on && when (i) { 4 -> pos == POS_BUS && mon; else -> pos == i }
+            u.enabled = on && when (i) { 4 -> if (pos == POS_BUS) mon else busScope; else -> pos == i }
         }
     }
 

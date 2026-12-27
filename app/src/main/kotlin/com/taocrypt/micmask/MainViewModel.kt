@@ -1956,6 +1956,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             applyFxPreset(p.mode, p.name, p.fx.toFloatArray())
             // test13：旧预设没有调音台 → 保持不变；test20：回荡是调音台自己的设置，不随预设变
             card.mix?.let { setMixAll(com.taocrypt.micmask.inject.ConsoleMix.keepEcho(it.toFloatArray(), _state.value.mix.toFloatArray()).toList()) }
+            // batch34：App 效果作用范围随声卡预设（旧预设 / 旧分享码没有 = 只人声）
+            setFxScope(card.fxScope == CardExtra.SCOPE_BUS)
             // feat/airwindows：旧预设没有 airwindows 插槽 → 清空（0 个插槽）
             setAw(card.aw?.let { com.taocrypt.micmask.inject.AwCfg.fromJson(it) } ?: com.taocrypt.micmask.inject.AwCfg.OFF)
             Thread {
@@ -1996,7 +1998,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 fxSrc = if (st.mix.getOrElse(com.taocrypt.micmask.inject.ConsoleMix.P_FX_SRC) { 0f } > 0.5f) KxRef.FX_APP else KxRef.FX_KX)
             files += ExtFile(CardExtra.KIND_KX, path, name + com.taocrypt.micmask.kx.KxStore.RACK_EXT, sha, b.size.toLong())
         }
-        return CardExtra(bak, jdsp, kxStore.on && cur.isNotEmpty(), ref, files, st.mix, _aw.value.toJson())
+        return CardExtra(bak, jdsp, kxStore.on && cur.isNotEmpty(), ref, files, st.mix, _aw.value.toJson(),
+            fxScope = if (st.mix.getOrElse(com.taocrypt.micmask.inject.ConsoleMix.P_FX_SCOPE) { 0f } > 0.5f) CardExtra.SCOPE_BUS else CardExtra.SCOPE_VOICE)
     }
 
     /** JamesDSP：v1 预设（没有 jdsp）= 关闭 JamesDSP、其余参数不动；Liveprog 正文缺失时按 sha256 找本机副本，找不到关掉 Liveprog */
@@ -2302,6 +2305,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             com.taocrypt.micmask.inject.ConsoleMix.P_KX_ACC -> L.i("UI 伴奏送入 kX 机架 → ${if (v > 0.5f) "开" else "关"}")
             com.taocrypt.micmask.inject.ConsoleMix.P_FX_SRC -> L.i("UI kX 效果来源 → ${if (v > 0.5f) "App 效果（kX 本级直通）" else "kX 机架（App 音色类效果、回荡、JamesDSP、airwindows 跳过）"}")
             com.taocrypt.micmask.inject.ConsoleMix.P_ACC_ROUTE -> L.i("UI 伴奏进 kX 的走法 → ${if (v > 0.5f) "直通" else "按机架连线"}（重新编译机架）")
+            com.taocrypt.micmask.inject.ConsoleMix.P_FX_SCOPE -> L.i("UI App 效果作用范围 → ${if (v > 0.5f) "总线（音色与空间类作用在混音后的发送总线，清理类仍只处理人声）" else "只人声"}")
         }
         m[i] = v; setMixAll(m)
         // batch33 B：伴奏走法是编译期的（影子程序），改了要整套重载并重算「伴奏到输出」
@@ -2311,6 +2315,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     /** batch33 A：kX 卡「效果来源」：0 = kX 机架，1 = App 效果 */
     fun setKxFxSrc(app: Boolean) = setMix(com.taocrypt.micmask.inject.ConsoleMix.P_FX_SRC, if (app) 1f else 0f)
+    /** batch34：App 效果作用范围：false = 只人声（默认），true = 总线 */
+    fun setFxScope(bus: Boolean) = setMix(com.taocrypt.micmask.inject.ConsoleMix.P_FX_SCOPE, if (bus) 1f else 0f)
     /** batch33 B：调音台伴奏区「按机架连线 / 直通」 */
     fun setKxAccDirect(direct: Boolean) = setMix(com.taocrypt.micmask.inject.ConsoleMix.P_ACC_ROUTE, if (direct) 1f else 0f)
     private fun kxAccDirect(st: UiState = _state.value) = st.mix.getOrElse(com.taocrypt.micmask.inject.ConsoleMix.P_ACC_ROUTE) { 0f } > 0.5f

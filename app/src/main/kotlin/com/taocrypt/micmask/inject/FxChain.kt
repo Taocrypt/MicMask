@@ -10,7 +10,7 @@ import kotlin.math.*
  * JamesDSP（RootlessJamesDSP，GPL-3.0），代码为自写。
  * 参数用一个 FloatArray 传（Binder 简单），索引见 P_*。所有值都是「界面值」，这里换算。
  */
-class FxChain(private val sr: Int = 48000) {
+class FxChain(private val sr: Int = 48000, private val noRn: Boolean = false) {
     companion object {
         const val P_GATE = 0      // 噪声门阈值 dB，-80(关)..-30
         const val P_LOWCUT = 1    // 低切 Hz，20(关)..400
@@ -114,8 +114,8 @@ class FxChain(private val sr: Int = 48000) {
         if (params.size < 17) return
         val q = pad(params)
         val dnW = wantDn(q, sr); val vadW = wantVad(q, sr)
-        if (dnW && !rnHeld && rnSpare.get() == null && RnNoise.available) RnNoise().takeIf { it.ok }?.let { if (!rnSpare.compareAndSet(null, it)) it.release() }
-        if (vadW && !rnVadHeld && rnVadSpare.get() == null && RnNoise.available) RnNoise().takeIf { it.ok }?.let { if (!rnVadSpare.compareAndSet(null, it)) it.release() }
+        if (!noRn && dnW && !rnHeld && rnSpare.get() == null && RnNoise.available) RnNoise().takeIf { it.ok }?.let { if (!rnSpare.compareAndSet(null, it)) it.release() }
+        if (!noRn && vadW && !rnVadHeld && rnVadSpare.get() == null && RnNoise.available) RnNoise().takeIf { it.ok }?.let { if (!rnVadSpare.compareAndSet(null, it)) it.release() }
         val eo = eqOn(q)
         if ((dnW && !lastDn) || (vadW && !lastVadW)) guardRn.rearm()
         if (eo && !lastEqOn) guardEq.rearm()
@@ -258,13 +258,17 @@ class FxChain(private val sr: Int = 48000) {
     /** 控制速率：EQ / 低切 / 增益朝目标平滑（约 20 ms 走完 63%），系数随之重算 */
     private fun ap(c: Float, t: Float, eps: Float) = if (abs(t - c) < eps) t else c + (t - c) * 0.08f
     private fun ctrl(force: Boolean) { ctrlA(force); ctrlEq(force); ctrlC() }
-    /** 第一段（去嗡 / 门 / 低切 / 三段）的平滑 */
-    private fun ctrlA(force: Boolean) {
-        val nl = ap(curLow, p[P_LOW], 0.01f); val nm = ap(curMid, p[P_MID], 0.01f); val nh = ap(curHigh, p[P_HIGH], 0.01f); val nc = ap(curLc, p[P_LOWCUT], 0.2f)
+    /** 第一段（去嗡 / 门 / 低切 / 三段）的平滑；batch34 拆成三段 EQ [ctrl3] 与低切 [ctrlLc]（顺序不变） */
+    private fun ctrlA(force: Boolean) { ctrl3(force); ctrlLc(force) }
+    private fun ctrl3(force: Boolean) {
+        val nl = ap(curLow, p[P_LOW], 0.01f); val nm = ap(curMid, p[P_MID], 0.01f); val nh = ap(curHigh, p[P_HIGH], 0.01f)
         // 增益走回 0 时不再过滤波器（省算力），同时清掉 z1/z2：否则下次再开时会带着旧状态出一个咔哒
         if (force || nl != curLow) { curLow = nl; setShelf(lo, 120f, curLow, false); if (curLow == 0f) lo.reset() }
         if (force || nm != curMid) { curMid = nm; setPeak(mid, 1500f, curMid, 0.9); if (curMid == 0f) mid.reset() }
         if (force || nh != curHigh) { curHigh = nh; setShelf(hi, 6000f, curHigh, true); if (curHigh == 0f) hi.reset() }
+    }
+    private fun ctrlLc(force: Boolean) {
+        val nc = ap(curLc, p[P_LOWCUT], 0.2f)
         if (force || nc != curLc) { curLc = nc; if (curLc > 25f) setHp(hpf, curLc) }
         val lc = curLc > 25f; if (!lc && lcOn) hpf.reset(); lcOn = lc   // lcOn 只在这里算（apply 里算会在平滑途中误开 / 误关）
     }
@@ -274,7 +278,9 @@ class FxChain(private val sr: Int = 48000) {
             if (force || c != curEq[k]) { curEq[k] = c; setPeak(eq[k], EQ_F[k], c, 1.8); if (c == 0f) eq[k].reset() } }
     }
     /** 第三段（输出 / 前级增益）的平滑 */
-    private fun ctrlC() { curOut = ap(curOut, outG, 1e-4f); curPre = ap(curPre, preG, 1e-4f) }
+    private fun ctrlC() { ctrlOut(); ctrlPre() }
+    private fun ctrlOut() { curOut = ap(curOut, outG, 1e-4f) }
+    private fun ctrlPre() { curPre = ap(curPre, preG, 1e-4f) }
     /** 15 段 EQ 是否已全部归零且不再变化（这一块可以整段跳过） */
     private fun eqIdle(): Boolean { for (k in 0 until EQ_N) if (curEq[k] != 0f || p[P_EQ0 + k] != 0f) return false; return true }
 
@@ -446,89 +452,226 @@ class FxChain(private val sr: Int = 48000) {
                 agcG += (10f.pow(agcDb / 20f) - agcG) * 0.002f
                 s *= agcG
             }
-            if (subAmt > 0f) s += sub.run(s) * subAmt * 2.5f
-            if (bass > 0f) {
-                // 动态低音：低频包络不足时最多补 +12 dB，低频已经够 / 整体太小（底噪）时不补
-                val b = bassLp2.run(bassLp.run(s))
-                val ab = abs(b); bassEnv += (ab - bassEnv) * (if (ab > bassEnv) 0.01f else 0.0005f)
-                val af = abs(s); fullEnv += (af - fullEnv) * (if (af > fullEnv) 0.01f else 0.0005f)
-                val want = if (fullEnv < 0.003f) 0f else (bass * 3f * (1f - (bassEnv / 0.25f).coerceIn(0f, 1f)))
-                bassG += (want - bassG) * 0.0005f
-                s += b * bassG
-            }
-            if (curPre > 1.01f) {                       // 爆音：硬削波
-                s *= curPre; s = if (s > 0.9f) 0.9f else if (s < -0.9f) -0.9f else s
-            }
-            if (crush > 0f) {
-                crCnt += 1f; if (crCnt >= crStep) { crCnt -= crStep; crHold = Math.round(s * crQ) / crQ }
-                s = bandLp.run(crHold)
-            }
-            if (drive > 0f) {
-                // 激励：tanh(kx)/tanh(k)（原曲线），一阶 ADAA 抗混叠。小信号（包络 < -50 dBFS，多为底噪）时改为温和的线性增益
-                // 1 + 2·drive，按包络在两者间过渡——原来底噪也被放大约 k（最高 21）倍，是「电流声」的主要来源之一
-                val k = drvK; val nk = 1f / tanh(k).coerceAtLeast(0.3f)
-                val f = lcosh(k * s) / k * nk
-                val sat = if (abs(s - drvX1) > 1e-5f) (f - drvF1) / (s - drvX1) else tanh(k * 0.5f * (s + drvX1)) * nk
-                drvX1 = s; drvF1 = f
-                val ae = abs(s); drvEnv += (ae - drvEnv) * (if (ae > drvEnv) 0.02f else 0.0004f)
-                val w = ((drvEnv - 0.0032f) / 0.0068f).coerceIn(0f, 1f)
-                s = (s * (1f + 2f * drive) * (1f - w) + sat * w) * (1f - drive * 0.3f)
-            }
-            if (tube > 0f) {
-                // 电子管：偏置的 tanh，产生偶次谐波；减去直流偏移；ADAA
-                val a = tubeA; val b = tubeB; val u = s
-                val F = lcosh(a * (u + b)) / (a * a) - tanh(a * b) / a * u
-                val y = if (abs(u - tubeX1) > 1e-5f) (F - tubeF1) / (u - tubeX1) else (tanh(a * (0.5f * (u + tubeX1) + b)) - tanh(a * b)) / a
-                tubeX1 = u; tubeF1 = F
-                s = u * (1f - tube) + y * tube * (1f + 0.6f * tube)
-            }
-            if (comp > 0f) {
-                val a = abs(s); compEnv = if (a > compEnv) atk * compEnv + (1 - atk) * a else rel * compEnv + (1 - rel) * a
-                val th = 10f.pow((-6f - 24f * comp) / 20f); val ratio = 1f + 7f * comp
-                if (compEnv > th) s *= (th * (compEnv / th).pow(1f / ratio)) / compEnv
-                // 补偿：包络低于 -50 dBFS（底噪）时逐渐不补，不再把底噪一起抬 +8 dB
-                val mk = 1f + comp * 1.5f; val w = ((compEnv - 0.0032f) / 0.0068f).coerceIn(0f, 1f)
-                s *= 1f + (mk - 1f) * w
-            }
-            if (chorus > 0f) {
-                chBuf[chW] = s
-                chPh += (0.8f * 2f * PI.toFloat() / sr); if (chPh > 2 * PI) chPh -= (2 * PI).toFloat()
-                val d1 = sr * (0.012f + 0.004f * sin(chPh)); val d2 = sr * (0.019f + 0.005f * sin(chPh + 2.1f))
-                s = s * (1f - chorus * 0.4f) + (tap(chBuf, chW, d1) + tap(chBuf, chW, d2)) * chorus * 0.45f
-                chW = (chW + 1) % chBuf.size
-            }
-            if (echo > 0f) {
-                var r = ecW - ecLen; if (r < 0) r += ecBuf.size
-                val d = ecBuf[r]; ecBuf[ecW] = s + d * ecFb; ecW = (ecW + 1) % ecBuf.size
-                s += d * echo
-            }
-            if (rev > 0f) {
-                preBuf[preW] = s; val pr = preBuf[(preW + 1) % preBuf.size]; preW = (preW + 1) % preBuf.size
-                val inp = pr * 0.3f; var acc = 0f
-                for (c in 0 until 4) {
-                    val b = combs[c]; val y = b[combI[c]]
-                    combLp[c] = y * (1 - damp) + combLp[c] * damp
-                    b[combI[c]] = inp + combLp[c] * fb; combI[c] = (combI[c] + 1) % b.size; acc += y
-                }
-                for (a in 0 until 2) { val b = aps[a]; val bo = b[apI[a]]; val y = -acc + bo; b[apI[a]] = acc + bo * 0.5f; apI[a] = (apI[a] + 1) % b.size; acc = y }
-                s = s * (1f - rev * 0.35f) + acc * rev * 0.9f
-            }
-            s *= curOut
-            if (sclip > 0f) {
-                // 软削波：t 以下线性，t..限幅阈值之间 tanh 过渡（值与斜率连续），渐近限幅阈值——后面的限幅器就很少需要动作
-                val c = limCeil; val t = c * (1f - 0.6f * sclip); val w = c - t; val a0 = abs(s)
-                if (a0 > t) { val y = t + w * tanh((a0 - t) / w); s = if (s < 0f) -y else y }
-            }
-            // 快速起音峰值限幅（约 0.5 ms 起音 / 80 ms 释放，天花板 0.9）：大增益时先把包络压住，
-            // 再过平滑软限幅；不再在 0.98 处从线性跳到 tanh（原写法 0.98→0.75 的跳变会出咔嗒）
-            val a = abs(s)
-            limEnv = if (a > limEnv) a + (limEnv - a) * limAtk else a + (limEnv - a) * limRel
-            val tg = if (limEnv > limCeil) limCeil / limEnv else 1f
-            limG = if (tg < limG) tg + (limG - tg) * limAtk else tg + (limG - tg) * limRel
-            x[i] = softClip(s * limG)
+            s = toneS(s)
+            x[i] = outS(s)
         }
         ctrlCnt = c
     }
+
+    /** 音色与空间类逐样本（低音炮、动态低音、爆音、全损、激励、电子管、压缩、合唱、回声、混响）；batch34 抽出，「只人声」与「总线」共用 */
+    private fun toneS(s0: Float): Float {
+        var s = s0
+        if (subAmt > 0f) s += sub.run(s) * subAmt * 2.5f
+        if (bass > 0f) {
+            // 动态低音：低频包络不足时最多补 +12 dB，低频已经够 / 整体太小（底噪）时不补
+            val b = bassLp2.run(bassLp.run(s))
+            val ab = abs(b); bassEnv += (ab - bassEnv) * (if (ab > bassEnv) 0.01f else 0.0005f)
+            val af = abs(s); fullEnv += (af - fullEnv) * (if (af > fullEnv) 0.01f else 0.0005f)
+            val want = if (fullEnv < 0.003f) 0f else (bass * 3f * (1f - (bassEnv / 0.25f).coerceIn(0f, 1f)))
+            bassG += (want - bassG) * 0.0005f
+            s += b * bassG
+        }
+        if (curPre > 1.01f) {                       // 爆音：硬削波
+            s *= curPre; s = if (s > 0.9f) 0.9f else if (s < -0.9f) -0.9f else s
+        }
+        if (crush > 0f) {
+            crCnt += 1f; if (crCnt >= crStep) { crCnt -= crStep; crHold = Math.round(s * crQ) / crQ }
+            s = bandLp.run(crHold)
+        }
+        if (drive > 0f) {
+            // 激励：tanh(kx)/tanh(k)（原曲线），一阶 ADAA 抗混叠。小信号（包络 < -50 dBFS，多为底噪）时改为温和的线性增益
+            // 1 + 2·drive，按包络在两者间过渡——原来底噪也被放大约 k（最高 21）倍，是「电流声」的主要来源之一
+            val k = drvK; val nk = 1f / tanh(k).coerceAtLeast(0.3f)
+            val f = lcosh(k * s) / k * nk
+            val sat = if (abs(s - drvX1) > 1e-5f) (f - drvF1) / (s - drvX1) else tanh(k * 0.5f * (s + drvX1)) * nk
+            drvX1 = s; drvF1 = f
+            val ae = abs(s); drvEnv += (ae - drvEnv) * (if (ae > drvEnv) 0.02f else 0.0004f)
+            val w = ((drvEnv - 0.0032f) / 0.0068f).coerceIn(0f, 1f)
+            s = (s * (1f + 2f * drive) * (1f - w) + sat * w) * (1f - drive * 0.3f)
+        }
+        if (tube > 0f) {
+            // 电子管：偏置的 tanh，产生偶次谐波；减去直流偏移；ADAA
+            val a = tubeA; val b = tubeB; val u = s
+            val F = lcosh(a * (u + b)) / (a * a) - tanh(a * b) / a * u
+            val y = if (abs(u - tubeX1) > 1e-5f) (F - tubeF1) / (u - tubeX1) else (tanh(a * (0.5f * (u + tubeX1) + b)) - tanh(a * b)) / a
+            tubeX1 = u; tubeF1 = F
+            s = u * (1f - tube) + y * tube * (1f + 0.6f * tube)
+        }
+        if (comp > 0f) {
+            val a = abs(s); compEnv = if (a > compEnv) atk * compEnv + (1 - atk) * a else rel * compEnv + (1 - rel) * a
+            val th = 10f.pow((-6f - 24f * comp) / 20f); val ratio = 1f + 7f * comp
+            if (compEnv > th) s *= (th * (compEnv / th).pow(1f / ratio)) / compEnv
+            // 补偿：包络低于 -50 dBFS（底噪）时逐渐不补，不再把底噪一起抬 +8 dB
+            val mk = 1f + comp * 1.5f; val w = ((compEnv - 0.0032f) / 0.0068f).coerceIn(0f, 1f)
+            s *= 1f + (mk - 1f) * w
+        }
+        if (chorus > 0f) {
+            chBuf[chW] = s
+            chPh += (0.8f * 2f * PI.toFloat() / sr); if (chPh > 2 * PI) chPh -= (2 * PI).toFloat()
+            val d1 = sr * (0.012f + 0.004f * sin(chPh)); val d2 = sr * (0.019f + 0.005f * sin(chPh + 2.1f))
+            s = s * (1f - chorus * 0.4f) + (tap(chBuf, chW, d1) + tap(chBuf, chW, d2)) * chorus * 0.45f
+            chW = (chW + 1) % chBuf.size
+        }
+        if (echo > 0f) {
+            var r = ecW - ecLen; if (r < 0) r += ecBuf.size
+            val d = ecBuf[r]; ecBuf[ecW] = s + d * ecFb; ecW = (ecW + 1) % ecBuf.size
+            s += d * echo
+        }
+        if (rev > 0f) {
+            preBuf[preW] = s; val pr = preBuf[(preW + 1) % preBuf.size]; preW = (preW + 1) % preBuf.size
+            val inp = pr * 0.3f; var acc = 0f
+            for (c in 0 until 4) {
+                val b = combs[c]; val y = b[combI[c]]
+                combLp[c] = y * (1 - damp) + combLp[c] * damp
+                b[combI[c]] = inp + combLp[c] * fb; combI[c] = (combI[c] + 1) % b.size; acc += y
+            }
+            for (a in 0 until 2) { val b = aps[a]; val bo = b[apI[a]]; val y = -acc + bo; b[apI[a]] = acc + bo * 0.5f; apI[a] = (apI[a] + 1) % b.size; acc = y }
+            s = s * (1f - rev * 0.35f) + acc * rev * 0.9f
+        }
+        return s
+    }
+
+    /** 输出级逐样本（输出增益、软削波、峰值限幅、平滑软限幅）；batch34 抽出 */
+    private fun outS(s0: Float): Float {
+        var s = s0
+        s *= curOut
+        if (sclip > 0f) {
+            // 软削波：t 以下线性，t..限幅阈值之间 tanh 过渡（值与斜率连续），渐近限幅阈值——后面的限幅器就很少需要动作
+            val c = limCeil; val t = c * (1f - 0.6f * sclip); val w = c - t; val a0 = abs(s)
+            if (a0 > t) { val y = t + w * tanh((a0 - t) / w); s = if (s < 0f) -y else y }
+        }
+        // 快速起音峰值限幅（约 0.5 ms 起音 / 80 ms 释放，天花板 0.9）：大增益时先把包络压住，
+        // 再过平滑软限幅；不再在 0.98 处从线性跳到 tanh（原写法 0.98→0.75 的跳变会出咔嗒）
+        val a = abs(s)
+        limEnv = if (a > limEnv) a + (limEnv - a) * limAtk else a + (limEnv - a) * limRel
+        val tg = if (limEnv > limCeil) limCeil / limEnv else 1f
+        limG = if (tg < limG) tg + (limG - tg) * limAtk else tg + (limG - tg) * limRel
+        return softClip(s * limG)
+    }
+
+    // ———— batch34：作用范围「总线」——同一条链拆成三段，分别作用在混音前的人声与混音后的发送总线 ————
+    // 每段自己的控制速率计数（每段每块处理同样多的样本，系数更新落在与整条链相同的样本位置上）
+    private var cntClean = 0; private var cntBus = 0; private var cntOut = 0
+
+    /** 清理类，只处理人声、在混音前：降噪（RNNoise）/ 去嗡 / 噪声门 / 低切 / AGC（AGC 在这里排在低切之后，整条链里它在去齿音之后） */
+    fun processClean(x: FloatArray, n: Int) {
+        if (!enter()) return
+        guardRn.rearmIfAsked()
+        if (!active && settled()) return
+        val audioNs = n * 1_000_000_000L / sr
+        val rnBy = guardRn.bypassed
+        if (!rnBy && (dn > 0f || rnVad != null)) {
+            val t0 = System.nanoTime()
+            if (dn > 0f) { denoise(x, n); vad = lastVad } else vadAnalyze(x, n)
+            if ((dn > 0f && rn != null) || rnVad != null) guardRn.feed(System.nanoTime() - t0, audioNs)
+        } else if (rnBy) vad = -1f
+        if (dn > 0f && !rnBy) Unit else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; dnC = 0f; java.util.Arrays.fill(dnDryPrev, 0f) }
+        var c = cntClean
+        for (i in 0 until n) {
+            if (++c >= CTRL) { c = 0; ctrlLc(false); if (agcOn) agcCtrl() }
+            var s = x[i]
+            for (k in 0 until humN) s = hum[k].run(s)
+            if (gateOn) {
+                val a = abs(if (gateHpOn) gateHp.run(s) else s); gateEnv = if (a > gateEnv) a else gateEnv * 0.9995f
+                val vOn = gateVadTh <= 0f || vad < 0f || vad >= gateVadTh
+                val vOff = gateVadTh > 0f && vad >= 0f && vad < gateVadTh * 0.5f
+                if (gateEnv > gateTh && vOn) { gateOpen = true; gateHold = gateHoldN }
+                else if (gateEnv < gateThClose || vOff) { if (gateHold > 0) gateHold-- else gateOpen = false }
+                val tgt = if (gateOpen) 1f else GATE_FLOOR
+                gateG += (tgt - gateG) * (if (tgt > gateG) gateAtk else gateRelC); s *= gateG
+            }
+            if (lcOn) s = hpf.run(s)
+            if (agcOn) {
+                agcPow += (s * s - agcPow) * agcPc
+                agcG += (10f.pow(agcDb / 20f) - agcG) * 0.002f
+                s *= agcG
+            }
+            x[i] = s
+        }
+        cntClean = c
+    }
+
+    /** 音色与空间类，作用在混音后的发送（或耳返）总线：三段 EQ、15 段 EQ（超时看门狗照常计时）、去齿音、[toneS]；不含输出级 */
+    fun processBus(x: FloatArray, n: Int) {
+        if (!enter()) return
+        val link = eqLink
+        // 耳返那份（[eqLink] = 发送那份）：15 段 EQ 跟发送那份的看门狗走——它旁路时这份也不做，恢复时清滤波器
+        val g = link?.guardEq ?: guardEq
+        if (link == null) { if (guardEq.rearmIfAsked()) for (k in 0 until EQ_N) eq[k].reset() }
+        else if (g.bypassed != linkEqBy) { linkEqBy = g.bypassed; for (k in 0 until EQ_N) eq[k].reset() }
+        if (!active && settled()) return
+        val audioNs = n * 1_000_000_000L / sr
+        val c0 = cntBus
+        var c = c0
+        for (i in 0 until n) {
+            if (++c >= CTRL) { c = 0; ctrl3(false) }
+            var s = x[i]
+            if (curLow != 0f) s = lo.run(s)
+            if (curMid != 0f) s = mid.run(s)
+            if (curHigh != 0f) s = hi.run(s)
+            x[i] = s
+        }
+        if (!g.bypassed && !eqIdle()) {
+            val t0 = System.nanoTime()
+            c = c0
+            for (i in 0 until n) {
+                if (++c >= CTRL) { c = 0; ctrlEq(false) }
+                var s = x[i]
+                for (k in 0 until EQ_N) if (curEq[k] != 0f) s = eq[k].run(s)
+                x[i] = s
+            }
+            val dt = System.nanoTime() - t0
+            // 超时旁路计时覆盖总线处理：耳返那份的耗时记到发送那份上，下一次发送那份 feed 时一起算（同一块里耳返先处理）
+            if (link != null) link.eqCarryNs += dt
+            else { val tot = dt + eqCarryNs; eqCarryNs = 0L; if (guardEq.feed(tot, audioNs)) for (k in 0 until EQ_N) eq[k].reset() }
+        } else if (link == null) eqCarryNs = 0L
+        c = c0
+        for (i in 0 until n) {
+            if (++c >= CTRL) { c = 0; ctrlPre() }
+            var s = x[i]
+            if (desAmt > 0f) {
+                val h = desHp.run(s); val ah = abs(h)
+                desEnv += (ah - desEnv) * (if (ah > desEnv) desAtk else desRel)
+                var tg = 1f
+                if (desEnv > desTh) { val over = 20f * log10(desEnv / desTh); tg = 10f.pow(-minOf(over * (0.5f + 0.4f * desAmt), 24f * desAmt) / 20f) }
+                desG += (tg - desG) * desGs
+                s -= h * (1f - desG)
+            }
+            x[i] = toneS(s)
+        }
+        cntBus = c
+    }
+
+    /** 输出级（输出增益、软削波、限幅），作用范围「总线」时放在总线最后 */
+    fun processOut(x: FloatArray, n: Int) {
+        if (!enter()) return
+        if (!active && settled()) return
+        var c = cntOut
+        for (i in 0 until n) {
+            if (++c >= CTRL) { c = 0; ctrlOut() }
+            x[i] = outS(x[i])
+        }
+        cntOut = c
+    }
+
+    /** 作用范围切换时由注入线程调：清掉滤波器 / 包络 / 限幅 / 降噪缓冲（信号换了一条，免得带着旧状态出声；合唱 / 回声 / 混响缓冲不清） */
+    fun resetState() = resetForResume()
+
+    /** 三段处理共用的开头：取新参数；kX 接管切换（与 [process] 同口径）；返回 false = 本块不处理 */
+    private fun enter(): Boolean {
+        if (box.poll(pIn)) apply(pIn)
+        val ko = kxOwns
+        if (ko != koLast) { koLast = ko; if (!ko) resetForResume() }
+        return !ko
+    }
+
+    /**
+     * 耳返那份 FxChain（作用范围「总线」时处理耳返总线，[noRn] = true）指向发送那份：15 段 EQ 共用发送那份的超时看门狗（[guardEq]），
+     * 耗时累加进 [eqCarryNs]，所以「超时自动旁路」按两条总线的总耗时判断，界面 / 日志只看到一个 15 段 EQ 看门狗。
+     */
+    @Volatile var eqLink: FxChain? = null
+    private var linkEqBy = false
+    private var eqCarryNs = 0L
 
     // ---- 输出限幅 ----
     private var limEnv = 0f; private var limG = 1f

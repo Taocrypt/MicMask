@@ -2762,6 +2762,20 @@ internal fun kxTakesFx(st: UiState) = st.kxOn && st.kxCur.isNotEmpty() && st.mix
 internal fun kxIdleByApp(st: UiState) = st.kxOn && st.kxCur.isNotEmpty() && kxFxApp(st)
 internal fun kxFxApp(st: UiState) = st.mix.getOrElse(com.taocrypt.micmask.inject.ConsoleMix.P_FX_SRC) { 0f } > 0.5f
 
+/** batch34：App 效果「作用范围」二选一（只人声 / 总线），存在调音台参数 ConsoleMix.P_FX_SCOPE，随声卡预设保存 */
+@Composable
+private fun FxScopeRow(vm: MainViewModel, st: UiState) {
+    val bus = st.mix.getOrElse(com.taocrypt.micmask.inject.ConsoleMix.P_FX_SCOPE) { 0f } > 0.5f
+    Column(Modifier.fillMaxWidth().padding(PagePad).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("作用范围"), Modifier.padding(start = 6.dp, end = 10.dp), fontSize = 13.sp)
+            KxChoice(listOf(tr("只人声"), tr("总线")), if (bus) 1 else 0, true, Modifier.weight(1f)) { vm.setFxScope(it == 1) }
+        }
+        Text(if (bus) tr("均衡、动态、音色、空间、回荡、JamesDSP、airwindows 作用在人声、伴奏、音效混合后的发送总线；清理类只处理人声，输出限幅在最后。耳返有均衡、动态、音色、空间与回荡，不含 JamesDSP 和 airwindows。")
+            else tr("App 效果只处理人声，伴奏和音效不经过效果。"), Modifier.padding(horizontal = 6.dp), fontSize = 12.sp, color = Summary)
+    }
+}
+
 /** batch33：二选一分段（字号与标签页相同；[enabled] = false 时置灰、不可点） */
 @Composable
 internal fun KxChoice(labels: List<String>, sel: Int, enabled: Boolean, modifier: Modifier = Modifier, onSel: (Int) -> Unit) {
@@ -3133,6 +3147,8 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
         }
         // batch34：效果来源选 kX 机架（且 kX 在跑）时 App 效果器整块不显示，参数原样保留
         val kxOwn = kxTakesFx(st)
+        // batch34 第三条：App 效果卡片组最上方「作用范围」（选 kX 机架时随 App 效果一起隐藏）
+        if (!kxOwn) FxScopeRow(vm, st)
         if (!kxOwn) ModCard(modClean.title, if (p[FxChain.P_DENOISE] > 0f) tr("+10 ms") else tr("0 ms"), modClean.isOn(p), { vm.setFxModule(modClean.idxs, it, modClean.defaults) },
             autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_RNNOISE != 0) {
             KnobRow(vm, st, listOf(ctlDenoise, ctlHum, ctlGate))

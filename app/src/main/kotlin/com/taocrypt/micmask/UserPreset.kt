@@ -68,6 +68,7 @@ data class UserPreset(val name: String, val mode: Int, val semis: Float, val fx:
  * - [mix]（test13）：调音台各通道 / 总线推子、静音、伴奏对齐微调（ConsoleMix.P_*）；旧预设没有 → null，套用时调音台保持不变。伴奏来源与文件不进预设。
  * - [aw]（feat/airwindows）：声卡 airwindows 插槽，0–8 个（AwCfg.toJson：{"v":2,"slots":[{"id":编号,"fx":效果原名,"on":开关,"p":[参数 0..1…]}…]}；旧 v1 固定 3 项照常可读）；旧预设没有 → null，套用时清空。
  * - [files]：引用的外部文件（kX 机架 .kxrack、Liveprog 脚本），打包 .mvscp 时放进 files/，文本码里只留名字与 sha256。
+ * - [fxScope]（batch34）：App 效果作用范围（[SCOPE_VOICE] 只人声 / [SCOPE_BUS] 总线）；只在为总线时写 "fxScope":1，旧预设 / 旧分享码没有这个键 = 只人声，旧版本读新码时忽略。
  */
 data class CardExtra(
     val modBak: Map<String, String> = emptyMap(),
@@ -77,9 +78,11 @@ data class CardExtra(
     val files: List<ExtFile> = emptyList(),
     val mix: List<Float>? = null,
     val aw: String? = null,
+    val fxScope: Int = SCOPE_VOICE,
 ) {
     fun toMap(): LinkedHashMap<String, Any?> = linkedMapOf<String, Any?>("modBak" to LinkedHashMap(modBak), "jdsp" to jdsp?.let { SkinJson.parse(it, 8, BIG) },
-        "kxOn" to kxOn, "kx" to kx?.toMap(), "files" to files.map { it.toMap() }).also { m -> mix?.let { m["mix"] = it.map { v -> v.toDouble() }; m["mixV"] = MIX_V }; aw?.let { m["aw"] = SkinJson.parse(it, 8, BIG) } }
+        "kxOn" to kxOn, "kx" to kx?.toMap(), "files" to files.map { it.toMap() }).also { m -> mix?.let { m["mix"] = it.map { v -> v.toDouble() }; m["mixV"] = MIX_V }; aw?.let { m["aw"] = SkinJson.parse(it, 8, BIG) }
+            if (fxScope == SCOPE_BUS) m["fxScope"] = SCOPE_BUS }
 
     /** 文本码用：去掉 Liveprog 正文（只留名字，sha256 在 files 里） */
     fun forText(): CardExtra = copy(jdsp = jdsp?.let { stripLive(it) })
@@ -89,6 +92,7 @@ data class CardExtra(
 
     companion object {
         val DEFAULT = CardExtra()
+        const val SCOPE_VOICE = 0; const val SCOPE_BUS = 1
         const val KIND_KX = "kx"
         const val KIND_LIVE = "liveprog"
         fun fromMap(o: Map<String, Any?>): CardExtra = CardExtra(
@@ -99,6 +103,7 @@ data class CardExtra(
             (o["files"] as? List<*>).orEmpty().mapNotNull { com.taocrypt.micmask.skin.J.obj(it)?.let { m -> ExtFile.fromMap(m) } },
             (o["mix"] as? List<*>)?.let { l -> mixFrom(l).let { m -> if (((o["mixV"] as? Number)?.toInt() ?: 0) >= MIX_V) m else migrateSfxMon(m) } },
             (o["aw"] as? Map<*, *>)?.let { Jc.str(it) },
+            if ((o["fxScope"] as? Number)?.toInt() == SCOPE_BUS) SCOPE_BUS else SCOPE_VOICE,
         )
         /** 调音台参数版本：20 = test20 起音效送耳返默认 0 dB。没有这个键的是旧预设（test13–test19 保存） */
         const val MIX_V = 20
