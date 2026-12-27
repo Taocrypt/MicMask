@@ -678,30 +678,51 @@ class InjectorService : Binder {
     /**
      * 伴奏对齐控制线程（有伴奏来源时运行，每 100 ms）：发送总线伴奏延后 = 人声链路延迟（[latencyParts] 各项：采集块 + 麦克风积压 + AI 块 + 输出缓冲 + 采集硬件）
      * + 导入文件时耳返排队（用户从耳返听到伴奏的时刻）+ 手动微调。取近 1 s 平均，变化 ≥ 5 ms 才更新（避免输出缓冲锯齿来回跳）。
+     * batch30：AI 块延迟一次变化超过 40 ms（退档 / 恢复、AI 开始 / 结束）或输出缓冲被裁掉超过 40 ms 时一次切到新值（[AccAlign]），
+     * ConsoleMix 在一块 10 ms 内交叉淡化换读点；小幅变化照旧平均。裁掉量 = 输出缓冲裁剪 [outCutS] + 麦克风积压裁剪（micRing.trimmedSamples）。
      */
     private fun accCtlEnsure() {
         if (accSrc == 0 || accCtlThread?.isAlive == true) return
         accCtlThread = Thread({
-            val win = IntArray(10); var wn = 0; var wi = 0
+            val al = AccAlign(SR)
             while (accSrc != 0) {
                 if (accSrc == 1) runCatching { accCapWatch() }.onFailure { slog('W', "伴奏抓取方式切换出错", it) }
                 if (accSrc == 1) runCatching { accMonOnlyTick() }.onFailure { slog('W', "伴奏只进耳返切换出错", it) }
                 val parts = runCatching { latencyParts() }.getOrNull()
                 if (parts != null && accTap.on) accRecDelayS = accRecDelayMs(parts) * SR / 1000
                 if (parts != null) {
-                    var ms = 0; for (v in parts) if (v > 0) ms += v
-                    var s = ms * SR / 1000
+                    // parts = [采集块, 麦克风积压, AI 块, 输出缓冲, 采集硬件]：0/2/4 是结构项，1/3（+ 耳返排队）是波动项
+                    val stepMs = maxOf(0, parts[0]) + maxOf(0, parts[2]) + maxOf(0, parts[4])
+                    val noisyMs = maxOf(0, parts[1]) + maxOf(0, parts[3])
+                    var noisy = noisyMs * SR / 1000
                     val mq = monQueuedS
-                    if (accSrc == 2 && mq > 0) s += mq
-                    win[wi] = s; wi = (wi + 1) % win.size; if (wn < win.size) wn++
-                    var sum = 0L; for (k in 0 until wn) sum += win[k]
-                    val want = (sum / wn).toInt() + console.trimSamples()
-                    val t = maxOf(0, want)
-                    if (kotlin.math.abs(t - console.targetDelay) >= SR / 200) console.targetDelay = t
+                    if (accSrc == 2 && mq > 0) noisy += mq
+                    val cur = console.targetDelay
+                    val t = al.step(stepMs * SR / 1000, noisy, outCutS + micRing.trimmedSamples, console.trimSamples(), cur)
+                    if (t >= 0) {
+                        console.targetDelay = t
+                        if (al.jumpReason != AccAlign.R_NONE) accJumpLog(al, cur, t)
+                    }
                 }
                 try { Thread.sleep(100) } catch (_: InterruptedException) { break }
             }
         }, "micmask-acc-ctl").apply { isDaemon = true; start() }
+    }
+
+    /** 对齐目标一次切换的日志：每 2 s 最多一行，期间被省掉的次数记在下一行 */
+    private var accJumpLogNs = 0L
+    private var accJumpSkipped = 0
+    private fun accJumpLog(al: AccAlign, from: Int, to: Int) {
+        val now = System.nanoTime()
+        if (accJumpLogNs != 0L && now - accJumpLogNs < 2_000_000_000L) { accJumpSkipped++; return }
+        accJumpLogNs = now
+        val why = buildString {
+            if (al.jumpReason and AccAlign.R_STEP != 0) append("AI 块延迟项 ${al.stepFrom * 1000 / SR}ms 变为 ${al.stepTo * 1000 / SR}ms")
+            if (al.jumpReason and AccAlign.R_CUT != 0) { if (isNotEmpty()) append("，"); append("积压裁掉 ${al.cutS * 1000 / SR}ms") }
+        }
+        val sk = if (accJumpSkipped > 0) "（前 2 s 内另有 $accJumpSkipped 次未记）" else ""
+        accJumpSkipped = 0
+        slog('I', "伴奏对齐：目标从 ${from * 1000 / SR}ms 一次切到 ${to * 1000 / SR}ms（$why）$sk")
     }
 
     companion object {
@@ -5591,6 +5612,7 @@ class InjectorService : Binder {
                         if (why == null) {
                             val removed = if (bufferedAi) trimQuietHead(keep, minOf(blkS, obNow - keep)) else outRing.trimTo(keep, obNow - keep)
                             if (bufferedAi) rvcValley.trimmed(removed)
+                            if (removed > 0) outCutS += removed
                             joinArm = removed > 0
                             if (quietOk && removed > 0) openAggrNs = nowRd
                             slog('I', "目标开麦：裁掉旧积压 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms（近 1 s 谷底 ${valley * 1000 / SR}ms；$rule）")
@@ -5606,6 +5628,7 @@ class InjectorService : Binder {
                         if (keep < obNow) {
                             val removed = if (bufferedAi) trimQuietHead(keep, minOf(blkS, obNow - keep)) else outRing.trimTo(keep, obNow - keep)
                             if (bufferedAi) rvcValley.trimmed(removed)
+                            if (removed > 0) outCutS += removed
                             if (linkRx && removed > 0) { joinArm = true; rxTrimS += removed.toLong() }   // 有声段也会裁：下一帧开头 5 ms 平滑接上
                             if (bufferedAi && removed > 0 && lastQuietTrim) joinArm = true                 // 裁的是底噪不是纯 0：下一帧平滑接上
                             // after-211：开头不是安静段裁不动时，每 5 s 最多记一条（以前每 10 ms 一条「丢掉 0ms」刷屏）
@@ -5632,6 +5655,7 @@ class InjectorService : Binder {
                         if (keep < obNow) {
                             val removed = if (bufferedAi) trimQuietHead(keep, obNow - keep) else outRing.trimTo(keep, obNow - keep)
                             if (bufferedAi) rvcValley.trimmed(removed)
+                            if (removed > 0) outCutS += removed
                             if (bufferedAi && removed > 0 && lastQuietTrim) joinArm = true
                             if (removed > 0) {
                                 slog('I', "输出缓冲收回：近 1 s 谷底 ${valley * 1000 / SR}ms 高于目标 ${floor * 1000 / SR}ms（预缓冲 ${livePrimeMs}ms），静音段丢掉 ${removed * 1000 / SR}ms，剩 ${outRing.size() * 1000 / SR}ms")
@@ -6499,6 +6523,9 @@ class InjectorService : Binder {
         java.io.File("/proc/self/status").readLines().first { it.startsWith("VmRSS") }.filter { it.isDigit() }.toInt() / 1024
     }.getOrDefault(-1)
 
+    private val aiLat = AiLatHold()
+    /** batch30：输出缓冲（outRing）在 AI 播放循环里被裁掉的累计样本数（伴奏对齐控制线程据此判断大跳变）；音频线程写 */
+    @Volatile private var outCutS = 0L
     /**
      * 悬浮调音台的端到端处理延迟（ms）：[采集块（实测配置 10 ms）, 麦克风积压（实测）, AI 块（约：块长 + 交叉淡化；非 AI 为 -1）,
      * 输出缓冲（实测，注入环形缓冲当前深度）, 采集硬件（约，固定估 10 ms）]。kX 级逐样本处理不增加延迟（0 ms）。
@@ -6508,7 +6535,10 @@ class InjectorService : Binder {
         val micMs = runCatching { micRing.size() * 1000 / SR }.getOrDefault(0)
         val outMs = runCatching { outRing.size() * 1000 / SR }.getOrDefault(0)
         val e = engine
-        val ai = if (e != null && liveRvcHere && engineState == "运行") runCatching { e.BLOCK * 10 + com.taocrypt.micmask.LiveRvc.XF_FR * 10 }.getOrDefault(-1) else -1
+        val run = e != null && liveRvcHere && engineState == "运行"
+        val now = if (run) runCatching { e.BLOCK * 10 + com.taocrypt.micmask.LiveRvc.XF_FR * 10 }.getOrDefault(-1) else -1
+        // batch30：引擎重载 / 冷启动等非运行态沿用上次的 AI 项，直到恢复运行或离开 AI 模式
+        val ai = aiLat.value(running && liveExternal && liveRvcHere, run, now)
         return intArrayOf(blk, micMs, ai, outMs, 10)
     }
 

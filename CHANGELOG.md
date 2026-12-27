@@ -6,6 +6,8 @@
 
 ## [未发布]
 
+## [3.0.1-alpha.4] - 2026-12-27
+
 - 虚拟声卡「高级」卡新增「airwindows 效果」分组：按需添加插槽（最多 8 个，可删除、按住 ≡ 拖动排序，平时折叠、打开时自动展开参数）按顺序串联，接在 JamesDSP 之后、其后再过一次输出限幅，内置 23 个 airwindows 人声效果（磁带 ToTape9 / TapeHack2、调音台 ConsoleMC / ConsoleLA、温暖 PurestWarm3 / Sweeten / Inflamer / SingleEndedTriode / Tube2、压缩 Pyewacket / BeziComp、空气感 Air4、去齿音 DeBess、混响 kPlate140 / VerbTiny / ClearCoat / kStation、距离感 Distance3、削波修复 AQuickVoiceClip、合唱 TakeCare、变调 GlitchShifter、低保真 Pockey2 / XBandpass），每个效果带中文说明，参数用插件自带的名称与数值；声卡预设和分享码会保存插槽设置，旧预设套用时插槽清空。手机处理不过来时只自动暂停最后打开的那个插槽（开关关掉并在卡片顶部提示耗时与恢复方法），不再整组跳过。效果源码来自 airwindows（Chris Johnson，MIT）与 airwin2rack（baconpaul，MIT），编成单独的原生库，加载失败时这一组不显示、声卡照常工作。「高级」卡末尾说明改为「JamesDSP 引擎接在 kX 机架之后、airwindows 效果之前」。
 - airwindows 效果新增 61 个（共 84 个）：播客压缩 Podcast、播客压缩豪华版 PodcastDeluxe、黄油压缩 2 ButterComp2、Vari-Mu 压缩 VariMu、Pop 压缩 2 Pop2、渐强 Swell、瞬态塑形 Point、压缩饱和器 Compresaturator、饱和限幅 BlockParty、快速噪声门 DigitalBlack、倾斜均衡 ToneSlant、频段隔离 3 Isolator3、Baxandall 高低音 2 Baxandall2、顺滑三段均衡 3 SmoothEQ3、清晰三段均衡 Hull2、共鸣峰均衡 ResEQ2、共振低通 Aura、Y 带通滤波 YBandpass、Z 区域滤波 2 ZRegion2、回声室 Chamber、Verbity 混响 Verbity、超轻混响 2 Ultralight2、口袋混响 PocketVerbs、MV2 混响 MV2、无限混响 2 Infinity2、磁带回声 2 TapeDelay2、变调回声 PitchDelay、纯净回声 PurestEcho、自动双轨 ADT、颤音 Vibrato、合唱合奏 ChorusEnsemble、融化 Melt、合奏 Ensemble、氛围质感 Hombre、电子管颤音 Tremolo、方波颤音 TremoSquare、电子管 Tube、纯净驱动 PurestDrive、螺旋饱和 2 Spiral2、密度 3 Density3、Mojo 饱和 Mojo、聚焦 Focus、线圈 2 Coils2、级间变压器 Interstage、调音台通道 9 Channel9、调音台 4 Desk4、电子管调音台 TubeDesk、杜比味 3 Dubly3、去嘶声 DeHiss、音箱模拟 2 Cabs2、主音音箱 LeadAmp、狼机器人 Wolfbot、粗糙变调 PitchNasty、剪影噪声 Silhouette、全波整流 Gringer、特斯拉线圈 Nikola、波形折叠 2 Fracture2、瓦解 Disintegrate、降分辨率 4 DeRez4、降分辨率 5 DeRez5、比特闪烁 BitGlitter。选择效果的弹窗加了搜索框（右边的方形图标按钮一键全部展开 / 全部折叠，两者同高 44dp），分类可点标题折叠 / 展开，「修复」排第一个、「明亮 / 去齿音」排最后（新增「均衡 / 滤波」「延迟 / 回声」「调制 / 合唱」「音箱 / 失真」「怪声 / 变调」分类，「性格压缩」改名「压缩 / 动态」），较耗算力的效果（ToTape9、口袋混响、合奏、主音音箱、比特闪烁）标「较耗算力」。ButterComp2 / VariMu 的噪声计数整型溢出、Swell 长时间低于门限时的次正规数各做了最小修补；效果输出的次正规数直接置 0；抖动快算对「输出恰为 0」的情况也走快速路径（逐位等价）。Creature 未纳入（Depth 调高时静音也会自激出很大声音，且很耗算力）。
 - 关于页、README、NOTICE 的参考项目 / 第三方声明里，airwindows、airwin2rack 排到 libjamesdsp、RootlessJamesDSP 之前。
@@ -20,6 +22,9 @@
 - 伴奏抓取：修复部分小米 HyperOS（Android 15）上抓取一直是空的却显示「抓取中」：系统没真正开始录这一路时，读取一直返回 0 帧，现在连续 1 秒读不到就换 shell 归属的录音再开一次，仍不行就显示「抓取失败：抓取没开起来」；Quve 方式读不到帧也计入「有媒体在播放却 3 秒全静音」。自动模式两种方式都失败时伴奏卡提示「本机不支持抓取，请用导入」。日志在开始抓取时记录录音状态、归属 uid / 包名和系统录音列表里有没有这一路，没进录音态时附上系统音频日志。
 - AI 变声绑大核：系统临时暂停某个大核（如天玑机型的超大核）时，不再从第二次开始整段改成不绑核，而是绑在其余可用的大核上；恢复线程原设置时读回少了被暂停的核也算成功。性能测试的线程寻优按硬件全部大核算候选上限（以前被暂停的核没数进去，线程候选只剩 1/2）；当前线程设置超出上限时按引擎实际会用的线程测基线（以前直接当作极慢，任何候选都会被采用），寻优结果比主测速慢就不采用。
 - 修复个别手机一打开就闪退（应用数据目录里 WorkManager 数据库文件权限坏了，多见于重装后用备份工具恢复数据）：MicMask 不用的 WorkManager 不再在启动时自动初始化，按需初始化出错也只记日志；启动时发现这个数据库读不了就删掉重建，删不掉在首页提示「数据目录异常，请清除数据或重装」。
+- 伴奏「播放器卡片」抓取播放：「播放模式」「播放列表」在没有向系统公开这两项的音乐 App 上（实测酷狗音乐概念版、波点音乐）不再看起来能点却没反应：播放器没声明支持切换循环 / 随机、也没有自己的播放模式按钮时按钮变灰，并提示「这个播放器没有向系统提供播放模式控制」；没公开队列时提示「这个播放器没有向系统提供播放列表」。声明了支持的播放器，切换后读回确认，没跟着变就置灰提示，不再每点一次都退回「顺序播放」只发同一条命令；能认出播放器自己的播放模式按钮时改用它切换。日志新增每个播放器的能力行（声明的动作、自定义动作名、队列有没有、循环 / 随机读回）和播放模式 / 队列命令的发送记录。
+- AI 变声页「后期效果」下加一句说明：调音台、伴奏（导入与抓取）、伴奏延迟对齐和耳返在 AI 变声下本来就生效，不必选「虚拟声卡」；选「虚拟声卡」额外加上 kX、JamesDSP、airwindows 与伴奏送 FX 总线。伴奏延迟对齐更平滑：AI 自动退档 / 恢复改块长、输出缓冲或麦克风积压一次裁掉 40 ms 以上时，发送里伴奏的延后量一次切到新值（10 ms 内平滑换读点），不再在 1 秒内分十来步跳；AI 模型重新加载、冷启动时沿用上次的 AI 延迟，伴奏不再先提前再拉回。
+- 修复套用旧的声卡预设 / 分享码 / .mvscp 后变声中本机听不到音效：旧版保存的调音台参数里「音效送耳返」是当时的默认 -60 dB（= 关），读入时改成 0 dB（与设置里的一次性迁移同口径），调过的其他值保留；新保存的预设带调音台参数版本号。
 
 ## [3.0.1-alpha.3] - 2026-12-26
 

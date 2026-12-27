@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.taocrypt.micmask.AccMeta
 import com.taocrypt.micmask.Lyrics
 import com.taocrypt.micmask.MainViewModel
+import com.taocrypt.micmask.PlayCap
 import com.taocrypt.micmask.PlayMode
 import com.taocrypt.micmask.PlayerHub
 import com.taocrypt.micmask.UiState
@@ -401,8 +402,7 @@ internal fun CapturePlayer(vm: MainViewModel, appLabel: (String) -> String) {
         cap == null || !cap.connected -> null
         n == null -> tr("在音乐 App 里开始播放后这里会显示歌曲信息；读不到媒体会话时，播放键改发系统媒体键，拖动进度、播放模式和播放列表不可用。")
         dump -> tr("没能接入这个播放器的媒体会话，只读到歌曲信息：播放键发系统媒体键，拖动进度、播放模式和播放列表不可用。")
-        cap.mode != PlayMode.UNKNOWN && !cap.modeReal -> tr("这个播放器不公开当前播放模式，按钮显示的是上次切换的模式。")
-        else -> null
+        else -> capNote(cap, n)
     }
     val ref = n?.let { PlayerHub.TrackRef(1, it.pkg, title0, artist0, it.album, it.durMs) }
     androidx.compose.runtime.SideEffect { PlayerHub.track(ref, carLines = cap?.carLyric == true, ext = cap?.extLyrics) }
@@ -412,13 +412,32 @@ internal fun CapturePlayer(vm: MainViewModel, appLabel: (String) -> String) {
             canPrev = n == null || n.can(MediaNow.A_PREV) || n.actions == 0L, canNext = n == null || n.can(MediaNow.A_NEXT) || n.actions == 0L,
             canSeek = n != null && !dump && n.can(MediaNow.A_SEEK), enabled = cap?.connected == true, note = note,
             queue = if (dump) null else q?.items?.map { QItem(it.id, it.title, it.sub) }, queueCur = q?.activeId ?: -1,
-            mode = cap?.mode ?: PlayMode.UNKNOWN, modeOk = n != null && !dump, posKnown = n != null && n.posMs >= 0, lyricKey = ref?.stateKey.orEmpty()),
+            mode = cap?.mode ?: PlayMode.UNKNOWN, modeOk = n != null && !dump && cap.modeKind != PlayCap.NONE, posKnown = n != null && n.posMs >= 0, lyricKey = ref?.stateKey.orEmpty()),
         PlayerActions(
             pos = { PlayerHub.cap.value?.now?.posNow(android.os.SystemClock.elapsedRealtime()) ?: 0L },
             onPrev = { PlayerHub.ctl(MediaCmd.PREV) }, onToggle = { PlayerHub.ctl(MediaCmd.TOGGLE) }, onNext = { PlayerHub.ctl(MediaCmd.NEXT) },
             onSeek = { PlayerHub.ctl(MediaCmd.SEEK, it) }, onQueue = { PlayerHub.ctl(MediaCmd.QUEUE, it) },
             onMode = { PlayerHub.cycleMode() }),
         if (cap?.carLyric == true) cap.carLines else null)
+}
+
+/**
+ * 抓取播放的提示行：播放器没有向系统提供播放列表 / 播放模式控制时说明按钮为什么灰（系统层拿不到，只能在播放器里操作）；
+ * 播放模式发了没响应的单独说；能切但读不到当前模式的沿用原提示。
+ */
+internal fun capNote(cap: PlayerHub.Cap, n: com.taocrypt.micmask.inject.MediaNow): String? {
+    val noQ = cap.queue?.items.isNullOrEmpty()
+    val noMode = cap.modeKind == PlayCap.NONE
+    return when {
+        noMode && cap.modeDeaf && noQ -> tr("这个播放器没有响应播放模式切换，也没有提供播放列表，请在播放器里操作。")
+        noMode && cap.modeDeaf -> tr("这个播放器没有响应播放模式切换，请在播放器里切换。")
+        noMode && noQ -> tr("这个播放器没有向系统提供播放列表和播放模式控制，这两个按钮用不了，请在播放器里操作。")
+        noMode -> tr("这个播放器没有向系统提供播放模式控制，请在播放器里切换。")
+        noQ -> tr("这个播放器没有向系统提供播放列表。")
+        cap.modeKind == PlayCap.CUSTOM && cap.mode == PlayMode.UNKNOWN -> tr("播放模式按这个播放器自己的档位切换，每点一次切到下一档。")
+        cap.mode != PlayMode.UNKNOWN && !cap.modeReal && cap.modeKind == PlayCap.STD && n.repeat < 0 -> tr("这个播放器不公开当前播放模式，按钮显示的是上次切换的模式。")
+        else -> null
+    }
 }
 
 /**

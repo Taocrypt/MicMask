@@ -131,3 +131,49 @@ object CompatSess {
     const val TX_GET_REPEAT = 37
     const val TX_GET_SHUFFLE = 47
 }
+
+/**
+ * 播放器能力诊断行（纯逻辑，JVM 单测 MediaSigTest）：每个播放器声明的动作、自定义动作名、队列有没有、循环 / 随机回读。
+ * 用来判断播放模式 / 播放列表按钮为什么用不了：没声明 SET_REPEAT_MODE / SET_SHUFFLE_MODE、队列为 null（播放器没设置）等都是播放器没向系统公开。
+ */
+object MediaCaps {
+    private val NAMES = listOf(1L to "停止", 2L to "暂停", 4L to "播放", 16L to "上一首", 32L to "下一首", 256L to "拖动", 512L to "播放/暂停",
+        4096L to "切队列项", (1L shl 18) to "设循环", (1L shl 21) to "设随机", (1L shl 19) to "设随机(旧)")
+
+    /** [qSize] = 队列项数，-1 = 队列为 null（播放器没设置） */
+    fun describe(pkg: String, actions: Long, custom: List<Pair<String, String>>, qSize: Int, activeId: Long, rep: Int, shf: Int): String {
+        val has = NAMES.filter { actions and it.first != 0L }.joinToString(" ") { it.second }
+        val miss = listOf((1L shl 18) to "设循环", (1L shl 21) to "设随机").filter { actions and it.first == 0L }.joinToString("、") { it.second }
+        val ca = if (custom.isEmpty()) "无" else custom.take(12).joinToString("；") { "${it.first.take(60)}「${it.second.take(20)}」" }
+        val q = when { qSize < 0 -> "null（播放器没设置队列）"; qSize == 0 -> "0 项（空队列）"; else -> "$qSize 项（当前 id $activeId）" }
+        return "播放器卡片：$pkg 能力：动作 0x${java.lang.Long.toHexString(actions)}［${has.ifEmpty { "无" }}］" +
+            (if (miss.isNotEmpty()) "，没声明 $miss" else "") + "；自定义动作 ${custom.size} 个：$ca；队列 $q；循环回读 $rep、随机回读 $shf"
+    }
+
+    /** 判断变化用的签名（不含当前 id，免得每首歌都记） */
+    fun sig(actions: Long, custom: List<Pair<String, String>>, qSize: Int, rep: Int, shf: Int): String =
+        "$actions|${custom.joinToString(",") { it.first + "=" + it.second }}|${if (qSize < 0) -1 else if (qSize == 0) 0 else 1}|$rep|$shf"
+}
+
+/** 按包名记「变了才记」的诊断行，限频：同一包名至少隔 [perPkgMs]，所有包名合计每分钟最多 [perMin] 行 */
+class CapLog(private val perPkgMs: Long = 20_000, private val perMin: Int = 20) {
+    private val last = HashMap<String, Pair<String, Long>>()
+    private var winAt = 0L; private var winN = 0
+    /** 要不要记这一行（记了就更新状态）；[now] = elapsedRealtime */
+    @Synchronized fun allow(pkg: String, sig: String, now: Long): Boolean {
+        val p = last[pkg]
+        if (p != null && (p.first == sig || now - p.second < perPkgMs)) return false
+        if (now - winAt >= 60_000) { winAt = now; winN = 0 }
+        if (winN >= perMin) return false
+        winN++
+        if (last.size > 32) last.clear()
+        last[pkg] = sig to now
+        return true
+    }
+    /** 不按签名、只限频（控制命令日志）：每分钟最多 [perMin] 行 */
+    @Synchronized fun rate(now: Long): Boolean {
+        if (now - winAt >= 60_000) { winAt = now; winN = 0 }
+        if (winN >= perMin) return false
+        winN++; return true
+    }
+}

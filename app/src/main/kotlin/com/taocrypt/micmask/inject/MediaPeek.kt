@@ -37,6 +37,8 @@ import java.lang.reflect.Method
 class MediaPeek(private val ctx: () -> Context?, private val am: () -> AudioManager?, private val sh: (String) -> String, private val log: (Char, String) -> Unit) {
     private var artKey = ""; private var artHash = 0; private var artJpeg: ByteArray? = null
     private val once = OnceLog(log)
+    /** 每个播放器的能力诊断行（变了才记、限频）与控制命令日志（限频） */
+    private val capLog = CapLog(); private val ctlLog = CapLog(perMin = 20)
     @Volatile private var inited = false
 
     private fun ensureInit() {
@@ -202,6 +204,10 @@ class MediaPeek(private val ctx: () -> Context?, private val am: () -> AudioMana
         val (rep, shf) = compatModes(mc)
         val lx = lyricExt(md)
         reply.writeInt(rep); reply.writeInt(shf); reply.writeString(lx?.second.orEmpty()); reply.writeInt(MediaNow.VIA_API)
+        val cpairs = ca.map { it.action to it.name?.toString().orEmpty() }
+        val qn = q?.size ?: -1
+        if (capLog.allow(mc.packageName, MediaCaps.sig(ps?.actions ?: 0L, cpairs, qn, rep, shf), SystemClock.elapsedRealtime()))
+            log('I', MediaCaps.describe(mc.packageName, ps?.actions ?: 0L, cpairs, qn, active, rep, shf))
         if (lx != null) once.note("lyrkey|${mc.packageName}|${lx.first}", true, "播放器卡片：${mc.packageName} 元数据里有歌词扩展键 ${lx.first}（${if (lx.second.contains('\n')) "整篇" else "单句"}）")
         once.note("snap|${mc.packageName}", true, "播放器卡片：${mc.packageName} 首个快照：标题${if (s(MediaMetadata.METADATA_KEY_TITLE).isEmpty()) "无" else "有"}、歌手${if (s(MediaMetadata.METADATA_KEY_ARTIST).isEmpty()) "无" else "有"}、" +
             "时长 ${dur / 1000} s、状态 ${ps?.state ?: -1}、位置${if ((ps?.position ?: -1L) < 0) "无" else "有"}、封面${if (bmp == null) "无" else " ${bmp.width}x${bmp.height}"}、" +
@@ -246,6 +252,13 @@ class MediaPeek(private val ctx: () -> Context?, private val am: () -> AudioMana
                     else -> return MediaCmd.VIA_FAIL
                 }
             }.onFailure { log('W', "播放器卡片：${mc.packageName} 控制 $cmd 失败：${it.message}") }.isSuccess
+            if (ok && cmd >= MediaCmd.QUEUE && ctlLog.rate(SystemClock.elapsedRealtime())) log('I', "播放器卡片：${mc.packageName} 已发 " + when (cmd) {
+                MediaCmd.QUEUE -> "切到队列项 id $arg（skipToQueueItem）"
+                MediaCmd.CUSTOM -> "自定义动作 $sArg"
+                MediaCmd.REPEAT -> "循环 $arg（兼容动作 SET_REPEAT_MODE）"
+                MediaCmd.SHUFFLE -> "随机 $arg（兼容动作 SET_SHUFFLE_MODE）"
+                else -> "命令 $cmd"
+            } + "，声明的动作 0x${java.lang.Long.toHexString(runCatching { mc.playbackState?.actions ?: 0L }.getOrDefault(0L))}")
             if (ok) return MediaCmd.VIA_SESSION
         }
         // 以下只有媒体键类命令能兜底；拖动进度、切队列、循环 / 随机、自定义动作必须有会话

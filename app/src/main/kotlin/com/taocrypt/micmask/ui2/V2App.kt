@@ -1197,6 +1197,8 @@ private fun AiPostFxBody(vm: MainViewModel, st: UiState) {
         if (g != null) Text(tr("所选来源开着噪声门（{0} dB），可能切掉字尾。", fmtSigned(g)),
             fontSize = 12.sp, color = MiuixTheme.colorScheme.error, modifier = Modifier.padding(top = 2.dp))
     }
+    // batch30：调音台、伴奏、伴奏对齐、耳返走的是同一条混音链，跟后期效果选什么无关（用户以为要选「虚拟声卡」才能用伴奏对齐）
+    Text(tr("调音台（发送 / 耳返总线、推子、M、闪避）、伴奏（导入与抓取）、伴奏延迟对齐和耳返在 AI 变声下都生效，不必把后期效果选「虚拟声卡」；选「虚拟声卡」额外加上 kX、JamesDSP、airwindows 与伴奏送 FX 总线。"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 2.dp))
     Text(tr("普通模式和传音「为对方变声」不支持。"), fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 2.dp))
 }
 

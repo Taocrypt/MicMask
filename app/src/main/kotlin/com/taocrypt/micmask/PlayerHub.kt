@@ -37,7 +37,9 @@ object PlayerHub {
               val carLyric: Boolean, val carLines: List<String>, val realTitle: String, val at: Long,
               val realArtist: String = "", val carSeq: Int = 0, val extLyrics: Lyrics? = null, val mode: Int = PlayMode.UNKNOWN, val modeReal: Boolean = false,
               /** [realTitle] 已按车载歌词规则定好（可能为空 = 拿不到真歌名，只显示歌手），界面不要再回退到原始 TITLE */
-              val titleFixed: Boolean = false)
+              val titleFixed: Boolean = false,
+              /** 播放模式怎么切（[PlayCap.NONE] 不支持 = 按钮置灰 / [PlayCap.STD] / [PlayCap.CUSTOM]）；[modeDeaf] = 发过标准命令播放器没响应 */
+              val modeKind: Int = PlayCap.NONE, val modeDeaf: Boolean = false)
 
     class TrackRef(val src: Int, val id: String, val title: String, val artist: String, val album: String, val durMs: Long, val accId: String = "") {
         val key: String get() = LyricStore.key(title, artist)
@@ -178,12 +180,10 @@ object PlayerHub {
                 val sk = m.pkg + "|" + qa + "|" + (m.durMs / 2000) + "|" + m.title
                 if (ext != null) { extKeepKey = sk; extKeep = ext } else if (sk == extKeepKey && !lyr) ext = extKeep
                 saveHint()
-                val real = PlayMode.fromSession(m.repeat, m.shuffle)
-                if (real != PlayMode.UNKNOWN) sentMode.remove(m.pkg)
-                val mode = if (real != PlayMode.UNKNOWN) real else sentMode[m.pkg] ?: PlayMode.UNKNOWN
+                val (mode, modeReal, kind) = modeOf(m, now)
                 _cap.value = Cap(m, art, queue, false, true, lyr, ArrayList(car.lines), if (ext != null) m.title else car.realTitle, now,
-                    realArtist = if (ext != null) m.artist else car.realArtist, carSeq = car.seq, extLyrics = ext, mode = mode, modeReal = real != PlayMode.UNKNOWN,
-                    titleFixed = ext == null && car.titleFixed)
+                    realArtist = if (ext != null) m.artist else car.realArtist, carSeq = car.seq, extLyrics = ext, mode = mode, modeReal = modeReal,
+                    titleFixed = ext == null && car.titleFixed, modeKind = kind, modeDeaf = deaf.containsKey(m.pkg))
             }
         }
     }
@@ -206,16 +206,73 @@ object PlayerHub {
 
     /** 读不到真实模式的播放器：上次发出的播放模式（按包名） */
     private val sentMode = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** 发了标准命令、等回读校验的：包名 → (发出的模式, 发出时间, 发出前回读的 repeat / shuffle) */
+    private class Pending(val mode: Int, val at: Long, val rep: Int, val shf: Int)
+    private val pending = java.util.concurrent.ConcurrentHashMap<String, Pending>()
+    /** 发了标准命令回读没变的播放器：包名 → 当时的 actions（actions 变了再给一次机会；App 进程内有效） */
+    private val deaf = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    /** 抓取播放：播放模式切到下一档（列表循环、单曲循环、随机播放、顺序播放），发 SET_REPEAT_MODE + SET_SHUFFLE_MODE 组合 */
+    /**
+     * 这一帧的播放模式（显示用）、是否读到的真实模式、切换方式。在 pollLock 里调用。
+     * 标准方式：发出后 [PlayCap.VERIFY_MS] 内回读变成发出的模式 = 生效；没变就先显示发出的模式（不在回读到旧值时立刻跳回），
+     * 超时仍没变 = 播放器不响应（记 W，按钮置灰并提示）。回读一直是 0 / 0 且没声明支持的不算真实模式（androidx 默认值）。
+     */
+    private fun modeOf(m: MediaNow, now: Long): Triple<Int, Boolean, Int> {
+        deaf[m.pkg]?.let { if (it != m.actions) { deaf.remove(m.pkg); L.i("播放器卡片：${m.pkg} 声明的动作变了（0x${java.lang.Long.toHexString(m.actions)}），播放模式再允许试一次") } }
+        val kind = PlayCap.kind(m.actions, m.custom, m.repeat, m.shuffle, deaf.containsKey(m.pkg))
+        val real = PlayMode.fromSession(m.repeat, m.shuffle)
+        if (kind == PlayCap.CUSTOM) {
+            val a = PlayCap.modeAction(m.custom)
+            val lm = if (a != null) PlayCap.modeFromLabel(a.name) else PlayMode.UNKNOWN
+            return Triple(lm, lm != PlayMode.UNKNOWN, kind)
+        }
+        if (kind == PlayCap.NONE) return Triple(PlayMode.UNKNOWN, false, kind)
+        val p = pending[m.pkg]
+        if (p != null) {
+            if (real == p.mode) {
+                pending.remove(m.pkg); sentMode.remove(m.pkg)
+                L.i("播放器卡片：${m.pkg} 播放模式已切到 ${PlayMode.label(p.mode)}（回读 循环 ${m.repeat}、随机 ${m.shuffle}，${now - p.at} ms）")
+            } else if (now - p.at >= PlayCap.VERIFY_MS) {
+                pending.remove(m.pkg)
+                val noRead = m.repeat < 0 && m.shuffle < 0
+                if (noRead) {
+                    // 读不到模式（没有 androidx 额外 Binder）：没法校验，显示上次发出的
+                    L.i("播放器卡片：${m.pkg} 播放模式已发 ${PlayMode.label(p.mode)}，这个播放器读不到当前模式，无法回读校验")
+                } else if (m.repeat == p.rep && m.shuffle == p.shf) {
+                    deaf[m.pkg] = m.actions; sentMode.remove(m.pkg)
+                    L.w("播放器卡片：${m.pkg} 已发 SET_REPEAT_MODE / SET_SHUFFLE_MODE（${PlayMode.label(p.mode)}），${now - p.at} ms 后回读仍是 循环 ${m.repeat}、随机 ${m.shuffle}（动作 0x${java.lang.Long.toHexString(m.actions)}）：播放器不响应，播放模式按钮置灰")
+                    return Triple(PlayMode.UNKNOWN, false, PlayCap.NONE)
+                } else L.i("播放器卡片：${m.pkg} 播放模式发的是 ${PlayMode.label(p.mode)}，回读变成 循环 ${m.repeat}、随机 ${m.shuffle}（播放器按自己的档位处理）")
+            } else return Triple(p.mode, false, kind)   // 等回读：先显示发出的模式
+        }
+        val readable = real != PlayMode.UNKNOWN && (m.actions and (PlayCap.A_SET_REPEAT or PlayCap.A_SET_SHUFFLE or PlayCap.A_SET_SHUFFLE_OLD) != 0L || m.repeat > 0 || m.shuffle > 0)
+        if (readable) { sentMode.remove(m.pkg); return Triple(real, true, kind) }
+        return Triple(sentMode[m.pkg] ?: real, false, kind)
+    }
+
+    /**
+     * 抓取播放：播放模式切到下一档。标准方式发 SET_REPEAT_MODE + SET_SHUFFLE_MODE 组合（列表循环、单曲循环、随机播放、顺序播放）并回读校验；
+     * 自定义动作方式发播放器自己的模式动作（它切到自己的下一档）；不支持的不发（按钮已置灰）。
+     */
     fun cycleMode() {
         val c = _cap.value ?: return
         val n = c.now ?: return
-        val next = PlayMode.next(c.mode)
-        val (rep, shf) = PlayMode.toSession(next)
-        sentMode[n.pkg] = next
-        _cap.value = Cap(c.now, c.art, c.queue, c.old, c.connected, c.carLyric, c.carLines, c.realTitle, c.at, c.realArtist, c.carSeq, c.extLyrics, next, false, c.titleFixed)
-        ctl(MediaCmd.REPEAT, rep.toLong()); ctl(MediaCmd.SHUFFLE, shf.toLong())
+        when (c.modeKind) {
+            PlayCap.CUSTOM -> {
+                val a = PlayCap.modeAction(n.custom) ?: return
+                L.i("播放器卡片：${n.pkg} 播放模式走播放器自己的自定义动作 ${a.action}「${a.name}」")
+                ctl(MediaCmd.CUSTOM, 0L, a.action)
+            }
+            PlayCap.STD -> {
+                val next = PlayMode.next(c.mode, PlayCap.stdShuffle(n.actions, n.shuffle))
+                val (rep, shf) = PlayMode.toSession(next)
+                sentMode[n.pkg] = next
+                pending[n.pkg] = Pending(next, SystemClock.elapsedRealtime(), n.repeat, n.shuffle)
+                _cap.value = Cap(c.now, c.art, c.queue, c.old, c.connected, c.carLyric, c.carLines, c.realTitle, c.at, c.realArtist, c.carSeq, c.extLyrics, next, false, c.titleFixed, c.modeKind, c.modeDeaf)
+                ctl(MediaCmd.REPEAT, rep.toLong()); ctl(MediaCmd.SHUFFLE, shf.toLong())
+            }
+            else -> L.i("播放器卡片：${n.pkg} 没有提供播放模式控制，未发送")
+        }
     }
 
     // ---- 歌词 ----

@@ -825,7 +825,7 @@ class ConsoleFloatService : Service() {
             val lyr = PlayerHub.lyrics.value
             var art: android.graphics.Bitmap? = null; var title = ""
             var posMs = -1L; var lenMs = 0L; var playing = false; var canSeek = false; var enabled = false; var canPrev = false; var canNext = false
-            var mode = PlayMode.UNKNOWN; var modeOk = false; var acc = false
+            var mode = PlayMode.UNKNOWN; var modeOk = false; var acc = false; var capNoMode = false
             var queue: List<Triple<Long, String, String>> = emptyList(); var qCur = -1L; var onPick: (Long) -> Unit = {}
             var carLines: List<String>? = null; var carSeq = 0
             var lyrKey = ""   // 当前曲目的歌词键（来源 + 曲目），只显示键相同的歌词：切换来源后不再显示上一个来源的歌词
@@ -843,7 +843,7 @@ class ConsoleFloatService : Service() {
                 posMs = n.posNow(android.os.SystemClock.elapsedRealtime()); lenMs = n.durMs; playing = n.playing
                 canSeek = !dump && n.can(com.taocrypt.micmask.inject.MediaNow.A_SEEK); enabled = c.connected
                 canPrev = n.can(com.taocrypt.micmask.inject.MediaNow.A_PREV) || n.actions == 0L; canNext = n.can(com.taocrypt.micmask.inject.MediaNow.A_NEXT) || n.actions == 0L
-                mode = c.mode; modeOk = !dump
+                mode = c.mode; modeOk = !dump && c.modeKind != PlayCap.NONE; capNoMode = !dump && c.modeKind == PlayCap.NONE
                 c.queue?.takeIf { !dump }?.let { q -> queue = q.items.map { Triple(it.id, it.title, it.sub) }; qCur = q.activeId }
                 onPick = { id -> PlayerHub.ctl(com.taocrypt.micmask.inject.MediaCmd.QUEUE, id) }
                 if (c.carLyric && lyr.source != PlayerHub.L_MANUAL) { carLines = c.carLines; carSeq = c.carSeq }
@@ -891,8 +891,9 @@ class ConsoleFloatService : Service() {
             play.set(if (playing) com.taocrypt.micmask.ui2.AccIcons.PAUSE else com.taocrypt.micmask.ui2.AccIcons.PLAY, if (playing) tr("暂停") else tr("播放"), primary = true)
             for ((b, ok) in listOf(prev to canPrev, play to true, next to canNext)) { b.isEnabled = enabled && ok; b.alpha = if (b.isEnabled) 1f else 0.4f }
             val ml = com.taocrypt.micmask.ui2.playModeLabel(mode, acc)
-            modeB.set(com.taocrypt.micmask.ui2.AccIcons.modeKind(mode), ml, tr("播放模式：{0}", ml), enabled && modeOk)
-            listB.set(-1, tr("播放列表"), tr("播放列表"), enabled && queue.isNotEmpty())
+            // 抓取的播放器没提供播放模式 / 播放列表：按钮置灰，无障碍描述说明原因（悬浮窗没有提示行）
+            modeB.set(com.taocrypt.micmask.ui2.AccIcons.modeKind(mode), ml, if (capNoMode) tr("播放模式（这个播放器没有提供）") else tr("播放模式：{0}", ml), enabled && modeOk)
+            listB.set(-1, tr("播放列表"), if (cap && c?.now != null && queue.isEmpty()) tr("播放列表（这个播放器没有提供）") else tr("播放列表"), enabled && queue.isNotEmpty())
             if (popKind == POP_QUEUE) { if (queue.isEmpty()) hidePop() else fillQueue(queue, qCur, onPick) } else qSig = ""
             vol.parent.let { (it as View).visibility = if (imp) View.VISIBLE else View.GONE }
             trim.parent.let { (it as View).visibility = if (src != 0) View.VISIBLE else View.GONE }
