@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """从 site/index.html 生成英文版 en.html（部署时运行，线上地址 /en）。
 
-只改 <head> 里搜索引擎直接读的部分（lang、title、description、og/twitter、canonical），
-正文仍由页面里的 i18n 脚本按地址切成英文。英文文案取自 index.html 里的 EN 字典，不另外维护。
+转换 <head> 里的 lang、title、description、og/twitter、canonical 和新增的功能说明。
+原有正文仍由页面里的 i18n 脚本按地址切成英文。英文取自 index.html 的 EN 字典。
 用法：python3 tools/site_en.py site/index.html out/en.html
 """
 import html, json, re, sys
@@ -53,6 +53,13 @@ def main(src_path, dst_path):
     head = meta('property="og:description"', og_desc, head)
     head = meta('name="twitter:title"', og_title, head)
     head = meta('name="twitter:description"', og_desc, head)
+    # The additional feature descriptions must also be readable without JS on /en.
+    # Keep the Chinese strings for the existing in-page language switch.
+    def translated_feature(m):
+        key, zh = m.group(1), m.group(2)
+        return 'data-i18n="{}" data-zh="{}">{}'.format(
+            key, html.escape(zh, quote=True), html.escape(en_str(s, key), quote=False))
+    rest = re.sub(r'data-i18n="(use\.[\w.]+)">([^<]+)', translated_feature, rest)
     open(dst_path, "w", encoding="utf-8").write(head + rest)
 
 if __name__ == "__main__":

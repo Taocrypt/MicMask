@@ -668,6 +668,61 @@ html[data-platform="win"] .not-win { display: none !important; }
 .desk-teaser { margin: 16px 0 0; color: var(--text-3); font-size: 14px; }
 .hero .win-lead { display: flex; gap: 10px; align-items: flex-start; background: var(--agent-light); color: var(--text); border-radius: 18px; padding: 12px 16px; margin: 18px 0 20px; font-size: 15px; }
 .hero .win-lead svg { flex: none; width: 20px; height: 20px; margin-top: 1px; fill: var(--agent); }
+
+/* The original phone stays visible with JavaScript disabled or on a slow link. */
+.hero .stage { --handset:300px; min-width:0; }
+.hero .stage .phone { width:min(100%,var(--handset)); aspect-ratio:404/874; border-radius:14.67% / 6.78%; }
+.stage:not(.mm-ready) .phone { overflow:hidden; }
+/* Avoid animating the 18 legacy bars while the interactive preview loads. */
+.mm-pending .ui-wave i, .mm-pending .ui-run .dot { animation:none; }
+.mm-pending .ui-wave i:nth-child(4n+1) { height:95%; opacity:.55; }
+.mm-pending .ui-wave i:nth-child(even) { height:60%; opacity:.42; }
+@supports (transform:scale(tan(atan2(1px,1px)))) {
+  /* Convert the responsive width to a unitless ratio, including in pre-CSS-division Safari. */
+  .hero .stage .phone .app { width:300px; height:649px; transform-origin:0 0;
+    transform:scale(tan(atan2(var(--handset),300px))); }
+}
+@supports not (transform:scale(tan(atan2(1px,1px)))) {
+  .hero .stage:not(.mm-ready) .phone { width:min(100%,280px); }
+}
+.hero .stage .float.ask { left:-16px; top:-47px; }
+.hero .stage .float.need { right:clamp(-44px,566px - 50vw,-8px); bottom:16%; }
+@media (min-width:961px) {
+  .hero .stage { --handset:clamp(248px, (100svh - 162px) * .462, 300px); }
+}
+@media (max-width:960px) {
+  .hero .stage { --handset:min(310px,100vw - 74px,max(194px,(100svh - 154px) * .462)); }
+  .hero .stage .float.ask { left:max(0px,50% - 366px); top:-24px; }
+  .hero .stage .float.need { right:max(0px,50% - 366px); }
+}
+@media (max-height:500px) and (orientation:landscape) and (max-width:960px) {
+  .hero .stage { --handset:clamp(104px,(100svh - 100px) * .462,185px); padding-right:150px; }
+}
+@media (max-width:711px), (max-height:550px) {
+  .hero .stage .float { display:none; }
+}
+@supports not (height:1svh) {
+  .hero .stage { --handset:280px; }
+}
+@supports not (aspect-ratio:1) {
+  .hero .stage .phone { width:260px; height:562px; }
+}
+/* More ways to use MicMask, inside the existing features grid. */
+.mm-uses { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 40px;
+  margin:16px 0 0; padding:0 30px; border-radius:var(--radius); background:var(--surface); }
+.mm-uses > div { padding:26px 0; }
+.mm-uses > div:nth-child(n+3) { border-top:1px solid var(--divider); }
+.mm-uses dt { display:flex; flex-wrap:wrap; align-items:center; gap:10px; font-size:19px; line-height:1.35; font-weight:650; }
+.mm-uses svg { width:22px; height:22px; flex:none; fill:none; stroke:var(--agent); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.mm-uses dd { margin:9px 0 0; color:var(--text-2); font-size:15.5px; text-wrap:pretty; }
+.mm-uses > div:last-child { grid-column:1/-1; }
+.mm-uses small { padding:4px 10px; border-radius:20px; color:var(--agent); background:var(--agent-light); font-size:13px; font-weight:600; }
+@media (max-width:700px) {
+  .mm-uses { grid-template-columns:minmax(0,1fr); padding:0 23px; }
+  .mm-uses > div { padding:22px 0; }
+  .mm-uses dd { text-wrap:balance; }
+  .mm-uses > div + div { border-top:1px solid var(--divider); }
+}
 </style>
 <script>
 /* 访问平台：Windows 桌面 → data-platform="win"（首屏改为电脑版下载与说明）；手机 → phone；其它桌面（macOS / Linux）→ desk。
@@ -763,7 +818,7 @@ html[data-platform="win"] .not-win { display: none !important; }
       <p class="cta-note only-win"><span data-i18n="hero.noteWin">电脑版：Windows 10 / 11 64 位 · 配合手机 MicMask 使用 · 测试版</span> · <a class="link" href="?platform=phone" data-plat="phone" data-i18n="plat.toPhone">看手机版</a></p>
     </div>
 
-    <div class="stage" aria-hidden="true">
+    <div class="stage" aria-hidden="true" data-nosnippet>
       <div class="phone">
         <div class="app">
           <div class="island"></div>
@@ -957,6 +1012,28 @@ html[data-platform="win"] .not-win { display: none !important; }
         <p data-i18n="ft.file.p">整段音频高质量转换，中文文字转语音，内置和自制音效包，一点就送进麦克风。</p>
       </div>
     </div>
+    <dl class="mm-uses">
+      <div>
+        <dt><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4M14 17h7m-3-3 3 3-3 3M5 11h4a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm16-1h-7m3-3-3 3 3 3"/></svg><span data-i18n="use.link.t">传音</span></dt>
+        <dd data-i18n="use.link.p">用手机当电脑麦克风，或把电脑处理好的声音送回手机，在 QQ、微信或游戏里使用。两台装有 MicMask 的手机也能互传声音。</dd>
+      </div>
+      <div>
+        <dt><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m4-15v18m4-14v10m4-7v4m3-3v2"/></svg><span data-i18n="use.mean.t">MeanVC2 声纹音色</span><small data-i18n="use.experimental">实验性</small></dt>
+        <dd data-i18n="use.mean.p">在「提取音色」里录下自己的声音，或导入获准使用的音频。保存的声纹音色既能用于实时通话，也能用来转换整段录音。</dd>
+      </div>
+      <div>
+        <dt><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Zm0 0v7h7m-7 7v-4l3-1m-3 5a2.3 1.8 0 1 1-4.6 0 2.3 1.8 0 1 1 4.6 0"/></svg><span data-i18n="use.file.t">文件变声</span></dt>
+        <dd data-i18n="use.file.p">用 RVC 音色、声纹音色或 SVC 模型转换录音。给歌曲换声时，可以分离人声和伴奏，只换歌声，再混合导出 WAV 或 M4A。</dd>
+      </div>
+      <div>
+        <dt><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3v8m0 4v6M3 11h4v4H3zM12 3v3m0 4v11M10 6h4v4h-4zM19 3v11m0 4v3m-2-7h4v4h-4z"/></svg><span data-i18n="use.mixer.t">虚拟声卡</span></dt>
+        <dd data-i18n="use.mixer.p">选「唱歌」或「主播」预设，再调均衡、压缩和混响。调音台里的人声、伴奏和音效都能单独调节发送和耳返音量。</dd>
+      </div>
+      <div>
+        <dt><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h12m-6 0v14m-3 0h6m3-10a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/></svg><span data-i18n="use.tts.t">语音合成中枢</span><small data-i18n="use.soon">即将推出</small></dt>
+        <dd data-i18n="use.tts.p">现在已能用 GPT-SoVITS 在本机合成中文语音。即将推出的语音合成中枢统一管理音色，App、系统朗读引擎和本机接口都能用，也可接入远程服务。选用 Ming 0.5B（实验性）时，录几秒自己的声音就能离线克隆音色。</dd>
+      </div>
+    </dl>
   </div>
 </section>
 
@@ -1230,6 +1307,18 @@ html[data-platform="win"] .not-win { display: none !important; }
     "ft.file.t": "File conversion · TTS · Sound packs",
     "ft.file.p": "Convert whole audio clips in high quality, turn Chinese text into speech, and play built-in or custom sound packs into the mic with one tap.",
     "sh.k": "Screenshots",
+    "use.soon": "Coming soon",
+    "use.experimental": "Experimental",
+    "use.link.t": "Link",
+    "use.link.p": "Use your phone as a PC microphone, or send processed audio from your PC to your phone for calls and games. Two phones running MicMask can also send audio to each other.",
+    "use.mean.t": "MeanVC2 voiceprints",
+    "use.mean.p": "Record your own voice or choose an audio clip you have permission to use. Save the voiceprint in Extract Voice, then use it for live speech or to convert an entire recording.",
+    "use.file.t": "File conversion",
+    "use.file.p": "Convert a recording with an RVC voice, a voiceprint or an SVC model. For songs, separate the vocals, change just the singing voice and mix it back with the original backing track. Export as WAV or M4A.",
+    "use.mixer.t": "Virtual sound card",
+    "use.mixer.p": "Start with the Singing or Host preset, then fine-tune EQ, compression and reverb. Mix voice, backing track and effects separately for your audience and your own headphones.",
+    "use.tts.t": "Speech synthesis hub",
+    "use.tts.p": "MicMask already turns Chinese text into speech on your phone with GPT-SoVITS. The upcoming speech synthesis hub manages voices in one place for MicMask, the system text-to-speech engine and a local API, and also supports remote services. The optional Ming 0.5B offline cloning backend (experimental) lets you create a voice from a few seconds of your own speech.",
     "sh.h": "See it on a real phone",
     "sh.sub": "Swipe to see more.",
     "sh.aria": "MicMask screenshots",
@@ -1303,7 +1392,7 @@ html[data-platform="win"] .not-win { display: none !important; }
   var ZH = {}, listeners = [], cur = "zh";
   var nodes = document.querySelectorAll("[data-i18n]");
   var attrNodes = document.querySelectorAll("[data-i18n-attr]");
-  Array.prototype.forEach.call(nodes, function (el) { ZH[el.getAttribute("data-i18n")] = el.innerHTML; });
+  Array.prototype.forEach.call(nodes, function (el) { ZH[el.getAttribute("data-i18n")] = el.getAttribute("data-zh") || el.innerHTML; });
   Array.prototype.forEach.call(attrNodes, function (el) {
     el.getAttribute("data-i18n-attr").split(";").forEach(function (pair) {
       var p = pair.split(":"); ZH[p[1]] = el.getAttribute(p[0]);
@@ -1883,7 +1972,11 @@ html[data-platform="win"] .not-win { display: none !important; }
           if (!items.length) return;
           var box = document.createElement("div");
           box.className = "dm-fly"; box.setAttribute("aria-hidden", "true");
-          var h = window.innerHeight, rows = Math.max(3, Math.floor((h - 80) / 68)), end = 0;
+          // 弹幕从顶栏下沿开始飞，不钻到顶栏底下（手机演示把弹幕层级放在手机后面、顶栏下面）
+          var nav = document.querySelector(".nav");
+          var top0 = nav ? Math.max(0, Math.round(nav.getBoundingClientRect().bottom)) : 0;
+          if (top0) box.style.top = top0 + "px";
+          var h = window.innerHeight - top0, rows = Math.max(3, Math.floor((h - 80) / 68)), end = 0;
           items.forEach(function (s, i) {
             var c = chip(s, true);
             var dur = 8 + Math.random() * 4, delay = (i % rows) * 0.25 + Math.floor(i / rows) * 2.2 + Math.random() * 0.4;
@@ -2308,6 +2401,56 @@ else if (location.hash === "#manual") location.replace("/manual/");
       if (!left && !document.hidden) location.href = href;
     }, 1600);
   });
+})();
+</script>
+<script>
+// Paint the original hero first. The optional demo never blocks the download controls.
+(function () {
+  var stage = document.querySelector(".hero .stage");
+  if (!stage || !window.ResizeObserver || !window.IntersectionObserver) return;
+  stage.classList.add("mm-pending");
+  var observer = new IntersectionObserver(function (entries) {
+    if (!entries.some(function (e) { return e.isIntersecting; })) return;
+    observer.disconnect();
+    function start() {
+      var sheet = document.createElement("link");
+      sheet.rel = "stylesheet";
+      sheet.href = "phone-demo.css";
+      sheet.fetchPriority = "low";
+      var ready = new Promise(function (resolve, reject) {
+        sheet.onload = resolve;
+        sheet.onerror = reject;
+      });
+      document.head.appendChild(sheet);
+      Promise.all([ready, import("./phone-demo.js")]).then(function (assets) {
+        return assets[1].mount(stage);
+      }).catch(function () { /* The original static preview is the fallback. */ })
+        .then(function () { stage.classList.remove("mm-pending"); });
+    }
+    // Wait for text to actually reach the display, even on a busy renderer.
+    function idle() {
+      if (window.requestIdleCallback) requestIdleCallback(start, {timeout:700});
+      else setTimeout(start, 32);
+    }
+    if (window.PerformanceObserver && (PerformanceObserver.supportedEntryTypes || []).includes("paint")) {
+      if (performance.getEntriesByName("first-contentful-paint").length) return idle();
+      var paints = new PerformanceObserver(function (list) {
+        if (list.getEntriesByName("first-contentful-paint").length) readyForDemo();
+      });
+      function readyForDemo() {
+        if (!paints) return;
+        paints.disconnect();
+        paints = null;
+        clearTimeout(fallback);
+        idle();
+      }
+      var fallback = setTimeout(readyForDemo, 1600);
+      paints.observe({type:"paint", buffered:true});
+    } else {
+      requestAnimationFrame(function () { requestAnimationFrame(idle); });
+    }
+  }, {rootMargin: "240px 0px"});
+  observer.observe(stage);
 })();
 </script>
 </body>
