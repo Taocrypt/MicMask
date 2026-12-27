@@ -1114,6 +1114,8 @@ object MicInjector {
                     engGen = kv["gen"]?.toIntOrNull() ?: -1
                     kv["muted"]?.let { micMuted = it == "1" }
                     (kv["fxoff"]?.toIntOrNull() ?: 0).let { fo -> if (fo != fxAutoOff) { fxAutoOff = fo; main.post { onFxAutoOff?.invoke(fo) } } }
+                    // batch31：系统降噪没挂上（nsoff=1）/ kX 静音段底噪抬高（kxlift=dB）；旧注入进程没有这两项 → 不提示
+                    LiveHints.set(LiveHints.H(kv["nsoff"] == "1", kv["kxlift"]?.toIntOrNull()?.coerceIn(0, 99) ?: 0))
                     // airwindows：超时只暂停最后开启的插槽，注入进程经 awoff= 报（旧注入进程没有这一项）；内容变了才回调
                     kv["awoff"].orEmpty().let { ao -> if (ao != awAutoOff) { awAutoOff = ao; val l = AwAutoOff.parse(ao); main.post { onAwAutoOff?.invoke(l) } } }
                     engState = kv["eng"].orEmpty()
@@ -1129,6 +1131,7 @@ object MicInjector {
                     perfOf(kv)
                     main.post { if (livePollOwner.get() === poll) status((modeLabel ?: if (external) tr("AI 变声") else tr("普通变声")) + (if (kv["sink"] == "shm") tr(" · 进程内供音") else "") + tr(" · 麦电平 {0} · 目标在录={1} · 缓冲 {2} ms · 断流 {3}", kv["live"], kv["recs"], (kv["outBuf"]?.toIntOrNull() ?: 0) / 48, kv["under"]) + (kv["eng"]?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: statusExtra?.invoke()?.let { " · $it" } ?: "") +
                         // shell 侧 micHint 原文（供 i18n_check）：tr("没有收到麦克风数据，正在重建录音") tr("麦克风被系统静音，采集到的是纯静音") tr("目标应用在录音，但采集到的一直是纯静音") tr("麦克风被系统静音") tr("通话占用了降噪录音，已自动改用原始麦克风") tr("麦克风只录到静音，正在换录音方式") tr("麦克风只录到静音：请检查系统的麦克风权限/隐私开关，或在设置里换录音方式") tr("语音识别录音读不到声音，已自动换成通话录音") tr("语音识别录音读不到声音，已自动换回原录音方式") tr("麦克风这条录音方式读不到声音，正在换录音方式")
+                        // batch31 开局避开源 7：tr("本机已知通话录音会和游戏等目标共用输入，已改用原始麦克风") tr("本机已知通话录音会和游戏等目标共用输入，已换录音方式")
                         // alpha.18 换源提示：tr("目标被系统静音，已切换方案：原始麦克风 + 无障碍登记") tr("目标被系统静音，已切换方案：无障碍录音") tr("目标被系统静音，已切换方案：未处理录音 + 无障碍登记") tr("目标被系统静音，已切换方案：原始麦克风") tr("目标仍被系统静音：已试过的录音方式都无法解除") tr("本机录音被路由进注入通道，已改用原始麦克风")
                         // round11（alpha.23）：tr("蓝牙耳机麦没有声音，正在重建") tr("蓝牙耳机麦没有声音（系统没建立通话链路），已改用手机麦")
                         // round9（alpha.21）：tr("此机系统录音机在本机开麦时会被系统静音，请用传音（电脑发送变声、手机只接收注入）") tr("此应用在本机开麦时会被系统静音（换录音方式无效），请用传音（电脑发送变声、手机只接收注入）")
@@ -1150,6 +1153,7 @@ object MicInjector {
     @Volatile var fxAutoOff = 0; private set
     @Volatile var onFxAutoOff: ((Int) -> Unit)? = null
     private fun clearFxAutoOff() {
+        LiveHints.clear()
         if (fxAutoOff != 0) { fxAutoOff = 0; main.post { onFxAutoOff?.invoke(0) } }
         if (awAutoOff.isNotEmpty()) { awAutoOff = ""; main.post { onAwAutoOff?.invoke(emptyList()) } }
     }
@@ -1561,6 +1565,8 @@ object MicInjector {
     @Volatile var tuneSched = 0
     /** 2.1.4-alpha.2：蓝牙麦只在目标录音时占用通话链路（输入通道 = 蓝牙耳机时才起作用）；默认关 */
     @Volatile var tuneBtLazy = false
+    /** batch31 B：有线 / USB 耳机麦 +「降噪模式」时保留通话录音（源 7），开局不改无障碍录音；默认关 */
+    @Volatile var tuneKeep7 = false
     /** 首句缓冲保护（PR #9，实验，默认关；只对骁龙生效） */
     @Volatile var tuneFirstSpeechGuard = false
     /** MeanVC2 高频补全开关 / 引擎（BweSr.liveMode：0 关 1 自动 2 LavaSR 3 NovaSR），变声中改了经 pushTune 实时下发 */
@@ -1621,6 +1627,8 @@ object MicInjector {
         d.writeInt(if (tuneSola) 1 else 0)
         // 停顿后保留上文：追加在SOLA 拼接之后；旧版 shell 读完SOLA 拼接就停，忽略此字段（= 关）
         d.writeInt(if (tuneKeepContext) 1 else 0)
+        // batch31 B：保留通话录音（源 7，有线 / USB 耳机麦）：追加在停顿后保留上文之后；旧版 shell 读完停顿后保留上文就停，忽略此字段（= 关）
+        d.writeInt(if (tuneKeep7) 1 else 0)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,

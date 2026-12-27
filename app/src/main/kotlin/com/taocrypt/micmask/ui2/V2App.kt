@@ -868,6 +868,13 @@ private fun HeroCard(vm: MainViewModel, st: UiState, mode: Int) {
                 if (plain.isNotBlank()) Text(plain, fontSize = 12.sp, color = fg2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 ls.filter { it.startsWith("⚠") }.forEach { Text(it, fontSize = 12.sp, color = fg2) }
             }
+            // batch31 B（fb-1239）：要的是通话录音（降噪模式），实际换了录音源、系统降噪没挂上
+            val hints by com.taocrypt.micmask.inject.LiveHints.state.collectAsStateWithLifecycle()
+            if (mine && hints.nsOff) {
+                val viaCard = mode == 2 || (mode == 0 && st.aiPostFx == com.taocrypt.micmask.AiPostFx.CARD)
+                if (viaCard) Text("⚠ " + tr("系统降噪没生效，请用「清理」卡"), fontSize = 12.sp, color = fg2)
+                else if (mode == 0) Text("⚠ " + tr("系统降噪没生效，请打开 AI 页「高级」里的「输入降噪」"), fontSize = 12.sp, color = fg2)
+            }
             Button(
                 onClick = { vm.startMode(mode) },
                 enabled = !otherMode && !st.liveBenching,
@@ -1853,6 +1860,14 @@ private fun LazyListScope.aiPage(vm: MainViewModel, st: UiState, open: (String) 
                     n > -10 -> tr("略降调，适合偏高的男声或想要低沉一些的效果")
                     else -> tr("适合女声用男声音色")
                 }, fontSize = 12.sp, color = Summary, modifier = Modifier.padding(top = 8.dp))
+                // batch31 修法 5（fb-1241）：目标里有已知游戏、档位是自动 / 省电时只提示改低延迟档，不改用户设置
+                val gamePkgs = remember(st.qqInjectTarget) { com.taocrypt.micmask.inject.TargetSpec.pkgs(vm.whitelist()) }
+                if (!vm.scopeAuto() && com.taocrypt.micmask.inject.GamePkgs.suggestLowLat(gamePkgs, st.aiTier, semisMv2)) {
+                    Text(tr("目标里有游戏：游戏按住说话一松手就截断，AI 变声约有 1 秒延迟，建议把「高级」里的档位固定为「标准 0.3s」（旗舰机可选「高级 0.25s」）；按住说话时说完多按约 1 秒再松手。"),
+                        fontSize = 12.sp, color = MiuixTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp))
+                    Text(tr("改成「标准 0.3s」"), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 2.dp).clip(RoundedCornerShape(8.dp)).clickable { vm.setAiTune(tier = 1); vm.commitAiTune() }.padding(vertical = 6.dp))
+                }
                 Spacer(Modifier.height(18.dp))
                 GainBody(vm, 0, st.aiGain)
                 Spacer(Modifier.height(18.dp))
@@ -2274,26 +2289,27 @@ internal val pitchPresets = listOf(
     VoicePreset("电话音", 0f, fx(FxChain.P_LOWCUT to 400f, FxChain.P_HIGH to -12f, FxChain.P_MID to 6f, FxChain.P_DRIVE to 0.2f)),
 )
 
+// batch31：降噪强度改为「最大衰减量」（DnMap，0..1 → 0..40 dB，1 = 全湿）。内置预设按静音段衰减不变换算：旧 0.3 / 0.4 / 0.5 → 0.08 / 0.11 / 0.15（约 3 / 4.4 / 6 dB）
 internal val cardPresets = listOf(
     "原声" to fx(),
     // KTV（空间类）：混响 + 回声为主不变，只加轻降噪；原「高 +2」改到 15 段 6.3k/10k/16k，旧三段归 0
     "KTV" to fx(FxChain.P_REVERB to 0.45f, FxChain.P_ROOM to 0.65f, FxChain.P_ECHO to 0.18f, FxChain.P_ECHO_MS to 180f, FxChain.P_COMP to 0.35f,
-        FxChain.P_DENOISE to 0.3f, FxChain.P_EQ0 + 12 to 2f, FxChain.P_EQ0 + 13 to 2f, FxChain.P_EQ0 + 14 to 1.5f),
+        FxChain.P_DENOISE to 0.08f, FxChain.P_EQ0 + 12 to 2f, FxChain.P_EQ0 + 13 to 2f, FxChain.P_EQ0 + 14 to 1.5f),
     // 唱歌（人声 + 空间）：混响 / 合唱 / 压缩不变，加轻降噪与轻去齿音（高频提升易齿音），不加 AGC（保留演唱强弱）；「高 +3」改 15 段
     "唱歌" to fx(FxChain.P_REVERB to 0.35f, FxChain.P_ROOM to 0.55f, FxChain.P_CHORUS to 0.25f, FxChain.P_COMP to 0.45f, FxChain.P_LOWCUT to 90f,
-        FxChain.P_DENOISE to 0.3f, FxChain.P_DES_AMT to 0.3f, FxChain.P_EQ0 + 12 to 3f, FxChain.P_EQ0 + 13 to 3f, FxChain.P_EQ0 + 14 to 2f),
+        FxChain.P_DENOISE to 0.08f, FxChain.P_DES_AMT to 0.3f, FxChain.P_EQ0 + 12 to 3f, FxChain.P_EQ0 + 13 to 3f, FxChain.P_EQ0 + 14 to 2f),
     // 喊麦（说话类）：长回声 + 激励 + 重压缩不变；加降噪与低切（大声喊时底噪跟着被压缩抬起）、去齿音、AGC、软削波；「中 +4」改 1–2.5 kHz 三段
     "喊麦" to fx(FxChain.P_ECHO to 0.45f, FxChain.P_ECHO_MS to 320f, FxChain.P_ECHO_FB to 0.45f, FxChain.P_DRIVE to 0.3f, FxChain.P_COMP to 0.7f, FxChain.P_REVERB to 0.2f,
-        FxChain.P_DENOISE to 0.4f, FxChain.P_LOWCUT to 100f, FxChain.P_DES_AMT to 0.4f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.4f,
+        FxChain.P_DENOISE to 0.11f, FxChain.P_LOWCUT to 100f, FxChain.P_DES_AMT to 0.4f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.4f,
         FxChain.P_EQ0 + 8 to 2f, FxChain.P_EQ0 + 9 to 4f, FxChain.P_EQ0 + 10 to 2f),
     // 炸麦（特效类，test17 起由「炸房」改名，参数不变）：刻意的爆音 + 全损 + 三段拉满就是它的风格，原样保留；不加降噪 / AGC（会把失真压回正常）
     "炸麦" to fx(FxChain.P_GATE to -80f, FxChain.P_LOWCUT to 260f, FxChain.P_LOW to 12f, FxChain.P_MID to 12f, FxChain.P_HIGH to 12f, FxChain.P_DRIVE to 0.603f, FxChain.P_COMP to 0.401f, FxChain.P_CHORUS to 0f, FxChain.P_ECHO to 0f, FxChain.P_ECHO_MS to 250f, FxChain.P_ECHO_FB to 0.85f, FxChain.P_REVERB to 0f, FxChain.P_ROOM to 0.5f, FxChain.P_OUT to 12f, FxChain.P_DUCK to 0.798f, FxChain.P_CRUSH to 1f, FxChain.P_PREAMP to 36f),
     // 主播（说话 + 底噪类）：门 / 低切 / 少量混响不变；加降噪、门 VAD 与侧链高通、去齿音、AGC、软削波（压缩 0.5→0.4）；「低/高 +2」改 15 段：100/160 Hz 厚、250 Hz 去浑、4k 清晰、6.3k/10k 空气
     "主播" to fx(FxChain.P_GATE to -50f, FxChain.P_LOWCUT to 80f, FxChain.P_COMP to 0.4f, FxChain.P_REVERB to 0.08f,
-        FxChain.P_DENOISE to 0.5f, FxChain.P_GATE_VAD to 0.5f, FxChain.P_GATE_HP to 100f, FxChain.P_DES_AMT to 0.4f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f,
+        FxChain.P_DENOISE to 0.15f, FxChain.P_GATE_VAD to 0.5f, FxChain.P_GATE_HP to 100f, FxChain.P_DES_AMT to 0.4f, FxChain.P_AGC to 1f, FxChain.P_SOFTCLIP to 0.3f,
         FxChain.P_EQ0 + 3 to 2f, FxChain.P_EQ0 + 4 to 1f, FxChain.P_EQ0 + 5 to -1f, FxChain.P_EQ0 + 11 to 1f, FxChain.P_EQ0 + 12 to 2f, FxChain.P_EQ0 + 13 to 2f),
     // 大厅（空间类）：大混响不变，只加轻降噪（混响会把底噪一起拉长）
-    "大厅" to fx(FxChain.P_REVERB to 0.6f, FxChain.P_ROOM to 1f, FxChain.P_DENOISE to 0.3f),
+    "大厅" to fx(FxChain.P_REVERB to 0.6f, FxChain.P_ROOM to 1f, FxChain.P_DENOISE to 0.08f),
 )
 
 @Composable
@@ -2409,7 +2425,8 @@ private val ctlOutWide = FxCtl("输出增益", FxChain.P_OUT, -24f, 24f, "dB")
 
 /** 一张模块卡：哪些参数算「在用」、关掉时回中性、再打开时恢复上次的值（没有就用默认） */
 private class FxModule(val title: String, val idxs: IntArray, val defaults: Map<Int, Float>)
-private val modClean = FxModule("清理", intArrayOf(FxChain.P_DENOISE, FxChain.P_HUM, FxChain.P_GATE, FxChain.P_GATE_HP, FxChain.P_GATE_VAD), mapOf(FxChain.P_DENOISE to 0.7f))
+// batch31：清理卡起步降噪 0.26 = 旧 0.7 的静音段衰减（约 10.5 dB），见 DnMap
+private val modClean = FxModule("清理", intArrayOf(FxChain.P_DENOISE, FxChain.P_HUM, FxChain.P_GATE, FxChain.P_GATE_HP, FxChain.P_GATE_VAD), mapOf(FxChain.P_DENOISE to 0.26f))
 private val modEq = FxModule("均衡", intArrayOf(FxChain.P_LOWCUT, FxChain.P_LOW, FxChain.P_MID, FxChain.P_HIGH) + IntArray(FxChain.EQ_N) { FxChain.P_EQ0 + it }, mapOf(FxChain.P_LOWCUT to 80f))
 private val modDyn = FxModule("动态", intArrayOf(FxChain.P_COMP, FxChain.P_AGC, FxChain.P_AGC_TGT, FxChain.P_AGC_MAX, FxChain.P_AGC_SPD, FxChain.P_DES_AMT, FxChain.P_DES_TH, FxChain.P_DES_F), mapOf(FxChain.P_COMP to 0.35f))
 private val modTone = FxModule("音色", intArrayOf(FxChain.P_DRIVE, FxChain.P_TUBE, FxChain.P_BASS, FxChain.P_DUCK, FxChain.P_PREAMP, FxChain.P_CRUSH), mapOf(FxChain.P_TUBE to 0.3f))
@@ -2733,6 +2750,9 @@ private fun KxHintStrip(st: UiState, has: Boolean, autoOff: Boolean) {
     if (!com.taocrypt.micmask.kx.KxNative.available) msgs += tr("本机加载 kX 解释器失败，此卡不生效。")
     if (st.kxOn && has && autoOff) msgs += tr("已因超时自动关闭：本机处理不过来，为保证声音不断已跳过此模块。关掉再打开此卡可重试。")
     if (st.kxJustImported) msgs += tr("已导入并设为当前机架。")
+    // batch31 D（fb-1239）：变声中实测这套机架在不说话时把底噪抬高 ≥ 10 dB（注入进程每 5 s 判定，见 kx/KxNoiseLift）
+    val lift = com.taocrypt.micmask.inject.LiveHints.state.collectAsStateWithLifecycle().value.kxLift
+    if (st.kxOn && has && lift > 0) msgs += tr("这套机架在不说话时把底噪抬高了约 {0} dB（电流声、底噪会更明显）：建议在「插件」里调低输出 / 增益类参数，或打开清理卡的噪声门。", lift)
     if (has && st.kxGainHigh) msgs += tr("这套机架总增益估计偏高（约 {0} dB），可能爆音；可在「插件」里调低输出 / 增益类参数。", (if (st.kxGainDb >= 0) "+" else "") + "%.1f".format(st.kxGainDb))
     if (has) st.kxItems.filter { it.tail == com.taocrypt.micmask.kx.KxUi.TAIL_ECHO }.map { it.name }.distinct().takeIf { it.isNotEmpty() }?.let { echo ->
         msgs += tr("这套里有回声插件 {0}（延迟 + 反馈）：只旁路混响仍会听到一串逐渐变小的重复尾巴，要去掉请一并旁路它。", echo.joinToString("、"))
@@ -3030,6 +3050,10 @@ private fun SoundCardRack(vm: MainViewModel, st: UiState) {
             KnobRow(vm, st, listOf(ctlDenoise, ctlHum, ctlGate))
             KnobRow(vm, st, listOf(ctlGateHp, ctlGateVad))
             Text(tr("降噪去掉电流声、风扇声等底噪（多 10 ms 延迟）；去嗡专消 50/60 Hz 交流嗡声；噪声门侧链高通让嗡声 / 风噪不再误开门，语音阈值要求 RNNoise 判定为人声才开门。"), Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = Summary)
+            // batch31（fb-1239）：降噪旋钮 = 最多压低多少（0–100% 对应 0 到约 40 dB，100% 全部交给 RNNoise）
+            val dnv = p[FxChain.P_DENOISE]
+            if (dnv > 0.005f) Text(tr("降噪强度表示不说话时最多压低多少：当前 {0}。0–100% 对应 0 到约 40 dB，100% 全部交给 RNNoise。", if (dnv >= 0.995f) tr("全部交给 RNNoise") else tr("最多压低约 {0} dB", com.taocrypt.micmask.inject.DnMap.maxAttDb(dnv).roundToInt())),
+                Modifier.padding(horizontal = 18.dp).padding(top = 4.dp), fontSize = 12.sp, color = Summary)
         }
         ModCard(modEq.title, tr("0 ms"), modEq.isOn(p), { vm.setFxModule(modEq.idxs, it, modEq.defaults) },
             autoOff = st.fxAutoOff and com.taocrypt.micmask.inject.OverrunGuard.BIT_EQ15 != 0) {
@@ -3624,6 +3648,12 @@ private fun LazyListScope.settingsPage(vm: MainViewModel, st: UiState, open: (St
                 onSelectedIndexChange = { capMode = it; vm.setAccCapMode(it) })
             SwitchPreference(checked = st.liveAec, onCheckedChange = { if (it != st.liveAec) vm.toggleLiveAecAnywhere() }, title = tr("降噪模式"),
                 summary = (if (st.liveAec) tr("已开：回声消除 + 降噪") else tr("已关：原始麦克风，音质优先")) + if (st.liveOn) tr("（切换会重启变声）") else "")
+            // batch31 B（fb-1239）：有线 / USB 耳机麦时保留通话录音（源 7）。非 vivo 开局会改用无障碍录音（源 6），系统降噪不生效
+            if (st.liveAec) {
+                var keep7 by remember { mutableStateOf(vm.keep7()) }
+                SwitchPreference(checked = keep7, onCheckedChange = { keep7 = it; vm.setKeep7(it) }, title = tr("保留通话录音（源 7）"),
+                    summary = tr("只对有线 / USB 耳机麦生效，默认关。开局不再改用无障碍录音，系统降噪和回声消除保留；代价是目标应用同时录音时本机可能被系统静音（被静音时仍会自动改用无障碍录音）。下次开始变声生效"))
+            }
             var aecOn by remember { mutableStateOf(vm.aecMode() != 0) }
             SwitchPreference(checked = aecOn, onCheckedChange = { aecOn = it; vm.setAecMode(if (it) 1 else 0) }, title = tr("回声消除"),
                 summary = if (aecOn) tr("实验功能，已开：消除耳返/录制预览外放进麦克风的回声；通话录音源的系统回声消除确实生效时、或耳返关闭时自动旁路。消不掉 QQ 等应用外放出来的对方声音，外放请戴耳机") else tr("实验功能，外放耳返时可打开试试"))

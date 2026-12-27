@@ -29,7 +29,7 @@ class FxChain(private val sr: Int = 48000) {
         const val P_DUCK = 14     // 低音炮/低频增强 0..1（club）
         const val P_CRUSH = 15    // 全损：降采样+降位深 0..1
         const val P_PREAMP = 16   // 爆音：前级增益 dB 0..36，之后硬削波
-        const val P_DENOISE = 17  // 降噪（RNNoise）强度 0(关)..1
+        const val P_DENOISE = 17  // 降噪（RNNoise）强度 0(关)..1；batch31 起 = 最大衰减量（0..1 → 0..40 dB，1 = 全湿），见 DnMap
         const val P_HUM = 18      // 去嗡：0 关 / 1 = 50 Hz / 2 = 60 Hz（基频 + 3 个谐波陷波）
         const val P_TUBE = 19     // 电子管 0..1（偶次谐波温暖感）
         const val P_BASS = 20     // 动态低音 0..1（低频不足时补，够了就收，不抬底噪）
@@ -70,6 +70,20 @@ class FxChain(private val sr: Int = 48000) {
         private fun isNeutralN(q: FloatArray): Boolean {
             for (i in 0 until N) if (!SKIP[i] && abs(q[i] - NEUTRAL[i]) > 1e-3f) return false
             return true
+        }
+        /**
+         * batch31 A（fb-1239）：清理卡关键参数一行（注入进程收到参数时记，变了才记、限频；纯逻辑，单测 FxCleanDiagTest）。
+         * 模块开关与界面同口径：降噪 / 去嗡 / 噪声门任一不是中性值 = 开。[rnOk] = RNNoise 原生库可用。
+         */
+        fun cleanDiag(a: FloatArray, rnOk: Boolean): String {
+            val q = pad(a)
+            val dn = q[P_DENOISE]; val hum = q[P_HUM].roundToInt(); val g = q[P_GATE]
+            val on = dn > 1e-3f || hum != 0 || g > -79f
+            val gv = q[P_GATE_VAD]; val hp = q[P_GATE_HP]
+            return "模块=${if (on) "开" else "关"} 降噪=${if (dn <= 0.005f) "关" else "${(dn * 100).roundToInt()}%（${DnMap.label(dn)}）"}" +
+                " 去嗡=${when (hum) { 1 -> "50Hz"; 2 -> "60Hz"; else -> "关" }} 门=${if (g > -79f) "${g.roundToInt()}dB" else "关"}" +
+                " 门语音阈值=${if (gv <= 0.005f) "关" else "%.2f".format(gv)} 门侧链高通=${if (hp > 25f) "${hp.roundToInt()}Hz" else "关"}" +
+                " AGC=${if (q[P_AGC] > 0.5f) "开" else "关"} RNNoise=${if (rnOk) "可用" else "不可用"}"
         }
         private fun wantDn(q: FloatArray, sr: Int) = sr == 48000 && q[P_DENOISE] > 0f
         private fun wantVad(q: FloatArray, sr: Int) = sr == 48000 && q[P_DENOISE] <= 0f && (q[P_AGC] > 0.5f || (q[P_GATE] > -79f && q[P_GATE_VAD] > 0f))
@@ -178,6 +192,8 @@ class FxChain(private val sr: Int = 48000) {
     private val dnOut = FloatArray(RnNoise.FRAME * 3); private var dnOutN = 0
     private val dnFrame = FloatArray(RnNoise.FRAME); private val dnDry = FloatArray(RnNoise.FRAME); private val dnDryPrev = FloatArray(RnNoise.FRAME)
     private var dnPrimed = false
+    /** batch31：降噪衰减下限（线性，DnMap.floorAmp）与上一帧补回干声的系数 */
+    private var dnFloor = 1f; private var dnC = 0f
     @Volatile var lastVad = -1f; private set
 
     // ---- 去齿音（分频式）：高通取出高频段，只看高频段包络、只压高频段；s - hi·(1-g)，g=1 时与原信号逐样本相同。
@@ -213,6 +229,7 @@ class FxChain(private val sr: Int = 48000) {
         limCeil = 10f.pow(n[P_LIM_TH].coerceIn(-24f, -0.5f) / 20f)
         limRel = exp(-1f / (n[P_LIM_REL].coerceIn(10f, 500f) / 1000f * sr))
         dn = if (sr == 48000) n[P_DENOISE].coerceIn(0f, 1f) else 0f   // RNNoise 只支持 48 kHz
+        dnFloor = DnMap.floorAmp(dn)   // batch31：强度 = 最大衰减量（旧干湿混合值在 App 侧读入时已迁移）
         if (dn > 0f && rn == null) { rn = rnSpare.getAndSet(null); rnHeld = rn != null }
         drive = n[P_DRIVE].coerceIn(0f, 1f); comp = n[P_COMP].coerceIn(0f, 1f); chorus = n[P_CHORUS].coerceIn(0f, 1f)
         echo = n[P_ECHO].coerceIn(0f, 1f); ecLen = (n[P_ECHO_MS].coerceIn(60f, 600f) * sr / 1000).toInt().coerceAtMost(ecBuf.size - 1); ecFb = n[P_ECHO_FB].coerceIn(0f, 0.85f)
@@ -289,14 +306,31 @@ class FxChain(private val sr: Int = 48000) {
         }
     }
 
+    /**
+     * batch31（fb-1239）：按「最大衰减量」出一帧（见 [DnMap]）：wet = RNNoise 输出，dry = 对齐的上一帧原声。
+     * 这一帧 RNNoise 压得比下限还狠时补回 (floor − g) 倍干声，补偿系数在帧内从上一帧的值线性过渡；全湿（floor = 0）直接用 wet。
+     */
+    private fun mixFloor(wet: FloatArray, out: FloatArray, off: Int) {
+        val nF = RnNoise.FRAME
+        val c1 = if (dnFloor <= 0f) 0f else {
+            var ew = 0f; var ed = 0f
+            for (j in 0 until nF) { val w = wet[j]; val d = dnDryPrev[j]; ew += w * w; ed += d * d }
+            DnMap.extraDry(ew, ed, dnFloor)
+        }
+        val c0 = dnC
+        if (c0 == 0f && c1 == 0f) System.arraycopy(wet, 0, out, off, nF)
+        else { val st = (c1 - c0) / nF; for (j in 0 until nF) out[off + j] = wet[j] + dnDryPrev[j] * (c0 + st * (j + 1)) }
+        dnC = c1
+    }
+
     /** 降噪：每 480 样本一帧（10 ms）；调用块正好 480 时不额外缓冲，否则走 FIFO（首帧补 480 个 0） */
     private fun denoise(x: FloatArray, n: Int) {
         val r = rn ?: return
         if (n == RnNoise.FRAME && dnInN == 0 && dnOutN == 0) {
             System.arraycopy(x, 0, dnFrame, 0, n); System.arraycopy(x, 0, dnDry, 0, n)
             lastVad = r.process(dnFrame)
-            // RNNoise 输出比输入晚一帧：干声也晚一帧再混，强度 < 1 时不梳状
-            for (i in 0 until n) x[i] = dnFrame[i] * dn + dnDryPrev[i] * (1f - dn)
+            // RNNoise 输出比输入晚一帧：补回的干声也用晚一帧的那份（对齐，不梳状）
+            mixFloor(dnFrame, x, 0)
             System.arraycopy(dnDry, 0, dnDryPrev, 0, n)
             return
         }
@@ -309,7 +343,7 @@ class FxChain(private val sr: Int = 48000) {
                 System.arraycopy(dnIn, 0, dnFrame, 0, RnNoise.FRAME); System.arraycopy(dnIn, 0, dnDry, 0, RnNoise.FRAME)
                 lastVad = r.process(dnFrame)
                 if (dnOutN + RnNoise.FRAME <= dnOut.size) {
-                    for (j in 0 until RnNoise.FRAME) dnOut[dnOutN + j] = dnFrame[j] * dn + dnDryPrev[j] * (1f - dn)
+                    mixFloor(dnFrame, dnOut, dnOutN)
                     dnOutN += RnNoise.FRAME
                 }
                 System.arraycopy(dnDry, 0, dnDryPrev, 0, RnNoise.FRAME)
@@ -339,7 +373,7 @@ class FxChain(private val sr: Int = 48000) {
             if (dn > 0f) { denoise(x, n); vad = lastVad } else vadAnalyze(x, n)
             if ((dn > 0f && rn != null) || rnVad != null) guardRn.feed(System.nanoTime() - t0, audioNs)
         } else if (rnBy) vad = -1f
-        if (dn > 0f && !rnBy) Unit else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; java.util.Arrays.fill(dnDryPrev, 0f) }
+        if (dn > 0f && !rnBy) Unit else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; dnC = 0f; java.util.Arrays.fill(dnDryPrev, 0f) }
         // 三段逐样本处理（控制速率计数从同一处起，系数更新落在与原来一样的样本上，输出逐样本不变）
         val c0 = ctrlCnt
         var c = c0

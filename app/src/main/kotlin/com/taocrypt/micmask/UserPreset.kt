@@ -15,7 +15,7 @@ import com.taocrypt.micmask.UserPreset.Companion.BIG
 data class UserPreset(val name: String, val mode: Int, val semis: Float, val fx: List<Float>, val card: CardExtra? = null) {
 
     fun toMap(): LinkedHashMap<String, Any?> = linkedMapOf<String, Any?>("v" to 2, "name" to name, "mode" to mode, "semis" to semis.toDouble(),
-        "fx" to fx.map { it.toDouble() }).also { m -> card?.let { m["card"] = it.toMap() } }
+        "fx" to fx.map { it.toDouble() }, "dnV" to com.taocrypt.micmask.inject.DnMap.VERSION).also { m -> card?.let { m["card"] = it.toMap() } }
     fun toJson(): String = Jc.str(toMap())
 
     /**
@@ -40,6 +40,11 @@ data class UserPreset(val name: String, val mode: Int, val semis: Float, val fx:
             val mode = ((o["mode"] as? Number)?.toInt() ?: 2).coerceIn(1, 2)
             val semis = ((o["semis"] as? Number)?.toFloat() ?: 0f).coerceIn(-24f, 24f)
             val card = if (mode == 2) com.taocrypt.micmask.skin.J.obj(o["card"])?.let { CardExtra.fromMap(it) } else null
+            // batch31：降噪强度改为「最大衰减量」；没有 dnV（旧预设 / 旧分享码 / 旧 .mvscp）按静音段衰减相同换算，见 DnMap
+            if (((o["dnV"] as? Number)?.toInt() ?: 0) < com.taocrypt.micmask.inject.DnMap.VERSION) {
+                val DM = com.taocrypt.micmask.inject.DnMap
+                return UserPreset(name, mode, semis, DM.migrateFx(fx), card?.let { c -> c.modBak[DM.MOD_KEY]?.let { c.copy(modBak = c.modBak + (DM.MOD_KEY to DM.migrateModBak(it))) } ?: c })
+            }
             return UserPreset(name, mode, semis, fx, card)
         }
         /** 存在 Prefs 里的预设列表（JSON 数组；v1 / v2 混存都能读，坏的一项跳过） */

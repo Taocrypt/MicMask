@@ -14,6 +14,7 @@
 | `semis` | 数字 | 音调（半音，−24…24，只对普通变声有意义）。 |
 | `fx` | 数组 | 效果链参数（FxChain，当前 48 个）。缺的补中性值，多的丢弃。 |
 | `card` | 对象 | **v2 新增，只用于声卡预设**，见下表。 |
+| `dnV` | 数字 | 降噪参数语义版本（batch31 起写 `40`）：`fx[17]`（降噪）= 不说话时最大衰减量（0..1 → 0..40 dB，1 = 全湿）。没有此键或小于 40 = 旧语义（干湿混合），读入时按「静音段最大衰减相同」换算 `fx[17]` 与 `card.modBak.fxmod_17` 的第一个值（例 0.7 → 0.26）。 |
 
 `card`：
 
@@ -82,6 +83,7 @@ files/liveprog/<脚本名>     Liveprog（EEL2）脚本
 | `semis` | number | Pitch in semitones (−24…24, basic mode only). |
 | `fx` | array | Effect-chain parameters (FxChain, currently 48). Missing values are filled with neutral defaults; extra values are dropped. |
 | `card` | object | **New in v2, sound-card presets only** (see below). |
+| `dnV` | number | Denoise semantics version (`40` since batch31): `fx[17]` (denoise) = maximum attenuation when not speaking (0..1 → 0..40 dB, 1 = fully wet). Missing or below 40 = old semantics (dry/wet mix); readers convert `fx[17]` and the first value of `card.modBak.fxmod_17` so the silent-segment attenuation stays the same (e.g. 0.7 → 0.26). |
 
 `card`:
 

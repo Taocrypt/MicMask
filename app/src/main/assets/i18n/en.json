@@ -3618,5 +3618,17 @@
   "语音识别录音读不到声音，已自动换回原录音方式": "The voice-recognition mic source gives no audio on this device; switched back to the original recording mode automatically",
   "麦克风这条录音方式读不到声音，正在换录音方式": "This mic recording mode gives no audio; switching to another recording mode",
   "本机不支持抓取，请用导入": "Capture isn't supported on this device; please use Import",
-  "数据目录异常，请清除数据或重装": "The app data directory is damaged; please clear the app's data or reinstall"
+  "数据目录异常，请清除数据或重装": "The app data directory is damaged; please clear the app's data or reinstall",
+  "降噪强度表示不说话时最多压低多少：当前 {0}。0–100% 对应 0 到约 40 dB，100% 全部交给 RNNoise。": "Noise Reduction strength sets how far noise is pushed down while you're not speaking: currently {0}. 0 to 100 percent covers 0 to about 40 dB; at 100 percent it is all left to RNNoise.",
+  "全部交给 RNNoise": "all left to RNNoise",
+  "最多压低约 {0} dB": "up to about {0} dB lower",
+  "这套机架在不说话时把底噪抬高了约 {0} dB（电流声、底噪会更明显）：建议在「插件」里调低输出 / 增益类参数，或打开清理卡的噪声门。": "This rack raises the noise floor by about {0} dB while you're not speaking (hum and hiss become more noticeable). Lower its output / gain parameters under \"Plugins\", or turn on the noise gate in the Cleanup card.",
+  "系统降噪没生效，请用「清理」卡": "System noise suppression isn't active; please use the \"Cleanup\" card",
+  "系统降噪没生效，请打开 AI 页「高级」里的「输入降噪」": "System noise suppression isn't active; please turn on \"Input noise reduction\" under \"Advanced\" on the AI page",
+  "保留通话录音（源 7）": "Keep call recording (source 7)",
+  "只对有线 / USB 耳机麦生效，默认关。开局不再改用无障碍录音，系统降噪和回声消除保留；代价是目标应用同时录音时本机可能被系统静音（被静音时仍会自动改用无障碍录音）。下次开始变声生效": "Only for wired / USB headset mics; off by default. Recording no longer switches to accessibility recording at start, so system noise suppression and echo cancellation stay on. The trade-off: when the target app records at the same time, MicMask's own recording may be muted by the system (it still switches to accessibility recording automatically when muted). Takes effect the next time you start.",
+  "本机已知通话录音会和游戏等目标共用输入，已改用原始麦克风": "On this phone, call-mode recording is known to share one input with games and other targets; switched to the raw mic",
+  "本机已知通话录音会和游戏等目标共用输入，已换录音方式": "On this phone, call-mode recording is known to share one input with games and other targets; switched to another recording mode",
+  "目标里有游戏：游戏按住说话一松手就截断，AI 变声约有 1 秒延迟，建议把「高级」里的档位固定为「标准 0.3s」（旗舰机可选「高级 0.25s」）；按住说话时说完多按约 1 秒再松手。": "Your targets include a game: push-to-talk in games cuts off the moment you let go, and AI voice changing has about 1 second of delay. Set the tier under \"Advanced\" to \"Standard 0.3s\" (\"Pro 0.25s\" on flagship phones), and with push-to-talk keep holding for about 1 more second after you finish speaking.",
+  "改成「标准 0.3s」": "Switch to \"Standard 0.3s\""
 }

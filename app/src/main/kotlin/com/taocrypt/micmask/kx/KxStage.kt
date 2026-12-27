@@ -84,6 +84,11 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
     private var wAux = 0; private var wAuxPk = 0f
     /** 本窗各 CPU 上跑的块数（最多 16 核） */
     private val wCpu = IntArray(16)
+    /** batch31 D：本窗静音块（输入峰值 −100…−40 dBFS）的块数与输入 / 输出峰值；判定见 [KxNoiseLift] */
+    private var wSilN = 0; private var wSilIn = 0f; private var wSilOut = 0f
+    private val lift = KxNoiseLift()
+    /** 当前提示的静音段底噪抬高量（dB；0 = 不提示）。诊断（音频线程）写，状态查询读 */
+    @Volatile var noiseLiftDb = 0; private set
 
     /**
      * test10 避开小核：Binder 线程在载入时填非小核列表（InjectorService 用 CpuPin.bigCores()；空 = 不处理）。
@@ -149,6 +154,7 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
         wBlocks++; wSamples += n; wNs += dt; if (dt > wMaxNs) wMaxNs = dt
         val cpu = be.cpu(); if (cpu in wCpu.indices) wCpu[cpu]++
         if (pi > wPkIn) wPkIn = pi; if (po > wPkOut) wPkOut = po
+        if (KxNoiseLift.silent(pi)) { wSilN++; if (pi > wSilIn) wSilIn = pi; if (po > wSilOut) wSilOut = po }
         wInstr += lastInstr
         if (x[0] != first || x[n / 2] != mid) wDiffBlocks++
     }
@@ -163,13 +169,22 @@ class KxStage(private val be: KxBackend = KxNativeBackend) {
         val s = "kX 机架 5s：on=${if (on) 1 else 0} 运行=${wBlocks} 块 空转=${wIdle} 块 句柄=${if (h == 0L) "无" else "0x" + java.lang.Long.toHexString(h)}" +
             (if (wBlocks > 0) " 指令 ${wInstr / maxOf(1L, wSamples)}/样本 单块 均 ${"%.3f".format(wNs / wBlocks / 1e6)}ms 最大 ${"%.3f".format(wMaxNs / 1e6)}ms" +
                 " 峰值 in ${db(wPkIn)}dB → out ${db(wPkOut)}dB 改动块 $wDiffBlocks/$wBlocks" else "") +
-            " NaN 拦截 $wNan" +
+            " NaN 拦截 $wNan" + liftDiag() +
             " | FX总线 开关=${when (kxAcc) { null -> "?"; true -> "开"; false -> "关" }} 送入=$wAux/$wBlocks 块 伴奏峰值=${db(wAuxPk)}dB auxOk=${if (be.auxOk) "是" else "否"}" + cpuDiag()
         wCpu.fill(0)
         wAux = 0; wAuxPk = 0f
+        wSilN = 0; wSilIn = 0f; wSilOut = 0f
         wBlocks = 0; wIdle = 0; wSamples = 0; wNs = 0; wMaxNs = 0; wPkIn = 0f; wPkOut = 0f; wNan = 0; wInstr = 0; wDiffBlocks = 0
         if (h == 0L && !on) everLoaded = latestHandleUnsafe() != 0L   // 卸载后只再报这一行
         return s
+    }
+    /** batch31 D：静音段抬高判定（diag 里、清零前调用）；kX 没在跑（关 / 卸载 / 旁路）时撤掉提示 */
+    private fun liftDiag(): String {
+        if (wBlocks == 0 || !on || cur == 0L || guard.bypassed) { lift.reset(); noiseLiftDb = 0; return "" }
+        lift.feed(wSilN, wSilIn, wSilOut)
+        noiseLiftDb = lift.hintDb
+        val l = lift.lastLift ?: return if (wSilN > 0) " 静音段 $wSilN 块（不足 ${KxNoiseLift.MIN_BLOCKS} 块不判定）" else ""
+        return " 静音段 $wSilN 块 in ${db(wSilIn)}dB → out ${db(wSilOut)}dB（${if (l >= 0) "+" else ""}${"%.1f".format(l)} dB${if (noiseLiftDb != 0) "，已在 kX 卡提示抬高 $noiseLiftDb dB" else ""}）"
     }
     private fun latestHandleUnsafe() = latest
 

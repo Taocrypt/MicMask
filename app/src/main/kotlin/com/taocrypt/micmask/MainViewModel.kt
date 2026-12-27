@@ -2171,6 +2171,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             L.i("效果预设「$n」已改名为「$to」（$nameKey）")
         }
     }
+    /**
+     * batch31（fb-1239）：清理卡降噪强度从干湿混合改成「最大衰减量」（DnMap），设置里的旧值迁移一次（静音段最大衰减不变）：
+     * 普通变声音色（fx）、声卡（fx_card）与清理卡关掉时的备份（fxmod_17）。自存预设在读入时按 dnV 迁移（UserPreset.fromMap）
+     */
+    private fun migrateDn40() {
+        if (prefs.getBoolean("fx_dn40", false)) return
+        val DM = com.taocrypt.micmask.inject.DnMap
+        val e = prefs.edit()
+        val log = ArrayList<String>()
+        for (k in listOf("fx", "fx_card")) {
+            val a = prefs.getString(k, null)?.split(',')?.mapNotNull { it.toFloatOrNull() } ?: continue
+            if (a.size <= FxChain.P_DENOISE) continue
+            val m = DM.migrateFx(a)
+            if (m[FxChain.P_DENOISE] != a[FxChain.P_DENOISE]) { e.putString(k, m.joinToString(",")); log += "$k ${a[FxChain.P_DENOISE]}→${m[FxChain.P_DENOISE]}" }
+        }
+        prefs.getString(DM.MOD_KEY, null)?.let { v -> val m = DM.migrateModBak(v); if (m != v) { e.putString(DM.MOD_KEY, m); log += "${DM.MOD_KEY} $v→$m" } }
+        e.putBoolean("fx_dn40", true).apply()
+        L.i("降噪强度迁移（batch31，干湿混合 → 最大衰减量，静音段衰减不变）：${log.joinToString("；").ifEmpty { "无需改动" }}")
+    }
     private fun loadFx(key: String): List<Float> {
         val raw = prefs.getString(key, null) ?: return com.taocrypt.micmask.inject.FxChain.neutral().toList()
         val a = raw.split(',').mapNotNull { it.toFloatOrNull() }
@@ -2984,6 +3003,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         current = this
         vcfgEnsure()
         migrateRenamedPresets()
+        migrateDn40()
         _state.value = _state.value.copy(voiceTab = prefs.getInt("voice_tab", 0), sounds = SoundBoard.list(ctx), sfxTab = prefs.getInt("sfx_tab", 0), gridLayout = prefs.getBoolean("grid_layout", true),
             sfxGain = prefs.getFloat("sfx_gain", 0.8f), sfxLoop = prefs.getBoolean("sfx_loop", false),
             sfxMonFx = sfxMonInit(), sfxMonLocal = sfxMonInit(), fx = loadFx("fx"), fxPreset = prefs.getString("fx_preset", "原声") ?: "原声",
@@ -3027,6 +3047,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneMic = aiMic()
         inj.tuneMicDev = if (aiMic() == 4) aiMicDev() else ""
         inj.tuneBtLazy = btLazy()
+        inj.tuneKeep7 = keep7()
         inj.tuneFirstSpeechGuard = aiFirstSpeechGuard()
         inj.tuneBwe = BweSr.liveMode(ctx)
         inj.tuneF0Clean = aiF0Clean()
@@ -4241,6 +4262,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("bt_lazy", v).apply()
         com.taocrypt.micmask.inject.MicInjector.tuneBtLazy = v
         L.i("按需占用 → ${if (v) "开" else "关"}")
+        if (_state.value.liveOn) Thread { com.taocrypt.micmask.inject.MicInjector.pushTune() }.start()
+        else Thread { com.taocrypt.micmask.inject.MicInjector.pushTuneIfAlive() }.start()
+    }
+    /**
+     * batch31 B（fb-1239）：有线 / USB 耳机麦 +「降噪模式」时保留通话录音（源 7）。默认关：开着时开局不改无障碍录音（源 6），
+     * 系统降噪 / 回声消除保留，但目标应用同时录音时本机可能被系统静音（被静音时仍按原逻辑改无障碍录音）。下次开始变声生效
+     */
+    fun keep7(): Boolean = prefs.getBoolean("keep_src7_wired", false)
+    fun setKeep7(v: Boolean) {
+        prefs.edit().putBoolean("keep_src7_wired", v).apply()
+        com.taocrypt.micmask.inject.MicInjector.tuneKeep7 = v
+        L.i("保留通话录音（源 7，有线 / USB 耳机麦）→ ${if (v) "开" else "关"}")
         if (_state.value.liveOn) Thread { com.taocrypt.micmask.inject.MicInjector.pushTune() }.start()
         else Thread { com.taocrypt.micmask.inject.MicInjector.pushTuneIfAlive() }.start()
     }
