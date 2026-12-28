@@ -28,6 +28,8 @@ abstract class KxPluginDef(val guid: String, val kxName: String) {
     /** 0 已支持；1 近似（说明在 [note]） */
     open val approx: Boolean = false
     open val note: String = ""
+    /** 参数默认值有可靠来源（kX 源码 / 微码初值）；batch36 NoiseGateST 的默认值只是按截图推断，「恢复插件默认值」不提供 */
+    open val reliableDefaults: Boolean = true
     abstract fun apply(i: KxInst, p: IntArray)
     open fun microcode(lib: Map<String, KxMicrocode>): KxMicrocode? = lib[guid]
     protected fun IntArray.at(k: Int) = getOrElse(k) { params.getOrNull(k)?.def ?: 0 }
@@ -199,6 +201,37 @@ object KxPlugins {
             gpr(i, 0x8004, lv(-(d + v - d * v / 1000.0) / 1000.0 * 80))
             gpr(i, 0x8005, lv(-p.at(3) / 1000.0 * 80))
             gpr(i, 0x8006, lv(-p.at(4) / 1000.0 * 80))
+        }
+    }
+
+    /**
+     * batch36：ProFx「NoiseGateST」（GUID 825a404c，第三方 ProFx 插件包，闭源，**没有从 ProFx 取任何东西**）用库里 Noise Gate 2Ts（kxfx_pack，Eugeniy Sokol）的微码近似。
+     * NoiseGateST 面板 5 个推子（kx3552.cn 教程截图 kxcj_83 / kxcj_261，默认显示 -42.0 / -4.0 / 0.30 / 0.10 / 0.10，门限点旁显示 -46.0 = 阈值 + Delta）：
+     * Threshold、Delta、Hold、Attack、Release。参数单位按截图与用户机架（-545, -51, 300, 100, 100）推断：p0 阈值、p1 Delta 为 0.1 dB（界面单位 cB 按 0.1 dB 显示），p2..p4 为毫秒；取值范围为推断。
+     * 换算到 Noise Gate 2Ts 的寄存器（微码：|x| 经 hold 系数平滑成电平 → 与阈值比较（门开时用 thdn、关时用 thup，即迟滞）→ 开 / 关目标经 ea / er 系数平滑成增益 → 乘输入）：
+     * - thup = 阈值电平 10^(T/20)；thdn = 10^((T + Delta)/20)（Delta ≤ 0，门开后低于 T + Delta 才关）。
+     * - hold（电平检测平滑系数）：时间常数 = Hold / ln 10（停声后检测电平在 Hold 内降 20 dB，比阈值高 20 dB 的声音停后门约保持 Hold）；Hold = 0 时系数 1（不平滑）。
+     * - ea / er：时间常数 = Attack / ln 100、Release / ln 100（Attack / Release 毫秒内增益走完 99%，即 -40 dB）；0 时系数 1。
+     * 系数 = 1 - e^(-1/(τ·48000))。推断成分：参数单位、Hold 的含义（2Ts 没有保持计时，用检测平滑近似）、检测用平均绝对值（正弦比峰值低约 4 dB）。状态记「近似」。
+     */
+    val noiseGateSt = object : KxPluginDef("825a404c-e821-4a69-8e55-a6b3dba6efef", "NoiseGateST") {
+        override val approx = true
+        override val note = "第三方插件（ProFx，无源码），用 Noise Gate 2Ts 微码近似，参数按推断换算"
+        override val reliableDefaults = false
+        override val params = listOf(KxP("阈值", -900, 0, -420, "cB"), KxP("关闭差值", -300, 0, -40, "cB"), KxP("保持", 0, 2000, 300, "ms"),
+            KxP("启动", 0, 1000, 100, "ms"), KxP("释放", 0, 3000, 100, "ms"))
+        override fun microcode(lib: Map<String, KxMicrocode>): KxMicrocode? {
+            val m = lib[gate2ts.guid] ?: return null
+            return KxMicrocode(guid, "NoiseGateST", m.itram, m.xtram, m.source, m.copyright, m.regs, m.code)
+        }
+        private fun lv(db: Double) = (0x7fffffff * dBtoG(db)).toLong().toInt()
+        private fun coef(ms: Double, div: Double): Int = if (ms <= 0) 0x7fffffff else dbl(1 - exp(-1.0 / (ms / 1000.0 / div * 48000.0)))
+        override fun apply(i: KxInst, p: IntArray) {
+            val t = p.at(0).coerceIn(-960, 0) / 10.0; val d = p.at(1).coerceIn(-480, 0) / 10.0
+            gpr(i, 0x8003, lv(t)); gpr(i, 0x8004, lv(t + d))
+            gpr(i, 0x8002, coef(p.at(2).toDouble(), ln(10.0)))
+            gpr(i, 0x8006, coef(p.at(3).toDouble(), ln(100.0)))
+            gpr(i, 0x8005, coef(p.at(4).toDouble(), ln(100.0)))
         }
     }
 
@@ -559,7 +592,7 @@ object KxPlugins {
         }
     }
 
-    private val ported: List<KxPluginDef> = listOf(src, gainx, timbre, amp, stmix, k1lt, ac97, apscomp, apscompsc, apsexp, apsexpplus, eqHighpass, gain, gate2ts,
+    private val ported: List<KxPluginDef> = listOf(src, gainx, timbre, amp, stmix, k1lt, ac97, apscomp, apscompsc, apsexp, apsexpplus, eqHighpass, gain, gate2ts, noiseGateSt,
         efxReverb, rev2, mx6, mixer6, flanger, Eqp1("8010000d-0adf-11d6-bfbc-d4f706e10c52", false), Eqp1("8010000d-0adf-11d7-bfbc-d4f706e10c52", true),
         Eqp5("8010000f-0adf-11d6-bfbc-d4f706e10c52", false), Eqp5("8010000f-0adf-11d7-bfbc-d4f706e10c52", true), dynamica, pitch, wavegen3)
     private val byGuid = ported.associateBy { it.guid }

@@ -149,7 +149,7 @@ object KxCheck {
     fun auxWhy(st: Static, rack: KxRack?, progToSlot: ((Int) -> Int)? = null): String {
         if (st.auxReach || st.auxBlock < 0) return ""
         val si = progToSlot?.invoke(st.auxBlock) ?: -1
-        val name = rack?.slots?.getOrNull(si)?.name ?: return "（第 ${st.auxBlock + 1} 个程序${if (st.auxBlockMode == 1) "旁路" else "静音"}挡住）"
+        val name = rack?.slots?.getOrNull(si)?.label ?: return "（第 ${st.auxBlock + 1} 个程序${if (st.auxBlockMode == 1) "旁路" else "静音"}挡住）"
         return "（「$name」${if (st.auxBlockMode == 1) "旁路" else "静音"}挡住）"
     }
 
@@ -178,9 +178,10 @@ object KxCheck {
             for (k in s.conns.keys.sorted()) { val src = s.conns[k]!!; reads += if (src.pgm < 0) phys(src.num) ?: "0x" + Integer.toHexString(src.num) else idx[src.pgm]?.let { "#$it" } ?: "?" }
             val writes = LinkedHashSet<String>()
             if (s.hw) when (KxHw.kind(s.guid)) {
-                // batch35：按直通后的实际读写记（k1lt 写主输出，Src / AC97 读话筒或 FX 总线）
-                KxHw.K1LT -> writes += phys(if (rack.outSel in 1..KxCompiler.OUT_CHOICES.size) KxCompiler.OUT_CHOICES[rack.outSel - 1].first else KxConst.KX_OUT(0))!! + "/" + phys((if (rack.outSel in 1..KxCompiler.OUT_CHOICES.size) KxCompiler.OUT_CHOICES[rack.outSel - 1].first else KxConst.KX_OUT(0)) + 1)!!
-                KxHw.SRC -> { val x = inst?.code?.getOrNull(0)?.get(3) ?: 0; reads += if (KxBp.isFxPhys(x)) phys(x)!! else "IN0" }
+                // batch35 / 36：按直通后的实际读写记（k1lt 只写所选输出、只算路由过去的输入对；Src 只在选 FX 总线时读；AC97 读话筒）
+                KxHw.K1LT -> if (inst != null) { val (pr, pairs) = KxHw.k1ltPlan(inst, rack.outSel)
+                    writes += phys(pr).orEmpty() + "/" + phys(pr + 1).orEmpty(); writes += "取输入对 " + pairs.joinToString("、") { "${it * 2 + 1}/${it * 2 + 2}" }.ifEmpty { "无" } }
+                KxHw.SRC -> { val x = inst?.code?.getOrNull(0)?.get(3) ?: 0; if (KxBp.isFxPhys(x)) reads += phys(x)!! else writes += "0（源手机上没有）" }
                 KxHw.AC97 -> { reads += "IN0"; reads += "IN1" }
                 else -> {}
             } else if (inst != null) for (c in inst.code) {
@@ -189,10 +190,13 @@ object KxCheck {
             }
             users[s.pgm]?.forEach { writes += "#$it" }
             val zf = zeroFaders(s)
-            val stat = if (s.hw) "硬件直通" else when (s.status) { KxRack.OK -> "已支持"; KxRack.APPROX -> "近似"; else -> "跳过" }
-            // batch35：硬件插件手机上固定直通，导入时的旁路 / 静音被忽略（日志里标出来，便于对照）
-            val mode = if (s.hw) "直通" + (if (s.mode != 0) "（导入为${if (s.mode == 1) "旁路" else "静音"}，已忽略）" else "") else when (s.mode) { 1 -> "旁路"; 2 -> "静音"; else -> "运行" }
-            val l = "kX 插件 ${i + 1}/$n「${s.name.take(32)}」$stat $mode 静音=${if (s.mode == 2 && !s.hw) "是" else "否"} 推子为0=${if (zf.isEmpty()) "否" else zf.take(3).joinToString("、")}" +
+            val stat = if (s.hw) (if (KxHw.isMixer(s.guid)) "调音台变体求和" else "硬件直通") else when (s.status) { KxRack.OK -> "已支持"; KxRack.APPROX -> "近似"; else -> "跳过" }
+            // batch35：硬件插件手机上固定直通；batch36：调音台固定运行。导入时的旁路 / 静音被忽略（日志里标出来，便于对照）
+            val ign = if (s.mode != 0) "（导入为${if (s.mode == 1) "旁路" else "静音"}，已忽略）" else ""
+            val mode = if (s.hw) "直通$ign" else if (s.fixedRun) "运行$ign" else when (s.mode) { 1 -> "旁路"; 2 -> "静音"; else -> "运行" }
+            // batch36：名称 = 用户在 .kx 里起的名字，类型名括注
+            val nm = s.label.take(32) + s.typeTag.takeIf { it.isNotEmpty() }?.let { "（${it.take(16)}）" }.orEmpty()
+            val l = "kX 插件 ${i + 1}/$n「$nm」$stat $mode 静音=${if (s.mode == 2 && !s.hw && !s.fixedRun) "是" else "否"} 推子为0=${if (zf.isEmpty()) "否" else zf.take(3).joinToString("、")}" +
                 " 读 ${reads.joinToString(",").ifEmpty { "无" }} 写 ${writes.joinToString(",").ifEmpty { "无" }}"
             lines += if (l.length > MAX_LINE) l.take(MAX_LINE - 1) + "…" else l
         }

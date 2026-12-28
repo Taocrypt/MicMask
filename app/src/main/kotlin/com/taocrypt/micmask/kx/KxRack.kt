@@ -20,14 +20,25 @@ class KxSlot(
     val defaults: IntArray? get() {
         if (hw) return null
         val d = def ?: return null
-        if (status == KxRack.SKIP || d is KxDefaultsOnly || note == KxRack.VARIANT_NOTE || d.params.isEmpty()) return null
+        if (status == KxRack.SKIP || d is KxDefaultsOnly || !d.reliableDefaults || note == KxRack.VARIANT_NOTE || d.params.isEmpty()) return null
         return IntArray(params.size) { k -> if (k < d.params.size) d.params[k].def else orig.getOrElse(k) { params[k] } }
     }
     fun isImported() = params.contentEquals(orig)
     fun isDefault() = defaults?.contentEquals(params) ?: false
+    /** 插件类型名（kX 里的插件名；找不到时为 GUID 前 8 位） */
     val name get() = def?.kxName?.takeIf { it.isNotBlank() } ?: mc.name.ifBlank { guid.take(8) }
-    /** batch35：硬件插件（AC97 / k1lt / MX6 / Mixer 6 / Src）手机上直通、不可调：参数不显示、不能固定到首页 */
-    val hw: Boolean get() = KxHw.isHw(guid)
+    /** batch36：用户在 .kx 里给这个插件起的名字（界面、日志显示它）；没起名时用类型名 */
+    val label: String get() = instName.trim().ifBlank { name }
+    /** batch36：类型名作副标题 / 括注：起的名字与类型名不同、且知道类型时才有（跳过的插件只有 GUID，不显示） */
+    val typeTag: String get() = if (status == KxRack.SKIP || label.equals(name, ignoreCase = true)) "" else name
+    /** batch36：调音台（MX6 / Mixer 6）手机上固定运行：没有运行开关，导入时旁路 / 静音也按运行 */
+    val fixedRun: Boolean get() = KxHw.isMixer(guid)
+    /**
+     * 编译期换成固定直通、不可调的插件的界面说明：AC97 / k1lt / Src（batch35，[KxHw.HW_NOTE]）、输入数不符的调音台变体（batch36，[KxHw.MIX_VARIANT_NOTE]）；其余为 null
+     */
+    val hwNote: String? get() = when { KxHw.isHw(guid) -> KxHw.HW_NOTE; fixedRun && KxHw.mixerVariant(guid, mc, conns.keys) -> KxHw.MIX_VARIANT_NOTE; else -> null }
+    /** batch35：直通、不可调：参数不显示、不能固定到首页、没有运行开关 */
+    val hw: Boolean get() = hwNote != null
     val paramDefs: List<KxP> get() = if (hw) emptyList() else def?.params ?: emptyList()
     /** 按当前参数算出的实例状态 */
     fun state(): KxInst {
@@ -35,7 +46,8 @@ class KxSlot(
         i.conns.putAll(conns)
         if (guid == KxPlugins.FXBUS && mc.source != KxRack.FXBUS_GEN) for (c in i.code.indices) i.code[c] = intArrayOf(0, 0x2040, 0x2040, 0x2040, 0x2040)
         runCatching { def?.apply(i, params) }
-        i.mode = mode
+        // batch36：调音台固定运行（导入的旁路 / 静音、运行时改的都按运行）
+        i.mode = if (fixedRun) 0 else mode
         return i
     }
 }
@@ -45,7 +57,8 @@ class KxRack(var name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
     var legacyOrig = false
     companion object {
         const val OK = 0; const val APPROX = 1; const val SKIP = 2
-        const val SKIP_NOTE = "未找到该插件的源码，已按直通旁路"
+        /** batch36：没有微码被跳过的插件（多为第三方插件包） */
+        const val SKIP_NOTE = "第三方插件，暂不支持，已直通"
         /**
          * batch33：FXBus 的输出就是物理 FX 总线。以前把它的唯一一条（无效）指令清零、输出寄存器从不写入，接在 FXBus 输出上的插件永远读到 0。
          * 现在给被引用的每个输出生成一条「输出 = KX_FX(k)」（ACC3 out, 0, KX_FX(k), 0），运行时拷贝，旁路 / 静音时按原生规则清零（伴奏「直通」时见 [KxBp]）。
@@ -152,7 +165,7 @@ class KxLive(val rack: KxRack, val accDirect: Boolean = false) {
     }
     fun setMode(pgm: Int, mode: Int): IntArray {
         val si = rack.slots.indexOfFirst { it.pgm == pgm }; if (si < 0) return IntArray(0)
-        val s = rack.slots[si]; if (s.status == KxRack.SKIP || s.hw) return IntArray(0)
+        val s = rack.slots[si]; if (s.status == KxRack.SKIP || s.hw || s.fixedRun) return IntArray(0)
         s.mode = mode
         return refresh(si)
     }

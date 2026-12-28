@@ -347,7 +347,7 @@ private fun AccSection(vm: MainViewModel, st: UiState, mt: MixMeter?) {
             // batch33 B：伴奏进 kX 后的走法（「伴奏送入 kX」关时置灰）
             val accKx = m[ConsoleMix.P_KX_ACC] > 0.5f
             KxChoice(listOf(tr("按机架连线"), tr("直通")), if (m.getOrElse(ConsoleMix.P_ACC_ROUTE) { 0f } > 0.5f) 1 else 0, accKx, Modifier.fillMaxWidth()) { vm.setKxAccDirect(it == 1) }
-            Text(tr("直通：机架里关掉（旁路或静音）的 FXBus 不再挡住伴奏。调音台、AC97、k1lt、Src 是硬件插件，手机上始终直通。"), fontSize = 12.sp, color = summary)
+            Text(tr("直通：机架里关掉（旁路或静音）的 FXBus 不再挡住伴奏。AC97、k1lt、Src 是硬件插件，手机上始终直通；调音台固定运行。"), fontSize = 12.sp, color = summary)
             Text(if (mt != null) tr("发送里的伴奏延后 {0} ms（人声链路延迟 + 耳返出声 + 微调），与你的人声对齐；耳返里的伴奏不延后。", mt.delayMs)
                 else tr("发送里的伴奏按人声链路延迟自动延后，与你的人声对齐；耳返里的伴奏不延后。"), fontSize = 12.sp, color = summary)
         }

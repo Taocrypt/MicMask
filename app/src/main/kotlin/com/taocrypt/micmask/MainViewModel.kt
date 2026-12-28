@@ -2564,7 +2564,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 改一个插件参数：差分命令即时下发注入进程，存盘与增益估计防抖 */
     fun setKxParam(pgm: Int, idx: Int, v: Int) = kxEdit { live, rack -> if (live != null) live.setParam(pgm, idx, v) else { rack.slot(pgm)?.params?.let { if (idx in it.indices) it[idx] = v }; IntArray(0) } }
     /** 插件运行方式：0 运行 / 1 旁路 / 2 静音 */
-    fun setKxMode(pgm: Int, mode: Int) = kxEdit { live, rack -> if (live != null) live.setMode(pgm, mode) else { rack.slot(pgm)?.takeIf { it.status != com.taocrypt.micmask.kx.KxRack.SKIP && !it.hw }?.mode = mode; IntArray(0) } }
+    fun setKxMode(pgm: Int, mode: Int) = kxEdit { live, rack -> if (live != null) live.setMode(pgm, mode) else { rack.slot(pgm)?.takeIf { it.status != com.taocrypt.micmask.kx.KxRack.SKIP && !it.hw && !it.fixedRun }?.mode = mode; IntArray(0) } }
     /**
      * 恢复参数：[defaults] = false 恢复导入值，true 恢复插件默认值（kX 源码默认参数 / 微码初值；没有来源的插件不动）；
      * [pgm] = null 整套。正在跑时只下发差分命令（不整套重载）。
@@ -2614,7 +2614,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val oldChk = com.taocrypt.micmask.kx.KxLoadCheck.state.value
         // batch33 B：「伴奏到输出」不通时挡住的插件名（Image 程序号 → 插件）
         val auxName = if (c != null && chk != null && !chk.auxReach && chk.auxBlock >= 0)
-            synchronized(kxLock) { kxEditRack(id)?.slots?.getOrNull(c.instOfProg(chk.auxBlock))?.name }.orEmpty() else ""
+            synchronized(kxLock) { kxEditRack(id)?.slots?.getOrNull(c.instOfProg(chk.auxBlock))?.label }.orEmpty() else ""
         com.taocrypt.micmask.kx.KxLoadCheck.set(com.taocrypt.micmask.kx.KxLoadCheck.R(id, chk, auxName, if (auxName.isEmpty()) 0 else chk?.auxBlockMode ?: 0))
         // batch33 B：判定结果传给注入进程（ConsoleMix.P_KX_AUXOK）：通 = 伴奏进 kX 时发送里不再直接混一份；不通 / 检查失败 = 照旧直接混，伴奏不丢
         val okV = if (chk?.auxReach == true) 1f else 0f

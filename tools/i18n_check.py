@@ -24,7 +24,7 @@ DATA = [
     re.compile(r'\bCH_NAME\s*=\s*' + LIT),
     re.compile(r'\bModCard\(\s*' + LIT),                             # 模块卡标题（ModCard 内部 tr）
     re.compile(r'\boverride val note\s*=\s*' + LIT),                 # kX 插件移植说明（kx/KxPlugins.kt，界面 tr(note)）
-    re.compile(r'\b(?:SKIP_NOTE|DEFAULTS_NOTE|VARIANT_NOTE)\s*=\s*' + LIT),
+    re.compile(r'\b(?:SKIP_NOTE|DEFAULTS_NOTE|VARIANT_NOTE|HW_NOTE|MIX_VARIANT_NOTE)\s*=\s*' + LIT),
     re.compile(r'\bSkinError\(\s*' + LIT),                           # 皮肤导入失败原因（界面 tr(key, *args)）
     # feat/airwindows：内置效果目录 AwFx("原名", 分类, "中文名", "说明")，界面 tr(zh) / tr(desc)
     re.compile(r'\bAwFx\(\s*"[^"\\\n]*"\s*,\s*\w+\s*,\s*' + LIT),

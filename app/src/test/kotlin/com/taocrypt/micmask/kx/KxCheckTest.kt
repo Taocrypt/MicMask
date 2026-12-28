@@ -75,7 +75,7 @@ class KxCheckTest {
         val l = KxCheck.describe(r, c.outName, KxCheck.static(c.image, c.outName))
         assertEquals(3, l.size)
         assertTrue(l[0], l[0].contains("2 个插件") && l[0].contains("输出取自 前置输出（自动）") && l[0].contains("读话筒的插件 0 个（另有 1 个处于静音）") && l[0].contains("不通"))
-        assertTrue(l[1], l[1].startsWith("kX 插件 1/2「pass」已支持 静音 静音=是 推子为0=否 读 IN0 写 #2"))
+        assertTrue(l[1], l[1].startsWith("kX 插件 1/2「A（pass）」已支持 静音 静音=是 推子为0=否 读 IN0 写 #2"))
         assertTrue(l[2], l[2].contains("读 #1 写 OUT0,OUT1"))
         // 限长
         val many = KxRack("m", (1..50).map { KxSlot(it, "p", "A", null, pass, IntArray(0), 0, KxRack.OK, "", emptyMap()) })

@@ -2391,7 +2391,7 @@
   "声卡硬件增益与录音源选择不适用，话筒电平以本页话筒推子为准": "Sound card hardware gain and recording source don't apply; mic level follows this page's mic fader",
   "第三方调音台（无源码），按参数结构推断为 6 路调音台，用 MX6 微码实现": "Third-party mixer (no source); inferred from its parameters as a 6-channel mixer and run on MX6 microcode",
   "参数换算未移植，按插件默认值运行": "Parameter mapping not ported yet; runs with the plugin's defaults",
-  "未找到该插件的源码，已按直通旁路": "Plugin source not found; bypassed as pass-through",
+  "第三方插件，暂不支持，已直通": "Third-party plugin, not supported yet; passed through",
   "该插件与已知版本的输入不符（连了微码里没有的输入），参数布局无法确认，已按直通旁路": "This plugin doesn't match the known version (it uses inputs the microcode doesn't have) and its parameter layout can't be confirmed; bypassed as pass-through",
   "本机加载 kX 解释器失败，此卡不生效。": "Failed to load the kX interpreter on this device; this card has no effect.",
   "已支持 {0} · 近似 {1} · 跳过 {2}": "Supported {0} · Approximate {1} · Skipped {2}",
@@ -3663,5 +3663,9 @@
   "均衡、动态、音色、空间、回荡、JamesDSP、airwindows 作用在人声、伴奏、音效混合后的发送总线；清理类只处理人声，输出限幅在最后。耳返有均衡、动态、音色、空间与回荡，不含 JamesDSP 和 airwindows。": "EQ, Dynamics, Tone, Space, Echo, JamesDSP and airwindows act on the send bus after voice, backing track and sound effects are mixed; Cleanup still processes only your voice, and the output limiter comes last. The monitor gets EQ, Dynamics, Tone, Space and Echo, but not JamesDSP or airwindows.",
   "App 效果只处理人声，伴奏和音效不经过效果。": "App effects process only your voice; the backing track and sound effects bypass them.",
   "硬件插件，手机上直通": "Hardware plugin, passed through on phones",
-  "直通：机架里关掉（旁路或静音）的 FXBus 不再挡住伴奏。调音台、AC97、k1lt、Src 是硬件插件，手机上始终直通。": "Pass-through: a bypassed or muted FXBus in the rack no longer blocks the backing track. Mixers, AC97, k1lt and Src are hardware plugins and are always passed through on phones."
+  "直通：机架里关掉（旁路或静音）的 FXBus 不再挡住伴奏。AC97、k1lt、Src 是硬件插件，手机上始终直通；调音台固定运行。": "Pass-through: a bypassed or muted FXBus in the rack no longer blocks the backing track. AC97, k1lt and Src are hardware plugins and are always passed through on phones; mixers always run.",
+  "调音台在手机上固定运行": "Mixers always run on phones",
+  "该调音台与已知版本的输入不符，参数布局无法确认：各路输入相加送主输出和录音，发送不出声，不可调": "This mixer's inputs don't match the known version and its parameter layout can't be confirmed: all inputs are summed to the main and record outputs, the sends are silent, and it can't be adjusted",
+  "第三方插件（ProFx，无源码），用 Noise Gate 2Ts 微码近似，参数按推断换算": "Third-party plugin (ProFx, no source); approximated with Noise Gate 2Ts microcode, parameters converted by inference",
+  "关闭差值": "Close delta"
 }

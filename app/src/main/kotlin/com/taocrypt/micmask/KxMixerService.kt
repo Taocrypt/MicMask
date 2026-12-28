@@ -613,7 +613,7 @@ class KxMixerService : Service() {
     /** 展开页：正在显示「固定」菜单的参数（"pgm:idx"） */
     private var pinMenu: String? = null
     private fun toast(t: String) = runCatching { android.widget.Toast.makeText(this, t, android.widget.Toast.LENGTH_SHORT).show() }
-    private fun pinName(r: KxRack, pg: Int, ix: Int): String = r.slot(pg)?.let { s -> s.paramDefs.getOrNull(ix)?.let { KxUi.label(it.name) { t, a -> tr(t, *a) } + "（" + s.name + "）" } } ?: "?"
+    private fun pinName(r: KxRack, pg: Int, ix: Int): String = r.slot(pg)?.let { s -> s.paramDefs.getOrNull(ix)?.let { KxUi.label(it.name) { t, a -> tr(t, *a) } + "（" + s.label + "）" } } ?: "?"
     private fun pinTo(pos: Int, pg: Int, ix: Int) {
         val p = pins().copyOf()
         for (i in p.indices) if (p[i]?.first == pg && p[i]?.second == ix) p[i] = null
@@ -696,7 +696,7 @@ class KxMixerService : Service() {
             val fs = foldSet()
             val q = query.trim()
             // 搜索 + 排序（与声卡页「插件」页共用 KxSort.view / KxSearch.matches）
-            val shown = com.taocrypt.micmask.kx.KxSort.view(r.slots, q, sortMode(), com.taocrypt.micmask.kx.KxSort.collator(), { it.name }) { s, k -> com.taocrypt.micmask.kx.KxSearch.matches(s, k) { t -> tr(t) } }
+            val shown = com.taocrypt.micmask.kx.KxSort.view(r.slots, q, sortMode(), com.taocrypt.micmask.kx.KxSort.collator(), { it.label }) { s, k -> com.taocrypt.micmask.kx.KxSearch.matches(s, k) { t -> tr(t) } }
             val pn = pins()
             if (pinTarget >= 0) {
                 val cur = com.taocrypt.micmask.kx.KxPins.resolve(r, pn).getOrNull(pinTarget)
@@ -717,14 +717,17 @@ class KxMixerService : Service() {
             if (shown.isEmpty()) out += SkinView.Row.Title(tr("没有匹配「{0}」的插件", q), "", null, null)
             for (s in shown) {
                 val kind = when (KxUi.tailKind(s)) { KxUi.TAIL_REVERB -> tr("混响"); KxUi.TAIL_ECHO -> tr("回声"); else -> "" }
-                val sub = if (s.hw) tr("硬件插件，手机上直通") else listOf(kind, when (s.status) { KxRack.APPROX -> tr("近似"); KxRack.SKIP -> tr("跳过"); else -> "" }).filter { it.isNotEmpty() }.joinToString(" · ")
+                // batch36：标题显示用户在 .kx 里起的名字，副标题先写类型名；跳过的插件写「第三方插件，暂不支持，已直通」；调音台固定运行（无开关）
+                val sub = listOf(s.typeTag, if (s.hw) tr(s.hwNote ?: "") else listOf(kind, when (s.status) { KxRack.APPROX -> tr("近似"); KxRack.SKIP -> tr(KxRack.SKIP_NOTE); else -> "" },
+                    if (s.fixedRun) tr("调音台在手机上固定运行") else "").filter { it.isNotEmpty() }.joinToString(" · ")).filter { it.isNotEmpty() }.joinToString(" · ")
                 // 搜索时匹配到的插件自动展开（不改记住的折叠状态）
                 val isFolded = q.isEmpty() && s.pgm in fs
                 val hasParams = s.paramDefs.any { it.name != "保留" && it.max > it.min }
                 // 目标值只算一次：setKxMode 在 kx-ui 线程里异步改同一个 slot.mode，旧写法点完后再按 s.mode 取反一次，
                 // 若后台先跑完就会把界面状态翻回「运行」，下一次点击变成「旁路 → 旁路」不下发命令（看起来像旁路没生效）。
-                out += SkinView.Row.Title(s.name, sub, if (s.status == KxRack.SKIP || s.hw) null else s.mode == 0,
-                    if (s.status == KxRack.SKIP || s.hw) null else ({ val m = if (s.mode == 0) 1 else 0; s.mode = m; vm()?.setKxMode(s.pgm, m); skinView?.invalidate() }),
+                val noSwitch = s.status == KxRack.SKIP || s.hw || s.fixedRun
+                out += SkinView.Row.Title(s.label, sub, if (noSwitch) null else s.mode == 0,
+                    if (noSwitch) null else ({ val m = if (s.mode == 0) 1 else 0; s.mode = m; vm()?.setKxMode(s.pgm, m); skinView?.invalidate() }),
                     folded = if (hasParams && q.isEmpty()) isFolded else null,
                     fold = if (hasParams && q.isEmpty()) ({ if (!fs.remove(s.pgm)) fs += s.pgm; saveFold(); skinView?.invalidate() }) else null,
                     restore = if (hasParams && s.status != KxRack.SKIP) ({ restoreOpen = if (restoreOpen == s.pgm) -1 else s.pgm; skinView?.invalidate() }) else null,
