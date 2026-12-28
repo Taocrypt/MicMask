@@ -1,0 +1,91 @@
+// MicMask 虚拟声卡链路图源文件。改动链路（FxPipe / ConsoleMix / KxImage 编排）时同步修改并重新生成：dot -Tpng -Gdpi=80 docs/diagrams/vsc-chain.dot -o docs/diagrams/vsc-chain.png（需 Noto Sans CJK SC 字体）
+digraph G {
+  graph [rankdir=TB, fontname="Noto Sans CJK SC", fontsize=22, labelloc=t, label="MicMask 虚拟声卡链路\n", nodesep=0.35, ranksep=0.45, pad=0.4, bgcolor="white"];
+  node [fontname="Noto Sans CJK SC", fontsize=15, shape=box, style="rounded,filled", fillcolor="#f2f4f7", color="#98a2b3", penwidth=1.2, margin="0.18,0.08"];
+  edge [fontname="Noto Sans CJK SC", fontsize=13, color="#475467", penwidth=1.3, arrowsize=0.8];
+
+  mic [label="话筒（录音源）", fillcolor="#dbeafe", color="#3b82f6"];
+  vc  [label="变声：AI 变声 / 变调\n（或 传音接收）"];
+  mute[label="话筒静音"];
+  acc [label="伴奏\n导入播放 / 抓取", fillcolor="#fef3c7", color="#d97706"];
+  accp[label="伴奏通道推子 / 静音\n对齐延迟", fillcolor="#fef3c7", color="#d97706"];
+  sfx [label="音效", fillcolor="#fce7f3", color="#db2777"];
+  src [label="效果来源？\n（kX 在跑时才有得选）", shape=diamond, style="filled", fillcolor="white", color="#667085", margin="0.05,0.05"];
+
+  mic -> vc -> mute -> src;
+  acc -> accp;
+
+  subgraph cluster_kx {
+    label="选 kX 机架：App 效果全部不处理"; fontsize=17; style="rounded,filled"; fillcolor="#ecfdf3"; color="#12b76a";
+    kin  [label="KX_IN 话筒"];
+    ac97 [label="AC97\n话筒 ×0.25（直通）", fillcolor="#e0e7ff", color="#6366f1"];
+    fxb  [label="FX 总线 KX_FX\n只收调音台伴奏发送\n插件写入一律丢弃", fillcolor="#fef3c7", color="#d97706"];
+    fxbus[label="FXBus 插件"];
+    mx6  [label="MX6 / Mixer 6 调音台\n真实微码，固定运行\n推子 / 静音 / 发送生效", fillcolor="#e0e7ff", color="#6366f1"];
+    plug [label="效果插件\n（按机架连线，微码照常）\nNoiseGateST 近似支持\n无微码的第三方插件直通"];
+    srcp [label="Src\n选 FX 总线读伴奏\n其他选项输出 0", fillcolor="#e0e7ff", color="#6366f1"];
+    srcp -> mx6 [style=dashed];
+    k1lt [label="k1lt\n只取路由到所选输出口的几路\n求和 ×4（直通）", fillcolor="#e0e7ff", color="#6366f1"];
+    guard[label="输出过载保护\n（不显示）"];
+    kin -> ac97 -> mx6;
+    fxb -> fxbus -> mx6;
+    mx6 -> plug [label="发送 A / B\n按推子"];
+    plug -> mx6 [label="返回", style=dashed];
+    mx6 -> k1lt [label="主输出"];
+    k1lt -> guard;
+  }
+
+  subgraph cluster_app {
+    label="选 App 效果（或 kX 没在跑）：kX 不处理"; fontsize=17; style="rounded,filled"; fillcolor="#eff8ff"; color="#2e90fa";
+    scope [label="作用范围？", shape=diamond, style="filled", fillcolor="white", color="#667085"];
+    subgraph cluster_voice {
+      label="只人声（默认）"; fontsize=15; style="rounded,dashed"; color="#2e90fa"; fillcolor="#eff8ff";
+      v1 [label="FxChain 整条\n降噪·去嗡·门·低切·AGC\n均衡·压缩·激励·混响等\n输出增益·限幅"];
+      v2 [label="回荡（效果链后 / kX 后）"];
+      v3 [label="JamesDSP → airwindows"];
+      v4 [label="回荡（JamesDSP 后）"];
+      v1 -> v2 -> v3 -> v4;
+    }
+    subgraph cluster_bus {
+      label="总线"; fontsize=15; style="rounded,dashed"; color="#2e90fa"; fillcolor="#eff8ff";
+      b1 [label="清理类（只处理人声）\n降噪·去嗡·门·低切·AGC"];
+    }
+    scope -> v1 [label="只人声"];
+    scope -> b1 [label="总线"];
+  }
+
+  src -> kin [label="kX 机架"];
+  src -> scope [label="App 效果"];
+  accp -> fxb [label="伴奏送入 kX 开"];
+
+  subgraph cluster_mix {
+    label="调音台"; fontsize=17; style="rounded,filled"; fillcolor="#f9fafb"; color="#667085";
+    duck [label="说话闪避\n（只压伴奏）", fillcolor="#fef3c7", color="#d97706"];
+    mixs [label="发送总线 = 人声 + 音效 + 伴奏\n（伴奏已由 kX 送出时不再直混）", fillcolor="#dcfce7", color="#16a34a"];
+    mixm [label="耳返总线 = 人声 + 音效 + 伴奏\n（各自耳返推子）", fillcolor="#fff7ed", color="#ea580c"];
+    echo [label="回荡「混音后」\n（只人声 / 总线模式）"];
+    duck -> mixs; duck -> mixm;
+  }
+  accp -> duck;
+  sfx -> mixs; sfx -> mixm;
+  guard -> mixs [label="kX 输出"]; guard -> mixm;
+  v4 -> mixs; v4 -> mixm;
+  b1 -> mixs; b1 -> mixm;
+
+  subgraph cluster_busfx {
+    label="总线模式：混音后再做效果"; fontsize=15; style="rounded,filled"; fillcolor="#eff8ff"; color="#2e90fa";
+    bs1 [label="发送：音色与空间类\n均衡·压缩·激励·合唱·回声·混响…"];
+    bs2 [label="回荡 → JamesDSP → airwindows\n→ 回荡 → 回荡「混音后」"];
+    bs3 [label="输出增益·软削波·限幅（最后）"];
+    bm1 [label="耳返：第二份效果链\n音色空间 + 回荡 + 限幅\n不含 JamesDSP / airwindows", fillcolor="#fff7ed", color="#ea580c"];
+    bs1 -> bs2 -> bs3;
+  }
+  mixs -> bs1 [label="总线模式", style=dashed];
+  mixm -> bm1 [label="总线模式", style=dashed];
+  mixs -> echo [label="只人声模式", style=dashed];
+
+  out  [label="注入目标 App 的录音\n（对方听到的）", fillcolor="#dcfce7", color="#16a34a", penwidth=2];
+  mon  [label="耳返输出", fillcolor="#fff7ed", color="#ea580c", penwidth=2];
+  echo -> out; bs3 -> out; mixs -> out [label="kX 模式", style=dotted];
+  mixm -> mon; bm1 -> mon;
+}

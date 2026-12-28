@@ -38,6 +38,12 @@ MicMask 在手机本地把你的声音实时转换成另一个音色，并直接
 - **应用内更新**：从 GitHub Releases 更新，国内可自动选择下载镜像
 - **使用教程**：App 内「设置 → 其他 → 使用教程」，联网自动获取最新版
 
+## 虚拟声卡链路
+
+<p align="center"><img src="docs/diagrams/vsc-chain.png" width="100%"></p>
+
+话筒经过变声后，按「效果来源」走 kX 机架或 App 效果两条路之一，两者不叠加。App 效果再按「作用范围」分为只处理人声，或处理混音后的整体。最后在调音台和伴奏、音效混合，分出发送和耳返两路。图源 [`docs/diagrams/vsc-chain.dot`](docs/diagrams/vsc-chain.dot)，链路有改动时同步更新。
+
 ## 截图
 
 <p align="center">
