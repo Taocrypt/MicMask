@@ -1,0 +1,91 @@
+// MicMask virtual sound card chain (English). Keep in sync with vsc-chain.dot; regenerate: dot -Tpng -Gdpi=80 docs/diagrams/vsc-chain.en.dot -o docs/diagrams/vsc-chain.en.png
+digraph G {
+  graph [rankdir=TB, fontname="Noto Sans", fontsize=22, labelloc=t, label="MicMask virtual sound card signal chain\n", nodesep=0.35, ranksep=0.45, pad=0.4, bgcolor="white"];
+  node [fontname="Noto Sans", fontsize=15, shape=box, style="rounded,filled", fillcolor="#f2f4f7", color="#98a2b3", penwidth=1.2, margin="0.18,0.08"];
+  edge [fontname="Noto Sans", fontsize=13, color="#475467", penwidth=1.3, arrowsize=0.8];
+
+  mic [label="Mic (record source)", fillcolor="#dbeafe", color="#3b82f6"];
+  vc  [label="Voice changing: AI / pitch shift\n(or link receive)"];
+  mute[label="Mic mute"];
+  acc [label="Accompaniment\nimported / captured", fillcolor="#fef3c7", color="#d97706"];
+  accp[label="Accompaniment fader / mute\nalignment delay", fillcolor="#fef3c7", color="#d97706"];
+  sfx [label="SFX", fillcolor="#fce7f3", color="#db2777"];
+  src [label="Effect source?\n(choice only while kX runs)", shape=diamond, style="filled", fillcolor="white", color="#667085", margin="0.05,0.05"];
+
+  mic -> vc -> mute -> src;
+  acc -> accp;
+
+  subgraph cluster_kx {
+    label="kX rack: all App effects bypassed"; fontsize=17; style="rounded,filled"; fillcolor="#ecfdf3"; color="#12b76a";
+    kin  [label="KX_IN mic"];
+    ac97 [label="AC97\nmic ×0.25 (pass-through)", fillcolor="#e0e7ff", color="#6366f1"];
+    fxb  [label="FX bus KX_FX\nconsole accompaniment send only\nplugin writes discarded", fillcolor="#fef3c7", color="#d97706"];
+    fxbus[label="FXBus plugin"];
+    mx6  [label="MX6 / Mixer 6 mixer\nreal microcode, always on\nfaders / mute / sends work", fillcolor="#e0e7ff", color="#6366f1"];
+    plug [label="Effect plugins\n(rack wiring, microcode as usual)\nNoiseGateST approximated\nunknown third-party plugins pass through"];
+    srcp [label="Src\nFX bus: reads accompaniment\nother options: outputs 0", fillcolor="#e0e7ff", color="#6366f1"];
+    srcp -> mx6 [style=dashed];
+    k1lt [label="k1lt\nonly inputs routed to the chosen output\nsum ×4 (pass-through)", fillcolor="#e0e7ff", color="#6366f1"];
+    guard[label="Output overload guard\n(hidden)"];
+    kin -> ac97 -> mx6;
+    fxb -> fxbus -> mx6;
+    mx6 -> plug [label="sends A / B\nper fader"];
+    plug -> mx6 [label="return", style=dashed];
+    mx6 -> k1lt [label="main out"];
+    k1lt -> guard;
+  }
+
+  subgraph cluster_app {
+    label="App effects (or kX not running): kX bypassed"; fontsize=17; style="rounded,filled"; fillcolor="#eff8ff"; color="#2e90fa";
+    scope [label="Scope?", shape=diamond, style="filled", fillcolor="white", color="#667085"];
+    subgraph cluster_voice {
+      label="Voice only (default)"; fontsize=15; style="rounded,dashed"; color="#2e90fa"; fillcolor="#eff8ff";
+      v1 [label="Full FxChain\ndenoise·dehum·gate·low cut·AGC\nEQ·compressor·exciter·reverb…\noutput gain·limiter"];
+      v2 [label="Echo unit (after chain / after kX)"];
+      v3 [label="JamesDSP → airwindows"];
+      v4 [label="Echo unit (after JamesDSP)"];
+      v1 -> v2 -> v3 -> v4;
+    }
+    subgraph cluster_bus {
+      label="Bus"; fontsize=15; style="rounded,dashed"; color="#2e90fa"; fillcolor="#eff8ff";
+      b1 [label="Cleanup (voice only)\ndenoise·dehum·gate·low cut·AGC"];
+    }
+    scope -> v1 [label="voice only"];
+    scope -> b1 [label="Bus"];
+  }
+
+  src -> kin [label="kX rack"];
+  src -> scope [label="App effects"];
+  accp -> fxb [label="accompaniment to kX on"];
+
+  subgraph cluster_mix {
+    label="Console"; fontsize=17; style="rounded,filled"; fillcolor="#f9fafb"; color="#667085";
+    duck [label="Talk ducking\n(accompaniment only)", fillcolor="#fef3c7", color="#d97706"];
+    mixs [label="Send bus = voice + SFX + accompaniment\n(not mixed again if kX already sent it)", fillcolor="#dcfce7", color="#16a34a"];
+    mixm [label="Monitor bus = voice + SFX + accompaniment\n(own monitor faders)", fillcolor="#fff7ed", color="#ea580c"];
+    echo [label="Echo unit (post-mix)\n(voice-only / bus mode)"];
+    duck -> mixs; duck -> mixm;
+  }
+  accp -> duck;
+  sfx -> mixs; sfx -> mixm;
+  guard -> mixs [label="kX output"]; guard -> mixm;
+  v4 -> mixs; v4 -> mixm;
+  b1 -> mixs; b1 -> mixm;
+
+  subgraph cluster_busfx {
+    label="Bus mode: effects after the mix"; fontsize=15; style="rounded,filled"; fillcolor="#eff8ff"; color="#2e90fa";
+    bs1 [label="Send: tone and space\nEQ·compressor·exciter·chorus·echo·reverb…"];
+    bs2 [label="Echo unit → JamesDSP → airwindows\n→ echo unit → echo unit (post-mix)"];
+    bs3 [label="Output gain·soft clip·limiter (last)"];
+    bm1 [label="Monitor: second effect chain\ntone/space + echo unit + limiter\nno JamesDSP / airwindows", fillcolor="#fff7ed", color="#ea580c"];
+    bs1 -> bs2 -> bs3;
+  }
+  mixs -> bs1 [label="bus mode", style=dashed];
+  mixm -> bm1 [label="bus mode", style=dashed];
+  mixs -> echo [label="voice-only mode", style=dashed];
+
+  out  [label="Injected into the target app's recording\n(what others hear)", fillcolor="#dcfce7", color="#16a34a", penwidth=2];
+  mon  [label="Monitor out", fillcolor="#fff7ed", color="#ea580c", penwidth=2];
+  echo -> out; bs3 -> out; mixs -> out [label="kX mode", style=dotted];
+  mixm -> mon; bm1 -> mon;
+}

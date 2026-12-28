@@ -42,9 +42,9 @@ MicMask converts your voice into another voice in real time, right on your phone
 
 ## Virtual sound card signal chain
 
-<p align="center"><img src="docs/diagrams/vsc-chain.png" width="100%"></p>
+<p align="center"><img src="docs/diagrams/vsc-chain.en.png" width="100%"></p>
 
-After voice changing, the mic signal takes one of two paths depending on the effect source: the kX rack or the App effects. The two are never stacked. App effects then apply either to the voice only or to the whole mix, depending on the scope setting. Finally the console mixes in accompaniment and sound effects and splits the result into the send and monitor buses. The diagram labels are in Chinese. Source: [`docs/diagrams/vsc-chain.dot`](docs/diagrams/vsc-chain.dot), updated whenever the chain changes.
+After voice changing, the mic signal takes one of two paths depending on the effect source: the kX rack or the App effects. The two are never stacked. App effects then apply either to the voice only or to the whole mix, depending on the scope setting. Finally the console mixes in accompaniment and sound effects and splits the result into the send and monitor buses. Source: [`docs/diagrams/vsc-chain.en.dot`](docs/diagrams/vsc-chain.en.dot), updated whenever the chain changes.
 
 ## Screenshots
 
