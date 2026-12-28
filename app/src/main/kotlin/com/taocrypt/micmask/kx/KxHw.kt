@@ -12,7 +12,8 @@ package com.taocrypt.micmask.kx
  * 同一个来源寄存器接到同一侧多个输入时只算一次。这些插件的运行方式与参数一律忽略：Image 里固定为运行、nbp = 0，运行时不下发命令；界面标 [HW_NOTE]。
  *
  * **调音台（MX6、Mixer 6）不是硬件直通**（batch36）：跑真实微码、按导入参数，推子 / 静音 / 发送都生效、可调；运行方式固定为「运行」（导入时旁路 / 静音也按运行），
- * 不再生成 batch33 的旁路求和影子。例外：输入数与库里 MX6 不符的变体（参数布局无法确认）编成「各路输入相加送主输出和录音，发送 A / B 输出 0」——发送为 0 避免发送 → 效果 → 回流的闭环自激。
+ * 不再生成 batch33 的旁路求和影子。输入数与库里 MX6 不符的变体：batch37 起先按已知调音台的每路规律推到实际路数（[KxMixVariant]，跑推出来的微码、可调）；
+ * 推不出唯一可信布局时才编成「各路输入相加送主输出和录音，发送 A / B 输出 0」——发送为 0 避免发送、效果、回流组成的闭环自激。
  */
 object KxHw {
     const val NONE = 0; const val AC97 = 1; const val K1LT = 2; const val MIXER = 3; const val SRC = 4
@@ -30,7 +31,7 @@ object KxHw {
     fun isHw(guid: String) = kind(guid) != NONE
     /** 多输入调音台（MX6、按 MX6 推断的 Mixer 6）：手机上固定运行 */
     fun isMixer(guid: String) = guid.lowercase().let { it == KxBp.MX6 || it == KxBp.MIXER6 }
-    /** 调音台连了微码里没有的输入（输入数不符的变体） */
+    /** 调音台连了微码里没有的输入（输入数不符、且 [KxMixVariant] 推不出布局的变体；推出来的变体用的是推到实际路数的微码，这里为 false） */
     fun mixerVariant(guid: String, mc: KxMicrocode, connKeys: Collection<Int>): Boolean =
         isMixer(guid) && connKeys.any { k -> k in 0x4000..0x7fff && mc.inputs.none { it.num == k } }
     /** 编译用：硬件插件种类，调音台变体记 [MIXER]，其余调音台照常跑微码（[NONE]） */

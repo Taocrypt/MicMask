@@ -87,6 +87,13 @@ class KxRack(var name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
                     val regs = ins.map { KxReg("in", it, KxConst.GPR_INPUT, 0) } + outs.map { KxReg("out", it, KxConst.GPR_OUTPUT, 0) }
                     val m = KxMicrocode(p.guid, "", 0, 0, "", "", regs, emptyList())
                     KxSlot(p.id, p.guid, p.name, null, m, p.params, 1, SKIP, SKIP_NOTE, p.conns)
+                } else if (p.conns.keys.any { it in 0x4000..0x7fff } && p.conns.keys.filter { it in 0x4000..0x7fff }.any { k -> mc.inputs.none { it.num == k } } &&
+                    KxHw.isMixer(p.guid) && KxMixVariant.detect(p.params, p.conns) != null) {
+                    // batch37：调音台变体，参数布局按已知调音台每路规律推到实际路数（[KxMixVariant]），跑推出来的微码、可调；运行方式照调音台固定运行
+                    val lay = KxMixVariant.detect(p.params, p.conns)!!
+                    val vd = KxMixVariant.def(p.guid, def.kxName, lay)
+                    val pv = IntArray(maxOf(p.params.size, vd.params.size)) { k -> if (k < p.params.size) p.params[k] else vd.params[k].def }
+                    KxSlot(p.id, p.guid, p.name, vd, vd.microcode(lib)!!, pv, mode0, APPROX, vd.note, p.conns)
                 } else if (p.conns.keys.any { it in 0x4000..0x7fff } && p.conns.keys.filter { it in 0x4000..0x7fff }.any { k -> mc.inputs.none { it.num == k } }) {
                     // 同 GUID 的另一个版本（例：用户包里 16 输入、84 参数的 MX6，库里是 12 输入、38 参数）：按库里的参数布局换算会把推子全读成 0 → 整条链静音。
                     // 参数含义无法确认，按直通旁路（输入 j → 输出 j），状态记为近似。

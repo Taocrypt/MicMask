@@ -205,33 +205,26 @@ object KxPlugins {
     }
 
     /**
-     * batch36：ProFx「NoiseGateST」（GUID 825a404c，第三方 ProFx 插件包，闭源，**没有从 ProFx 取任何东西**）用库里 Noise Gate 2Ts（kxfx_pack，Eugeniy Sokol）的微码近似。
-     * NoiseGateST 面板 5 个推子（kx3552.cn 教程截图 kxcj_83 / kxcj_261，默认显示 -42.0 / -4.0 / 0.30 / 0.10 / 0.10，门限点旁显示 -46.0 = 阈值 + Delta）：
-     * Threshold、Delta、Hold、Attack、Release。参数单位按截图与用户机架（-545, -51, 300, 100, 100）推断：p0 阈值、p1 Delta 为 0.1 dB（界面单位 cB 按 0.1 dB 显示），p2..p4 为毫秒；取值范围为推断。
-     * 换算到 Noise Gate 2Ts 的寄存器（微码：|x| 经 hold 系数平滑成电平 → 与阈值比较（门开时用 thdn、关时用 thup，即迟滞）→ 开 / 关目标经 ea / er 系数平滑成增益 → 乘输入）：
-     * - thup = 阈值电平 10^(T/20)；thdn = 10^((T + Delta)/20)（Delta ≤ 0，门开后低于 T + Delta 才关）。
-     * - hold（电平检测平滑系数）：时间常数 = Hold / ln 10（停声后检测电平在 Hold 内降 20 dB，比阈值高 20 dB 的声音停后门约保持 Hold）；Hold = 0 时系数 1（不平滑）。
-     * - ea / er：时间常数 = Attack / ln 100、Release / ln 100（Attack / Release 毫秒内增益走完 99%，即 -40 dB）；0 时系数 1。
-     * 系数 = 1 - e^(-1/(τ·48000))。推断成分：参数单位、Hold 的含义（2Ts 没有保持计时，用检测平滑近似）、检测用平均绝对值（正弦比峰值低约 4 dB）。状态记「近似」。
+     * ProFx「NoiseGateST」（GUID 825a404c，第三方 ProFx 插件包，闭源，**没有从 ProFx 取任何东西**）。batch36 借 Noise Gate 2Ts 微码近似；
+     * batch37 起用专用门限微码（[KxGate]，Kotlin 生成），5 个参数一一对应：Threshold、Delta、Hold、Attack、Release。
+     * 面板（kx3552.cn 教程截图 kxcj_83 / kxcj_261，默认显示 -42.0 / -4.0 / 0.30 / 0.10 / 0.10，门限点旁显示 -46.0 = 阈值 + Delta）与用户机架（-545, -51, 300, 100, 100）
+     * 推断单位：p0 阈值、p1 Delta 为 0.1 dB（界面单位 cB 按 0.1 dB 显示），p2 Hold、p3 Attack、p4 Release 为毫秒；取值范围为推断。
+     * - 开门阈值 thup = 10^(T/20)；关门阈值 thdn = 10^((T + Delta)/20)（Delta ≤ 0，门开后低于 T + Delta 才开始关）。
+     * - Hold：真正的保持计数（样本数 + 1），最后一次过阈值后门再开 Hold 毫秒。
+     * - Attack / Release：包络线性走满 / 走到 0 所用的毫秒数。状态记「近似」（原算法不公开，检测方式与包络形状是推断）。
      */
     val noiseGateSt = object : KxPluginDef("825a404c-e821-4a69-8e55-a6b3dba6efef", "NoiseGateST") {
         override val approx = true
-        override val note = "第三方插件（ProFx，无源码），用 Noise Gate 2Ts 微码近似，参数按推断换算"
+        override val note = "第三方插件（ProFx，无源码），用自制门限近似，参数单位按推断换算"
         override val reliableDefaults = false
         override val params = listOf(KxP("阈值", -900, 0, -420, "cB"), KxP("关闭差值", -300, 0, -40, "cB"), KxP("保持", 0, 2000, 300, "ms"),
             KxP("启动", 0, 1000, 100, "ms"), KxP("释放", 0, 3000, 100, "ms"))
-        override fun microcode(lib: Map<String, KxMicrocode>): KxMicrocode? {
-            val m = lib[gate2ts.guid] ?: return null
-            return KxMicrocode(guid, "NoiseGateST", m.itram, m.xtram, m.source, m.copyright, m.regs, m.code)
-        }
-        private fun lv(db: Double) = (0x7fffffff * dBtoG(db)).toLong().toInt()
-        private fun coef(ms: Double, div: Double): Int = if (ms <= 0) 0x7fffffff else dbl(1 - exp(-1.0 / (ms / 1000.0 / div * 48000.0)))
+        override fun microcode(lib: Map<String, KxMicrocode>): KxMicrocode = KxGate.microcode(guid, "NoiseGateST")
         override fun apply(i: KxInst, p: IntArray) {
             val t = p.at(0).coerceIn(-960, 0) / 10.0; val d = p.at(1).coerceIn(-480, 0) / 10.0
-            gpr(i, 0x8003, lv(t)); gpr(i, 0x8004, lv(t + d))
-            gpr(i, 0x8002, coef(p.at(2).toDouble(), ln(10.0)))
-            gpr(i, 0x8006, coef(p.at(3).toDouble(), ln(100.0)))
-            gpr(i, 0x8005, coef(p.at(4).toDouble(), ln(100.0)))
+            gpr(i, KxGate.THUP, KxGate.level(t)); gpr(i, KxGate.THDN, KxGate.level(t + d))
+            gpr(i, KxGate.HOLD, KxGate.holdCount(p.at(2)))
+            gpr(i, KxGate.UP, KxGate.up(p.at(3))); gpr(i, KxGate.NDN, -KxGate.up(p.at(4)))
         }
     }
 
@@ -346,17 +339,24 @@ object KxPlugins {
     }
 
     // ———— kxfx_pack mx6.cpp ————
-    private fun mx6apply(i: KxInst, vol: (Int) -> Int, sendA: (Int) -> Int, sendB: (Int) -> Int, ena: (Int) -> Boolean, rec: (Int) -> Boolean, main: (Int) -> Boolean, mon: Boolean, sel: Boolean) {
-        for (c in 0 until 6) {
+    private fun mx6apply(i: KxInst, vol: (Int) -> Int, sendA: (Int) -> Int, sendB: (Int) -> Int, ena: (Int) -> Boolean, rec: (Int) -> Boolean, main: (Int) -> Boolean, mon: Boolean, sel: Boolean) =
+        mx6applyN(i, 6, vol, sendA, sendB, ena, rec, main, mon, sel)
+    /**
+     * MX6 微码的 set_param，推广到 [n] 路（batch37，配 [KxMixVariant.mx6Microcode]）：每路 5 条指令，一侧 5n + 4 条；
+     * 寄存器 vol_c = 0x8008 + c，发送 A / B = 0x8008 + n + 2c / +1，m / rc = 0x8008 + 3n + 4 / +5。n = 6 时与库里 MX6 完全相同。
+     */
+    internal fun mx6applyN(i: KxInst, n: Int, vol: (Int) -> Int, sendA: (Int) -> Int, sendB: (Int) -> Int, ena: (Int) -> Boolean, rec: (Int) -> Boolean, main: (Int) -> Boolean, mon: Boolean, sel: Boolean) {
+        val blk = 5 * n + 4
+        for (c in 0 until n) {
             gpr(i, 0x8008 + c, if (ena(c)) vol(c) else 0)
-            gpr(i, 0x800e + c * 2, sendA(c)); gpr(i, 0x800f + c * 2, sendB(c))
+            gpr(i, 0x8008 + n + c * 2, sendA(c)); gpr(i, 0x8009 + n + c * 2, sendB(c))
             val ym = if (main(c)) 0x204f else 0x2040; val yr = if (rec(c)) 0x204f else 0x2040
-            i.instrY(c * 5 + 1, ym); i.instrY(34 + c * 5 + 1, ym)
-            i.instrY(c * 5 + 2, yr); i.instrY(34 + c * 5 + 2, yr)
+            i.instrY(c * 5 + 1, ym); i.instrY(blk + c * 5 + 1, ym)
+            i.instrY(c * 5 + 2, yr); i.instrY(blk + c * 5 + 2, yr)
         }
         val ym = if (mon) 0x204f else 0x2040
-        for (k in intArrayOf(30, 31, 64, 65)) i.instrX(k, ym)
-        val a = if (sel) 0x801e else 0x801f; i.instrA(32, a); i.instrA(66, a)
+        for (k in intArrayOf(5 * n, 5 * n + 1, blk + 5 * n, blk + 5 * n + 1)) i.instrX(k, ym)
+        val a = if (sel) 0x8008 + 3 * n + 4 else 0x8008 + 3 * n + 5; i.instrA(5 * n + 2, a); i.instrA(blk + 5 * n + 2, a)
     }
     val mx6 = object : KxPluginDef("1175058b-a0df-4960-bdfb-0d4d2b3fd750", "MX6") {
         override val params = (1..6).map { KxP("输入 $it 电平", 0, 100, 0, "%") } + (1..6).flatMap { listOf(KxP("输入 $it 发送 A", 0, 100, 0, "%"), KxP("输入 $it 发送 B", 0, 100, 0, "%")) } +

@@ -3666,6 +3666,7 @@
   "直通：机架里关掉（旁路或静音）的 FXBus 不再挡住伴奏。AC97、k1lt、Src 是硬件插件，手机上始终直通；调音台固定运行。": "Pass-through: a bypassed or muted FXBus in the rack no longer blocks the backing track. AC97, k1lt and Src are hardware plugins and are always passed through on phones; mixers always run.",
   "调音台在手机上固定运行": "Mixers always run on phones",
   "该调音台与已知版本的输入不符，参数布局无法确认：各路输入相加送主输出和录音，发送不出声，不可调": "This mixer's inputs don't match the known version and its parameter layout can't be confirmed: all inputs are summed to the main and record outputs, the sends are silent, and it can't be adjusted",
-  "第三方插件（ProFx，无源码），用 Noise Gate 2Ts 微码近似，参数按推断换算": "Third-party plugin (ProFx, no source); approximated with Noise Gate 2Ts microcode, parameters converted by inference",
+  "第三方插件（ProFx，无源码），用自制门限近似，参数单位按推断换算": "Third-party plugin (ProFx, no source); approximated with MicMask's own gate, parameter units inferred",
+  "该调音台的输入数与已知版本不同，按已知调音台每一路的规律推断参数布局，推子和发送可调": "This mixer has a different number of inputs from the known versions; its parameter layout is inferred from the per-channel pattern of the known mixers, and faders and sends are adjustable",
   "关闭差值": "Close delta"
 }

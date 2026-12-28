@@ -21,8 +21,8 @@ digraph G {
     ac97 [label="AC97\nmic ×0.25 (pass-through)", fillcolor="#e0e7ff", color="#6366f1"];
     fxb  [label="FX bus KX_FX\nconsole accompaniment send only\nplugin writes discarded", fillcolor="#fef3c7", color="#d97706"];
     fxbus[label="FXBus plugin"];
-    mx6  [label="MX6 / Mixer 6 mixer\nreal microcode, always on\nfaders / mute / sends work", fillcolor="#e0e7ff", color="#6366f1"];
-    plug [label="Effect plugins\n(rack wiring, microcode as usual)\nNoiseGateST approximated\nunknown third-party plugins pass through"];
+    mx6  [label="MX6 / Mixer 6 mixer\nreal microcode, always on\nfaders / mute / sends work\nvariants: layout inferred per channel", fillcolor="#e0e7ff", color="#6366f1"];
+    plug [label="Effect plugins\n(rack wiring, microcode as usual)\nNoiseGateST: own gate, approximated\nunknown third-party plugins pass through"];
     srcp [label="Src\nFX bus: reads accompaniment\nother options: outputs 0", fillcolor="#e0e7ff", color="#6366f1"];
     srcp -> mx6 [style=dashed];
     k1lt [label="k1lt\nonly inputs routed to the chosen output\nsum ×4 (pass-through)", fillcolor="#e0e7ff", color="#6366f1"];

@@ -190,7 +190,9 @@ object KxCheck {
             }
             users[s.pgm]?.forEach { writes += "#$it" }
             val zf = zeroFaders(s)
-            val stat = if (s.hw) (if (KxHw.isMixer(s.guid)) "调音台变体求和" else "硬件直通") else when (s.status) { KxRack.OK -> "已支持"; KxRack.APPROX -> "近似"; else -> "跳过" }
+            val stat = if (s.hw) (if (KxHw.isMixer(s.guid)) "调音台变体求和" else "硬件直通") else when (s.status) { KxRack.OK -> "已支持"; KxRack.APPROX -> "近似"; else -> "跳过" } +
+                // batch37：调音台变体按每路规律推出的布局
+                KxMixVariant.layoutOf(s.def)?.let { "（变体，按 ${it}推断）" }.orEmpty()
             // batch35：硬件插件手机上固定直通；batch36：调音台固定运行。导入时的旁路 / 静音被忽略（日志里标出来，便于对照）
             val ign = if (s.mode != 0) "（导入为${if (s.mode == 1) "旁路" else "静音"}，已忽略）" else ""
             val mode = if (s.hw) "直通$ign" else if (s.fixedRun) "运行$ign" else when (s.mode) { 1 -> "旁路"; 2 -> "静音"; else -> "运行" }

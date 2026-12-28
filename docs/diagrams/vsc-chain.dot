@@ -21,8 +21,8 @@ digraph G {
     ac97 [label="AC97\n话筒 ×0.25（直通）", fillcolor="#e0e7ff", color="#6366f1"];
     fxb  [label="FX 总线 KX_FX\n只收调音台伴奏发送\n插件写入一律丢弃", fillcolor="#fef3c7", color="#d97706"];
     fxbus[label="FXBus 插件"];
-    mx6  [label="MX6 / Mixer 6 调音台\n真实微码，固定运行\n推子 / 静音 / 发送生效", fillcolor="#e0e7ff", color="#6366f1"];
-    plug [label="效果插件\n（按机架连线，微码照常）\nNoiseGateST 近似支持\n无微码的第三方插件直通"];
+    mx6  [label="MX6 / Mixer 6 调音台\n真实微码，固定运行\n推子 / 静音 / 发送生效\n路数不同的变体按每路规律推断", fillcolor="#e0e7ff", color="#6366f1"];
+    plug [label="效果插件\n（按机架连线，微码照常）\nNoiseGateST 自制门限近似\n无微码的第三方插件直通"];
     srcp [label="Src\n选 FX 总线读伴奏\n其他选项输出 0", fillcolor="#e0e7ff", color="#6366f1"];
     srcp -> mx6 [style=dashed];
     k1lt [label="k1lt\n只取路由到所选输出口的几路\n求和 ×4（直通）", fillcolor="#e0e7ff", color="#6366f1"];
