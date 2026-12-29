@@ -50,7 +50,7 @@ object TtsBench {
         runCatching { (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus }.getOrDefault(-1) else -1
 
     private fun headroom(ctx: Context): Double = if (Build.VERSION.SDK_INT >= 30)
-        runCatching { (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).getThermalHeadroom(0).toDouble() }.getOrDefault(-1.0) else -1.0
+        runCatching { (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).getThermalHeadroom(0).toDouble() }.getOrDefault(-1.0).takeIf { it.isFinite() } ?: -1.0 else -1.0
 
     private fun battery(ctx: Context): JSONObject {
         val i = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -186,7 +186,7 @@ object TtsBench {
                 val (mine, _) = MingVoices.load(ctx, name); val (ref, _) = MingVoices.load(ctx, MingVoices.BUILTIN)
                 var d = 0.0; var x = 0.0; var y = 0.0
                 for (i in mine.spk.indices) { d += mine.spk[i] * ref.spk[i]; x += mine.spk[i] * mine.spk[i]; y += ref.spk[i] * ref.spk[i] }
-                clone.put("ref_audio_s", 3.29).put("frames", mine.frames).put("spk_cos_vs_python", d / Math.sqrt(x * y))
+                clone.put("ref_audio_s", 3.29).put("frames", mine.frames).put("spk_cos_vs_python", (d / Math.sqrt(x * y)).takeIf { it.isFinite() } ?: -1.0)
                 mingVoice = name
             }.onFailure { L.e("基准 Ming 建音色失败", it); clone.put("error", errText(it)) }
         }
