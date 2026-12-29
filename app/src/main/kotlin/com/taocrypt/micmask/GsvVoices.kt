@@ -58,7 +58,46 @@ object GsvVoices {
             }.getOrNull()
         }.sortedBy { it.time }
 
-    fun get(ctx: Context, id: String): Entry? = list(ctx).firstOrNull { it.id == id }
+    /** 按 id 直接读（也认本机接口的临时音色 tmp/<hash>，它们不在 [list] 里） */
+    fun get(ctx: Context, id: String): Entry? {
+        if (id.isEmpty() || id.contains("..")) return null
+        val f = File(dir(ctx), "$id.json")
+        if (!f.isFile || !File(dir(ctx), "$id.refbin").isFile) return null
+        return runCatching {
+            val j = JSONObject(f.readText())
+            Entry(id, j.optString("name", id), j.optString("text"), j.optDouble("sec", 0.0).toFloat(), j.optLong("time", f.lastModified()))
+        }.getOrNull()
+    }
+
+    // ------------------------------------------------------------ 本机接口的请求级临时音色
+
+    const val TEMP_DIR = "tmp"
+    private const val TEMP_KEEP = 8
+
+    /**
+     * 请求里带参考音频（思路同 tuxKOH/GPT-SoViTs-android 的请求级临时参考，代码自写）：按「音频字节 + 原话」的 sha256 缓存成
+     * voices/tmp/<hash>，同一段参考第二次请求直接复用；只留最近 [TEMP_KEEP] 个，不出现在音色列表里。
+     * 调用方须在 [TtsHub.exclusive] 里调用（建音色要先放掉合成引擎腾内存）。
+     */
+    fun temp(ctx: Context, wav: ByteArray, text: String): Entry {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        md.update(wav); md.update(0); md.update(text.trim().toByteArray(Charsets.UTF_8))
+        val id = TEMP_DIR + "/" + micmask.core.PackCheck.hex(md.digest()).take(16)
+        get(ctx, id)?.let { File(dir(ctx), "$id.json").setLastModified(System.currentTimeMillis()); return it }
+        val td = File(dir(ctx), TEMP_DIR).apply { mkdirs() }
+        val clip = File(td, "in_" + System.nanoTime() + ".wav")
+        try {
+            clip.writeBytes(wav)
+            TtsHub.release()
+            val e = create(ctx, clip, "tmp", text, fixedId = id) { }
+            // 清理旧的临时音色
+            td.listFiles { f -> f.name.endsWith(".json") }.orEmpty().sortedByDescending { it.lastModified() }.drop(TEMP_KEEP).forEach { f ->
+                val base = f.name.removeSuffix(".json")
+                for (ext in listOf("refbin", "json", "wav")) File(td, "$base.$ext").delete()
+            }
+            return e
+        } finally { clip.delete() }
+    }
 
     fun isKey(key: String) = key.startsWith(PREFIX)
     fun idOf(key: String) = key.removePrefix(PREFIX)
@@ -133,7 +172,7 @@ object GsvVoices {
      * 建音色，返回新音色。阻塞，约几秒到十几秒（hubert 约 370 MB 要临时加载）；调用方先 [TtsHub.release] 腾内存。
      * 片段裁首尾静音后须 ≥ [MIN_SEC] 秒，超过 [MAX_SEC] 秒只用前 [MAX_SEC] 秒（上游拒收 3–10 秒以外的参考）。
      */
-    fun create(ctx: Context, clip: File, nameIn: String, text: String, progress: (String) -> Unit): Entry {
+    fun create(ctx: Context, clip: File, nameIn: String, text: String, fixedId: String? = null, progress: (String) -> Unit): Entry {
         val refText = text.replace('\n', ' ').trim()
         val enOk = EnglishG2p.present(TtsAssetStore.dir(ctx))
         require(refText.any { it in '\u4e00'..'\u9fff' } || (enOk && LangSplit.hasLatin(refText))) {
@@ -185,8 +224,8 @@ object GsvVoices {
         require(prompt.isNotEmpty() && prompt.all { it in 0 until 1024 }) { "gsv_ssl_codes 输出不合法（${prompt.size} 个）" }
         // 6. 落盘
         progress(tr("保存音色…"))
-        val id = "v" + System.currentTimeMillis()
-        val vd = dir(ctx)
+        val id = fixedId ?: ("v" + System.currentTimeMillis())
+        val vd = dir(ctx).also { File(it, "$id.json").parentFile?.mkdirs() }
         RefFeatureStore.write(File(vd, "$id.refbin"), sv, prompt, refer, phones)
         Wav.write(File(vd, "$id.wav"), a32, GsvRefDsp.SR, peak = minOf(0.95f, a32.maxOf { kotlin.math.abs(it) }.coerceAtLeast(1e-6f)))
         val name = cleanName(nameIn).ifEmpty { defaultName(ctx) }

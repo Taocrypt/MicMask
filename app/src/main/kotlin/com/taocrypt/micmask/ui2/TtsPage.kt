@@ -427,7 +427,7 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
             Card(Modifier.fillMaxWidth().padding(Pad2)) {
                 // 模型装好后也能导入：替换 / 更新模型文件，或补上建音色模型（同名文件覆盖，先释放引擎）
                 ArrowPreference(title = if (st.importing) tr("导入 {0}…", st.importDone) else tr("导入模型"),
-                    summary = tr("选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型"),
+                    summary = tr("选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型和多音字模型（包里带 SHA256SUMS 时自动校验）"),
                     enabled = !st.importing && st.dlId == null && !st.ttsBusy, onClick = { picker.launch(arrayOf("*/*")) })
                 val g2pwOk = remember(st.ttsModelItems, st.importing) { vm.ttsG2pwReady() }
                 Text(if (g2pwOk) tr("多音字模型（G2PW）：已装，中文多音字按整句上下文判读（如「银行 / 行走」「长大 / 很长」）")

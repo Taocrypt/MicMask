@@ -27,6 +27,8 @@ import java.util.concurrent.Executors
  *
  *  - POST /v1/audio/speech  OpenAI 兼容：{"input": "...", "voice": "gsv|ming|remote" 或 GSV 语气 key, "response_format": "wav"}
  *    "voice" 是后端 id 时用该后端，是语气 key（calm/joy…）时用 GSV 内置音色并取该语气，是 GSV 自定义音色名（或 id）时用该音色，留空用 TTS 页当前设置。
+ *    可带请求级临时参考（GSV）："ref_audio"（WAV 的 base64）+ "prompt_text"（参考里说的原话，中文 / 英文 / 中英混合），
+ *    端侧现建一个临时音色（按音频 + 原话缓存，同一参考再次请求直接复用），需要已导入建音色模型。
  *  - GET  /tts?text=...&backend=gsv|ming|remote&voice=calm&seed=123  同上，参数走查询串。
  *  - GET  /v1/models、/health  简单状态。
  *  返回 16 位单声道 WAV。令牌：设置了就要求 `Authorization: Bearer <令牌>`；允许局域网时必须设置令牌（界面强制）。
@@ -116,7 +118,8 @@ class TtsHttpServer : Service() {
         if (parts.size < 2) return null
         val h = HashMap<String, String>()
         while (true) { val l = line() ?: break; if (l.isEmpty()) break; val k = l.indexOf(':'); if (k > 0) h[l.substring(0, k).trim().lowercase()] = l.substring(k + 1).trim() }
-        val len = h["content-length"]?.toIntOrNull()?.coerceIn(0, 1 shl 20) ?: 0
+        // 带参考音频（base64 WAV，10 秒 48 kHz 约 1.3 MB）时请求体较大，上限 16 MB
+        val len = h["content-length"]?.toIntOrNull()?.coerceIn(0, 16 shl 20) ?: 0
         val body = ByteArray(len); var got = 0
         while (got < len) { val r = ins.read(body, got, len - got); if (r < 0) break; got += r }
         val target = parts[1]; val q = target.substringAfter('?', "")
@@ -149,11 +152,23 @@ class TtsHttpServer : Service() {
                         .put("available", TtsHub.unavailable(this@TtsHttpServer, TtsHub.Opts.fromPrefs(this@TtsHttpServer).copy(backend = id)) == null))
                 }))
                 "/v1/audio/speech", "/tts" -> {
-                    val (text, opts) = if (r.method == "POST" && r.body.isNotEmpty()) {
+                    var refB64 = ""; var refText = ""
+                    var (text, opts) = if (r.method == "POST" && r.body.isNotEmpty()) {
                         val j = JSONObject(String(r.body, Charsets.UTF_8))
+                        refB64 = j.optString("ref_audio", j.optString("ref_audio_b64"))
+                        refText = j.optString("prompt_text", j.optString("ref_text"))
                         j.optString("input", j.optString("text")) to optsFor(j.optString("voice"), j.optString("model"), j.optLong("seed", -1))
                     } else (r.query["text"] ?: r.query["input"] ?: "") to optsFor(r.query["voice"] ?: "", r.query["backend"] ?: "", r.query["seed"]?.toLongOrNull() ?: -1)
                     if (text.isBlank()) { err(o, 400, "empty input"); return@use }
+                    if (refB64.isNotEmpty()) {
+                        if (!GsvVoices.modelsReady(this)) { err(o, 400, "ref_audio needs ${GsvVoices.SSL_MODEL} and ${GsvVoices.SV_MODEL} (import them first)"); return@use }
+                        if (refText.isBlank()) { err(o, 400, "ref_audio needs prompt_text (what the reference audio says)"); return@use }
+                        val wav = runCatching { android.util.Base64.decode(refB64.substringAfter("base64,"), android.util.Base64.DEFAULT) }
+                            .getOrElse { err(o, 400, "ref_audio is not valid base64"); return@use }
+                        val e = runCatching { TtsHub.exclusive { GsvVoices.temp(this, wav, refText) } }
+                            .getOrElse { err(o, 400, "ref_audio: " + (it.message ?: it.toString())); return@use }
+                        opts = opts.copy(backend = TtsHub.GSV, gsvVoice = e.id)
+                    }
                     val t0 = System.currentTimeMillis()
                     val res = runCatching { TtsHub.synthesize(this, text, opts) }.getOrElse { err(o, 500, it.message ?: it.toString()); return@use }
                     L.i("TTS 接口：${res.backend} ${text.length} 字 → ${"%.2f".format(res.audio.size.toFloat() / res.sampleRate)} s，${System.currentTimeMillis() - t0} ms")

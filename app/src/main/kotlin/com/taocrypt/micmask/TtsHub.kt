@@ -67,7 +67,33 @@ object TtsHub {
         val firstSegMs: Long = 0,
         /** 从开始合成到第一次 onAudio（真实首块）的时间；没传 onAudio 时等于 [firstSegMs] */
         val firstAudioMs: Long = 0,
-    )
+        /** 分段计时（timing.json） */
+        val segTimings: List<SegTiming> = emptyList(),
+    ) {
+        /**
+         * 分段计时 JSON（思路同 tuxKOH/GPT-SoViTs-android 的 timing.json，字段自定）：每段文本、是否命中缓存、AR 步数、
+         * 各阶段耗时（GSV：g2p / bert / encoder / AR / vits…），以及加载、首块、合计、RTF。
+         */
+        fun timingJson(): String {
+            val sec = audio.size.toDouble() / sampleRate
+            val j = org.json.JSONObject()
+                .put("time", System.currentTimeMillis()).put("backend", backend).put("seed", baseSeed)
+                .put("segments", segments).put("cache_hits", cacheHits).put("steps", steps)
+                .put("load_ms", loadMs).put("first_segment_ms", firstSegMs).put("first_chunk_ms", firstAudioMs)
+                .put("synth_ms", synthMs).put("audio_sec", sec).put("rtf", if (sec > 0) synthMs / 1000.0 / sec else 0.0)
+            j.put("stage_ms", org.json.JSONObject().apply { for ((k, v) in stageMs) put(k, v) })
+            j.put("segment_timings", org.json.JSONArray().apply {
+                for (t in segTimings) put(org.json.JSONObject().put("index", t.index).put("text", t.text).put("cached", t.cached)
+                    .put("steps", t.steps).put("total_ms", t.totalMs).put("audio_sec", t.audioSec)
+                    .put("pause_after_ms", t.pauseAfterMs)
+                    .put("stage_ms", org.json.JSONObject().apply { for ((k, v) in t.stageMs) put(k, v) }))
+            })
+            return j.toString(1)
+        }
+    }
+
+    class SegTiming(val index: Int, val text: String, val cached: Boolean, val steps: Int, val totalMs: Long,
+                    val audioSec: Double, val pauseAfterMs: Int, val stageMs: Map<String, Long>)
 
     /** 流式输出：按顺序送出的 PCM 块（含段间停顿与命中缓存的段），[sampleRate] 为该次结果的采样率 */
     fun interface AudioSink { fun on(pcm: FloatArray, sampleRate: Int) }
@@ -92,6 +118,12 @@ object TtsHub {
             runCatching { TtsAssetStore.unpackTextAssets(ctx) }
             GsvBackend(TtsAssetStore.dir(ctx)) { v -> gsvRef(ctx, v) }
         }
+    }
+
+    /** 与合成互斥地做一件事（本机接口建临时音色时先放掉引擎再跑建音色模型） */
+    fun <T> exclusive(block: () -> T): T = synchronized(lock) {
+        busy = true
+        try { block() } finally { busy = false }
     }
 
     /** GSV 本次用的参考 key：选了自定义音色且还在 → "u:<id>"，否则内置语气 key */
@@ -173,6 +205,7 @@ object TtsHub {
         val pieces = ArrayList<FloatArray>(n * 2)
         val stageMs = LinkedHashMap<String, Long>()
         var steps = 0; var hits = 0; var firstSegMs = 0L; var firstAudioMs = 0L
+        val segTimings = ArrayList<SegTiming>(n)
         val tAr = System.currentTimeMillis()
         fun out(pcm: FloatArray) {
             if (onAudio == null || pcm.isEmpty()) return
@@ -188,6 +221,7 @@ object TtsHub {
             val cached = cache.get(ck)
             if (cached != null) {
                 hits++; pieces.add(cached); out(cached)
+                segTimings += SegTiming(k, seg.text, true, 0, 0, cached.size.toDouble() / sr, seg.pauseAfterMs, emptyMap())
                 if (n > 1) sb.append(tr("段 {0}：复用缓存\n", k + 1))
             } else {
                 progress?.on(tr("推理中（{0}…）", segTag.trimEnd('，')), p0, steps)
@@ -198,6 +232,7 @@ object TtsHub {
                 }
                 val r = if (onAudio != null) be.synthesizeStream(req, onStep) { out(it) } else be.synthesize(req, onStep)
                 cache.put(ck, r.audio); pieces.add(r.audio)
+                segTimings += SegTiming(k, seg.text, false, r.steps, r.totalMs, r.audio.size.toDouble() / sr, seg.pauseAfterMs, LinkedHashMap(r.stageMs))
                 if (k == 0) firstSegMs = System.currentTimeMillis() - tAr
                 for ((name, ms) in r.stageMs) stageMs[name] = (stageMs[name] ?: 0L) + ms
                 steps += r.steps
@@ -217,6 +252,6 @@ object TtsHub {
         val sec = audio.size.toDouble() / sr
         sb.append(tr("合计 %d ms，音频 %.2f 秒，RTF %.2f\n").format(synthMs, sec, if (sec > 0) synthMs / 1000.0 / sec else 0.0))
         return Result(audio, sr, be.id, baseSeed, n, hits, steps, stageMs, synthMs, sb.toString(), loadMs, firstSegMs,
-            if (onAudio != null && firstAudioMs > 0) firstAudioMs else firstSegMs)
+            if (onAudio != null && firstAudioMs > 0) firstAudioMs else firstSegMs, segTimings)
     }
 }

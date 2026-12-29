@@ -5439,7 +5439,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 从手机导入 TTS 文件：zip（内含 tts/ 或平铺）或直接多选文件；refbin 放进 ref/ */
+    /**
+     * 从手机导入 TTS 文件：zip（内含 tts/ 或平铺）或直接多选文件；refbin 放进 ref/。
+     * 包里带 SHA256SUMS / *.sha256 / manifest.json 时逐个校验（[micmask.core.PackCheck]），对不上的文件不替换旧文件并提示；
+     * 所有文件先写到 .part，读完整个包、校验通过后才改名生效。
+     */
     fun importTtsFiles(uris: List<Uri>) {
         if (uris.isEmpty() || _state.value.importing) return
         if (_state.value.ttsBusy || TtsHub.busy) { _state.value = _state.value.copy(toast = tr("正在合成，完成后再导入")); return }
@@ -5450,6 +5454,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Regex("^ref_[\\w]+\\.(refbin|txt)$").matches(n) -> "ref/$n"
             else -> null
         }
+        class Pending(val rel: String, val tmp: File, val dst: File, val sha: String)
         viewModelScope.launch {
             _state.value = _state.value.copy(importing = true, importDone = 0, importTotal = names.size + 5, importName = tr("正在读取…"))
             val res = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -5457,15 +5462,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // 覆盖正在用的模型前先放掉引擎（ORT 会话映射着旧文件），替换后下次合成重新加载
                     TtsHub.release(); TtsHub.cache.clear()
                     val dir = TtsAssetStore.dir(ctx)
-                    var n = 0
+                    val pending = ArrayList<Pending>()
+                    val sums = HashMap<String, String>()
                     fun save(rel: String, input: java.io.InputStream) {
                         _state.value = _state.value.copy(importName = rel)
                         val dst = File(dir, rel).also { it.parentFile?.mkdirs() }
                         val tmp = File(dst.path + ".part")
-                        tmp.outputStream().use { input.copyTo(it, 1 shl 20) }
-                        OrtLoad.dropCache(dst)
-                        dst.delete(); if (!tmp.renameTo(dst)) throw java.io.IOException(tr("改名失败：{0}", rel))
-                        n++; _state.value = _state.value.copy(importDone = n)
+                        val sha = tmp.outputStream().use { micmask.core.PackCheck.copyHashing(input, it) }
+                        pending.removeAll { p -> (p.rel == rel).also { if (it) p.tmp.delete() } }
+                        pending += Pending(rel, tmp, dst, sha)
+                        _state.value = _state.value.copy(importDone = pending.size)
                     }
                     for (u in uris) {
                         val base = (queryName(u) ?: u.lastPathSegment.orEmpty()).substringAfterLast('/')
@@ -5473,17 +5479,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             ctx.contentResolver.openInputStream(u)!!.use { raw ->
                                 java.util.zip.ZipInputStream(raw.buffered(1 shl 20)).use { z ->
                                     while (true) { val e = z.nextEntry ?: break
-                                        if (!e.isDirectory) target(e.name.substringAfterLast('/'))?.let { save(it, z) } }
+                                        if (e.isDirectory) continue
+                                        val n = e.name.substringAfterLast('/')
+                                        if (micmask.core.PackCheck.isManifest(n)) {
+                                            sums.putAll(micmask.core.PackCheck.parse(n, String(z.readBytes().let { if (it.size > 1 shl 20) it.copyOf(1 shl 20) else it }, Charsets.UTF_8)))
+                                        } else target(n)?.let { save(it, z) } }
                                 }
                             }
+                        } else if (micmask.core.PackCheck.isManifest(base)) {
+                            ctx.contentResolver.openInputStream(u)!!.use { sums.putAll(micmask.core.PackCheck.parse(base, String(it.readBytes(), Charsets.UTF_8))) }
                         } else target(base)?.let { rel -> ctx.contentResolver.openInputStream(u)!!.use { save(rel, it) } }
                             ?: L.w("TTS 导入跳过：$base")
                     }
-                    n
+                    // 校验后生效
+                    val bad = ArrayList<String>()
+                    var checked = 0; var n = 0
+                    for (p in pending) {
+                        val want = sums[p.dst.name]
+                        if (want != null && want != p.sha) { bad += p.dst.name; p.tmp.delete(); L.w("TTS 导入校验失败：${p.dst.name} 应为 $want 实为 ${p.sha}"); continue }
+                        if (want != null) checked++
+                        OrtLoad.dropCache(p.dst)
+                        p.dst.delete(); if (!p.tmp.renameTo(p.dst)) throw java.io.IOException(tr("改名失败：{0}", p.rel))
+                        n++
+                    }
+                    Triple(n, checked, bad)
                 }
             }
             _state.value = _state.value.copy(importing = false, importName = "",
-                toast = res.fold({ if (it > 0) tr("已导入 {0} 个 TTS 文件", it) else tr("没找到 TTS 文件") }, { L.e("TTS 导入失败", it); tr("TTS 导入失败：{0}", it.message) }))
+                toast = res.fold({ (n, checked, bad) ->
+                    (if (n > 0) tr("已导入 {0} 个 TTS 文件", n) else if (bad.isEmpty()) tr("没找到 TTS 文件") else "") +
+                        (if (checked > 0) tr("（{0} 个已通过 sha256 校验）", checked) else "") +
+                        (if (bad.isNotEmpty()) tr("；{0} 个文件校验不通过（文件损坏或不完整），没有替换：{1}", bad.size, bad.joinToString("、")) else "")
+                }, { L.e("TTS 导入失败", it); tr("TTS 导入失败：{0}", it.message) }))
             refreshTtsModels()
         }
     }
@@ -6992,6 +7019,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             normalize = false,
         )
         sb.append(tr("输出 ")).append(f.absolutePath).append('\n')
+        // 最近一次合成的分段计时（<外部目录>/tts_timing.json，排查慢在哪一段 / 哪个阶段）
+        runCatching {
+            val tf = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "tts_timing.json")
+            tf.writeText(org.json.JSONObject(r.timingJson()).put("text", text).put("output", f.name).toString(1))
+            sb.append(tr("分段计时 ")).append(tf.absolutePath).append('\n')
+        }.onFailure { L.w("写 tts_timing.json 失败：${it.message}") }
 
         val totalMs = System.currentTimeMillis() - t0
         sb.append(tr("墙钟 %d ms").format(totalMs))

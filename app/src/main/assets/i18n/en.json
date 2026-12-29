@@ -3611,5 +3611,9 @@
   "用一段 3–10 秒的清晰人声建音色，要填它说的原话（中文、英文或中英混合）。合成时模仿这段录音的音色和语气。": "Create a voice from a clear 3–10 second voice clip, and enter the exact words it says (Chinese, English, or mixed). Synthesis imitates the timbre and tone of this recording.",
   "参考音频里说的原话（中文 / 英文 / 中英混合）": "Exact words in the reference audio (Chinese / English / mixed)",
   "搜索（原文或拼音首字母，如 nh = 你好）": "Search (text or pinyin initials, e.g. nh = 你好)",
-  "没有匹配的条目": "No matching items"
+  "没有匹配的条目": "No matching items",
+  "选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型和多音字模型（包里带 SHA256SUMS 时自动校验）": "Choose a model zip or a single file; files with the same name are replaced. Also used to import voice-creation and polyphone models (verified automatically when the package includes SHA256SUMS)",
+  "（{0} 个已通过 sha256 校验）": " ({0} passed sha256 verification)",
+  "；{0} 个文件校验不通过（文件损坏或不完整），没有替换：{1}": "; {0} files failed verification (corrupt or incomplete) and were not replaced: {1}",
+  "分段计时 ": "Segment timing "
 }
