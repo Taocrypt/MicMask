@@ -58,7 +58,9 @@ internal fun GsvVoiceCard(st: UiState, vm: MainViewModel, onImportModels: () -> 
     Card(Modifier.fillMaxWidth().padding(Pad2)) {
         Column(Modifier.padding(vertical = 8.dp)) {
             VoiceRow(t.gsvVoice.isEmpty(), tr("内置音色"), tr("四种语气可选（见下方「语气」）"), !st.ttsBusy && t.gsvVoiceBusy.isEmpty()) { vm.setGsvVoice("") }
-            t.gsvVoices.forEach { v ->
+            var q by remember { mutableStateOf("") }
+            TtsSearchField(t.gsvVoices.size, q) { q = it }
+            rememberTtsFilter(t.gsvVoices, q) { it.name + " " + it.text }.forEach { v ->
                 val sel = v.id == t.gsvVoice
                 val f = GsvVoices.clipFile(ctx, v.id)
                 val key = ClipKeys.ttsVoice(v.id)

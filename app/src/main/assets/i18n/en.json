@@ -3609,5 +3609,7 @@
   "（英文前端资源缺失：重装 App 或导入 TTS 资源后可读英文）": "(English frontend resources missing: reinstall the app or import TTS resources to read English)",
   "中英文都可以（中英混合按 GPT-SoVITS「中英混合」处理）；中文里的数字读成汉字，英文里的数字读英文": "Chinese and English both work (mixed text is handled like GPT-SoVITS \"Chinese-English mixed\"); numbers in Chinese are read in Chinese, numbers in English are read in English",
   "用一段 3–10 秒的清晰人声建音色，要填它说的原话（中文、英文或中英混合）。合成时模仿这段录音的音色和语气。": "Create a voice from a clear 3–10 second voice clip, and enter the exact words it says (Chinese, English, or mixed). Synthesis imitates the timbre and tone of this recording.",
-  "参考音频里说的原话（中文 / 英文 / 中英混合）": "Exact words in the reference audio (Chinese / English / mixed)"
+  "参考音频里说的原话（中文 / 英文 / 中英混合）": "Exact words in the reference audio (Chinese / English / mixed)",
+  "搜索（原文或拼音首字母，如 nh = 你好）": "Search (text or pinyin initials, e.g. nh = 你好)",
+  "没有匹配的条目": "No matching items"
 }

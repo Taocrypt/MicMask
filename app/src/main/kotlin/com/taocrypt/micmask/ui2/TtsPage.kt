@@ -362,10 +362,14 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
 
         // ---- 常用语音 ----
         SmallTitle(tr("常用语音  {0}/{1}", st.library.size, TtsLibrary.MAX))
+        var libQuery by remember { mutableStateOf("") }
+        val libShown = rememberTtsFilter(st.library, libQuery) { it.preview + " " + vm.gsvVoiceLabel(it.emotion) }
         Card(Modifier.fillMaxWidth().padding(Pad2)) {
             if (st.library.isEmpty()) Text(tr("合成一条就会出现在这里。用得多的一直留着，少用的自动清掉。"),
                 Modifier.padding(16.dp), fontSize = 13.sp, color = Dim)
-            st.library.forEach { e ->
+            TtsSearchField(st.library.size, libQuery) { libQuery = it }
+            if (libQuery.isNotBlank() && libShown.isEmpty()) Text(tr("没有匹配的条目"), Modifier.padding(16.dp), fontSize = 13.sp, color = Dim)
+            libShown.forEach { e ->
                 val key = ClipKeys.ttsLib(e.file)
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -460,10 +464,14 @@ private fun TtsHistoryCard(st: UiState, vm: MainViewModel) {
     }
     val fmt = remember { java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US) }
     SmallTitle(tr("生成历史  {0}/{1}", hist.size, com.taocrypt.micmask.TtsHistory.MAX))
+    var query by remember { mutableStateOf("") }
+    val shown = rememberTtsFilter(hist, query) { it.text + " " + backendLabel(it.backend) + " " + voiceLabel(it, vm) }
     Card(Modifier.fillMaxWidth().padding(Pad2)) {
         if (hist.isEmpty()) Text(tr("每次合成的文本、引擎、语气、种子和参数都会记在这里，可以一键复用。"),
             Modifier.padding(16.dp), fontSize = 13.sp, color = Dim)
-        hist.forEach { e ->
+        TtsSearchField(hist.size, query) { query = it }
+        if (query.isNotBlank() && shown.isEmpty()) Text(tr("没有匹配的条目"), Modifier.padding(16.dp), fontSize = 13.sp, color = Dim)
+        shown.forEach { e ->
             val f = com.taocrypt.micmask.TtsHistory.file(ctx, e)
             val key = ClipKeys.ttsHist(java.io.File(e.fileName))
             val expanded = open == e.id
@@ -622,7 +630,9 @@ private fun MingVoiceCard(st: UiState, vm: MainViewModel) {
         Column(Modifier.padding(vertical = 8.dp)) {
             if (com.taocrypt.micmask.MingNpu.supported()) SwitchPreference(checked = t.mingNpu, onCheckedChange = { vm.setMingNpu(it) },
                 title = tr("用骁龙 NPU 加速（实验）"), summary = tr("每帧最耗时的 flow 部分放到 NPU；首次要准备约半分钟，校验不过自动用 CPU"))
-            t.mingVoices.forEach { v ->
+            var mq by remember { mutableStateOf("") }
+            TtsSearchField(t.mingVoices.size, mq) { mq = it }
+            rememberTtsFilter(t.mingVoices, mq) { if (it == com.taocrypt.micmask.MingVoices.BUILTIN) tr("内置（灵光）") else it }.forEach { v ->
                 val sel = v == t.mingVoice
                 Row(Modifier.fillMaxWidth().clickable(enabled = !sel && !st.ttsBusy) { vm.setMingVoice(v) }.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
