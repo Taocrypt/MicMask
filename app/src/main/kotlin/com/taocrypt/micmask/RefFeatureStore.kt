@@ -70,8 +70,11 @@ object RefFeatureStore {
      *
      * 输入为空时返回 null（调用方应提示用户先准备参考音频）。
      */
-    fun load(ctx: android.content.Context, emo: String): Loaded? {
-        val f = file(ctx, emo)
+    fun load(ctx: android.content.Context, emo: String): Loaded? =
+        loadFile(file(ctx, emo), emo)?.let { Loaded(emo, it) }
+
+    /** 读任意一个 refbin（内置语气或 [GsvVoices] 的自定义音色）；文件不在返回 null */
+    fun loadFile(f: File, tag: String): TtsEngine.RefFeatures? {
         if (!f.exists()) {
             L.w("RefFeatureStore 缺少 $f")
             return null
@@ -101,14 +104,35 @@ object RefFeatureStore {
                 else IntArray(0)
 
             if (phones.isEmpty()) {
-                L.w("RefFeatureStore $emo 的 refbin 是 v01 或缺少 phones 段 —— " +
+                L.w("RefFeatureStore $tag 的 refbin 是 v01 或缺少 phones 段 —— " +
                     "请重跑 tools/gsv_pack_refbin.py（参考音频是日文，端侧算不出 phone）")
             }
-            L.i("RefFeatureStore $emo n_ssl=$nSsl n_prompt=$nPrompt n_refer=$nRefer n_phone=${phones.size}")
-            return Loaded(emo, TtsEngine.RefFeatures(ssl, sv, prompt, refer, nSsl, phones))
+            L.i("RefFeatureStore $tag n_ssl=$nSsl n_prompt=$nPrompt n_refer=$nRefer n_phone=${phones.size}")
+            return TtsEngine.RefFeatures(ssl, sv, prompt, refer, nSsl, phones)
         } finally {
             raf.close()
         }
+    }
+
+    /**
+     * 写 refbin（ATRREF02）。端侧建的音色不存 ssl（vits 不用它，prompt 已由 ssl 量化得到），n_ssl = 0；
+     * [refer] 是 [1025, T] 行优先，T = refer.size / 1025。先写临时文件再改名，避免半截文件。
+     */
+    fun write(f: File, sv: FloatArray, prompt: IntArray, refer: FloatArray, phones: IntArray) {
+        require(sv.size == 20480) { "sv_emb 长度 ${sv.size}，应为 20480" }
+        require(refer.size % 1025 == 0 && refer.isNotEmpty()) { "refer 长度 ${refer.size} 不是 1025 的整数倍" }
+        val nRefer = refer.size / 1025
+        val bb = ByteBuffer.allocate(8 + 16 + (sv.size + prompt.size + refer.size + phones.size) * 4).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(MAGIC.toByteArray(Charsets.US_ASCII))
+        bb.putInt(0); bb.putInt(prompt.size); bb.putInt(nRefer); bb.putInt(phones.size)
+        sv.forEach { bb.putFloat(it) }
+        prompt.forEach { bb.putInt(it) }
+        refer.forEach { bb.putFloat(it) }
+        phones.forEach { bb.putInt(it) }
+        val tmp = File(f.path + ".part")
+        tmp.writeBytes(bb.array())
+        f.delete()
+        if (!tmp.renameTo(f)) throw java.io.IOException("改名失败：${f.name}")
     }
 
     private fun readFloats(raf: RandomAccessFile, n: Int): FloatArray {

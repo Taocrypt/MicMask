@@ -56,6 +56,12 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         const val SAMPLE_RATE = 32000
         const val EOS = 1024          // GPT-SoVITS 固定：1024 = EOS，1025 类 = [0..1024]
         const val VOCAB = 1025
+
+        /** 官方 quirk：文本末尾若无终止标点则补「。」（建音色算参考 phone 时也要同样处理） */
+        fun ensureEndPunct(s: String): String {
+            if (s.isEmpty()) return s
+            return if (s.last() in "，。？！,.:;~：—…") s else s + "。"
+        }
     }
 
     private var env: OrtEnvironment? = null
@@ -94,6 +100,11 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
          * `xy_pos` 长度对不上基线（joy 应为 22+29+102=153）。
          */
         val phones: IntArray = IntArray(0),
+        /**
+         * 端侧自定义音色（[GsvVoices]）的参考文本（中文）。非空时参考侧 phone 与 BERT 都按它现算
+         * （与上游一致：中文参考走真 BERT）；为空时用 [phones] + 全零 BERT（内置日文参考）。
+         */
+        val refTextZh: String? = null,
     )
 
     fun load(threads: Int = 4): String {
@@ -132,6 +143,7 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         encoderSess = null; stepSess = null; vitsSess = null
         runCatching { opts?.close() }
         opts = null; frontend = null
+        refSideKey = null; refSide = null
     }
 
     // ------------------------------------------------------------------ 张量工具
@@ -225,9 +237,20 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
     }
 
     /** 官方 quirk：文本末尾若无终止标点则补「。」 */
-    private fun ensureEnd(s: String): String {
-        if (s.isEmpty()) return s
-        return if (s.last() in "，。？！,.:;~：—…") s else s + "。"
+    private fun ensureEnd(s: String): String = ensureEndPunct(s)
+
+    /** 自定义音色参考侧（phone + BERT）缓存：同一音色各段只算一次 */
+    private var refSideKey: String? = null
+    private var refSide: Pair<IntArray, FloatArray>? = null
+
+    /** 中文参考文本 → (phones, BERT [phones,1024])；G2P 为空返回 null（调用方回落到 refbin 里存的 phones + 全零） */
+    private fun refSideZh(text: String): Pair<IntArray, FloatArray>? {
+        if (refSideKey == text) return refSide
+        val fe = frontend ?: return null
+        val gr = fe.g2p(ensureEnd(text))
+        val r = if (gr.phones.isEmpty()) null else gr.phones to bertFeat(gr.norm, gr.word2ph, gr.phones.size)
+        refSideKey = text; refSide = r
+        return r
     }
 
     /**
@@ -370,8 +393,12 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
 
         // 参考侧 phone —— **直接取 refbin 的离线预计算**（日文，端侧 G2P 算不出）。
         // refText 只用于日志/展示，不参与端侧计算。
-        val refPhones: IntArray = ref.phones
-        L.i("$TAG 输入> text=\"$text\" ref_text=\"$refText\" refPhones=${refPhones.size}")
+        // 自定义音色（中文参考）：参考侧 phone / BERT 按参考文本现算（上游中文参考走真 BERT），各段复用缓存
+        t0 = System.currentTimeMillis()
+        val zhSide = ref.refTextZh?.takeIf { it.isNotBlank() }?.let { refSideZh(it) }
+        val refZhMs = System.currentTimeMillis() - t0
+        val refPhones: IntArray = zhSide?.first ?: ref.phones
+        L.i("$TAG 输入> text=\"$text\" ref_text=\"$refText\" refPhones=${refPhones.size} zh=${zhSide != null}")
 
         // ---------- 2. BERT ----------
         // 官方口径：bert.onnx 内部已按 word2ph 做 repeat_interleave，
@@ -382,8 +409,8 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         // 参考侧 phone 来自 refbin 的离线预计算（日文，端侧前端算不出）。
         // 归一化文本用中文 BERT 只为拿词表 id；日文参考按官方口径**走全零 BERT**，
         // 所以这里不需要真的跑 bert —— 直接按 refPhones.size 铺零即可。
-        val refBert = FloatArray(refPhones.size * 1024)
-        t.bertMs = System.currentTimeMillis() - t0
+        val refBert = zhSide?.second ?: FloatArray(refPhones.size * 1024)
+        t.bertMs = System.currentTimeMillis() - t0 + refZhMs
 
         // ---------- 3. encoder ----------
         t0 = System.currentTimeMillis()

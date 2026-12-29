@@ -26,7 +26,7 @@ import java.util.concurrent.Executors
  * 本机 TTS HTTP 接口（默认关）。开启后前台服务常驻，监听 127.0.0.1（打开「允许局域网」时为 0.0.0.0）。
  *
  *  - POST /v1/audio/speech  OpenAI 兼容：{"input": "...", "voice": "gsv|ming|remote" 或 GSV 语气 key, "response_format": "wav"}
- *    "voice" 是后端 id 时用该后端，是语气 key（calm/joy…）时用 GSV 并取该语气，留空用 TTS 页当前设置。
+ *    "voice" 是后端 id 时用该后端，是语气 key（calm/joy…）时用 GSV 内置音色并取该语气，是 GSV 自定义音色名（或 id）时用该音色，留空用 TTS 页当前设置。
  *  - GET  /tts?text=...&backend=gsv|ming|remote&voice=calm&seed=123  同上，参数走查询串。
  *  - GET  /v1/models、/health  简单状态。
  *  返回 16 位单声道 WAV。令牌：设置了就要求 `Authorization: Bearer <令牌>`；允许局域网时必须设置令牌（界面强制）。
@@ -174,7 +174,14 @@ class TtsHttpServer : Service() {
             model in backends -> o = o.copy(backend = model)
             voice in backends -> o = o.copy(backend = voice)
         }
-        if (voice in RefFeatureStore.EMOTIONS) o = o.copy(backend = if (model in backends) o.backend else TtsHub.GSV, voice = voice)
+        if (voice in RefFeatureStore.EMOTIONS) o = o.copy(backend = if (model in backends) o.backend else TtsHub.GSV, voice = voice, gsvVoice = "")
+        // GSV 自定义音色：voice 写音色名或 id（也可写 u:<id>）
+        if (voice.isNotEmpty() && voice !in backends && voice !in RefFeatureStore.EMOTIONS) {
+            val id = GsvVoices.idOf(voice)
+            GsvVoices.list(this).firstOrNull { it.id == id || it.name == voice }?.let { e ->
+                o = o.copy(backend = if (model in backends) o.backend else TtsHub.GSV, gsvVoice = e.id)
+            }
+        }
         if (seed >= 0) o = o.copy(seedLocked = true, seed = seed)
         return o
     }

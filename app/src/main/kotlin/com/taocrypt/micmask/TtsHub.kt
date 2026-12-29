@@ -16,8 +16,10 @@ object TtsHub {
 
     data class Opts(
         val backend: String = GSV,
-        /** GSV：语气 key；其它后端忽略 */
+        /** GSV：语气 key（内置音色用）；其它后端忽略 */
         val voice: String = "calm",
+        /** GSV 音色：空 = 内置（按 [voice] 取语气），否则是 [GsvVoices] 的音色 id（语气不起作用） */
+        val gsvVoice: String = "",
         val seedLocked: Boolean = false,
         val seed: Long = -1L,
         val temperature: Float = 1.0f,
@@ -41,6 +43,7 @@ object TtsHub {
                 return Opts(
                     backend = p.getString("ttsBackend", GSV) ?: GSV,
                     voice = p.getString("ttsEmotion", "calm") ?: "calm",
+                    gsvVoice = p.getString("ttsGsvVoice", "") ?: "",
                     seedLocked = p.getBoolean("ttsSeedLocked", false), seed = p.getLong("ttsSeed", -1L),
                     temperature = p.getFloat("ttsTemperature", 1.0f), topK = p.getInt("ttsTopK", 15),
                     topP = p.getFloat("ttsTopP", 1.0f), repetition = p.getFloat("ttsRepetition", 1.35f),
@@ -84,8 +87,17 @@ object TtsHub {
     private fun create(ctx: Context, o: Opts): TtsBackend = when (o.backend) {
         MING -> MingBackend(ctx, o.mingNpu)
         REMOTE -> RemoteBackend(o.remote)
-        else -> GsvBackend(TtsAssetStore.dir(ctx)) { v -> RefFeatureStore.load(ctx, v)?.let { it.feat to (RefFeatureStore.REF_TEXTS[v] ?: "") } }
+        else -> GsvBackend(TtsAssetStore.dir(ctx)) { v -> gsvRef(ctx, v) }
     }
+
+    /** GSV 本次用的参考 key：选了自定义音色且还在 → "u:<id>"，否则内置语气 key */
+    fun gsvKey(ctx: Context, o: Opts): String =
+        if (o.gsvVoice.isNotEmpty() && GsvVoices.get(ctx, o.gsvVoice) != null) GsvVoices.PREFIX + o.gsvVoice else o.voice
+
+    /** 按 key 读参考特征与参考文本：自定义音色读 voices/，内置读 ref/ref_<语气>.refbin */
+    fun gsvRef(ctx: Context, key: String): Pair<TtsEngine.RefFeatures, String>? =
+        if (GsvVoices.isKey(key)) GsvVoices.load(ctx, GsvVoices.idOf(key))
+        else RefFeatureStore.load(ctx, key)?.let { it.feat to (RefFeatureStore.REF_TEXTS[key] ?: "") }
 
     /** 后端能不能用（不加载），不能用时返回给人看的原因 */
     fun unavailable(ctx: Context, o: Opts): String? = when (o.backend) {
@@ -93,7 +105,7 @@ object TtsHub {
         REMOTE -> if (o.remote.usable) null else tr("远程合成还没填服务地址")
         else -> when {
             !TtsAssetStore.status(ctx).ready -> tr("合成模型未就绪")
-            TtsAssetStore.refsReady(ctx).isEmpty() -> tr("还没有参考特征")
+            TtsAssetStore.refsReady(ctx).isEmpty() && !GsvVoices.isKey(gsvKey(ctx, o)) -> tr("还没有参考特征")
             else -> null
         }
     }
@@ -124,9 +136,10 @@ object TtsHub {
             backend = nb; backendKey = key; be = nb
             loadMs = System.currentTimeMillis() - tl
         }
+        val gKey = if (o.backend == GSV) gsvKey(ctx, o) else ""
         if (o.backend == GSV) {
             progress?.on(tr("读取参考特征…"), 0.1f, 0)
-            RefFeatureStore.load(ctx, o.voice) ?: error(tr("读取参考特征失败：ref_{0}.refbin", o.voice))
+            gsvRef(ctx, gKey) ?: error(if (GsvVoices.isKey(gKey)) tr("读取音色失败：{0}", GsvVoices.idOf(gKey)) else tr("读取参考特征失败：ref_{0}.refbin", gKey))
         }
         // 含汉字就做数字规范化（只改数字、单位、日期，英文原样）：Ming 直接读阿拉伯数字会念错（沙盒实测「2026年12月27日」读成乱码）
         val norm = if (be.latinOk && text.none { it in '\u4e00'..'\u9fff' }) text else TtsText.normalize(text)
@@ -160,7 +173,7 @@ object TtsHub {
         for ((k, seg) in segs.withIndex()) {
             val segTag = if (n > 1) tr("第 {0}/{1} 段，", k + 1, n) else ""
             val p0 = 0.3f + 0.65f * k / n; val span = 0.65f / n
-            val req = TtsRequest(seg.text, when (o.backend) { GSV -> o.voice; MING -> o.mingVoice; else -> "-" }, TtsSeed.forSegment(baseSeed, k),
+            val req = TtsRequest(seg.text, when (o.backend) { GSV -> gKey; MING -> o.mingVoice; else -> "-" }, TtsSeed.forSegment(baseSeed, k),
                 o.temperature, o.topK, o.topP, o.repetition)
             val ck = req.cacheKey(be.id)
             val cached = cache.get(ck)

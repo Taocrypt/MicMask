@@ -65,8 +65,9 @@ object SpeakerFbank {
     /**
      * 算 [x]（16 kHz，[-1,1]）的 80 维 log-mel fbank，按时间减均值。
      * 返回行优先 [T × 80] 的 FloatArray，T = [frames]；不够一帧返回空数组。
+     * [cmn] = false 时不减均值（GPT-SoVITS v2Pro 的 ERes2NetV2 声纹直接吃 kaldi.fbank 原值）。
      */
-    fun compute(x: FloatArray): FloatArray {
+    fun compute(x: FloatArray, cmn: Boolean = true): FloatArray {
         val t = frames(x.size)
         if (t == 0) return FloatArray(0)
         val out = FloatArray(t * MELS)
@@ -95,6 +96,7 @@ object SpeakerFbank {
                 out[f * MELS + b] = v.toFloat(); mean[b] += v
             }
         }
+        if (!cmn) return out
         for (b in 0 until MELS) mean[b] /= t
         for (f in 0 until t) for (b in 0 until MELS) out[f * MELS + b] = (out[f * MELS + b] - mean[b]).toFloat()
         return out

@@ -162,7 +162,7 @@ object TtsBench {
         L.i("===== TTS 基准开始 $ts 线程 $threads =====")
         val sum = StringBuilder()
         val backends = JSONArray()
-        val common = base.copy(seedLocked = true, seed = SEED, mingNpu = false, leadChunk = true)
+        val common = base.copy(seedLocked = true, seed = SEED, mingNpu = false, leadChunk = true, gsvVoice = "")   // GSV 固定用内置音色，结果可比
 
         // 1. GSV（只测中文）
         backends.put(runBackend(ctx, "gsv", common.copy(backend = TtsHub.GSV), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine))
