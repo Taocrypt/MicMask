@@ -84,7 +84,7 @@ object TtsBench {
             .put("app", "${ctx.packageName} $ver").put("git", BuildConfig.GIT_HEAD).put("build", BuildConfig.BUILD_STAMP).put("build_type", BuildConfig.BUILD_TYPE)
             .put("threads", threads).put("ep", "CPU").put("opt", "ALL_OPT").put("seed", SEED)
             .put("protocol", "1 warmup + $RUNS measured, median")
-            .put("streaming", "first_chunk_ms = first streamed PCM chunk (Ming streams, first 6 frames then doubling; GSV synthesizes whole segments, the first segment is split at its first comma into a 6-14 unit lead chunk, so first_chunk_ms = lead chunk done; gsv_stream_* = semantic-token streaming with vits_stream.onnx (gpt-sovits-onnx-rs scheme: first block N tokens + 6 lookahead, adaptive later blocks, 2-token crossfade, 11-frame generator halo, render thread), first_chunk_ms = first PCM chunk handed to the sink, stall_ms/gapless_start_ms = simulated immediate playback); rtf includes streaming overhead")
+            .put("streaming", "first_chunk_ms = first streamed PCM chunk (Ming streams, first 6 frames then doubling; GSV synthesizes whole segments, the first segment is split at its first comma into a 6-14 unit lead chunk, so first_chunk_ms = lead chunk done; gsv_stream* = semantic-token streaming with vits_stream.onnx (experimental, off by default in the app; default first block 15 tokens, two threads; gpt-sovits-onnx-rs scheme: first block N tokens + 6 lookahead, adaptive later blocks, 2-token crossfade, 11-frame generator halo, render thread), first_chunk_ms = first PCM chunk handed to the sink); every GSV mode records first_playable_ms (first chunk handed to the player) and stall_count/stall_ms/gapless_start_ms from simulated playback that starts the moment the first chunk arrives; rtf includes streaming overhead")
     }
 
     // ------------------------------------------------------------------ 统计
@@ -97,7 +97,11 @@ object TtsBench {
      */
     class Playback(arrivals: List<Pair<Long, Int>>, sr: Int) {
         var stallMs = 0.0; private set
+        /** 断粮次数（每次块到达晚于已排播放的结尾算一次） */
+        var stalls = 0; private set
         var gaplessMs = 0.0; private set
+        /** 第一块可播放的时间（毫秒，距合成开始）；没有块时 −1 */
+        val firstMs: Double = arrivals.firstOrNull()?.first?.toDouble() ?: -1.0
         val chunks = arrivals.size
         init {
             var cum = 0.0; var playEnd = -1.0
@@ -105,7 +109,7 @@ object TtsBench {
                 val dur = n * 1000.0 / sr
                 gaplessMs = maxOf(gaplessMs, t - cum)
                 if (playEnd < 0) playEnd = t + dur
-                else if (t > playEnd) { stallMs += t - playEnd; playEnd = t + dur } else playEnd += dur
+                else if (t > playEnd) { stallMs += t - playEnd; stalls++; playEnd = t + dur } else playEnd += dur
                 cum += dur
             }
         }
@@ -123,7 +127,8 @@ object TtsBench {
         fun med(f: (Run) -> Double) = median(runs.map(f))
         j.put("synth_ms", med { it.r.synthMs.toDouble() }).put("rtf", med { it.rtf }).put("first_chunk_ms", med { it.first.toDouble() })
             .put("audio_s", med { it.audioS }).put("frames", med { it.r.steps.toDouble() }).put("segments", runs.first().r.segments)
-        if (runs.all { it.play != null }) j.put("stall_ms", med { it.play!!.stallMs }).put("gapless_start_ms", med { it.play!!.gaplessMs })
+        if (runs.all { it.play != null }) j.put("first_playable_ms", med { it.play!!.firstMs }).put("stall_count", med { it.play!!.stalls.toDouble() })
+            .put("stall_ms", med { it.play!!.stallMs }).put("gapless_start_ms", med { it.play!!.gaplessMs })
             .put("chunks", med { it.play!!.chunks.toDouble() })
         val stages = JSONObject()
         for (k in runs.first().r.stageMs.keys) stages.put(k, med { (it.r.stageMs[k] ?: 0L).toDouble() })
@@ -132,7 +137,7 @@ object TtsBench {
         if (fr > 0) j.put("ms_per_frame", ar / fr)
         j.put("runs", JSONArray().apply {
             for ((i, x) in (listOf(warm) + runs).withIndex()) put(JSONObject().put("warmup", i == 0).put("synth_ms", x.r.synthMs).put("rtf", x.rtf)
-                .put("first_chunk_ms", x.first).put("stall_ms", x.play?.stallMs ?: -1.0).put("gapless_start_ms", x.play?.gaplessMs ?: -1.0).put("audio_s", x.audioS).put("frames", x.r.steps).put("stage_ms", JSONObject(x.r.stageMs as Map<*, *>))
+                .put("first_chunk_ms", x.first).put("first_playable_ms", x.play?.firstMs ?: -1.0).put("stall_count", x.play?.stalls ?: -1).put("stall_ms", x.play?.stallMs ?: -1.0).put("gapless_start_ms", x.play?.gaplessMs ?: -1.0).put("audio_s", x.audioS).put("frames", x.r.steps).put("stage_ms", JSONObject(x.r.stageMs as Map<*, *>))
                 .put("before", x.before).put("after", x.after))
         })
         return j
@@ -191,20 +196,22 @@ object TtsBench {
         val backends = JSONArray()
         val common = base.copy(seedLocked = true, seed = SEED, mingNpu = false, leadChunk = true, gsvVoice = "")   // GSV 固定用内置音色，结果可比
 
-        // 1. GSV（只测中文）：整段解码（基线，首句短段照旧）
-        backends.put(runBackend(ctx, "gsv", common.copy(backend = TtsHub.GSV, gsvStream = false), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine))
-        // 1b. GSV 语义 token 流式（有 vits_stream.onnx 才跑）：并行 / 串行，首块 8 token（gpt-sovits-onnx-rs 默认）；并行再扫首块 15 / 25（只测短句）
+        // 1. GSV（只测中文）：两种模式都跑。基线 = 整段解码 + 首句短段（当前默认）；
+        //    流式 = 语义 token 流式（实验，有 vits_stream.onnx 才跑），默认配置首块 15 token、两线程；再扫串行与首块 8 / 25（只测短句）
+        //    每种都记真实首块（first_playable_ms）与按「第一块到就播」模拟的断粮次数 / 总时长（stall_count / stall_ms）
+        backends.put(runBackend(ctx, "gsv", common.copy(backend = TtsHub.GSV, gsvStream = false), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine)
+            .put("mode", "lead_chunk"))
         val splitOk = TtsEngine.STREAM_MODELS.all { TtsAssetStore.locate(ctx, it) != null }
-        val gs = common.copy(backend = TtsHub.GSV, gsvStream = true)
+        val gs = common.copy(backend = TtsHub.GSV, gsvStream = true, gsvStreamParallel = true, gsvStreamFirst = TtsHub.GSV_STREAM_FIRST)
         val streamRuns = listOf(
-            Triple("gsv_stream_par", gs.copy(gsvStreamParallel = true, gsvStreamFirst = 8), listOf(ZH_SHORT, ZH_LONG)),
-            Triple("gsv_stream_serial", gs.copy(gsvStreamParallel = false, gsvStreamFirst = 8), listOf(ZH_SHORT, ZH_LONG)),
-            Triple("gsv_stream_par_b15", gs.copy(gsvStreamParallel = true, gsvStreamFirst = 15), listOf(ZH_SHORT)),
-            Triple("gsv_stream_par_b25", gs.copy(gsvStreamParallel = true, gsvStreamFirst = 25), listOf(ZH_SHORT)),
+            Triple("gsv_stream", gs, listOf(ZH_SHORT, ZH_LONG)),
+            Triple("gsv_stream_serial", gs.copy(gsvStreamParallel = false), listOf(ZH_SHORT, ZH_LONG)),
+            Triple("gsv_stream_b8", gs.copy(gsvStreamFirst = 8), listOf(ZH_SHORT)),
+            Triple("gsv_stream_b25", gs.copy(gsvStreamFirst = 25), listOf(ZH_SHORT)),
         )
         for ((label, o, cs) in streamRuns) backends.put(
-            if (!splitOk) JSONObject().put("backend", label).put("skipped", "no ${TtsEngine.STREAM_MODELS.joinToString(" + ")}")
-            else runBackend(ctx, label, o, cs, threads, outDir, onLine).put("stream", o.gsvStreamConfig()?.describe() ?: ""))
+            if (!splitOk) JSONObject().put("backend", label).put("mode", "token_stream").put("skipped", "no ${TtsEngine.STREAM_MODELS.joinToString(" + ")}")
+            else runBackend(ctx, label, o, cs, threads, outDir, onLine).put("mode", "token_stream").put("stream", o.gsvStreamConfig()?.describe() ?: ""))
 
         // 2. Ming：先建音色（一次性开销），再用它跑基准
         var mingVoice = MingVoices.BUILTIN
@@ -255,7 +262,8 @@ object TtsBench {
             val cs = b.getJSONArray("cases")
             for (k in 0 until cs.length()) { val c = cs.getJSONObject(k)
                 if (c.has("error")) sum.append("  ${c.optString("id")}：${tr("失败")} ${c.optString("error")}\n")
-                else sum.append("  %s：RTF %.2f，%s %.1f s，%s %.1f s\n".format(c.optString("id"), c.optDouble("rtf"), tr("首块"), c.optDouble("first_chunk_ms") / 1000, tr("总"), c.optDouble("synth_ms") / 1000))
+                else sum.append("  %s：RTF %.2f，%s %.1f s，%s %.1f s%s\n".format(c.optString("id"), c.optDouble("rtf"), tr("首块"), c.optDouble("first_chunk_ms") / 1000, tr("总"), c.optDouble("synth_ms") / 1000,
+                    if (c.has("stall_count")) "，" + tr("断粮 {0} 次 / {1} s", c.optDouble("stall_count").toLong(), "%.1f".format(c.optDouble("stall_ms") / 1000)) else ""))
             }
         }
         val b0 = root.getJSONObject("state_start").getJSONObject("battery").optInt("pct"); val b1 = root.getJSONObject("state_end").getJSONObject("battery").optInt("pct")

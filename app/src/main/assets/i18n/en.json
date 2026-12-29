@@ -3619,5 +3619,6 @@
   "GSV 流式解码：{0}\n": "GSV streaming decode: {0}\n",
   "段内流式解码（实验）": "In-sentence streaming decode (experimental)",
   "一句话边推理边出声，首块不随句子变长；开着时不再切首句短段。手机慢时句中可能有停顿": "Speaks while a sentence is still being generated, so the first audio no longer grows with sentence length; the short first-clause split is skipped while on. Slow phones may pause mid-sentence",
-  "需要导入 vits_stream.onnx（由 vits.onnx 加流式输入得到）": "Import vits_stream.onnx first (vits.onnx with a streaming input added)"
+  "需要导入 vits_stream.onnx（由 vits.onnx 加流式输入得到）": "Import vits_stream.onnx first (vits.onnx with a streaming input added)",
+  "断粮 {0} 次 / {1} s": "{0} stalls / {1} s"
 }

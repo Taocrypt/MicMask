@@ -57,8 +57,8 @@ data class TtsUi(
     /** C2-19：GSV 首段切短先出；TTS 页边生成边播；正在流式播放；上次结果的真实首块（毫秒） */
     val leadChunk: Boolean = true,
     val streamPlay: Boolean = true,
-    /** GSV 语义 token 流式（实验，需要流式 VITS：vits_stream.onnx） */
-    val gsvStream: Boolean = true,
+    /** GSV 语义 token 流式（实验，默认关，需要流式 VITS：vits_stream.onnx） */
+    val gsvStream: Boolean = false,
     val streaming: Boolean = false,
     val firstChunkMs: Long = 0L,
     /** C2-20：切句方式 id（[TtsText.Cut]）与段间停顿（毫秒） */
@@ -741,7 +741,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 gsvVoice = prefs.getString("ttsGsvVoice", "") ?: "",
                 mingNpu = prefs.getBoolean("ttsMingNpu", false),
                 leadChunk = prefs.getBoolean("ttsLeadChunk", true), streamPlay = prefs.getBoolean("ttsStreamPlay", true),
-                gsvStream = prefs.getBoolean("ttsGsvStream", true),
+                gsvStream = prefs.getBoolean("ttsGsvStream", false),
                 cut = TtsText.Cut.of(prefs.getString("ttsCut", null)).id, pauseMs = prefs.getInt("ttsPauseMs", TtsText.PAUSE_MS)),
             qqAutoSend = prefs.getBoolean("qqAutoSend", false),
             // 默认外放：耳机通路已实测证伪（耳机麦收不到喇叭声）
@@ -6836,7 +6836,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             remote = s.ts.remote, mingVoice = s.ts.mingVoice, mingNpu = s.ts.mingNpu,
             leadChunk = s.ts.leadChunk, cut = TtsText.Cut.of(s.ts.cut), pauseMs = s.ts.pauseMs,
             gsvStream = s.ts.gsvStream, gsvStreamParallel = prefs.getBoolean("ttsGsvStreamPar", true),
-            gsvStreamFirst = prefs.getInt("ttsGsvStreamFirst", 8),
+            gsvStreamFirst = prefs.getInt("ttsGsvStreamFirst", TtsHub.GSV_STREAM_FIRST),
         )
     }
 

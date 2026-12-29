@@ -13,6 +13,11 @@ object TtsHub {
     const val GSV = "gsv"
     const val MING = "ming"
     const val REMOTE = "remote"
+    /**
+     * GSV 段内流式的首块 token 数（15 × 40 ms = 0.6 s 音频）。沙盒拼接质量：15 / 25 token 块的接缝在种子间自然差异以内，
+     * 8 token 首块明显更差；PLC110 估算首块约 1.1 s（8 token 约 0.85 s、25 token 约 1.5 s）。未真机。
+     */
+    const val GSV_STREAM_FIRST = 15
 
     data class Opts(
         val backend: String = GSV,
@@ -36,12 +41,12 @@ object TtsHub {
         /** 切句方式（C2-20）与段间停顿 */
         val cut: TtsText.Cut = TtsText.Cut.DEFAULT,
         val pauseMs: Int = TtsText.PAUSE_MS,
-        /** GSV 语义 token 流式（实验）：有流式 VITS（vits_stream.onnx）时段内边生成边出声，首块不再随句长变长 */
-        val gsvStream: Boolean = true,
+        /** GSV 语义 token 流式（实验，默认关）：有流式 VITS（vits_stream.onnx）时段内边生成边出声，首块不再随句长变长 */
+        val gsvStream: Boolean = false,
         /** 流式时 AR 与 SoVITS 两个线程并行（false = 同一线程交替） */
         val gsvStreamParallel: Boolean = true,
-        /** 流式首块 / 最小块 token 数（25 Hz，1 个 = 40 ms；上游默认 8） */
-        val gsvStreamFirst: Int = 8,
+        /** 流式首块 / 最小块 token 数（25 Hz，1 个 = 40 ms；上游默认 8，这里默认 [GSV_STREAM_FIRST]） */
+        val gsvStreamFirst: Int = GSV_STREAM_FIRST,
     ) {
         /** 本次 GSV 流式配置；关闭时 null */
         fun gsvStreamConfig(): micmask.core.GsvStreamConfig? =
@@ -62,8 +67,8 @@ object TtsHub {
                     mingNpu = p.getBoolean("ttsMingNpu", false),
                     leadChunk = p.getBoolean("ttsLeadChunk", true),
                     cut = TtsText.Cut.of(p.getString("ttsCut", null)), pauseMs = p.getInt("ttsPauseMs", TtsText.PAUSE_MS),
-                    gsvStream = p.getBoolean("ttsGsvStream", true), gsvStreamParallel = p.getBoolean("ttsGsvStreamPar", true),
-                    gsvStreamFirst = p.getInt("ttsGsvStreamFirst", 8),
+                    gsvStream = p.getBoolean("ttsGsvStream", false), gsvStreamParallel = p.getBoolean("ttsGsvStreamPar", true),
+                    gsvStreamFirst = p.getInt("ttsGsvStreamFirst", GSV_STREAM_FIRST),
                 )
             }
         }
