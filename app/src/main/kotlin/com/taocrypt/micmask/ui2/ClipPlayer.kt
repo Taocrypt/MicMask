@@ -103,6 +103,10 @@ internal object ClipKeys {
     fun ttsResult(f: File) = "${TTS}res|" + f.path
     fun ttsLib(f: File) = "${TTS}lib|" + f.name
     fun ttsHist(f: File) = "${TTS}hist|" + f.name
+    /** 新建音色对话框里的参考片段 */
+    fun ttsRef(f: File) = "${TTS}ref|" + f.path
+    /** GSV 自定义音色的参考录音 */
+    fun ttsVoice(id: String) = "${TTS}voice|" + id
 }
 
 /** 真机：MediaPlayer。全部在主线程调用（Compose 点击回调、播完回调都在主线程） */

@@ -64,6 +64,13 @@ data class TtsUi(
     val pauseMs: Int = TtsText.PAUSE_MS,
     /** C2-21：生成历史（新的在前） */
     val history: List<TtsHistory.Entry> = emptyList(),
+    /** GSV 音色（[GsvVoices]）：当前（空 = 内置）、自定义音色列表、建音色模型是否就绪、建音色进行中的提示 */
+    val gsvVoice: String = "",
+    val gsvVoices: List<GsvVoices.Entry> = emptyList(),
+    val gsvVoiceModels: Boolean = false,
+    val gsvVoiceBusy: String = "",
+    /** 新建音色对话框里的参考片段（GSV / Ming 共用） */
+    val refClip: GsvVoices.Clip? = null,
 )
 
 data class FileVcUi(
@@ -727,6 +734,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 httpOn = prefs.getBoolean("ttsHttpOn", false), httpPort = prefs.getInt("ttsHttpPort", TtsHttpServer.DEFAULT_PORT),
                 httpLan = prefs.getBoolean("ttsHttpLan", false), httpToken = prefs.getString("ttsHttpToken", "") ?: "",
                 mingVoice = prefs.getString("ttsMingVoice", MingVoices.BUILTIN) ?: MingVoices.BUILTIN,
+                gsvVoice = prefs.getString("ttsGsvVoice", "") ?: "",
                 mingNpu = prefs.getBoolean("ttsMingNpu", false),
                 leadChunk = prefs.getBoolean("ttsLeadChunk", true), streamPlay = prefs.getBoolean("ttsStreamPlay", true),
                 cut = TtsText.Cut.of(prefs.getString("ttsCut", null)).id, pauseMs = prefs.getInt("ttsPauseMs", TtsText.PAUSE_MS)),
@@ -5432,7 +5440,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 从手机导入 TTS 文件：zip（内含 tts/ 或平铺）或直接多选文件；refbin 放进 ref/ */
     fun importTtsFiles(uris: List<Uri>) {
         if (uris.isEmpty() || _state.value.importing) return
-        val names = (TtsAssetStore.MODELS.keys + TtsAssetStore.SHARED_DATA + TtsAssetStore.ASSETS).toSet()
+        val names = (TtsAssetStore.MODELS.keys + TtsAssetStore.SHARED_DATA + TtsAssetStore.ASSETS + TtsAssetStore.VOICE_MODELS).toSet()
         fun target(n: String): String? = when {
             n in names -> n
             Regex("^ref_[\\w]+\\.(refbin|txt)$").matches(n) -> "ref/$n"
@@ -6334,7 +6342,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(
             ttsDir = TtsAssetStore.dir(ctx).absolutePath,
             ttsModelItems = st.items,
-            ttsReady = st.ready && refs.isNotEmpty(),
+            ttsReady = st.ready && (refs.isNotEmpty() || GsvVoices.list(ctx).isNotEmpty()),
             ttsMissing = st.missing,
             ttsRefsReady = refs,
             ttsEmotion = _state.value.ttsEmotion.let { e ->
@@ -6342,6 +6350,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
         )
         refreshMing()
+        refreshGsvVoices()
         val assetsOk = TtsAssetStore.assetsReady(ctx)
         L.i("refreshTtsModels ready=${st.ready} assets=$assetsOk refs=$refs " +
             "missing=${st.missing} 总模型 ${"%.1f".format(st.totalMb)} MB")
@@ -6413,7 +6422,81 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = _state.value.copy(ts = _state.value.ts.copy(mingCloneBusy = ""),
                 toast = r.fold({ tr("音色「{0}」已建好", it) }, { L.e("Ming 建音色失败", it); tr("建音色失败：{0}", it.message) }))
             r.getOrNull()?.let { withContext(Dispatchers.Main) { refreshMing(); setMingVoice(it) } }
+            // 参考片段来自新建音色对话框（tts_ref 里的临时文件）：用完删掉
+            if (uri.scheme == "file") withContext(Dispatchers.Main) { if (_state.value.ts.refClip?.file?.path == uri.path) discardRefClip() else GsvVoices.dropClip(uri.path?.let { File(it) }) }
         }
+    }
+
+    fun createMingVoice(clip: File, name: String, refText: String) = createMingVoice(Uri.fromFile(clip), name, refText)
+
+    // ---------------------------------------------------------------- GSV 自定义音色（路线 11 / 24）
+
+    fun refreshGsvVoices() {
+        val list = runCatching { GsvVoices.list(ctx) }.getOrDefault(emptyList())
+        val cur = _state.value.ts.gsvVoice.takeIf { id -> id.isEmpty() || list.any { it.id == id } } ?: ""
+        if (cur != _state.value.ts.gsvVoice) prefs.edit().putString("ttsGsvVoice", cur).apply()
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(gsvVoices = list, gsvVoice = cur, gsvVoiceModels = GsvVoices.modelsReady(ctx)))
+    }
+
+    /** 选 GSV 音色：空 = 内置（四种语气），否则自定义音色 id；系统 TTS / 本机接口同读这份配置 */
+    fun setGsvVoice(id: String) {
+        prefs.edit().putString("ttsGsvVoice", id).apply()
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(gsvVoice = id))
+        L.i("TTS GSV 音色 -> ${id.ifEmpty { "内置" }}")
+    }
+
+    /** 音色显示名：内置语气 → 「高兴」等；u:<id> → 自定义音色名；Ming / 其它原样 */
+    fun gsvVoiceLabel(key: String): String = when {
+        GsvVoices.isKey(key) -> _state.value.ts.gsvVoices.firstOrNull { it.key == key }?.name ?: tr("已删除的音色")
+        else -> RefFeatureStore.LABELS[key]?.let { tr(it) } ?: key
+    }
+
+    fun gsvDefaultVoiceName(): String = GsvVoices.defaultName(ctx)
+
+    fun createGsvVoice(name: String, refText: String) {
+        val t = _state.value.ts
+        val clip = t.refClip ?: return
+        if (t.gsvVoiceBusy.isNotEmpty() || _state.value.ttsBusy || TtsHub.busy) { _state.value = _state.value.copy(toast = tr("正在合成，完成后再建音色")); return }
+        _state.value = _state.value.copy(ts = t.copy(gsvVoiceBusy = tr("准备…")))
+        viewModelScope.launch(Dispatchers.Default) {
+            // hubert 约 370 MB：先放掉合成引擎腾内存，下次合成会重新加载
+            TtsHub.release()
+            val r = runCatching { GsvVoices.create(ctx, clip.file, name, refText) { msg -> _state.value = _state.value.copy(ts = _state.value.ts.copy(gsvVoiceBusy = msg)) } }
+            System.gc()
+            _state.value = _state.value.copy(ts = _state.value.ts.copy(gsvVoiceBusy = ""),
+                toast = r.fold({ tr("音色「{0}」已建好", it.name) }, { L.e("GSV 建音色失败", it); tr("建音色失败：{0}", it.message) }))
+            r.getOrNull()?.let { e -> withContext(Dispatchers.Main) { discardRefClip(); refreshGsvVoices(); setGsvVoice(e.id); refreshTtsModels() } }
+        }
+    }
+
+    fun renameGsvVoice(id: String, name: String) {
+        runCatching { GsvVoices.rename(ctx, id, name) }.onFailure { _state.value = _state.value.copy(toast = tr("改名失败：{0}", it.message)) }
+        refreshGsvVoices()
+    }
+
+    fun deleteGsvVoice(id: String) {
+        GsvVoices.delete(ctx, id); TtsHub.cache.clear()
+        if (_state.value.ts.gsvVoice == id) setGsvVoice("")
+        refreshGsvVoices(); refreshTtsModels()
+    }
+
+    // ---- 新建音色的参考片段：选文件（GSV / Ming 共用） ----
+
+    /** 选一个文件当参考片段（解码成单声道 wav，显示有效时长，可试听） */
+    fun pickRefClip(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = runCatching { GsvVoices.importClip(ctx, uri) }
+            r.onSuccess { c -> GsvVoices.dropClip(_state.value.ts.refClip?.file); _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = c)) }
+                .onFailure { L.e("读取参考音频失败", it); _state.value = _state.value.copy(toast = tr("读取参考音频失败：{0}", it.message)) }
+        }
+    }
+
+    /** 关掉新建音色对话框前：删临时片段 */
+    fun discardRefClip() {
+        val f = _state.value.ts.refClip?.file
+        com.taocrypt.micmask.ui2.ClipPlayer.app.stopIf { it.startsWith(com.taocrypt.micmask.ui2.ClipKeys.TTS + "ref|") }
+        GsvVoices.dropClip(f)
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = null))
     }
 
     fun deleteMingVoice(name: String) {
@@ -6614,7 +6697,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
             return
         }
-        if (hubOpts.backend == TtsHub.GSV && s.ttsRefsReady.isEmpty()) {
+        if (hubOpts.backend == TtsHub.GSV && s.ttsRefsReady.isEmpty() && !GsvVoices.isKey(TtsHub.gsvKey(ctx, hubOpts))) {
             _state.value = s.copy(
                 error = tr("还没有参考特征。把 ref_*.refbin 放到 {0}/ref/ 后重试", s.ttsDir)
             )
@@ -6622,6 +6705,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val emo = s.ttsEmotion
+        // 常用语音 / 提示里记的「音色」：GSV 自定义音色记 u:<id>，内置记语气
+        val voiceKey = if (hubOpts.backend == TtsHub.GSV) TtsHub.gsvKey(ctx, hubOpts) else emo
         val text = s.ttsText.trim()
         stopTtsStream()
         // 边生成边播时先停掉本页正在试听的（ClipPlayer 只能在主线程动）
@@ -6639,7 +6724,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // 合成成功即装载为「待发送」，QQ 录音时会自动外放它
                 armQqPending(file)
                 // 同时收进「常用语音」收藏：合成一次要几十秒，不留下就得重跑
-                TtsLibrary.add(ctx, file, text, emo)
+                TtsLibrary.add(ctx, file, text, voiceKey)
                 refreshLibrary()
                 BeaconHub.event("tts", mapOf("sec" to info.seconds.toInt(), "chars" to text.length))
                 _state.value = _state.value.copy(
@@ -6647,8 +6732,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ttsElapsedMs = info.totalMs, ttsStage = tr("完成"),
                     ttsProgress = 1f, ttsLog = info.log,
                     ttsArSteps = info.steps, ttsMsPerStep = info.msPerStep,
-                    ttsRms = info.rms, toast = tr("合成完成（%s）").format(
-                        RefFeatureStore.LABELS[emo]?.let { tr(it) } ?: emo),
+                    ttsRms = info.rms, toast = tr("合成完成（%s）").format(gsvVoiceLabel(voiceKey)),
                 )
             } catch (t: Throwable) {
                 L.e("合成失败", t)
@@ -6671,7 +6755,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun ttsOpts(): TtsHub.Opts {
         val s = _state.value
         return TtsHub.Opts(
-            backend = s.ts.backend, voice = s.ttsEmotion, seedLocked = s.ts.seedLocked, seed = s.ts.seed,
+            backend = s.ts.backend, voice = s.ttsEmotion, gsvVoice = s.ts.gsvVoice, seedLocked = s.ts.seedLocked, seed = s.ts.seed,
             temperature = s.ttsTemperature, topK = s.ttsTopK, topP = s.ttsTopP, repetition = s.ttsRepetition,
             remote = s.ts.remote, mingVoice = s.ts.mingVoice, mingNpu = s.ts.mingNpu,
             leadChunk = s.ts.leadChunk, cut = TtsText.Cut.of(s.ts.cut), pauseMs = s.ts.pauseMs,
@@ -6694,7 +6778,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (e.backend in listOf(TtsHub.GSV, TtsHub.MING, TtsHub.REMOTE) && e.backend != s.ts.backend) setTtsBackend(e.backend)
         var note = ""
         when (e.backend) {
-            TtsHub.GSV -> if (e.voice in _state.value.ttsRefsReady) setTtsEmotion(e.voice) else note = tr("（语气 {0} 不可用，保持当前）", e.voice)
+            TtsHub.GSV -> when {
+                GsvVoices.isKey(e.voice) -> if (GsvVoices.get(ctx, GsvVoices.idOf(e.voice)) != null) setGsvVoice(GsvVoices.idOf(e.voice))
+                    else note = tr("（音色已删除，保持当前）")
+                e.voice in _state.value.ttsRefsReady -> { setGsvVoice(""); setTtsEmotion(e.voice) }
+                else -> note = tr("（语气 {0} 不可用，保持当前）", e.voice)
+            }
             TtsHub.MING -> if (e.voice in _state.value.ts.mingVoices) setMingVoice(e.voice) else note = tr("（音色 {0} 已不在，保持当前）", e.voice)
         }
         val cut = TtsText.Cut.of(e.cut).id
@@ -6853,7 +6942,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // saveLocalWav 内部还会再做一次归一化（preprocess16k），
         // 这里传 normalize=false 自己控制增益，否则二次缩放会掩盖真实 rms。
         val f = AudioIo.saveLocalWav(
-            ctx, audio, sr, "tts", "tts_${if (r.backend == TtsHub.GSV) emo else r.backend.substringBefore(':')}_$stamp",
+            ctx, audio, sr, "tts", "tts_${if (r.backend == TtsHub.GSV) emo.replace(':', '_') else r.backend.substringBefore(':')}_$stamp",
             normalize = false,
         )
         sb.append(tr("输出 ")).append(f.absolutePath).append('\n')
@@ -6864,7 +6953,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // C2-21：收进生成历史（失败不影响合成结果）
         runCatching {
             val o = ttsOpts().copy(voice = emo)
-            val voice = when (r.backend.substringBefore(':')) { TtsHub.GSV -> emo; TtsHub.MING -> o.mingVoice; else -> "-" }
+            val voice = when (r.backend.substringBefore(':')) { TtsHub.GSV -> TtsHub.gsvKey(ctx, o); TtsHub.MING -> o.mingVoice; else -> "-" }
             TtsHistory.add(ctx, f, TtsHistory.Entry(
                 id = f.nameWithoutExtension + "_" + (System.nanoTime() % 100000), time = System.currentTimeMillis(), text = text,
                 backend = r.backend.substringBefore(':'), voice = voice, seed = r.baseSeed,

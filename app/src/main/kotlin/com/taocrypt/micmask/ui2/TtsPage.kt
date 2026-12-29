@@ -141,7 +141,8 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
     DisposableEffect(Unit) { onDispose { clip.stopIf { it.startsWith(ClipKeys.TTS) }; vm.stopTtsStream() } }
     // 页面上已经没有的条目（结果换了、常用语音删了）还在播就停
     val ttsKeys = listOfNotNull(st.ttsResultFile?.let { ClipKeys.ttsResult(it) }) + st.library.map { ClipKeys.ttsLib(it.file) } +
-        st.ts.history.map { ClipKeys.ttsHist(java.io.File(it.fileName)) }
+        st.ts.history.map { ClipKeys.ttsHist(java.io.File(it.fileName)) } + listOfNotNull(st.ts.refClip?.let { ClipKeys.ttsRef(it.file) }) +
+        st.ts.gsvVoices.map { ClipKeys.ttsVoice(it.id) }
     LaunchedEffect(ttsKeys) { clip.keepOnly(ClipKeys.TTS, ttsKeys) }
     LaunchedEffect(Unit) { vm.refreshTtsModels(); vm.refreshLibrary(); vm.refreshTtsHistory(); if (st.repoTtsSize == 0L && st.repoUrl.isNotBlank()) vm.refreshRepo() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.importTtsFiles(it) }
@@ -172,12 +173,13 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                 Text(when (st.ts.backend) {
                     com.taocrypt.micmask.TtsHub.MING -> if (st.ts.mingReady) tr("端侧 Ming-3.0-tts-0.5B，中英文，44.1 kHz；内置一个音色，首次加载需要十几秒") else tr("先在下方「Ming 离线模型」下载模型（约 1.04 GB）")
                     com.taocrypt.micmask.TtsHub.REMOTE -> tr("调用你自己的合成服务（电脑上的 GPT-SoVITS api_v2，或 OpenAI 兼容接口），需要网络")
-                    else -> tr("端侧 GPT-SoVITS v2ProPlus，只读中文，四种语气")
+                    else -> tr("端侧 GPT-SoVITS v2ProPlus，只读中文；内置音色有四种语气，也能用自己的录音建音色")
                 }, Modifier.padding(horizontal = 16.dp).padding(top = 8.dp), fontSize = 12.sp, color = Dim)
             }
         }
         if (st.ts.backend == com.taocrypt.micmask.TtsHub.REMOTE) RemoteConfigCard(st, vm)
         if (st.ts.backend == com.taocrypt.micmask.TtsHub.MING && st.ts.mingReady) MingVoiceCard(st, vm)
+        if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) GsvVoiceCard(st, vm) { picker.launch(arrayOf("*/*")) }
 
         // ---- 模型状态 ----
         val dl = st.dlId == "tts"
@@ -237,6 +239,10 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
         if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) SmallTitle(tr("语气"))
         if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) Card(Modifier.fillMaxWidth().padding(Pad2)) {
             Column(Modifier.padding(vertical = 12.dp)) {
+                val custom = st.ts.gsvVoices.firstOrNull { it.id == st.ts.gsvVoice }
+                if (custom != null) Text(tr("当前是自定义音色「{0}」：语气跟着它的参考录音走，换语气就用另一种语气的录音再建一个音色。四种语气只对内置音色有效。", custom.name),
+                    Modifier.padding(horizontal = 16.dp).padding(bottom = 4.dp), fontSize = 12.sp, color = Dim)
+                if (custom == null) {
                 val emos = RefFeatureStore.EMOTIONS
                 // 分段选择：等宽四格，不截断；缺参考音频的格子变灰不可选
                 val primary = MiuixTheme.colorScheme.primary
@@ -258,6 +264,7 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                     Modifier.padding(horizontal = 16.dp).padding(top = 6.dp), fontSize = 11.sp, color = Dim)
                 Text(tr("每种语气配了一段参考原声，合成时模仿它的起伏和节奏；音色不变。"),
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
+                }
                 LabeledSlider(tr("语速"), "%.2fx".format(st.ttsSpeed), null, st.ttsSpeed, 0.5f..2f, 29) { vm.setTtsSpeed(it) }
             }
         }
@@ -333,7 +340,7 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
             SmallTitle(tr("合成结果"))
             Card(Modifier.fillMaxWidth().padding(Pad2)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text(tr("%s · %.2f 秒 · 用时 %.1f 秒").format(RefFeatureStore.LABELS[st.ttsEmotion]?.let { tr(it) } ?: st.ttsEmotion,
+                    Text(tr("%s · %.2f 秒 · 用时 %.1f 秒").format(vm.gsvVoiceLabel(if (st.ts.gsvVoice.isNotEmpty()) com.taocrypt.micmask.GsvVoices.PREFIX + st.ts.gsvVoice else st.ttsEmotion),
                         st.ttsResultSeconds, st.ttsElapsedMs / 1000.0), fontWeight = FontWeight.Medium)
                     if (st.ts.firstChunkMs > 0) Text(tr("首块 %.1f 秒出声").format(st.ts.firstChunkMs / 1000.0), fontSize = 12.sp, color = Dim)
                     // C2-22：波形进度条，已播部分高亮，点击 / 拖动跳转（没在播就从那里开始播）
@@ -362,7 +369,7 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(e.preview, fontSize = 14.sp, maxLines = 2)
-                        Text(tr("%s · %.1f 秒 · 用过 %d 次").format(RefFeatureStore.LABELS[e.emotion]?.let { tr(it) } ?: e.emotion, e.seconds, e.count),
+                        Text(tr("%s · %.1f 秒 · 用过 %d 次").format(vm.gsvVoiceLabel(e.emotion), e.seconds, e.count),
                             fontSize = 11.sp, color = Dim)
                     }
                     IconButton(onClick = {
@@ -455,7 +462,7 @@ private fun TtsHistoryCard(st: UiState, vm: MainViewModel) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(e.text.replace('\n', ' '), fontSize = 14.sp, maxLines = if (expanded) 8 else 2)
-                        Text("%s · %s · %s · %s".format(fmt.format(java.util.Date(e.time)), backendLabel(e.backend), voiceLabel(e),
+                        Text("%s · %s · %s · %s".format(fmt.format(java.util.Date(e.time)), backendLabel(e.backend), voiceLabel(e, vm),
                             tr("种子 {0}", e.seed)) + tr(" · %.1f 秒").format(e.seconds), fontSize = 11.sp, color = Dim)
                     }
                     IconButton(onClick = { vm.stopTtsStream(); clip.toggle(ctx, key, f) }) {
@@ -508,8 +515,8 @@ private fun backendLabel(id: String): String = when (id) {
     else -> "GPT-SoVITS"
 }
 
-private fun voiceLabel(e: com.taocrypt.micmask.TtsHistory.Entry): String = when (e.backend) {
-    com.taocrypt.micmask.TtsHub.GSV -> RefFeatureStore.LABELS[e.voice]?.let { tr(it) } ?: e.voice
+private fun voiceLabel(e: com.taocrypt.micmask.TtsHistory.Entry, vm: MainViewModel): String = when (e.backend) {
+    com.taocrypt.micmask.TtsHub.GSV -> vm.gsvVoiceLabel(e.voice)
     com.taocrypt.micmask.TtsHub.MING -> if (e.voice == com.taocrypt.micmask.MingVoices.BUILTIN) tr("内置（灵光）") else e.voice
     else -> "-"
 }
@@ -600,11 +607,7 @@ private fun ExternalApiCard(st: UiState, vm: MainViewModel) {
 private fun MingVoiceCard(st: UiState, vm: MainViewModel) {
     val t = st.ts
     var newOpen by remember { mutableStateOf(false) }
-    var pickUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var name by remember { mutableStateOf("") }
-    var refText by remember { mutableStateOf("") }
     var delName by remember { mutableStateOf<String?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) { pickUri = u; newOpen = true } }
     SmallTitle(tr("Ming 音色"))
     Card(Modifier.fillMaxWidth().padding(Pad2)) {
         Column(Modifier.padding(vertical = 8.dp)) {
@@ -629,25 +632,18 @@ private fun MingVoiceCard(st: UiState, vm: MainViewModel) {
                      else tr("建音色另需下载约 {0} MB 模型。", "%.0f".format(com.taocrypt.micmask.MingAssetStore.CLONE_BYTES / 1048576.0)),
                     Modifier.padding(top = 4.dp), fontSize = 12.sp, color = Dim)
                 Spacer(Modifier.height(8.dp))
-                if (t.mingCloneReady) TextButton(tr("新建音色"), onClick = { picker.launch(arrayOf("audio/*")) }, enabled = t.mingCloneBusy.isEmpty() && !st.ttsBusy,
+                if (t.mingCloneReady) TextButton(tr("新建音色"), onClick = { vm.discardRefClip(); newOpen = true }, enabled = t.mingCloneBusy.isEmpty() && !st.ttsBusy,
                     modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
                 else TextButton(if (st.dlId == "ming_clone") tr("下载中…") else tr("下载建音色模型"), onClick = { vm.downloadMingClone() }, enabled = st.dlId == null,
                     modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
     }
-    if (newOpen && pickUri != null) {
-        top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("新建 Ming 音色"), summary = tr("填参考音频里说的原话，越准越像"), onDismissRequest = { newOpen = false }) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                top.yukonga.miuix.kmp.basic.TextField(value = name, onValueChange = { name = it.take(32) }, label = tr("名称"), singleLine = true)
-                top.yukonga.miuix.kmp.basic.TextField(value = refText, onValueChange = { refText = it.take(200) }, label = tr("参考音频的文字"))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(tr("取消"), onClick = { newOpen = false }, modifier = Modifier.weight(1f))
-                    TextButton(tr("建立"), onClick = { vm.createMingVoice(pickUri!!, name.ifBlank { "voice" }, refText); newOpen = false; name = ""; refText = "" },
-                        enabled = refText.isNotBlank(), modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
-                }
-            }
-        }
+    // 新建音色：与 GSV 共用对话框（录音或选文件、试听、重录），建好后删掉临时片段
+    if (newOpen) NewVoiceDialog(st, vm, tr("新建 Ming 音色"), defaultName = "voice", gsv = false,
+        onDismiss = { newOpen = false; vm.discardRefClip() }) { name, text ->
+        st.ts.refClip?.let { c -> vm.createMingVoice(c.file, name.ifBlank { "voice" }, text) }
+        newOpen = false
     }
     delName?.let { n ->
         top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("删除音色「{0}」", n), onDismissRequest = { delName = null }) {
