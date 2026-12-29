@@ -420,6 +420,10 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
         if (delBytes > 0 && !dl) {
             SmallTitle(tr("模型管理"))
             Card(Modifier.fillMaxWidth().padding(Pad2)) {
+                // 模型装好后也能导入：替换 / 更新模型文件，或补上建音色模型（同名文件覆盖，先释放引擎）
+                ArrowPreference(title = if (st.importing) tr("导入 {0}…", st.importDone) else tr("导入模型"),
+                    summary = tr("选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型"),
+                    enabled = !st.importing && st.dlId == null && !st.ttsBusy, onClick = { picker.launch(arrayOf("*/*")) })
                 ArrowPreference(title = tr("删除合成模型"),
                     summary = tr("约 {0} MB，常用语音保留", "%.0f".format(delBytes / 1048576.0)), onClick = { delOpen = true })
             }

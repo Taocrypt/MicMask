@@ -5442,6 +5442,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 从手机导入 TTS 文件：zip（内含 tts/ 或平铺）或直接多选文件；refbin 放进 ref/ */
     fun importTtsFiles(uris: List<Uri>) {
         if (uris.isEmpty() || _state.value.importing) return
+        if (_state.value.ttsBusy || TtsHub.busy) { _state.value = _state.value.copy(toast = tr("正在合成，完成后再导入")); return }
         val names = (TtsAssetStore.MODELS.keys + TtsAssetStore.SHARED_DATA + TtsAssetStore.ASSETS + TtsAssetStore.VOICE_MODELS).toSet()
         fun target(n: String): String? = when {
             n in names -> n
@@ -5452,6 +5453,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = _state.value.copy(importing = true, importDone = 0, importTotal = names.size + 5, importName = tr("正在读取…"))
             val res = kotlinx.coroutines.withContext(Dispatchers.IO) {
                 runCatching {
+                    // 覆盖正在用的模型前先放掉引擎（ORT 会话映射着旧文件），替换后下次合成重新加载
+                    TtsHub.release(); TtsHub.cache.clear()
                     val dir = TtsAssetStore.dir(ctx)
                     var n = 0
                     fun save(rel: String, input: java.io.InputStream) {
@@ -5459,6 +5462,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         val dst = File(dir, rel).also { it.parentFile?.mkdirs() }
                         val tmp = File(dst.path + ".part")
                         tmp.outputStream().use { input.copyTo(it, 1 shl 20) }
+                        OrtLoad.dropCache(dst)
                         dst.delete(); if (!tmp.renameTo(dst)) throw java.io.IOException(tr("改名失败：{0}", rel))
                         n++; _state.value = _state.value.copy(importDone = n)
                     }
