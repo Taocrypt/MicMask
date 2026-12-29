@@ -329,31 +329,85 @@ object TtsText {
     const val LEAD_MAX = 14
     /** 短块与本句其余部分之间的停顿（逗号处，比句间停顿短） */
     const val LEAD_PAUSE_MS = 120
+    /**
+     * 兜底短块的可读字符下限：上限内没有逗号时在词边界硬切，短块至少这么长。
+     * 中文语速约 4–5 字/秒，10 字约 2–2.5 s，留出 GSV 前 45 步（约 1.8 s）不能停的余量，不会拖音。
+     */
+    const val LEAD_FALLBACK_MIN = 10
+    /** 兜底短块后的停顿：切在句子中间（不是逗号处），只留很短的气口 */
+    const val LEAD_FALLBACK_PAUSE_MS = 60
 
     /**
      * 首段切短先出：第一段超过 [max] 字时，在第一个逗号类停顿处（，、：；以及空格）把它切成「短块 + 其余」，
-     * 短块取第一个落在 [min]..[max] 的切点，其余部分也要至少 [min] 字，否则不切（宁可首块慢，也不读出半个词）。
-     * 只改第一段，后面各段不动；GSV 整段合成，首块时间约正比于首段长度。
+     * 短块取第一个落在 [min]..[max] 的切点，其余部分也要至少 [min] 字。
+     *
+     * 上限内没有合适的逗号时兜底（2026-12-29 真机：首段 45 字、第一个逗号在第 27 字，首块要 16 s）：
+     * 在 [fallbackMin]..[max] 字之间找一个安全切点硬切，停顿用 [fallbackPauseMs]。安全切点要求：
+     *  - 两边都是汉字（不切进拉丁词 / 数字，也不切在标点、引号旁）；
+     *  - 不在两个数字汉字之间（「三百二十」「一点五」这类读数不拆开）；
+     *  - 有分词结果（[wordEnds]，如 GSV 前端的最长匹配）时只切在词尾；
+     * 在合格的切点里优先「前一字是虚词（的了着过…）」或「后一字像短语开头（会、在、并、如果…）」的，同分取最靠前的（首块最快）。
+     * 找不到就不切。只改第一段，后面各段不动；GSV 整段合成，首块时间约正比于首段长度。
      */
-    fun leadSplit(segs: List<Segment>, min: Int = LEAD_MIN, max: Int = LEAD_MAX, pauseMs: Int = LEAD_PAUSE_MS): List<Segment> {
+    fun leadSplit(
+        segs: List<Segment>, min: Int = LEAD_MIN, max: Int = LEAD_MAX, pauseMs: Int = LEAD_PAUSE_MS,
+        fallbackMin: Int = LEAD_FALLBACK_MIN, fallbackPauseMs: Int = LEAD_FALLBACK_PAUSE_MS,
+        wordEnds: ((String) -> Set<Int>?)? = null,
+    ): List<Segment> {
         val first = segs.firstOrNull() ?: return segs
         val t = first.text
         val total = units(t)
         if (total <= max) return segs
+        val toks = tokens(t)
+        fun split(cut: Int, pause: Int): List<Segment>? {
+            val head = t.substring(0, cut).trim(); val rest = t.substring(cut).trim()
+            if (head.isEmpty() || rest.isEmpty()) return null
+            return listOf(Segment(head, pause), Segment(rest, first.pauseAfterMs)) + segs.drop(1)
+        }
         var n = 0
-        for ((k, tok) in tokens(t).withIndex()) {
-            n += tok.second
+        var off = 0
+        for (tok in toks) {
+            n += tok.second; off += tok.first.length
             if (n > max) break
             val c = tok.first.singleOrNull() ?: continue
-            if ((c in LEAD_SEP) && n >= min && total - n >= min) {
-                val cut = tokens(t).take(k + 1).sumOf { it.first.length }
-                val head = t.substring(0, cut).trim(); val rest = t.substring(cut).trim()
-                if (head.isEmpty() || rest.isEmpty()) return segs
-                return listOf(Segment(head, pauseMs), Segment(rest, first.pauseAfterMs)) + segs.drop(1)
-            }
+            if ((c in LEAD_SEP) && n >= min && total - n >= min) return split(off, pauseMs) ?: segs
         }
-        return segs
+        return leadFallback(t, toks, total, min, max, fallbackMin, wordEnds)?.let { split(it, fallbackPauseMs) } ?: segs
     }
+
+    /** 兜底切点（字符下标，切在它前面），见 [leadSplit] */
+    private fun leadFallback(
+        t: String, toks: List<Pair<String, Int>>, total: Int, min: Int, max: Int, fallbackMin: Int,
+        wordEnds: ((String) -> Set<Int>?)?,
+    ): Int? {
+        val lo = maxOf(fallbackMin, min)
+        if (lo > max) return null
+        val ends = wordEnds?.let { f -> runCatching { f(t) }.getOrNull() }?.takeIf { it.isNotEmpty() }
+        var best = -1; var bestScore = -1
+        var n = 0; var off = 0
+        for (k in toks.indices) {
+            val tok = toks[k]
+            n += tok.second; off += tok.first.length
+            if (n > max) break
+            if (n < lo || total - n < min || k + 1 >= toks.size) continue
+            val prev = tok.first.singleOrNull() ?: continue
+            val next = toks[k + 1].first.singleOrNull() ?: continue
+            if (!han(prev) || !han(next)) continue
+            if (prev in NUM_HAN && next in NUM_HAN) continue
+            if (ends != null && off !in ends) continue
+            val score = if (prev in LEAD_PARTICLE || next in LEAD_STARTER) 1 else 0
+            if (score > bestScore) { best = off; bestScore = score }
+        }
+        return best.takeIf { it > 0 }
+    }
+
+    private fun han(c: Char) = c in '\u4e00'..'\u9fff'
+    /** 读数用的汉字：两个挨着的不拆开 */
+    private const val NUM_HAN = "零〇一二两三四五六七八九十百千万亿点几"
+    /** 句中虚词：在它后面断开较自然 */
+    private const val LEAD_PARTICLE = "的了着过地得吗呢吧啊呀么"
+    /** 常作短语开头的字：在它前面断开较自然 */
+    private const val LEAD_STARTER = "会能要可就也都还又并而但和与或如若因所在是把被让给对向从将再才"
 
     private const val LEAD_SEP = "，,、：:；; "
 

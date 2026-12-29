@@ -36,6 +36,18 @@ class TtsFrontendTest {
         }
     }
 
+    @Test fun wordEndsFollowSegmenter() {
+        val fe = TextFrontend(assets)
+        val t = "相应的解决方法如果人声小建议换麦克风"
+        val ends = fe.wordEnds(t)
+        assertTrue(ends.contains(t.length))
+        // 词典里的词（解决、麦克风）不在中间断开；词前后是边界
+        val j = t.indexOf("解决"); val m = t.indexOf("麦克风")
+        assertTrue(ends.contains(j) && !ends.contains(j + 1) && ends.contains(j + 2))
+        assertTrue(ends.contains(m) && !ends.contains(m + 1) && !ends.contains(m + 2))
+        assertEquals(emptySet<Int>(), fe.wordEnds(""))
+    }
+
     @Test fun langSplitMatchesUpstreamExamples() {
         fun sp(s: String) = LangSplit.split(s).map { it.lang to it.text }
         assertEquals(listOf("zh" to "当时", "en" to "ThinkPad T", "zh" to "60刚刚发布，一同推出的还有一款名为", "en" to "Advanced Dock", "zh" to "的扩展坞配件。"),

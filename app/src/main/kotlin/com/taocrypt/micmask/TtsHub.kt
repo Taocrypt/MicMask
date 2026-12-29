@@ -189,7 +189,9 @@ object TtsHub {
             .filter { seg -> if (be.latinOk) seg.text.any { it.isLetterOrDigit() } else seg.text.any { it in '\u4e00'..'\u9fff' } }
         // GSV 整段合成、不能段内流式：首段切出一个短块先合成先播（C2-19），首块时间约正比于首段长度
         val segs = if (o.backend == GSV && o.leadChunk && o.cut != TtsText.Cut.NONE)
-            TtsText.leadSplit(cutSegs, pauseMs = minOf(TtsText.LEAD_PAUSE_MS, o.pauseMs.coerceAtLeast(0))) else cutSegs
+            TtsText.leadSplit(cutSegs, pauseMs = minOf(TtsText.LEAD_PAUSE_MS, o.pauseMs.coerceAtLeast(0)),
+                fallbackPauseMs = minOf(TtsText.LEAD_FALLBACK_PAUSE_MS, o.pauseMs.coerceAtLeast(0)),
+                wordEnds = { be.wordEnds(it) }) else cutSegs
         if (segs.isEmpty()) {
             error(if (be.latinOk) tr("文本里没有可读的内容")
                   else tr("文本里没有可读的汉字。端侧 G2P 只支持中文，英文和 emoji 会被丢掉 —— 请改成中文再合成。") +

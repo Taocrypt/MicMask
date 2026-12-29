@@ -32,6 +32,8 @@ interface TtsBackend {
     fun synthesizeStream(req: TtsRequest, onStep: ((Int) -> Unit)?, onAudio: (FloatArray) -> Unit): TtsSegmentResult =
         synthesize(req, onStep).also { onAudio(it.audio) }
     fun close()
+    /** 分词词尾下标（给首段兜底切短用，见 [TtsText.leadSplit]）；后端没有分词器时为 null */
+    fun wordEnds(text: String): Set<Int>? = null
 }
 
 /** 一段合成请求。[voice] 由后端解释：GSV 是语气 key（calm/joy…）。 */
@@ -96,6 +98,8 @@ class GsvBackend(private val dir: File, private val refs: (String) -> Pair<TtsEn
     }
 
     override fun close() { engine?.close(); engine = null }
+
+    override fun wordEnds(text: String): Set<Int>? = engine?.frontend?.wordEnds(text)
 }
 
 /**

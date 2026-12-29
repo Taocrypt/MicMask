@@ -108,16 +108,67 @@ class TtsTextTest {
         // 本来就短
         val short = TtsText.split("今天天气不错，出去走走。")
         assertEquals(short, TtsText.leadSplit(short))
-        // 逗号太靠前（不足下限）、后面再没有逗号落在上限内
-        val early = TtsText.split("好吧，我们今天下午三点在学校门口的那家咖啡店见面吧。")
-        assertEquals(early, TtsText.leadSplit(early))
-        // 没有逗号
-        val none = TtsText.split("我们今天下午三点在学校门口的那家咖啡店见面吧。")
-        assertEquals(none, TtsText.leadSplit(none))
+        // 上限内没有逗号、兜底也找不到安全切点（10..14 字处全在读数中间）
+        val num = TtsText.split("我们一共准备了一千二百三十四点五六份礼物给大家。")
+        assertEquals(num, TtsText.leadSplit(num))
+        // 兜底时其余部分不足下限
+        val restShort = TtsText.split("我们今天下午三点在学校门口见面。")
+        assertEquals(restShort, TtsText.leadSplit(restShort))
         // 剩下的不足下限
         val tail = TtsText.split("我们今天下午三点在学校门口，好吗。")
         assertEquals(tail, TtsText.leadSplit(tail))
         assertEquals(emptyList<TtsText.Segment>(), TtsText.leadSplit(emptyList()))
+    }
+
+    @Test fun leadSplitFallbackWithoutComma() {
+        // 2026-12-29 真机句子：首段 45 字，第一个逗号在第 27 字 → 以前不切，首块 16 s
+        val text = "正如你所说的输出拉高会有杂音并且会炸所有声音不能调大，相应的解决方法如果人声小建议换麦克风，伴奏小建议单独调整伴奏响度"
+        val segs = TtsText.split(text)
+        assertEquals(2, segs.size)
+        val out = TtsText.leadSplit(segs)
+        assertEquals(3, out.size)
+        // 10..14 字之间，「会」像短语开头，切在它前面（同分取最靠前）
+        assertEquals("正如你所说的输出拉高", out[0].text)
+        assertEquals(TtsText.LEAD_FALLBACK_PAUSE_MS, out[0].pauseAfterMs)
+        assertEquals(segs[0].pauseAfterMs, out[1].pauseAfterMs)
+        assertEquals(segs[0].text, out[0].text + out[1].text)
+        assertEquals(segs.drop(1), out.drop(2))
+        assertTrue(TtsText.units(out[0].text) in TtsText.LEAD_FALLBACK_MIN..TtsText.LEAD_MAX)
+        // 有分词结果时只切在词尾：假装「拉高会有」是一个词 → 剩 12、13、14 处，「并」像短语开头，切在 14
+        val ends = { t: String -> (1..t.length).toSet() - setOf(9, 10, 11) }
+        val w = TtsText.leadSplit(segs, wordEnds = ends)
+        assertEquals("正如你所说的输出拉高会有杂音", w[0].text)
+        // 分词结果全不合格就不切
+        assertEquals(segs, TtsText.leadSplit(segs, wordEnds = { setOf(it.length) }))
+        // 分词出错当没有分词
+        assertEquals(out, TtsText.leadSplit(segs, wordEnds = { error("boom") }))
+        // 停顿可调
+        assertEquals(0, TtsText.leadSplit(segs, fallbackPauseMs = 0)[0].pauseAfterMs)
+    }
+
+    @Test fun leadSplitFallbackSafeBoundaries() {
+        // 逗号太靠前（不足下限）：兜底在「在」前切
+        val early = TtsText.leadSplit(TtsText.split("好吧，我们今天下午三点在学校门口的那家咖啡店见面吧。"))
+        assertEquals("好吧，我们今天下午三点", early[0].text)
+        // 没有逗号：虚词「的」后面
+        val none = TtsText.leadSplit(TtsText.split("我们今天下午三点在学校门口的那家咖啡店见面吧。"))
+        assertEquals("我们今天下午三点在学校门口的", none[0].text)
+        // 拉丁词（计 2）不切开，切点两边都是汉字
+        val lat = TtsText.leadSplit(TtsText.split("我们今天下午用Python和JavaScript写一个很长很长的程序吧。"))
+        assertEquals("我们今天下午用Python和JavaScript写", lat[0].text)
+        // 数字串不切开
+        val digits = TtsText.leadSplit(TtsText.split("编号是12345678901234567890的那位同学请到前台来一下。"))
+        assertTrue(digits[0].text, digits[0].text.startsWith("编号是12345678901234567890的"))
+        assertTrue(TtsText.units(digits[0].text) in TtsText.LEAD_FALLBACK_MIN..TtsText.LEAD_MAX)
+        // 读数汉字不拆开，后面有虚词就切在虚词后
+        val n = TtsText.leadSplit(TtsText.split("总共有三百二十五个人参加了这次活动大家都很开心。"))
+        assertEquals("总共有三百二十五个人参加了", n[0].text)
+        // 中英之间、英文词之间不兜底硬切（只有汉字两侧才切）：英文为主的长句不动
+        val en = TtsText.split("we will meet at the school gate this afternoon around three o'clock okay")
+        assertTrue(TtsText.leadSplit(en).all { seg -> en.any { it.text.contains(seg.text) } })
+        // 逗号在上限内时仍走逗号（停顿用逗号的）
+        val comma = TtsText.leadSplit(TtsText.split("傍晚的风从山口吹过来，远处的云慢慢染成了金色。"))
+        assertEquals(TtsText.LEAD_PAUSE_MS, comma[0].pauseAfterMs)
     }
 
     // ---------------------------------------------------------------- 切句方式（C2-20）

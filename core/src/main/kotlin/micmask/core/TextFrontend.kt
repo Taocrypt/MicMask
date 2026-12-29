@@ -238,6 +238,18 @@ class TextFrontend(private val assets: File, private val polyModel: PolyphonePre
         return out
     }
 
+    /**
+     * 词边界（给切句用，如 GSV 首段没有逗号时的兜底短块）：按 G2P 同一套最长正向匹配 + 「不 / 一」并词 + 叠词，
+     * 返回 [text] 里每个词结束处的下标（不含 0，含 text.length）。不做规范化，下标对应原文。资源没加载时返回空集。
+     */
+    fun wordEnds(text: String): Set<Int> {
+        if (!loaded || text.isEmpty()) return emptySet()
+        val out = HashSet<Int>()
+        var pos = 0
+        for (s in preMerge(segment(text))) { pos += s.word.length; out.add(pos) }
+        return out
+    }
+
     /** 合并「不」「一」到后词；合并相邻同词（叠词） */
     private fun preMerge(segs: List<Seg>): List<Seg> {
         val step1 = ArrayList<Seg>()
