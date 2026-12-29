@@ -136,7 +136,7 @@ internal fun NewVoiceDialog(st: UiState, vm: MainViewModel, title: String, defau
     var name by remember { mutableStateOf(defaultName) }
     var text by remember { mutableStateOf("") }
     val c = st.ts.refClip
-    val recording = false
+    val recording = st.ts.refRecMs >= 0
     val minSec = if (gsv) GsvVoices.MIN_SEC else com.taocrypt.micmask.MingVoices.MIN_SEC.toFloat()
     val okLen = c != null && c.seconds >= minSec
     WindowDialog(show = true, title = title, summary = tr("录一段或选一段 3–10 秒的清晰人声，再填它说的原话，越准越像"),
@@ -155,16 +155,35 @@ internal fun NewVoiceDialog(st: UiState, vm: MainViewModel, title: String, defau
     }
 }
 
-/** 参考片段：选文件；有片段后显示时长检查、试听、换一个 */
+/** 参考片段：录音（16 kHz 优先，满 10 秒自动停，计时 + 电平）/ 选文件；有片段后显示时长检查、试听、重录 / 换一个 */
 @Composable
 private fun RefClipBox(st: UiState, vm: MainViewModel, gsv: Boolean) {
     val ctx = LocalContext.current
     val clip = ClipPlayer.app
     val t = st.ts
     val c = t.refClip
+    val recording = t.refRecMs >= 0
+    var rationale by remember { mutableStateOf(false) }
+    var denied by remember { mutableStateOf(false) }
+    val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) vm.startRefRec() else denied = true }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.pickRefClip(u) }
+    fun record() {
+        clip.stopIf { it.startsWith(ClipKeys.TTS + "ref|") }
+        // 没权限时先在对话框里说明用途（不叠第二个弹窗），用户点「继续」再弹系统授权
+        if (vm.hasMicPermission()) vm.startRefRec() else rationale = true
+    }
     Column {
-        if (c != null) {
+        if (recording) {
+            val maxMs = (GsvVoices.MAX_SEC * 1000).toLong()
+            Text(tr("录音中 {0} / {1} 秒", "%.1f".format(t.refRecMs / 1000f), GsvVoices.MAX_SEC.toInt()), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(progress = (t.refRecMs.toFloat() / maxMs).coerceIn(0f, 1f))
+            Text(tr("音量"), fontSize = 11.sp, color = Dim, modifier = Modifier.padding(top = 4.dp))
+            LinearProgressIndicator(progress = t.refRecLevel.coerceIn(0f, 1f))
+            Text(tr("满 10 秒自动停。照着要填的原话念，别有背景音乐和杂音。"), fontSize = 11.sp, color = Dim, modifier = Modifier.padding(top = 4.dp))
+            Spacer(Modifier.height(6.dp))
+            TextButton(tr("停止录音"), onClick = { vm.stopRefRec() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
+        } else if (c != null) {
             val key = ClipKeys.ttsRef(c.file)
             val min = if (gsv) GsvVoices.MIN_SEC else com.taocrypt.micmask.MingVoices.MIN_SEC.toFloat()
             val warn = when {
@@ -184,12 +203,24 @@ private fun RefClipBox(st: UiState, vm: MainViewModel, gsv: Boolean) {
             if (warn != null) Text(warn, fontSize = 12.sp, color = if (c.seconds < min) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(tr("重录"), onClick = { record() }, modifier = Modifier.weight(1f))
                 TextButton(tr("换一个文件"), onClick = { clip.stopIf { it.startsWith(ClipKeys.TTS + "ref|") }; picker.launch(arrayOf("audio/*")) }, modifier = Modifier.weight(1f))
             }
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(tr("选择音频"), onClick = { picker.launch(arrayOf("audio/*")) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+                TextButton(tr("录音"), onClick = { record() }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+                TextButton(tr("选择音频"), onClick = { picker.launch(arrayOf("audio/*")) }, modifier = Modifier.weight(1f))
             }
         }
+        if (rationale && !recording) Column(Modifier.padding(top = 6.dp)) {
+            Text(tr("录音建音色要用麦克风。录音只存在手机里，只用来建这个音色。"), fontSize = 12.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(tr("取消"), onClick = { rationale = false }, modifier = Modifier.weight(1f))
+                TextButton(tr("允许麦克风"), onClick = { rationale = false; denied = false; perm.launch(android.Manifest.permission.RECORD_AUDIO) },
+                    modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+            }
+        }
+        if (denied) Text(tr("没有麦克风权限，无法录音。可以在系统设置里给 MicMask 开麦克风权限，或改用「选择音频」。"),
+            fontSize = 12.sp, color = MiuixTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
     }
 }

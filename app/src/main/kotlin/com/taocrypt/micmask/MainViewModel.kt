@@ -69,8 +69,10 @@ data class TtsUi(
     val gsvVoices: List<GsvVoices.Entry> = emptyList(),
     val gsvVoiceModels: Boolean = false,
     val gsvVoiceBusy: String = "",
-    /** 新建音色对话框里的参考片段（GSV / Ming 共用） */
+    /** 新建音色对话框里的参考片段（GSV / Ming 共用）；录音中 [refRecMs] ≥ 0，电平 0..1 */
     val refClip: GsvVoices.Clip? = null,
+    val refRecMs: Long = -1L,
+    val refRecLevel: Float = 0f,
 )
 
 data class FileVcUi(
@@ -6480,7 +6482,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshGsvVoices(); refreshTtsModels()
     }
 
-    // ---- 新建音色的参考片段：选文件（GSV / Ming 共用） ----
+    // ---- 新建音色的参考片段：选文件或在 App 里录（GSV / Ming 共用） ----
+    private val refRecorder by lazy { Recorder(ctx) }
+    private var refRecJob: kotlinx.coroutines.Job? = null
 
     /** 选一个文件当参考片段（解码成单声道 wav，显示有效时长，可试听） */
     fun pickRefClip(uri: Uri) {
@@ -6491,12 +6495,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 关掉新建音色对话框前：删临时片段 */
+    /** 开始录参考片段（调用方已拿到 RECORD_AUDIO 权限）；满 [GsvVoices.MAX_SEC] 秒自动停 */
+    fun startRefRec() {
+        if (_state.value.ts.refRecMs >= 0) return
+        if (_state.value.recording) { _state.value = _state.value.copy(toast = tr("变声页正在录音，先停掉再录")); return }
+        if (!hasMicPermission()) { _state.value = _state.value.copy(toast = tr("需要麦克风权限才能录音")); return }
+        com.taocrypt.micmask.ui2.ClipPlayer.app.stopIf { it.startsWith(com.taocrypt.micmask.ui2.ClipKeys.TTS) }
+        val err = refRecorder.start()
+        if (err != null) { _state.value = _state.value.copy(toast = err); return }
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(refRecMs = 0L, refRecLevel = 0f))
+        refRecJob?.cancel()
+        refRecJob = viewModelScope.launch {
+            refRecorder.state.collect { st ->
+                if (!st.recording) return@collect
+                _state.value = _state.value.copy(ts = _state.value.ts.copy(refRecMs = st.elapsedMs, refRecLevel = st.level))
+                if (st.elapsedMs >= (GsvVoices.MAX_SEC * 1000).toLong()) stopRefRec()
+            }
+        }
+    }
+
+    fun stopRefRec() {
+        if (_state.value.ts.refRecMs < 0) return
+        refRecJob?.cancel(); refRecJob = null
+        val r = refRecorder.stop(subDir = "tts_ref", prefix = "rec_")
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(refRecMs = -1L, refRecLevel = 0f))
+        if (r == null) { _state.value = _state.value.copy(toast = tr("录音太短（不足 0.3 秒），已丢弃")); return }
+        if (r.tooQuiet) _state.value = _state.value.copy(toast = tr("录到的几乎都是底噪，请检查麦克风后重录"))
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { GsvVoices.inspect(r.file, recorded = true) }
+                .onSuccess { c -> GsvVoices.dropClip(_state.value.ts.refClip?.file); _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = c)) }
+                .onFailure { L.e("读取录音失败", it); _state.value = _state.value.copy(toast = tr("读取录音失败：{0}", it.message)) }
+        }
+    }
+
+    /** 关掉新建音色对话框 / 重录前：停录音、删临时片段 */
     fun discardRefClip() {
+        if (_state.value.ts.refRecMs >= 0) { refRecJob?.cancel(); refRecJob = null; refRecorder.cancel() }
         val f = _state.value.ts.refClip?.file
         com.taocrypt.micmask.ui2.ClipPlayer.app.stopIf { it.startsWith(com.taocrypt.micmask.ui2.ClipKeys.TTS + "ref|") }
         GsvVoices.dropClip(f)
-        _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = null))
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = null, refRecMs = -1L, refRecLevel = 0f))
     }
 
     fun deleteMingVoice(name: String) {

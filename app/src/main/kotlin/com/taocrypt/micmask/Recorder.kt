@@ -195,8 +195,11 @@ class Recorder(private val ctx: Context) {
         }
     }
 
-    /** 停止并取回结果。录音短于 0.3 秒直接丢弃（多半是误触）。 */
-    fun stop(): Result? {
+    /**
+     * 停止并取回结果。录音短于 0.3 秒直接丢弃（多半是误触）。
+     * 默认存进 recordings/（变声输入的历史录音）；建音色的参考录音传 [subDir] = "tts_ref"，不混进变声录音列表。
+     */
+    fun stop(subDir: String = "recordings", prefix: String = "rec_"): Result? {
         if (!running) return null
         running = false
         try { worker?.join(800) } catch (_: InterruptedException) {}
@@ -229,7 +232,7 @@ class Recorder(private val ctx: Context) {
 
         val stamp = SimpleDateFormat("MMdd_HHmmss", Locale.US).format(Date())
         val file = AudioIo.saveLocalWav(
-            ctx, all, rate, "recordings", "rec_$stamp", maxGain = GAIN_CAP
+            ctx, all, rate, subDir, "$prefix$stamp", maxGain = GAIN_CAP
         )
 
         val clipped = peakAbs >= 0.985f
