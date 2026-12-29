@@ -84,14 +84,34 @@ object TtsBench {
             .put("app", "${ctx.packageName} $ver").put("git", BuildConfig.GIT_HEAD).put("build", BuildConfig.BUILD_STAMP).put("build_type", BuildConfig.BUILD_TYPE)
             .put("threads", threads).put("ep", "CPU").put("opt", "ALL_OPT").put("seed", SEED)
             .put("protocol", "1 warmup + $RUNS measured, median")
-            .put("streaming", "first_chunk_ms = first streamed PCM chunk (Ming streams, first 6 frames then doubling; GSV synthesizes whole segments, the first segment is split at its first comma into a 6-14 unit lead chunk, so first_chunk_ms = lead chunk done); rtf includes streaming overhead")
+            .put("streaming", "first_chunk_ms = first streamed PCM chunk (Ming streams, first 6 frames then doubling; GSV synthesizes whole segments, the first segment is split at its first comma into a 6-14 unit lead chunk, so first_chunk_ms = lead chunk done; gsv_stream_* = semantic-token streaming with vits_stream.onnx (gpt-sovits-onnx-rs scheme: first block N tokens + 6 lookahead, adaptive later blocks, 2-token crossfade, 11-frame generator halo, render thread), first_chunk_ms = first PCM chunk handed to the sink, stall_ms/gapless_start_ms = simulated immediate playback); rtf includes streaming overhead")
     }
 
     // ------------------------------------------------------------------ 统计
 
     private fun median(xs: List<Double>): Double { val s = xs.sorted(); val n = s.size; return if (n == 0) 0.0 else if (n % 2 == 1) s[n / 2] else (s[n / 2 - 1] + s[n / 2]) / 2 }
 
-    private class Run(val r: TtsHub.Result, val before: JSONObject, val after: JSONObject) {
+    /**
+     * 按块到达时间模拟「收到第一块立刻播放」：[stallMs] = 播放中断粮的总时长；[gaplessMs] = 想一次不断地播完，最早能从什么时候开播
+     * （= max(块到达时间 − 之前已收到的音频时长)）。[arrivals] 为 (距合成开始毫秒, 样本数)。
+     */
+    class Playback(arrivals: List<Pair<Long, Int>>, sr: Int) {
+        var stallMs = 0.0; private set
+        var gaplessMs = 0.0; private set
+        val chunks = arrivals.size
+        init {
+            var cum = 0.0; var playEnd = -1.0
+            for ((t, n) in arrivals) {
+                val dur = n * 1000.0 / sr
+                gaplessMs = maxOf(gaplessMs, t - cum)
+                if (playEnd < 0) playEnd = t + dur
+                else if (t > playEnd) { stallMs += t - playEnd; playEnd = t + dur } else playEnd += dur
+                cum += dur
+            }
+        }
+    }
+
+    private class Run(val r: TtsHub.Result, val before: JSONObject, val after: JSONObject, val play: Playback? = null) {
         val audioS = r.audio.size.toDouble() / r.sampleRate
         val rtf = if (audioS > 0) r.synthMs / 1000.0 / audioS else 0.0
         /** 真实首块：流式回调第一次送出音频的时间（Ming 流式；GSV/远程整段出，等于第一段完成）；都没有时用总时间 */
@@ -103,6 +123,8 @@ object TtsBench {
         fun med(f: (Run) -> Double) = median(runs.map(f))
         j.put("synth_ms", med { it.r.synthMs.toDouble() }).put("rtf", med { it.rtf }).put("first_chunk_ms", med { it.first.toDouble() })
             .put("audio_s", med { it.audioS }).put("frames", med { it.r.steps.toDouble() }).put("segments", runs.first().r.segments)
+        if (runs.all { it.play != null }) j.put("stall_ms", med { it.play!!.stallMs }).put("gapless_start_ms", med { it.play!!.gaplessMs })
+            .put("chunks", med { it.play!!.chunks.toDouble() })
         val stages = JSONObject()
         for (k in runs.first().r.stageMs.keys) stages.put(k, med { (it.r.stageMs[k] ?: 0L).toDouble() })
         j.put("stage_ms", stages)
@@ -110,7 +132,7 @@ object TtsBench {
         if (fr > 0) j.put("ms_per_frame", ar / fr)
         j.put("runs", JSONArray().apply {
             for ((i, x) in (listOf(warm) + runs).withIndex()) put(JSONObject().put("warmup", i == 0).put("synth_ms", x.r.synthMs).put("rtf", x.rtf)
-                .put("first_chunk_ms", x.first).put("audio_s", x.audioS).put("frames", x.r.steps).put("stage_ms", JSONObject(x.r.stageMs as Map<*, *>))
+                .put("first_chunk_ms", x.first).put("stall_ms", x.play?.stallMs ?: -1.0).put("gapless_start_ms", x.play?.gaplessMs ?: -1.0).put("audio_s", x.audioS).put("frames", x.r.steps).put("stage_ms", JSONObject(x.r.stageMs as Map<*, *>))
                 .put("before", x.before).put("after", x.after))
         })
         return j
@@ -131,9 +153,14 @@ object TtsBench {
                 TtsHub.cache.clear()
                 val b = state(ctx)
                 // 走流式回调（Ming 边合成边出块），首块按真实送出时间算；RTF 含流式的 vocoder 额外开销
-                val r = TtsHub.synthesize(ctx, c.text, o, threads = threads, onAudio = { _, _ -> })
+                val arrivals = ArrayList<Pair<Long, Int>>()
+                val tStart = System.currentTimeMillis()
+                val r = TtsHub.synthesize(ctx, c.text, o, threads = threads, onAudio = { pcm, _ ->
+                    arrivals += (System.currentTimeMillis() - tStart) to pcm.size })
                 if (r.loadMs > 0 && loadMs < 0) { loadMs = r.loadMs; loadLog = r.log.lineSequence().firstOrNull() ?: "" }
-                return Run(r, b, state(ctx))
+                // 到达时间从合成开始（加载之后）算：TtsHub 的首块也是这个口径；第一块对齐到 firstAudioMs
+                val shift = if (arrivals.isNotEmpty() && r.firstAudioMs > 0) arrivals[0].first - r.firstAudioMs else 0L
+                return Run(r, b, state(ctx), Playback(arrivals.map { (it.first - shift) to it.second }, r.sampleRate))
             }
             val cj = runCatching {
                 val warm = one(tr("预热"))
@@ -164,8 +191,20 @@ object TtsBench {
         val backends = JSONArray()
         val common = base.copy(seedLocked = true, seed = SEED, mingNpu = false, leadChunk = true, gsvVoice = "")   // GSV 固定用内置音色，结果可比
 
-        // 1. GSV（只测中文）
-        backends.put(runBackend(ctx, "gsv", common.copy(backend = TtsHub.GSV), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine))
+        // 1. GSV（只测中文）：整段解码（基线，首句短段照旧）
+        backends.put(runBackend(ctx, "gsv", common.copy(backend = TtsHub.GSV, gsvStream = false), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine))
+        // 1b. GSV 语义 token 流式（有 vits_stream.onnx 才跑）：并行 / 串行，首块 8 token（gpt-sovits-onnx-rs 默认）；并行再扫首块 15 / 25（只测短句）
+        val splitOk = TtsEngine.STREAM_MODELS.all { TtsAssetStore.locate(ctx, it) != null }
+        val gs = common.copy(backend = TtsHub.GSV, gsvStream = true)
+        val streamRuns = listOf(
+            Triple("gsv_stream_par", gs.copy(gsvStreamParallel = true, gsvStreamFirst = 8), listOf(ZH_SHORT, ZH_LONG)),
+            Triple("gsv_stream_serial", gs.copy(gsvStreamParallel = false, gsvStreamFirst = 8), listOf(ZH_SHORT, ZH_LONG)),
+            Triple("gsv_stream_par_b15", gs.copy(gsvStreamParallel = true, gsvStreamFirst = 15), listOf(ZH_SHORT)),
+            Triple("gsv_stream_par_b25", gs.copy(gsvStreamParallel = true, gsvStreamFirst = 25), listOf(ZH_SHORT)),
+        )
+        for ((label, o, cs) in streamRuns) backends.put(
+            if (!splitOk) JSONObject().put("backend", label).put("skipped", "no ${TtsEngine.STREAM_MODELS.joinToString(" + ")}")
+            else runBackend(ctx, label, o, cs, threads, outDir, onLine).put("stream", o.gsvStreamConfig()?.describe() ?: ""))
 
         // 2. Ming：先建音色（一次性开销），再用它跑基准
         var mingVoice = MingVoices.BUILTIN

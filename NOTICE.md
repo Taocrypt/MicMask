@@ -335,6 +335,16 @@ debug 包里的基准输入（`app/src/debug/assets/ming_bench/`）由 `tools/mi
 > MIT License
 > Copyright (c) 2025 inclusionAI
 
+### gpt-sovits-onnx-rs（MIT）· GSV 段内语义 token 流式
+
+GSV 的「段内流式解码（实验）」移植自 [bailu-dev/gpt-sovits-onnx-rs](https://github.com/bailu-dev/gpt-sovits-onnx-rs)（commit `856e1d1`）：
+`core/GsvStream.kt` 由其 `src/token_stream.rs` / `src/vocoder.rs` 的块调度、PrefixAudio 拼接、生成器光晕与渲染线程用 Kotlin 改写；
+`tools/gsv_stream_vits.py` 由其 `scripts/vits_streaming.py` 改编（给 vits.onnx 加 `stream_start_frame`）。两个文件头部保留了版权与许可声明。全文见 `notices/gpt-sovits-onnx-rs-MIT.txt`：
+
+> MIT License, Copyright (c) 2025 null-define
+>
+> （许可条款与上文 MIT 相同）
+
 ## 第三方组件 · 系统权限与注入
 
 ### VirtuMic（系统权限模块，MIT）
@@ -464,6 +474,7 @@ VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件
 | WebRTC AEC3（经 webrtc-aec3-kmp）及其包含的 Abseil / JsonCpp / Ooura FFT | BSD-3-Clause + 专利授权 / Apache-2.0 / MIT 或公有领域 / Ooura 许可（见上文） |
 | Alkove SDK `ai.alkove:alkove`（含 libalkove.so）与 Focus / Cue / Timbre 模型权重（声纹聚焦按需下载，不随 APK 分发） | Apache-2.0（Focus 派生自 GTCRN，MIT；文本表 Unicode License v3；见上文） |
 | TTS 前端数据表（GPT-SoVITS / pypinyin / g2pW / chinese-roberta 词表） | MIT / MIT / Apache-2.0 / Apache-2.0 |
+| gpt-sovits-onnx-rs（bailu-dev）：GSV 段内语义 token 流式的块调度 / 拼接（core/GsvStream.kt，Kotlin 改写）与流式 VITS 导出（tools/gsv_stream_vits.py，改编） | MIT（见 notices/gpt-sovits-onnx-rs-MIT.txt） |
 | LiteRT `com.google.ai.edge.litert:litert:2.4.2` 与 `litert-npu-runtime-mediatek:2.4.2`：天玑 NPU 声码器（测试中）的推理运行时与联发科 NPU 调度库（NeuronAdapter 用手机系统自带的，不随包） | Apache-2.0 |
 | ONNX Runtime | MIT |
 | Shizuku API / Provider | Apache-2.0 |

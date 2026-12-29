@@ -36,7 +36,17 @@ object TtsHub {
         /** 切句方式（C2-20）与段间停顿 */
         val cut: TtsText.Cut = TtsText.Cut.DEFAULT,
         val pauseMs: Int = TtsText.PAUSE_MS,
+        /** GSV 语义 token 流式（实验）：有流式 VITS（vits_stream.onnx）时段内边生成边出声，首块不再随句长变长 */
+        val gsvStream: Boolean = true,
+        /** 流式时 AR 与 SoVITS 两个线程并行（false = 同一线程交替） */
+        val gsvStreamParallel: Boolean = true,
+        /** 流式首块 / 最小块 token 数（25 Hz，1 个 = 40 ms；上游默认 8） */
+        val gsvStreamFirst: Int = 8,
     ) {
+        /** 本次 GSV 流式配置；关闭时 null */
+        fun gsvStreamConfig(): micmask.core.GsvStreamConfig? =
+            if (gsvStream) micmask.core.GsvStreamConfig(block = gsvStreamFirst.coerceIn(8, 128), parallel = gsvStreamParallel) else null
+
         companion object {
             fun fromPrefs(ctx: Context): Opts {
                 val p = Prefs.main(ctx)
@@ -52,6 +62,8 @@ object TtsHub {
                     mingNpu = p.getBoolean("ttsMingNpu", false),
                     leadChunk = p.getBoolean("ttsLeadChunk", true),
                     cut = TtsText.Cut.of(p.getString("ttsCut", null)), pauseMs = p.getInt("ttsPauseMs", TtsText.PAUSE_MS),
+                    gsvStream = p.getBoolean("ttsGsvStream", true), gsvStreamParallel = p.getBoolean("ttsGsvStreamPar", true),
+                    gsvStreamFirst = p.getInt("ttsGsvStreamFirst", 8),
                 )
             }
         }
@@ -173,6 +185,10 @@ object TtsHub {
             loadMs = System.currentTimeMillis() - tl
         }
         val gKey = if (o.backend == GSV) gsvKey(ctx, o) else ""
+        (be as? GsvBackend)?.stream = o.gsvStreamConfig()
+        // 段内 token 流式只在有人收块（onAudio）时生效
+        val tokenStream = onAudio != null && be.tokenStreaming
+        if (tokenStream) sb.append(tr("GSV 流式解码：{0}\n", o.gsvStreamConfig()?.describe() ?: ""))
         if (o.backend == GSV) {
             progress?.on(tr("读取参考特征…"), 0.1f, 0)
             gsvRef(ctx, gKey) ?: error(if (GsvVoices.isKey(gKey)) tr("读取音色失败：{0}", GsvVoices.idOf(gKey)) else tr("读取参考特征失败：ref_{0}.refbin", gKey))
@@ -188,7 +204,8 @@ object TtsHub {
         val cutSegs = TtsText.cut(norm, o.cut, maxUnits = maxUnits, pauseMs = o.pauseMs)
             .filter { seg -> if (be.latinOk) seg.text.any { it.isLetterOrDigit() } else seg.text.any { it in '\u4e00'..'\u9fff' } }
         // GSV 整段合成、不能段内流式：首段切出一个短块先合成先播（C2-19），首块时间约正比于首段长度
-        val segs = if (o.backend == GSV && o.leadChunk && o.cut != TtsText.Cut.NONE)
+        // 段内已能流式时不必再切首段短块（短块会多一次停顿、打断首句韵律）
+        val segs = if (o.backend == GSV && o.leadChunk && o.cut != TtsText.Cut.NONE && !tokenStream)
             TtsText.leadSplit(cutSegs, pauseMs = minOf(TtsText.LEAD_PAUSE_MS, o.pauseMs.coerceAtLeast(0)),
                 fallbackPauseMs = minOf(TtsText.LEAD_FALLBACK_PAUSE_MS, o.pauseMs.coerceAtLeast(0)),
                 wordEnds = { be.wordEnds(it) }) else cutSegs
@@ -218,8 +235,9 @@ object TtsHub {
             val segTag = if (n > 1) tr("第 {0}/{1} 段，", k + 1, n) else ""
             val p0 = 0.3f + 0.65f * k / n; val span = 0.65f / n
             val req = TtsRequest(seg.text, when (o.backend) { GSV -> gKey; MING -> o.mingVoice; else -> "-" }, TtsSeed.forSegment(baseSeed, k),
-                o.temperature, o.topK, o.topP, o.repetition)
-            val ck = req.cacheKey(be.id)
+                o.temperature, o.topK, o.topP, o.repetition, opening = k == 0)
+            // 流式与整段的噪声排布不同，结果不逐位相同：缓存分开
+            val ck = req.cacheKey(if (tokenStream) be.id + ":stream" else be.id)
             val cached = cache.get(ck)
             if (cached != null) {
                 hits++; pieces.add(cached); out(cached)

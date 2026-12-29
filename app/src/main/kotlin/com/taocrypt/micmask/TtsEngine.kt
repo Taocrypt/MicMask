@@ -5,6 +5,8 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import java.io.File
+import micmask.core.GsvStreamConfig
+import micmask.core.GsvStreamDecoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -60,6 +62,9 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         const val SAMPLE_RATE = 32000
         const val EOS = 1024          // GPT-SoVITS 固定：1024 = EOS，1025 类 = [0..1024]
         const val VOCAB = 1025
+        /** 可选的流式 VITS（语义 token 流式用，可顶替 vits.onnx） */
+        const val STREAM_VITS = "vits_stream.onnx"
+        val STREAM_MODELS = listOf(STREAM_VITS)
 
         /** 官方 quirk：文本末尾若无终止标点则补「。」（建音色算参考 phone 时也要同样处理） */
         fun ensureEndPunct(s: String): String {
@@ -77,6 +82,13 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
     var encoderSess: OrtSession? = null; private set
     var stepSess: OrtSession? = null; private set
     var vitsSess: OrtSession? = null; private set
+    /**
+     * 可选：流式 VITS（`tools/gsv_stream_vits.py` 由 vits.onnx 加输入 stream_start_frame 得到，start=0 时与 vits.onnx 逐位一致）。
+     * 在时只加载它、不加载 vits.onnx（内存不变），整段解码传 start=0，并可做语义 token 流式（[GsvStreamDecoder]）。
+     */
+    var vitsStreamSess: OrtSession? = null; private set
+    /** 能做语义 token 流式解码（有 vits_stream.onnx） */
+    val canStream: Boolean get() = vitsStreamSess != null
     var frontend: TextFrontend? = null; private set
     /** 英文前端（APK 自带资源；缺了英文照旧丢弃） */
     var english: EnglishG2p? = null; private set
@@ -85,13 +97,16 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
 
     val loaded: Boolean
         get() = bertSess != null && prefillSess != null && decodeSess != null &&
-            encoderSess != null && stepSess != null && vitsSess != null &&
+            encoderSess != null && stepSess != null && (vitsSess != null || canStream) &&
             frontend?.loaded == true
 
     class Timings(
         var g2pMs: Long = 0, var bertMs: Long = 0, var encoderMs: Long = 0,
         var prefillMs: Long = 0, var arMs: Long = 0, var vitsMs: Long = 0,
         var arSteps: Int = 0, var totalMs: Long = 0,
+        /** 流式（[synthesize] 传了 stream）：块数、渲染 token 总数（含光晕与前瞻）、本段首块（从本段开始计）、EOS 后等渲染收尾、AR 因队列满等待 */
+        var streamChunks: Int = 0, var renderTokens: Int = 0,
+        var firstAudioMs: Long = -1, var drainMs: Long = 0, var backpressureMs: Long = 0,
     ) {
         fun msPerStep(): Double = if (arSteps == 0) 0.0 else arMs.toDouble() / arSteps
     }
@@ -136,7 +151,9 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         decodeSess = open("t2s_decode.onnx")
         encoderSess = open("t2s_encoder.onnx")
         stepSess = open("t2s_step_embed.onnx")
-        vitsSess = open("vits.onnx")
+        if (File(modelDir, STREAM_VITS).exists()) vitsStreamSess = runCatching { open(STREAM_VITS) }
+            .onFailure { L.w("$TAG $STREAM_VITS 加载失败：${it.message}") }.getOrNull()
+        if (!canStream) vitsSess = open("vits.onnx")
         // 多音字模型可选：加载失败（旧包、文件损坏）只记日志，前端退回词典
         g2pw = if (G2pw.present(modelDir)) runCatching {
             G2pw.open(modelDir, File(assetsDir, "bert_vocab.txt"), threads = minOf(threads, 2), opts = o)
@@ -147,14 +164,14 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
 
         return "loaded=${loaded} bert=${bertSess != null} prefill=${prefillSess != null} " +
             "decode=${decodeSess != null} encoder=${encoderSess != null} " +
-            "step=${stepSess != null} vits=${vitsSess != null} g2p=${frontend?.loaded} g2pw=${g2pw != null} en=${english != null}"
+            "step=${stepSess != null} vits=${if (canStream) "stream" else (vitsSess != null).toString()} g2p=${frontend?.loaded} g2pw=${g2pw != null} en=${english != null}"
     }
 
     fun close() {
-        listOf(bertSess, prefillSess, decodeSess, encoderSess, stepSess, vitsSess)
+        listOf(bertSess, prefillSess, decodeSess, encoderSess, stepSess, vitsSess, vitsStreamSess)
             .forEach { runCatching { it?.close() } }
         bertSess = null; prefillSess = null; decodeSess = null
-        encoderSess = null; stepSess = null; vitsSess = null
+        encoderSess = null; stepSess = null; vitsSess = null; vitsStreamSess = null
         runCatching { g2pw?.close() }
         g2pw = null; english = null
         runCatching { opts?.close() }
@@ -406,6 +423,10 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         seed: Long? = null,
         noiseSeed: Long? = null,
         onStep: ((Int) -> Unit)? = null,
+        stream: GsvStreamConfig? = null,
+        onAudio: ((FloatArray) -> Unit)? = null,
+        /** 一次合成的第一句（短首句也流式，见 [GsvStreamConfig.streamSentence]） */
+        opening: Boolean = true,
     ): Pair<FloatArray, Timings> {
         val fe = frontend ?: error(tr("未加载"))
         val t = Timings()
@@ -531,6 +552,13 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         val tokBuf = LongArray(1)
         val posBuf = LongArray(1)
 
+        // 语义 token 流式：AR 每出一个 token 交给解码器，凑够一块（+前瞻）就解码出声（并行时在另一线程）
+        val sdec = if (stream != null && onAudio != null && canStream) GsvStreamDecoder(
+            env!!, vitsStreamSess!!, stream, LongArray(textSeqLen) { textSeqArr[it].toLong() },
+            ref.refer, ref.sv, noiseSeed, opening, onAudio,
+        ) else null
+        if (sdec != null) L.i("$TAG 流式解码 ${stream!!.describe()} 本句${if (sdec.streaming) "分块" else "整句（音素少）"}")
+
         t0 = System.currentTimeMillis()
         try {
         for (idx in 1 until 1500) {
@@ -553,6 +581,7 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
             ySeq.add(sampled)
             semList.add(sampled)
             onStep?.invoke(idx)
+            sdec?.offer(semList)
 
             // step_embed: token + pos_idx -> xy_pos [1,1,512]
             tokBuf[0] = sampled.toLong()
@@ -575,10 +604,27 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
                 tokT.close(); posT.close()
             }
         }
+        } catch (e: Throwable) {
+            sdec?.abort(); throw e
         } finally {
             kvRes.close()
         }
         t.arMs = System.currentTimeMillis() - t0
+        if (sdec != null) {
+            // 流式：音频已在 AR 过程中按块送出；这里解码剩余部分并等解码线程收尾。不做 400 帧截断（已送出的收不回，上限即 1500 步）
+            val inLoop = sdec.renderMs   // 串行时 AR 循环里含的渲染时间
+            val audio = sdec.finish(semList)
+            t.arSteps = semList.size
+            t.vitsMs = sdec.renderMs   // 渲染实算时间（并行时大部分与 AR 重叠，见 drainMs）
+            t.streamChunks = sdec.chunks; t.renderTokens = sdec.renderTokens.toInt()
+            t.drainMs = sdec.drainMs; t.backpressureMs = sdec.backpressureMs
+            t.firstAudioMs = if (sdec.firstAudioMs >= 0) sdec.firstAudioMs + (t0 - tAll) else -1
+            if (!stream!!.parallel) t.arMs -= inLoop   // 串行时拆开记
+            t.totalMs = System.currentTimeMillis() - tAll
+            L.i("$TAG 流式 ${t.arSteps} 步 ${t.streamChunks} 块，渲染 ${t.vitsMs} ms / ${t.renderTokens} token，" +
+                "首块 ${t.firstAudioMs} ms，收尾 ${t.drainMs} ms，背压 ${t.backpressureMs} ms")
+            return audio to t
+        }
         var steps = semList.size
         // 兜底：跑满 1499 步还没 EOS，说明判停没生效（不该发生）。宁可截断也不要出 30 秒噪声。
         if (!stopped) {
@@ -610,13 +656,16 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         val noiseRng = if (noiseSeed != null) Random(noiseSeed) else Random()
         val noise = FloatArray(192 * steps * 2)
         for (i in noise.indices) noise[i] = (gauss(noiseRng) * 0.5).toFloat()
-        val audio = vitsSess!!.run(mapOf(
+        val vitsIn = mapOf(
             "codes" to keep(i64(sem.map { it.toLong() }.toLongArray(), longArrayOf(1, 1, steps.toLong()))),
             "text_seq" to keep(i64(textSeqArr.map { it.toLong() }.toLongArray(), longArrayOf(1, textSeqLen.toLong()))),
             "refer" to keep(f32(ref.refer, longArrayOf(1, 1025, (ref.refer.size / 1025).toLong()))),
             "sv_emb" to keep(f32(ref.sv, longArrayOf(1, ref.sv.size.toLong()))),
             "noise" to keep(f32(noise, longArrayOf(1, 192, (steps * 2).toLong()))),
-        )).use { flattenF(out(it, 0)) }
+        )
+        val audio = vitsSess?.run(vitsIn)?.use { flattenF(out(it, 0)) }
+            // 只有流式 VITS：start=0 即整段，与 vits.onnx 逐位一致
+            ?: vitsStreamSess!!.run(vitsIn + ("stream_start_frame" to keep(i64(longArrayOf(0), longArrayOf(1))))).use { flattenF(out(it, 0)) }
         t.vitsMs = System.currentTimeMillis() - t0
         t.totalMs = System.currentTimeMillis() - tAll
 

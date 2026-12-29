@@ -1,6 +1,7 @@
 package com.taocrypt.micmask
 
 import java.io.File
+import micmask.core.GsvStreamConfig
 
 /**
  * 文字转语音后端。界面编排（规范化、切句、停顿、种子、缓存、落盘）只认这个接口，
@@ -21,6 +22,8 @@ interface TtsBackend {
     val latinOk: Boolean get() = false
     /** 中英混合文本只把中文段的数字读成汉字、英文段留给后端自己读（GSV 英文前端会按上游规则读英文数字） */
     val mixedNormalize: Boolean get() = false
+    /** 段内按语义 token 流式出声（GSV 有拆分 vits 且开了流式）：编排层不必再切首段短块 */
+    val tokenStreaming: Boolean get() = false
 
     /** 加载模型，返回给日志看的说明；失败时 [loaded] 仍为 false */
     fun load(threads: Int): String
@@ -45,6 +48,8 @@ data class TtsRequest(
     val topK: Int,
     val topP: Float,
     val repetition: Float,
+    /** 一次合成的第一段（GSV 流式：短首句也分块出声） */
+    val opening: Boolean = true,
 ) {
     /** 同一后端下决定输出的全部输入 */
     fun cacheKey(backend: String): String =
@@ -72,6 +77,11 @@ class GsvBackend(private val dir: File, private val refs: (String) -> Pair<TtsEn
     /** 英文前端资源在（随 APK 解包）就能读中英混合 */
     override val latinOk: Boolean get() = engine?.english != null
     override val mixedNormalize: Boolean get() = latinOk
+    /** 语义 token 流式配置（[TtsHub] 每次合成前按设置写入）；null = 整段解码 */
+    @Volatile var stream: GsvStreamConfig? = null
+    /** 模型里有流式 VITS（vits_stream.onnx） */
+    val canStream: Boolean get() = engine?.canStream == true
+    override val tokenStreaming: Boolean get() = stream != null && canStream
 
     override fun load(threads: Int): String {
         engine?.close()
@@ -81,19 +91,27 @@ class GsvBackend(private val dir: File, private val refs: (String) -> Pair<TtsEn
         return info
     }
 
-    override fun synthesize(req: TtsRequest, onStep: ((Int) -> Unit)?): TtsSegmentResult {
+    override fun synthesize(req: TtsRequest, onStep: ((Int) -> Unit)?): TtsSegmentResult = run(req, onStep, null)
+
+    override fun synthesizeStream(req: TtsRequest, onStep: ((Int) -> Unit)?, onAudio: (FloatArray) -> Unit): TtsSegmentResult =
+        if (tokenStreaming) run(req, onStep, onAudio) else synthesize(req, onStep).also { onAudio(it.audio) }
+
+    private fun run(req: TtsRequest, onStep: ((Int) -> Unit)?, onAudio: ((FloatArray) -> Unit)?): TtsSegmentResult {
         val e = engine ?: error(tr("未加载"))
+        val sc = if (onAudio != null) stream else null
         val (ref, refText) = refs(req.voice) ?: error(tr("读取参考特征失败：ref_{0}.refbin", req.voice))
         val (audio, tm) = e.synthesize(
             text = req.text, refText = refText, ref = ref,
             temperature = req.temperature, topK = req.topK, topP = req.topP,
             repetition = req.repetition, minSteps = 45,
             seed = req.seed, noiseSeed = req.seed, onStep = onStep,
+            stream = sc, onAudio = onAudio, opening = req.opening,
         )
         val st = linkedMapOf(
             "G2P" to tm.g2pMs, "BERT" to tm.bertMs, "encoder" to tm.encoderMs,
             "prefill" to tm.prefillMs, "AR" to tm.arMs, "vits" to tm.vitsMs,
         )
+        if (sc != null && tm.streamChunks > 0) { st["drain"] = tm.drainMs; st["backpressure"] = tm.backpressureMs }
         return TtsSegmentResult(audio, tm.arSteps, st, tm.totalMs)
     }
 

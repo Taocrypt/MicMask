@@ -308,6 +308,14 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
             if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) SwitchPreference(checked = st.ts.leadChunk, onCheckedChange = { vm.setTtsLeadChunk(it) },
                 enabled = st.ts.cut != com.taocrypt.micmask.TtsText.Cut.NONE.id,
                 title = tr("首句先出短段"), summary = tr("把第一句在逗号处切出一小段先合成，更快听到声音"))
+            if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
+                val splitOk = remember(st.ttsBusy) { vm.gsvStreamModelsPresent() }
+                SwitchPreference(checked = st.ts.gsvStream, onCheckedChange = { vm.setTtsGsvStream(it) },
+                    enabled = splitOk && st.ts.streamPlay,
+                    title = tr("段内流式解码（实验）"),
+                    summary = if (splitOk) tr("一句话边推理边出声，首块不随句子变长；开着时不再切首句短段。手机慢时句中可能有停顿")
+                        else tr("需要导入 vits_stream.onnx（由 vits.onnx 加流式输入得到）"))
+            }
             val cuts = cutLabels()
             val ci = cuts.indexOfFirst { it.first == st.ts.cut }.coerceAtLeast(0)
             com.taocrypt.micmask.ui2.chrome.GlassDropdownPreference(items = cuts.map { it.second }, selectedIndex = ci, title = tr("切句方式"),
