@@ -93,8 +93,10 @@ class TtsStreamPlayer(private val prebufferMs: Int = DEFAULT_PREBUFFER_MS, priva
             }
             if (stopped) return
             started = true
-            for (b in pre) write(t, b)
+            // 先 play() 再写：不在播放状态时 WRITE_BLOCKING 也是非阻塞的，预缓冲比音轨缓冲大，先写会写满返回 0（见 PcmWrite）。
+            // 开播后音轨等起播门限 / 缓冲填满才真正出声，预缓冲已在手里，一口气写进去，效果同「攒够再播」。
             t.play()
+            for (b in pre) write(t, b)
             // 2. 边收边播
             while (!ended && !stopped) {
                 val b = q.take()
@@ -118,18 +120,29 @@ class TtsStreamPlayer(private val prebufferMs: Int = DEFAULT_PREBUFFER_MS, priva
 
     private fun head(t: AudioTrack): Long = runCatching { t.playbackHeadPosition.toLong() and 0xffffffffL }.getOrDefault(Long.MAX_VALUE)
 
+    @Volatile private var zeroLogged = false
+    @Volatile private var problemLogged = false
+
     private fun write(t: AudioTrack, b: FloatArray) {
         // 只削顶，不改原数组（原数组还要拼成整段落盘）
         val c = FloatArray(b.size)
         for (i in b.indices) c[i] = b[i].coerceIn(-1f, 1f)
-        var off = 0
-        while (off < c.size && !stopped) {
-            val n = t.write(c, off, c.size - off, AudioTrack.WRITE_BLOCKING)
-            if (n <= 0) { L.w("TtsStreamPlayer write=$n"); break }
-            off += n
+        val sink = object : PcmWrite.Sink {
+            override fun write(buf: FloatArray, off: Int, len: Int) = t.write(buf, off, len, AudioTrack.WRITE_BLOCKING)
+            override val playing get() = runCatching { t.playState == AudioTrack.PLAYSTATE_PLAYING }.getOrDefault(false)
+            override fun play() { if (!stopped) runCatching { t.play() } }
+            override fun describe() = trackState(t)
         }
-        written += off
+        val n = PcmWrite.writeFully(sink, c, cancelled = { stopped },
+            onProblem = { msg -> if (!problemLogged) { problemLogged = true; L.w("TtsStreamPlayer $msg") } },
+            onZero = { if (!zeroLogged && !stopped) { zeroLogged = true; L.i("TtsStreamPlayer write=0（缓冲满，已重试）；${trackState(t)}") } })
+        written += n
     }
+
+    private fun trackState(t: AudioTrack): String = runCatching {
+        "playState=${t.playState} state=${t.state} bufFrames=${t.bufferSizeInFrames} head=${head(t)} written=$written " +
+            "underruns=${t.underrunCount} stopped=$stopped"
+    }.getOrDefault("（读音轨状态失败）")
 
     private fun open(sr: Int): AudioTrack {
         val min = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT).coerceAtLeast(4096)
