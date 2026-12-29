@@ -5443,7 +5443,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun importTtsFiles(uris: List<Uri>) {
         if (uris.isEmpty() || _state.value.importing) return
         if (_state.value.ttsBusy || TtsHub.busy) { _state.value = _state.value.copy(toast = tr("正在合成，完成后再导入")); return }
-        val names = (TtsAssetStore.MODELS.keys + TtsAssetStore.SHARED_DATA + TtsAssetStore.ASSETS + TtsAssetStore.VOICE_MODELS).toSet()
+        val names = (TtsAssetStore.MODELS.keys + TtsAssetStore.SHARED_DATA + TtsAssetStore.ASSETS + TtsAssetStore.VOICE_MODELS +
+            TtsAssetStore.G2PW_FILES).toSet()
         fun target(n: String): String? = when {
             n in names -> n
             Regex("^ref_[\\w]+\\.(refbin|txt)$").matches(n) -> "ref/$n"
@@ -5622,6 +5623,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    /** 可选多音字模型（G2PW）是否已导入 */
+    fun ttsG2pwReady(): Boolean = TtsAssetStore.g2pwReady(ctx)
 
     fun ttsModelBytes() = TtsAssetStore.modelBytes(ctx)
 

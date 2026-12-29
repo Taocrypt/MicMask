@@ -3598,5 +3598,7 @@
   "换一个文件": "Pick another file",
   "录音建音色要用麦克风。录音只存在手机里，只用来建这个音色。": "Recording a voice needs the microphone. The recording stays on your phone and is only used to create this voice.",
   "允许麦克风": "Allow microphone",
-  "没有麦克风权限，无法录音。可以在系统设置里给 MicMask 开麦克风权限，或改用「选择音频」。": "No microphone permission, cannot record. Grant MicMask microphone access in system settings, or use \"Choose audio\" instead."
+  "没有麦克风权限，无法录音。可以在系统设置里给 MicMask 开麦克风权限，或改用「选择音频」。": "No microphone permission, cannot record. Grant MicMask microphone access in system settings, or use \"Choose audio\" instead.",
+  "多音字模型（G2PW）：已装，中文多音字按整句上下文判读（如「银行 / 行走」「长大 / 很长」）": "Polyphone model (G2PW): installed; Chinese polyphonic characters are read from whole-sentence context (e.g. 银行 / 行走, 长大 / 很长)",
+  "多音字模型（G2PW，可选，约 {0} MB）：未装，多音字按词典读。导入「GPT-SoVITS 多音字模型」包（g2pw.onnx + g2pw_meta.txt）后自动启用": "Polyphone model (G2PW, optional, about {0} MB): not installed; polyphonic characters are read by dictionary. Import the \"GPT-SoVITS polyphone model\" package (g2pw.onnx + g2pw_meta.txt) to enable it automatically"
 }

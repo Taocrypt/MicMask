@@ -1,9 +1,6 @@
-package com.taocrypt.micmask
+package micmask.core
 
-import android.content.Context
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 
 /**
@@ -37,7 +34,13 @@ import java.nio.charset.StandardCharsets
  * 2. **词性**：官方变调规则依赖 jieba 的 POS 标注（`pos in {n,v,a}` 才轻声）。
  *    端侧没有 POS，用启发式近似（叠字、词尾字、白名单）。
  * 3. **数字/英文**：官方用 cn2an 把「123」转成「一百二十三」。这里不做，
- *    数字在调用前由 [TtsText.normalize] 读成汉字；英文仍会被丢弃。
+ *    数字在调用前由 TtsText.normalize 读成汉字；英文仍会被丢弃。
+ *
+ * ## 可选：G2PW 多音字模型（[polyModel]）
+ *
+ * 上游中文前端默认开 g2pw：多音字逐字由模型按整句上下文判读，再用 polyphonic 词典（即 poly.txt）按词覆盖。
+ * 端侧把 [G2pw] 作为可选模型：装了就对「不是 poly.txt 整词命中」的多音字用模型结果（poly.txt 命中的词仍以词典为准，
+ * 与上游 correct_pronunciation 的优先级一致）；没装时走原来的词典 + 首选读音，输出与以前逐位相同（TtsFrontendTest）。
  *
  * ## 数据表格式（都是 UTF-8 文本，逐行解析）
  *
@@ -49,13 +52,20 @@ import java.nio.charset.StandardCharsets
  * symbols.txt   (每行一个符号，行号即 id)
  * ```
  */
-class TextFrontend(private val assets: File) {
+class TextFrontend(private val assets: File, private val polyModel: PolyphonePredictor? = null) {
+
+    /** 多音字预测（[G2pw] 实现）：每句返回与句等长的数组，多音字位置为 tone3 拼音，其余 null */
+    fun interface PolyphonePredictor {
+        fun predict(sentences: List<String>): List<Array<String?>>
+    }
 
     private val symbols = ArrayList<String>()
     private val symId = HashMap<String, Int>()
 
     /** 音节 tone3 -> (声母, 韵母带调号+调数字) */
     private val syl = HashMap<String, Pair<String, String>>()
+    /** 不带调音节 -> (声母, 韵母不带调)：G2PW 给出 syl.txt 里没有的声调组合（如轻声 di5）时据此拼 */
+    private val sylBase = HashMap<String, Pair<String, String>>()
 
     /** 单字 -> 候选读音（tone3） */
     private val charMap = HashMap<Char, List<String>>()
@@ -104,6 +114,7 @@ class TextFrontend(private val assets: File) {
             val iv = p[1].split('|')
             if (iv.size != 2) continue
             syl[p[0]] = iv[0] to iv[1]
+            if (p[0].isNotEmpty() && iv[1].isNotEmpty()) sylBase.putIfAbsent(p[0].dropLast(1), iv[0] to iv[1].dropLast(1))
         }
         return syl.isNotEmpty()
     }
@@ -192,7 +203,8 @@ class TextFrontend(private val assets: File) {
     /** 词典命中：poly 优先于 phrases */
     private fun lookup(w: String): List<String>? = poly[w] ?: phrases[w]
 
-    private class Seg(val word: String, val syls: List<String>)
+    /** [fromPoly]：整词命中 poly.txt（上游 polyphonic 词典），G2PW 不覆盖 */
+    private class Seg(val word: String, val syls: List<String>, val fromPoly: Boolean = false)
 
     /**
      * 最长正向匹配。命中多音词/词组则整词取其读音，否则单字取首选读音；
@@ -206,9 +218,10 @@ class TextFrontend(private val assets: File) {
             var hit: Seg? = null
             for (len in maxL downTo 2) {
                 val w = text.substring(i, i + len)
-                val r = lookup(w)
+                val pr = poly[w]
+                val r = pr ?: phrases[w]
                 if (r != null) {
-                    hit = Seg(w, r); break
+                    hit = Seg(w, r, pr != null); break
                 }
             }
             if (hit == null) {
@@ -231,7 +244,7 @@ class TextFrontend(private val assets: File) {
         for (s in segs) {
             val last = step1.lastOrNull()
             if (last != null && (last.word == "不" || last.word == "一")) {
-                step1[step1.size - 1] = Seg(last.word + s.word, last.syls + s.syls)
+                step1[step1.size - 1] = Seg(last.word + s.word, last.syls + s.syls, last.fromPoly && s.fromPoly)
             } else {
                 step1.add(s)
             }
@@ -240,7 +253,7 @@ class TextFrontend(private val assets: File) {
         for (s in step1) {
             val last = step2.lastOrNull()
             if (last != null && last.word == s.word) {
-                step2[step2.size - 1] = Seg(last.word + s.word, last.syls + s.syls)
+                step2[step2.size - 1] = Seg(last.word + s.word, last.syls + s.syls, last.fromPoly && s.fromPoly)
             } else {
                 step2.add(s)
             }
@@ -397,20 +410,33 @@ class TextFrontend(private val assets: File) {
         }
         if (cur.isNotEmpty()) sents.add(cur.toString())
 
+        // G2PW：按句批量预测（上游 g2pw 也是整句推理、逐句取结果）
+        val live = sents.filter { !it.isBlank() }
+        val preds: List<Array<String?>>? = polyModel?.let { p -> runCatching { p.predict(live) }.getOrNull() }
+        var sentNo = 0
         for (sent in sents) {
             if (sent.isBlank()) continue
+            val pred = preds?.getOrNull(sentNo)
+            sentNo++
+            var pos = 0
             for (seg in preMerge(segment(sent))) {
                 val w = seg.word
                 val ini = ArrayList<String>()
                 val fin = ArrayList<String>()
-                for (s in seg.syls) {
-                    val iv = syl[s]
+                for ((k, s0) in seg.syls.withIndex()) {
+                    val g = if (pred != null && !seg.fromPoly) pred.getOrNull(pos + k) else null
+                    val iv = if (g != null) (syl[g] ?: sylBase[g.dropLast(1)]?.let { it.first to it.second + g.last() }) else null
+                    val s = if (iv != null) g!! else s0
+                    // 装了 G2PW 时，syl.txt 缺的声调组合（如词典里的 bu5）也按同音节拼出来；没装时保持原行为（金标准）
+                    val iv2 = iv ?: syl[s] ?: (if (polyModel != null && s.length > 1 && s.last() in '1'..'5')
+                        sylBase[s.dropLast(1)]?.let { it.first to it.second + s.last() } else null)
                     when {
-                        iv != null -> { ini.add(iv.first); fin.add(iv.second) }
+                        iv2 != null -> { ini.add(iv2.first); fin.add(iv2.second) }
                         s.length == 1 && s[0] in punct -> { ini.add(s); fin.add(s) }
                         else -> { ini.add(""); fin.add("e5") }
                     }
                 }
+                pos += w.length
                 val fin2 = modifiedTone(w, fin)
                 val (ini2, fin3) = erhua(w, ini, fin2)
 
@@ -462,4 +488,8 @@ class TextFrontend(private val assets: File) {
 
     /** BERT 用的字→id 表（中文 RoBERTa 是字级词表，无需 WordPiece） */
     fun symbolCount(): Int = symbols.size
+
+    val symbolSet: Set<String> get() = symId.keys
+
+    fun symbolId(s: String): Int = symId[s] ?: symId["UNK"] ?: 0
 }

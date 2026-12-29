@@ -10,6 +10,8 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.util.Random
+import micmask.core.G2pw
+import micmask.core.TextFrontend
 
 /**
  * 端侧 GPT-SoVITS 合成引擎（S1 = AR 语义 + S2 = SoVITS 声码器）。
@@ -74,6 +76,8 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
     var stepSess: OrtSession? = null; private set
     var vitsSess: OrtSession? = null; private set
     var frontend: TextFrontend? = null; private set
+    /** 可选多音字模型（导入「GPT-SoVITS 多音字模型」包后才有） */
+    var g2pw: G2pw? = null; private set
 
     val loaded: Boolean
         get() = bertSess != null && prefillSess != null && decodeSess != null &&
@@ -129,11 +133,15 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         encoderSess = open("t2s_encoder.onnx")
         stepSess = open("t2s_step_embed.onnx")
         vitsSess = open("vits.onnx")
-        frontend = TextFrontend(assetsDir)
+        // 多音字模型可选：加载失败（旧包、文件损坏）只记日志，前端退回词典
+        g2pw = if (G2pw.present(modelDir)) runCatching {
+            G2pw.open(modelDir, File(assetsDir, "bert_vocab.txt"), threads = minOf(threads, 2), opts = o)
+        }.onFailure { L.w("$TAG G2PW 加载失败：${it.message}") }.getOrNull() else null
+        frontend = TextFrontend(assetsDir, g2pw)
 
         return "loaded=${loaded} bert=${bertSess != null} prefill=${prefillSess != null} " +
             "decode=${decodeSess != null} encoder=${encoderSess != null} " +
-            "step=${stepSess != null} vits=${vitsSess != null} g2p=${frontend?.loaded}"
+            "step=${stepSess != null} vits=${vitsSess != null} g2p=${frontend?.loaded} g2pw=${g2pw != null}"
     }
 
     fun close() {
@@ -141,6 +149,8 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
             .forEach { runCatching { it?.close() } }
         bertSess = null; prefillSess = null; decodeSess = null
         encoderSess = null; stepSess = null; vitsSess = null
+        runCatching { g2pw?.close() }
+        g2pw = null
         runCatching { opts?.close() }
         opts = null; frontend = null
         refSideKey = null; refSide = null

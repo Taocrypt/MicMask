@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.taocrypt.micmask.MainViewModel
 import com.taocrypt.micmask.RefFeatureStore
+import com.taocrypt.micmask.TtsAssetStore
 import com.taocrypt.micmask.TtsLibrary
 import com.taocrypt.micmask.UiState
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -424,6 +425,10 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                 ArrowPreference(title = if (st.importing) tr("导入 {0}…", st.importDone) else tr("导入模型"),
                     summary = tr("选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型"),
                     enabled = !st.importing && st.dlId == null && !st.ttsBusy, onClick = { picker.launch(arrayOf("*/*")) })
+                val g2pwOk = remember(st.ttsModelItems, st.importing) { vm.ttsG2pwReady() }
+                Text(if (g2pwOk) tr("多音字模型（G2PW）：已装，中文多音字按整句上下文判读（如「银行 / 行走」「长大 / 很长」）")
+                     else tr("多音字模型（G2PW，可选，约 {0} MB）：未装，多音字按词典读。导入「GPT-SoVITS 多音字模型」包（g2pw.onnx + g2pw_meta.txt）后自动启用", TtsAssetStore.G2PW_MB),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
                 ArrowPreference(title = tr("删除合成模型"),
                     summary = tr("约 {0} MB，常用语音保留", "%.0f".format(delBytes / 1048576.0)), onClick = { delOpen = true })
             }

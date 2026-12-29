@@ -12,6 +12,7 @@ import java.io.File
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import micmask.core.TextFrontend
 
 /**
  * GPT-SoVITS 自定义音色（路线第 11 / 24 步）：3–10 秒参考音频 + 它的原话 → refbin（与内置语气同格式），合成时当参考。

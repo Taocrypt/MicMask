@@ -66,9 +66,14 @@ object TtsAssetStore {
     /** 建自定义音色用的两个可选模型（[GsvVoices]），不影响合成是否就绪 */
     val VOICE_MODELS = GsvVoices.MODELS
 
+    /** 可选多音字模型（G2PW，约 152 MB）：装了中文多音字按整句上下文判读，没装用词典 */
+    val G2PW_FILES = micmask.core.G2pw.FILES
+    const val G2PW_MB = 153
+    fun g2pwReady(ctx: Context): Boolean = G2PW_FILES.all { locate(ctx, it) != null }
+
     /** 可删的大文件：六个模型 + 共享权重 + 建音色模型（文本前端和参考特征是小文件，自定义音色也留着） */
     private fun bigFiles(ctx: Context): List<File> =
-        candidateDirs(ctx).flatMap { d -> (MODELS.keys + SHARED_DATA + VOICE_MODELS).map { File(d, it) } }.filter { it.isFile }
+        candidateDirs(ctx).flatMap { d -> (MODELS.keys + SHARED_DATA + VOICE_MODELS + G2PW_FILES).map { File(d, it) } }.filter { it.isFile }
     fun modelBytes(ctx: Context): Long = bigFiles(ctx).sumOf { it.length() }
     /** 删除合成模型，返回释放的字节数 */
     fun deleteModels(ctx: Context): Long {
