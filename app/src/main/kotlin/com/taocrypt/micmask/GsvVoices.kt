@@ -12,6 +12,8 @@ import java.io.File
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import micmask.core.EnglishG2p
+import micmask.core.LangSplit
 import micmask.core.TextFrontend
 
 /**
@@ -133,7 +135,10 @@ object GsvVoices {
      */
     fun create(ctx: Context, clip: File, nameIn: String, text: String, progress: (String) -> Unit): Entry {
         val refText = text.replace('\n', ' ').trim()
-        require(refText.any { it in '\u4e00'..'\u9fff' }) { tr("请填写参考音频里说的中文原话（端侧只支持中文）") }
+        val enOk = EnglishG2p.present(TtsAssetStore.dir(ctx))
+        require(refText.any { it in '\u4e00'..'\u9fff' } || (enOk && LangSplit.hasLatin(refText))) {
+            if (enOk) tr("请填写参考音频里说的原话（中文、英文或中英混合）") else tr("请填写参考音频里说的中文原话（端侧只支持中文）")
+        }
         require(modelsReady(ctx)) { tr("建音色还缺模型：{0}", MODELS.filter { TtsAssetStore.locate(ctx, it) == null }.joinToString("、")) }
         val tdir = TtsAssetStore.dir(ctx)
         // 1. 读片段：裁静音、检查时长、响度归一
@@ -146,10 +151,12 @@ object GsvVoices {
         x = GsvRefDsp.normalize(x, d.sampleRate)
         val a32 = if (d.sampleRate == GsvRefDsp.SR) x else Resampler.convert(x, d.sampleRate, GsvRefDsp.SR)
         val a16 = Resampler.convert(a32, GsvRefDsp.SR, 16000)
-        // 2. 参考文本 phone（端侧中文 G2P）
+        // 2. 参考文本 phone（端侧 G2P，中英混合；只存来做长度校验，合成时引擎按原话现算）
         progress(tr("分析参考文本…"))
-        val phones = TextFrontend(tdir).g2p(TtsEngine.ensureEndPunct(refText)).phones
-        require(phones.isNotEmpty()) { tr("参考文本没有可读的汉字") }
+        val en = if (enOk) runCatching { EnglishG2p(tdir) }.getOrNull() else null
+        val phones = TextFrontend(tdir).g2pMixed(TtsEngine.ensureEndPunct(refText), en) { TtsText.normalize(it) }
+            .flatMap { it.phones.toList() }.toIntArray()
+        require(phones.isNotEmpty()) { tr("参考文本没有可读的汉字或英文") }
         // 3. 幅度谱
         val refer = GsvRefDsp.spectrogram(a32)
         val env = OrtEnvironment.getEnvironment()

@@ -77,7 +77,7 @@ internal fun GsvVoiceCard(st: UiState, vm: MainViewModel, onImportModels: () -> 
             }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 if (t.gsvVoiceBusy.isNotEmpty()) Text(t.gsvVoiceBusy, fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
-                Text(if (t.gsvVoiceModels) tr("用一段 3–10 秒的清晰人声建音色，要填它说的中文原话。合成时模仿这段录音的音色和语气。")
+                Text(if (t.gsvVoiceModels) tr("用一段 3–10 秒的清晰人声建音色，要填它说的原话（中文、英文或中英混合）。合成时模仿这段录音的音色和语气。")
                      else tr("建音色还需要两个模型（{0}、{1}，约 {2} MB），在模型仓库或「GPT-SoVITS 基础模型」包里，用「导入模型」导入。",
                         GsvVoices.SSL_MODEL, GsvVoices.SV_MODEL, GsvVoices.MODELS_MB),
                     Modifier.padding(top = 4.dp), fontSize = 12.sp, color = Dim)
@@ -144,7 +144,7 @@ internal fun NewVoiceDialog(st: UiState, vm: MainViewModel, title: String, defau
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             RefClipBox(st, vm, gsv)
             TextField(value = name, onValueChange = { name = it.take(24) }, label = tr("名称"), singleLine = true)
-            TextField(value = text, onValueChange = { text = it.take(200) }, label = if (gsv) tr("参考音频里说的原话（中文）") else tr("参考音频的文字"))
+            TextField(value = text, onValueChange = { text = it.take(200) }, label = if (gsv) tr("参考音频里说的原话（中文 / 英文 / 中英混合）") else tr("参考音频的文字"))
             Text(tr("只用你本人或已取得本人同意的声音，不得用于冒充、诈骗或侵犯他人权益。"), fontSize = 11.sp, color = Dim)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(tr("取消"), onClick = onDismiss, enabled = !recording, modifier = Modifier.weight(1f))

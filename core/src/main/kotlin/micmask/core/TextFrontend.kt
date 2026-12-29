@@ -34,7 +34,7 @@ import java.nio.charset.StandardCharsets
  * 2. **词性**：官方变调规则依赖 jieba 的 POS 标注（`pos in {n,v,a}` 才轻声）。
  *    端侧没有 POS，用启发式近似（叠字、词尾字、白名单）。
  * 3. **数字/英文**：官方用 cn2an 把「123」转成「一百二十三」。这里不做，
- *    数字在调用前由 TtsText.normalize 读成汉字；英文仍会被丢弃。
+ *    数字在调用前由 TtsText.normalize 读成汉字；英文由 [g2pMixed] 切出来交给 [EnglishG2p]（中英混合，上游 language="zh"）。
  *
  * ## 可选：G2PW 多音字模型（[polyModel]）
  *
@@ -492,4 +492,31 @@ class TextFrontend(private val assets: File, private val polyModel: PolyphonePre
     val symbolSet: Set<String> get() = symId.keys
 
     fun symbolId(s: String): Int = symId[s] ?: symId["UNK"] ?: 0
+
+    /** 一段同语言文本的前端结果；英文段 [word2ph] 为 null（上游英文走全零 BERT） */
+    class Part(val lang: String, val phones: IntArray, val word2ph: IntArray?, val norm: String)
+
+    /**
+     * 中英混合（上游 language="zh"）：[LangSplit] 切段，中文段走 [g2p]，英文段走 [en]，音素按段拼接。
+     * 不含拉丁字母或没有英文前端时只返回一段中文（与 [g2p] 逐位相同）。
+     * [zhNorm]：中文段里若还有阿拉伯数字（二次切段时数字改归中文段），先用它读成汉字。
+     */
+    fun g2pMixed(text: String, en: EnglishG2p?, zhNorm: ((String) -> String)? = null): List<Part> {
+        if (en == null || !LangSplit.hasLatin(text)) {
+            val r = g2p(text)
+            return listOf(Part(LangSplit.ZH, r.phones, r.word2ph, r.norm))
+        }
+        val out = ArrayList<Part>()
+        for (p in LangSplit.split(text)) {
+            if (p.lang == LangSplit.EN) {
+                val r = en.g2p(p.text, symbolSet)
+                out += Part(LangSplit.EN, IntArray(r.phones.size) { symbolId(r.phones[it]) }, null, r.norm)
+            } else {
+                val t = if (zhNorm != null && p.text.any { it in '0'..'9' }) zhNorm(p.text) else p.text
+                val r = g2p(t)
+                if (r.phones.isNotEmpty()) out += Part(LangSplit.ZH, r.phones, r.word2ph, r.norm)
+            }
+        }
+        return out
+    }
 }

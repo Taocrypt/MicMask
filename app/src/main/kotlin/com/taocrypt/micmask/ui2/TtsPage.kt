@@ -228,7 +228,7 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                         }
                     })
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) tr("仅支持中文；数字会读成汉字，英文会被忽略") else tr("中英文都可以；中文里的数字会读成汉字"), Modifier.weight(1f), fontSize = 12.sp, color = Dim)
+                    Text(if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) tr("中英文都可以（中英混合按 GPT-SoVITS「中英混合」处理）；中文里的数字读成汉字，英文里的数字读英文") else tr("中英文都可以；中文里的数字会读成汉字"), Modifier.weight(1f), fontSize = 12.sp, color = Dim)
                     if (st.ttsText.isNotEmpty()) Text(tr("清空"), Modifier.clip(RoundedCornerShape(10.dp)).clickable { vm.setTtsText("") }
                         .padding(horizontal = 8.dp, vertical = 2.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
                     Text(tr("{0} 字", st.ttsText.count { !it.isWhitespace() }), Modifier.padding(start = 8.dp), fontSize = 12.sp, color = Dim)

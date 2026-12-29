@@ -10,7 +10,9 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.util.Random
+import micmask.core.EnglishG2p
 import micmask.core.G2pw
+import micmask.core.LangSplit
 import micmask.core.TextFrontend
 
 /**
@@ -76,6 +78,8 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
     var stepSess: OrtSession? = null; private set
     var vitsSess: OrtSession? = null; private set
     var frontend: TextFrontend? = null; private set
+    /** 英文前端（APK 自带资源；缺了英文照旧丢弃） */
+    var english: EnglishG2p? = null; private set
     /** 可选多音字模型（导入「GPT-SoVITS 多音字模型」包后才有） */
     var g2pw: G2pw? = null; private set
 
@@ -137,11 +141,13 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         g2pw = if (G2pw.present(modelDir)) runCatching {
             G2pw.open(modelDir, File(assetsDir, "bert_vocab.txt"), threads = minOf(threads, 2), opts = o)
         }.onFailure { L.w("$TAG G2PW 加载失败：${it.message}") }.getOrNull() else null
+        english = if (EnglishG2p.present(assetsDir)) runCatching { EnglishG2p(assetsDir) }
+            .onFailure { L.w("$TAG 英文前端加载失败：${it.message}") }.getOrNull() else null
         frontend = TextFrontend(assetsDir, g2pw)
 
         return "loaded=${loaded} bert=${bertSess != null} prefill=${prefillSess != null} " +
             "decode=${decodeSess != null} encoder=${encoderSess != null} " +
-            "step=${stepSess != null} vits=${vitsSess != null} g2p=${frontend?.loaded} g2pw=${g2pw != null}"
+            "step=${stepSess != null} vits=${vitsSess != null} g2p=${frontend?.loaded} g2pw=${g2pw != null} en=${english != null}"
     }
 
     fun close() {
@@ -150,7 +156,7 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         bertSess = null; prefillSess = null; decodeSess = null
         encoderSess = null; stepSess = null; vitsSess = null
         runCatching { g2pw?.close() }
-        g2pw = null
+        g2pw = null; english = null
         runCatching { opts?.close() }
         opts = null; frontend = null
         refSideKey = null; refSide = null
@@ -253,14 +259,41 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
     private var refSideKey: String? = null
     private var refSide: Pair<IntArray, FloatArray>? = null
 
-    /** 中文参考文本 → (phones, BERT [phones,1024])；G2P 为空返回 null（调用方回落到 refbin 里存的 phones + 全零） */
+    /** 参考文本（中文 / 中英混合）→ (phones, BERT [phones,1024])；G2P 为空返回 null（调用方回落到 refbin 里存的 phones + 全零） */
     private fun refSideZh(text: String): Pair<IntArray, FloatArray>? {
         if (refSideKey == text) return refSide
-        val fe = frontend ?: return null
-        val gr = fe.g2p(ensureEnd(text))
-        val r = if (gr.phones.isEmpty()) null else gr.phones to bertFeat(gr.norm, gr.word2ph, gr.phones.size)
+        val f = feats(text)
+        val r = if (f.phones.isEmpty()) null else f.phones to f.bert
         refSideKey = text; refSide = r
         return r
+    }
+
+    /** 一段文本的前端结果：phone、逐 phone 的 BERT 特征（英文段全零）、各语言段 */
+    class Feats(val phones: IntArray, val bert: FloatArray, val parts: List<TextFrontend.Part>, val g2pMs: Long, val bertMs: Long)
+
+    /**
+     * 文本 → phone + BERT，对应上游 get_phones_and_bert（language="zh"，中英混合）：按语言切段，中文段走中文 G2P + 中文 BERT，
+     * 英文段走英文前端、BERT 全零（上游 get_bert_inf 非中文分支），按段拼接。纯中文（不含拉丁字母）与以前逐位相同。
+     */
+    fun feats(text: String): Feats {
+        val fe = frontend ?: error(tr("未加载"))
+        val t0 = System.currentTimeMillis()
+        val parts = fe.g2pMixed(ensureEnd(text), english) { TtsText.normalize(it) }
+        val t1 = System.currentTimeMillis()
+        val n = parts.sumOf { it.phones.size }
+        val phones = IntArray(n)
+        val bert = FloatArray(n * 1024)
+        var off = 0
+        for (p in parts) {
+            System.arraycopy(p.phones, 0, phones, off, p.phones.size)
+            val w2p = p.word2ph
+            if (p.lang == LangSplit.ZH && w2p != null && p.phones.isNotEmpty()) {
+                val b = bertFeat(p.norm, w2p, p.phones.size)
+                System.arraycopy(b, 0, bert, off * 1024, minOf(b.size, p.phones.size * 1024))
+            }
+            off += p.phones.size
+        }
+        return Feats(phones, bert, parts, t1 - t0, System.currentTimeMillis() - t1)
     }
 
     /**
@@ -381,19 +414,18 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         // ---------- 1. G2P ----------
         // 官方 gsv_onnx_pipeline.py:182-183：文本/参考文本末尾若不是终止标点，补「。」
         // （影响 G2P 切句与 BERT 输入，必须照抄）
-        var t0 = System.currentTimeMillis()
-        val gr = fe.g2p(ensureEnd(text))
-        val phones = gr.phones
-        val word2ph = gr.word2ph
-        t.g2pMs = System.currentTimeMillis() - t0
+        var t0: Long
+        val ft = feats(text)
+        val phones = ft.phones
+        t.g2pMs = ft.g2pMs
         // 错误信息要说清「为什么」和「怎么办」，否则用户只看到「合成失败」无从下手。
-        // 最常见的两个原因：① 文本不含汉字（纯英文/数字/emoji）② 文本是空的。
+        // 最常见的两个原因：① 文本不含汉字 / 英文（只有数字符号 / emoji）② 文本是空的。
         if (phones.isEmpty()) {
             val han = text.count { it in '\u4e00'..'\u9fff' }
             throw IllegalStateException(
                 if (han == 0) {
-                    tr("文本里没有一个汉字（共 {0} 个字符）。", text.length) +
-                        tr("端侧 G2P 只支持中文，英文/数字/emoji 会被丢掉 —— 请改成中文再合成。")
+                    tr("文本里没有可读的汉字或英文（共 {0} 个字符）。", text.length) +
+                        (if (english == null) tr("英文前端资源缺失，端侧只能读中文 —— 请改成中文再合成。") else tr("emoji 和特殊符号会被丢掉，请检查文本。"))
                 } else {
                     tr("文本 G2P 后为空（含 {0} 个汉字却没产出音素）。", han) +
                         tr("可能是生僻字或全角符号过多，试着换一种写法。")
@@ -408,19 +440,20 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         val zhSide = ref.refTextZh?.takeIf { it.isNotBlank() }?.let { refSideZh(it) }
         val refZhMs = System.currentTimeMillis() - t0
         val refPhones: IntArray = zhSide?.first ?: ref.phones
-        L.i("$TAG 输入> text=\"$text\" ref_text=\"$refText\" refPhones=${refPhones.size} zh=${zhSide != null}")
+        L.i("$TAG 输入> text=\"$text\" ref_text=\"$refText\" refPhones=${refPhones.size} zh=${zhSide != null} " +
+            "parts=${ft.parts.joinToString("+") { it.lang + it.phones.size }} g2pw=${g2pw != null}")
 
         // ---------- 2. BERT ----------
         // 官方口径：bert.onnx 内部已按 word2ph 做 repeat_interleave，
         // 输出 [sum(word2ph), 1024] = [len(phones), 1024]。
         // 非中文（日文参考）走官方 get_bert_inf()：全零，形状仍按 phones 数。
         t0 = System.currentTimeMillis()
-        val textBert = bertFeat(gr.norm, word2ph, phones.size)
+        val textBert = ft.bert
         // 参考侧 phone 来自 refbin 的离线预计算（日文，端侧前端算不出）。
         // 归一化文本用中文 BERT 只为拿词表 id；日文参考按官方口径**走全零 BERT**，
         // 所以这里不需要真的跑 bert —— 直接按 refPhones.size 铺零即可。
         val refBert = zhSide?.second ?: FloatArray(refPhones.size * 1024)
-        t.bertMs = System.currentTimeMillis() - t0 + refZhMs
+        t.bertMs = System.currentTimeMillis() - t0 + refZhMs + ft.bertMs
 
         // ---------- 3. encoder ----------
         t0 = System.currentTimeMillis()

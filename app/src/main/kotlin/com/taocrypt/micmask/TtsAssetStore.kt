@@ -42,11 +42,11 @@ object TtsAssetStore {
     /** external data，prefill/decode 都要读它，单独列出来提示用户别漏 */
     val SHARED_DATA = "t2s_shared.data"
 
-    /** 文本前端数据表 */
+    /** 文本前端数据表（中文 + 英文前端 [micmask.core.EnglishG2p]，随 APK 解包） */
     val ASSETS = listOf(
         "symbols.txt", "syl.txt", "charmap.txt", "poly.txt",
         "phrases.txt", "p2s.txt", "bert_vocab.txt",
-    )
+    ) + micmask.core.EnglishG2p.FILES
 
     fun externalDir(ctx: Context): File =
         File(ctx.getExternalFilesDir(null) ?: File(ctx.filesDir, "ext"), "tts")

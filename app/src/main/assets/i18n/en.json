@@ -3600,5 +3600,14 @@
   "允许麦克风": "Allow microphone",
   "没有麦克风权限，无法录音。可以在系统设置里给 MicMask 开麦克风权限，或改用「选择音频」。": "No microphone permission, cannot record. Grant MicMask microphone access in system settings, or use \"Choose audio\" instead.",
   "多音字模型（G2PW）：已装，中文多音字按整句上下文判读（如「银行 / 行走」「长大 / 很长」）": "Polyphone model (G2PW): installed; Chinese polyphonic characters are read from whole-sentence context (e.g. 银行 / 行走, 长大 / 很长)",
-  "多音字模型（G2PW，可选，约 {0} MB）：未装，多音字按词典读。导入「GPT-SoVITS 多音字模型」包（g2pw.onnx + g2pw_meta.txt）后自动启用": "Polyphone model (G2PW, optional, about {0} MB): not installed; polyphonic characters are read by dictionary. Import the \"GPT-SoVITS polyphone model\" package (g2pw.onnx + g2pw_meta.txt) to enable it automatically"
+  "多音字模型（G2PW，可选，约 {0} MB）：未装，多音字按词典读。导入「GPT-SoVITS 多音字模型」包（g2pw.onnx + g2pw_meta.txt）后自动启用": "Polyphone model (G2PW, optional, about {0} MB): not installed; polyphonic characters are read by dictionary. Import the \"GPT-SoVITS polyphone model\" package (g2pw.onnx + g2pw_meta.txt) to enable it automatically",
+  "请填写参考音频里说的原话（中文、英文或中英混合）": "Enter the exact words spoken in the reference audio (Chinese, English, or mixed)",
+  "参考文本没有可读的汉字或英文": "The reference text has no readable Chinese or English",
+  "文本里没有可读的汉字或英文（共 {0} 个字符）。": "The text has no readable Chinese or English ({0} characters in total).",
+  "英文前端资源缺失，端侧只能读中文 —— 请改成中文再合成。": "English frontend resources are missing, so on-device synthesis can only read Chinese — change the text to Chinese and try again.",
+  "emoji 和特殊符号会被丢掉，请检查文本。": "Emoji and special symbols are dropped; please check the text.",
+  "（英文前端资源缺失：重装 App 或导入 TTS 资源后可读英文）": "(English frontend resources missing: reinstall the app or import TTS resources to read English)",
+  "中英文都可以（中英混合按 GPT-SoVITS「中英混合」处理）；中文里的数字读成汉字，英文里的数字读英文": "Chinese and English both work (mixed text is handled like GPT-SoVITS \"Chinese-English mixed\"); numbers in Chinese are read in Chinese, numbers in English are read in English",
+  "用一段 3–10 秒的清晰人声建音色，要填它说的原话（中文、英文或中英混合）。合成时模仿这段录音的音色和语气。": "Create a voice from a clear 3–10 second voice clip, and enter the exact words it says (Chinese, English, or mixed). Synthesis imitates the timbre and tone of this recording.",
+  "参考音频里说的原话（中文 / 英文 / 中英混合）": "Exact words in the reference audio (Chinese / English / mixed)"
 }

@@ -189,4 +189,15 @@ class TtsTextTest {
         val out = TtsText.leadSplit(TtsText.cut("傍晚的风从山口吹过来，远处的云慢慢染成了金色。", TtsText.Cut.PUNCT), pauseMs = 50)
         assertEquals(50, out[0].pauseAfterMs)
     }
+
+    /** 中英混合：只读中文段里的数字，英文段原样（留给英文前端按英文读）；不含字母时与 normalize 完全相同 */
+    @Test fun mixedNormalize() {
+        for (t in listOf("今天是2026年12月29日，气温-5℃。", "电话13800138000", "50%的人", "价格3.5元")) assertEquals(n(t), TtsText.normalizeMixed(t))
+        assertEquals("我有三个apple", TtsText.normalizeMixed("我有3个apple"))
+        assertEquals("I have 3 apples，你呢？", TtsText.normalizeMixed("I have 3 apples，你呢？"))
+        assertEquals("他在Google工作了五年。", TtsText.normalizeMixed("他在Google工作了5年。"))
+        assertEquals("请在下午三点三十分之前提交report。", TtsText.normalizeMixed("请在下午3:30之前提交report。"))
+        assertEquals("version 2.0版本", TtsText.normalizeMixed("version 2.0版本"))
+        assertEquals("It costs \$3.50 at 13:30.", TtsText.normalizeMixed("It costs \$3.50 at 13:30."))
+    }
 }

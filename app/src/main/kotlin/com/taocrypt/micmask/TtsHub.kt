@@ -87,7 +87,11 @@ object TtsHub {
     private fun create(ctx: Context, o: Opts): TtsBackend = when (o.backend) {
         MING -> MingBackend(ctx, o.mingNpu)
         REMOTE -> RemoteBackend(o.remote)
-        else -> GsvBackend(TtsAssetStore.dir(ctx)) { v -> gsvRef(ctx, v) }
+        else -> {
+            // 系统 TTS / 本机接口可能在 TTS 页打开前就用到：先补齐随 APK 的文本前端（含英文前端）资源
+            runCatching { TtsAssetStore.unpackTextAssets(ctx) }
+            GsvBackend(TtsAssetStore.dir(ctx)) { v -> gsvRef(ctx, v) }
+        }
     }
 
     /** GSV 本次用的参考 key：选了自定义音色且还在 → "u:<id>"，否则内置语气 key */
@@ -142,7 +146,11 @@ object TtsHub {
             gsvRef(ctx, gKey) ?: error(if (GsvVoices.isKey(gKey)) tr("读取音色失败：{0}", GsvVoices.idOf(gKey)) else tr("读取参考特征失败：ref_{0}.refbin", gKey))
         }
         // 含汉字就做数字规范化（只改数字、单位、日期，英文原样）：Ming 直接读阿拉伯数字会念错（沙盒实测「2026年12月27日」读成乱码）
-        val norm = if (be.latinOk && text.none { it in '\u4e00'..'\u9fff' }) text else TtsText.normalize(text)
+        val norm = when {
+            be.mixedNormalize -> TtsText.normalizeMixed(text)
+            be.latinOk && text.none { it in '\u4e00'..'\u9fff' } -> text
+            else -> TtsText.normalize(text)
+        }
         // 默认按标点切、每段不超过后端建议长度；用户选了别的切句方式时上限放宽到引擎能接受的长度
         val maxUnits = if (o.cut == TtsText.Cut.PUNCT) be.maxSegmentUnits else be.hardMaxUnits
         val cutSegs = TtsText.cut(norm, o.cut, maxUnits = maxUnits, pauseMs = o.pauseMs)
@@ -152,7 +160,8 @@ object TtsHub {
             TtsText.leadSplit(cutSegs, pauseMs = minOf(TtsText.LEAD_PAUSE_MS, o.pauseMs.coerceAtLeast(0))) else cutSegs
         if (segs.isEmpty()) {
             error(if (be.latinOk) tr("文本里没有可读的内容")
-                  else tr("文本里没有可读的汉字。端侧 G2P 只支持中文，英文和 emoji 会被丢掉 —— 请改成中文再合成。"))
+                  else tr("文本里没有可读的汉字。端侧 G2P 只支持中文，英文和 emoji 会被丢掉 —— 请改成中文再合成。") +
+                      (if (be.id == GSV) tr("（英文前端资源缺失：重装 App 或导入 TTS 资源后可读英文）") else ""))
         }
         val n = segs.size
         val baseSeed = TtsSeed.base(o.seedLocked, o.seed)

@@ -1,5 +1,7 @@
 package com.taocrypt.micmask
 
+import micmask.core.LangSplit
+
 /**
  * 文字转语音的文本层：数字规范化 + 长文本切句。不依赖 Android，GSV 与以后的 Ming 后端共用。
  *
@@ -39,6 +41,16 @@ object TtsText {
     private val DIGIT = "零一二三四五六七八九"
 
     // ------------------------------------------------------------------ 规范化
+
+    /**
+     * 中英混合：按 [LangSplit] 切段，只把中文段做 [normalize]（数字读成汉字），英文段原样留给英文前端（上游按英文读数字）。
+     * 不含拉丁字母时等于 [normalize]。
+     */
+    fun normalizeMixed(input: String): String {
+        if (!LangSplit.hasLatin(input)) return normalize(input)
+        val s = toHalfWidth(input)
+        return LangSplit.split(s).joinToString("") { if (it.lang == LangSplit.ZH) normalize(it.text) else it.text }
+    }
 
     fun normalize(input: String): String {
         var s = toHalfWidth(input)

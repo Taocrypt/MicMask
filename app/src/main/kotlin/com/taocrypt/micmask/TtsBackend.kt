@@ -17,8 +17,10 @@ interface TtsBackend {
     /** 引擎能接受的一段最长可读字符数：用户选了别的切句方式（不切、凑四句…）时的上限，默认同 [maxSegmentUnits] */
     val hardMaxUnits: Int get() = maxSegmentUnits
     val loaded: Boolean
-    /** 能读英文 / 原样数字（Ming、远程）；false 时编排层先做中文数字规范化并只保留含汉字的段（GSV 端侧 G2P 只认中文） */
+    /** 能读英文 / 原样数字（Ming、远程、带英文前端的 GSV）；false 时编排层先做中文数字规范化并只保留含汉字的段 */
     val latinOk: Boolean get() = false
+    /** 中英混合文本只把中文段的数字读成汉字、英文段留给后端自己读（GSV 英文前端会按上游规则读英文数字） */
+    val mixedNormalize: Boolean get() = false
 
     /** 加载模型，返回给日志看的说明；失败时 [loaded] 仍为 false */
     fun load(threads: Int): String
@@ -65,6 +67,9 @@ class GsvBackend(private val dir: File, private val refs: (String) -> Pair<TtsEn
 
     private var engine: TtsEngine? = null
     override val loaded: Boolean get() = engine?.loaded == true
+    /** 英文前端资源在（随 APK 解包）就能读中英混合 */
+    override val latinOk: Boolean get() = engine?.english != null
+    override val mixedNormalize: Boolean get() = latinOk
 
     override fun load(threads: Int): String {
         engine?.close()
