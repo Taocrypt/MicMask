@@ -85,7 +85,14 @@ object TtsBench {
             .put("app", "${ctx.packageName} $ver").put("git", BuildConfig.GIT_HEAD).put("build", BuildConfig.BUILD_STAMP).put("build_type", BuildConfig.BUILD_TYPE)
             .put("threads", threads).put("ep", "CPU").put("opt", "ALL_OPT").put("seed", SEED)
             .put("protocol", "1 warmup + $RUNS measured, median")
-            .put("streaming", "2026-12-30: gsv = serial whole-segment decode (reference, same as adb71eb); gsv_pipe = default: AR of segment n+1 runs while SoVITS decodes segment n (bit-identical output), segments after the lead chunk are re-cut at commas to <= ${TtsText.PIPE_SEG_UNITS} units, start hold <= ${TtsHub.HOLD_CAP_MS} ms; gsv_pipe_ar2 = same with 2 AR threads; hold_start_ms / hold_stall_* = simulated playback that waits for TtsHub's hold hint; stage vits_wait = time the SoVITS thread waited for AR. first_chunk_ms = first streamed PCM chunk (M5 streams: first 4 frames then every 4 frames through codec_decoder_cached, 100 ms hold-back; m5 = codec on its own thread in parallel with AR, m5_serial = same thread; GSV synthesizes whole segments, the first segment is split at its first comma into a 6-14 unit lead chunk, so first_chunk_ms = lead chunk done; gsv_stream* = semantic-token streaming with vits_stream.onnx (experimental, off by default in the app; default first block 15 tokens, two threads; gpt-sovits-onnx-rs scheme: first block N tokens + 6 lookahead, adaptive later blocks, 2-token crossfade, 11-frame generator halo, render thread), first_chunk_ms = first PCM chunk handed to the sink); every GSV and M5 mode records first_playable_ms (first chunk handed to the player) and stall_count/stall_ms/gapless_start_ms from simulated playback that starts the moment the first chunk arrives; rtf includes streaming overhead")
+            .put("streaming", "2026-12-30 (2nd round): gsv = serial whole-segment decode, fp32 vits.onnx, AR and SoVITS both [threads] (reference); " +
+                "gsv_pipe_44 = segment pipeline (AR of segment n+1 runs while SoVITS decodes segment n, bit-identical output) with AR [threads] + SoVITS [threads] = the f966502 default (zh-long only); " +
+                "gsv_pipe = new default: pipeline with the GsvThreads split (8+ cores: AR 2 + SoVITS 4, little cores left free), fp32; gsv_pipe_nospin = same with ORT thread spinning off (zh-long only); " +
+                "gsv_pipe_int8 = new default with vits_int8.onnx (gsv-vits-int8-model.zip; skipped when not imported); gsv_int8 = serial with vits_int8.onnx (zh-short only, clean SoVITS ms/frame). " +
+                "Pipelined runs re-cut segments after the lead chunk at commas to <= ${TtsText.PIPE_SEG_UNITS} units. Start hold: TtsStartHold simulates the remaining segments with measured AR/SoVITS ms per unit, " +
+                "cap = 35% of estimated audio clamped to ${TtsHub.HOLD_CAP_MIN_MS}-${TtsHub.HOLD_CAP_MAX_MS} ms; hold_start_ms / hold_stall_* = simulated playback that waits for the hold hint; stage vits_wait = time the SoVITS thread waited for AR. " +
+                "first_chunk_ms = first PCM chunk handed to the sink (M5 streams every 4 frames through codec_decoder_cached; m5 = codec on its own thread, m5_serial = same thread; GSV synthesizes whole segments, the first segment is split at its first comma into a 6-14 unit lead chunk). " +
+                "Every mode records first_playable_ms and stall_count/stall_ms/gapless_start_ms from simulated playback that starts the moment the first chunk arrives. GSV semantic-token streaming (vits_stream.onnx) was removed on 2026-12-30.")
     }
 
     // ------------------------------------------------------------------ 统计
@@ -173,6 +180,10 @@ object TtsBench {
     private fun runBackend(ctx: Context, label: String, o: TtsHub.Opts, cases: List<Case>, threads: Int, outDir: File, onLine: (String) -> Unit): JSONObject {
         val j = JSONObject().put("backend", label)
         TtsHub.unavailable(ctx, o)?.let { return j.put("skipped", it) }
+        if (o.backend == TtsHub.GSV) TtsHub.gsvThreads(o, threads).let { (a, v) ->
+            j.put("ar_threads", a).put("vits_threads", v).put("vits", if (o.gsvVitsInt8 && TtsAssetStore.vitsInt8Ready(ctx)) TtsEngine.VITS_INT8 else TtsEngine.VITS)
+                .put("spin", o.gsvSpin).put("pipeline", o.gsvPipeline)
+        }
         TtsHub.release(); TtsHub.cache.clear(); System.gc()
         j.put("peak_reset", resetPeak())
         val arr = JSONArray()
@@ -225,27 +236,26 @@ object TtsBench {
         val backends = JSONArray()
         val common = base.copy(seedLocked = true, seed = SEED, leadChunk = true, gsvVoice = "", m5Voice = M5Voices.BUILTIN)   // GSV 固定用内置音色，结果可比
 
-        // 1. GSV（只测中文）：两种模式都跑。基线 = 整段解码 + 首句短段（当前默认）；
-        //    流式 = 语义 token 流式（实验，有 vits_stream.onnx 才跑），默认配置首块 15 token、两线程；再扫串行与首块 8 / 25（只测短句）
-        //    每种都记真实首块（first_playable_ms）与按「第一块到就播」模拟的断粮次数 / 总时长（stall_count / stall_ms）
-        // 2026-12-30：gsv = 旧的串行整段（对照，和 adb71eb 那轮同口径，起播等待只记提示不影响原指标）；
-        //    gsv_pipe = 现在的默认（段间并行 + 首句短块后长段按逗号切到 ≤20 字 + 起播等待 ≤6 s），AR / SoVITS 都用 [threads] 线程；
-        //    gsv_pipe_ar2 = 同上但 AR 侧 2 线程（看少给 AR 线程能不能减轻抢核）。段内流式不采用，只留默认一项做对照（装了 vits_stream.onnx 才跑）
-        val gsvBase = common.copy(backend = TtsHub.GSV, gsvStream = false, holdCapMs = TtsHub.HOLD_CAP_MS)
-        backends.put(runBackend(ctx, "gsv", gsvBase.copy(gsvPipeline = false), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine)
-            .put("mode", "lead_chunk"))
-        backends.put(runBackend(ctx, "gsv_pipe", gsvBase.copy(gsvPipeline = true, gsvArThreads = 0), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine)
-            .put("mode", "pipeline").put("ar_threads", threads).put("seg_units", TtsText.PIPE_SEG_UNITS))
-        if (threads > 2) backends.put(runBackend(ctx, "gsv_pipe_ar2", gsvBase.copy(gsvPipeline = true, gsvArThreads = 2), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine)
-            .put("mode", "pipeline").put("ar_threads", 2).put("seg_units", TtsText.PIPE_SEG_UNITS))
-        val splitOk = TtsEngine.STREAM_MODELS.all { TtsAssetStore.locate(ctx, it) != null }
-        val gs = common.copy(backend = TtsHub.GSV, gsvStream = true, gsvStreamParallel = true, gsvStreamFirst = TtsHub.GSV_STREAM_FIRST, gsvPipeline = false)
-        val streamRuns = listOf(
-            Triple("gsv_stream", gs, listOf(ZH_SHORT, ZH_LONG)),
+        // 1. GSV（只测中文）。2026-12-30 第二轮（f966502 真机：段间并行 AR 4 + SoVITS 4 抢核，RTF≈1.35 与串行一样）：
+        //    gsv = 串行整段 fp32（对照）；gsv_pipe_44 = f966502 的默认（段间并行，两边各 [threads] 线程，只测长句）；
+        //    gsv_pipe = 新默认（段间并行 + GsvThreads 分配：8 核 AR 2 + SoVITS 4）fp32；gsv_pipe_nospin = 同上关 ORT 自旋（只测长句）；
+        //    gsv_pipe_int8 = 新默认 + INT8 SoVITS（导入 gsv-vits-int8-model.zip 才跑）；gsv_int8 = 串行 INT8（只测短句，看 SoVITS 本身快多少）。
+        //    段内流式 2026-12-30 起已移除，不再测。
+        val gsvBase = common.copy(backend = TtsHub.GSV, holdCapMs = TtsHub.HOLD_CAP_MAX_MS, gsvArThreads = 0, gsvVitsThreads = 0, gsvSpin = true)
+        val fp32 = gsvBase.copy(gsvVitsInt8 = false)
+        val q8 = gsvBase.copy(gsvVitsInt8 = true)
+        val q8ok = TtsAssetStore.vitsInt8Ready(ctx)
+        val gsvRuns = listOf(
+            Triple("gsv", fp32.copy(gsvPipeline = false), listOf(ZH_SHORT, ZH_LONG)),
+            Triple("gsv_pipe_44", fp32.copy(gsvPipeline = true, gsvArThreads = threads, gsvVitsThreads = threads), listOf(ZH_LONG)),
+            Triple("gsv_pipe", fp32.copy(gsvPipeline = true), listOf(ZH_SHORT, ZH_LONG)),
+            Triple("gsv_pipe_nospin", fp32.copy(gsvPipeline = true, gsvSpin = false), listOf(ZH_LONG)),
+            Triple("gsv_pipe_int8", q8.copy(gsvPipeline = true), listOf(ZH_SHORT, ZH_LONG)),
+            Triple("gsv_int8", q8.copy(gsvPipeline = false), listOf(ZH_SHORT)),
         )
-        for ((label, o, cs) in streamRuns) backends.put(
-            if (!splitOk) JSONObject().put("backend", label).put("mode", "token_stream").put("skipped", "no ${TtsEngine.STREAM_MODELS.joinToString(" + ")}")
-            else runBackend(ctx, label, o, cs, threads, outDir, onLine).put("mode", "token_stream").put("stream", o.gsvStreamConfig()?.describe() ?: ""))
+        for ((label, o, cs) in gsvRuns) backends.put(
+            if (o.gsvVitsInt8 && !q8ok) JSONObject().put("backend", label).put("skipped", "no ${TtsEngine.VITS_INT8} (${TtsAssetStore.VITS_INT8_PACK})")
+            else runBackend(ctx, label, o, cs, threads, outDir, onLine).put("mode", if (o.gsvPipeline) "pipeline" else "lead_chunk").put("seg_units", TtsText.PIPE_SEG_UNITS))
 
         // 2. M5 Lite：内置音色，codec 并行 / 串行两组
         backends.put(runBackend(ctx, "m5", common.copy(backend = TtsHub.M5, m5Parallel = true), listOf(ZH_SHORT, ZH_LONG, EN_SHORT), threads, outDir, onLine)

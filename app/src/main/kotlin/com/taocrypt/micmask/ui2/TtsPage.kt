@@ -313,14 +313,13 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                 title = tr("首句先出短段"), summary = tr("把第一句在逗号处切出一小段先合成，更快听到声音"))
             if (st.ts.streamPlay) SwitchPreference(checked = st.ts.holdStart, onCheckedChange = { vm.setTtsHoldStart(it) },
                 title = tr("起播前多攒一点"),
-                summary = tr("估计手机算得比播得慢时，晚一点开播（最多到开始合成后约 6 秒），换后面段与段之间少断"))
-            // 段内流式解码：2026-12-30 真机 + 试听不采用（句中卡顿），只在 debug / bench 包里留着做对比；装了 vits_stream.onnx 才显示
-            if (com.taocrypt.micmask.BuildConfig.DEBUG && st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
-                val splitOk = remember(st.ttsBusy) { vm.gsvStreamModelsPresent() }
-                if (splitOk) SwitchPreference(checked = st.ts.gsvStream, onCheckedChange = { vm.setTtsGsvStream(it) },
-                    enabled = st.ts.streamPlay,
-                    title = tr("段内流式解码（实验）"),
-                    summary = tr("一句话边推理边出声，首块不随句子变长；开着时不再切首句短段。手机慢时句中可能有停顿"))
+                summary = tr("估计手机算得比播得慢时，晚一点开播（最多到开始合成后约 6–10 秒，文本越长越久），换后面段与段之间少断"))
+            // INT8 SoVITS：装了 gsv-vits-int8-model.zip 才显示（段内流式 2026-12-30 起已移除）
+            if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
+                val q8 = remember(st.ttsModelItems, st.importing) { vm.ttsVitsInt8Ready() }
+                if (q8) SwitchPreference(checked = st.ts.gsvVitsInt8, onCheckedChange = { vm.setTtsGsvVitsInt8(it) }, enabled = !st.ttsBusy,
+                    title = tr("SoVITS 用 INT8 量化版"),
+                    summary = tr("已装 INT8 模型包：声码器约快一倍，段与段之间更少断；音质与原版有细微差别，觉得不好可以关掉"))
             }
             val cuts = cutLabels()
             val ci = cuts.indexOfFirst { it.first == st.ts.cut }.coerceAtLeast(0)
@@ -445,11 +444,15 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
             Card(Modifier.fillMaxWidth().padding(Pad2)) {
                 // 模型装好后也能导入：替换 / 更新模型文件，或补上建音色模型（同名文件覆盖，先释放引擎）
                 ArrowPreference(title = if (st.importing) tr("导入 {0}…", st.importDone) else tr("导入模型"),
-                    summary = tr("选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型、多音字模型和英文前端包（包里带 SHA256SUMS 时自动校验）"),
+                    summary = tr("选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型、多音字模型、英文前端包和 INT8 声码器（包里带 SHA256SUMS 时自动校验）"),
                     enabled = !st.importing && st.dlId == null && !st.ttsBusy, onClick = { picker.launch(arrayOf("*/*")) })
                 val g2pwOk = remember(st.ttsModelItems, st.importing) { vm.ttsG2pwReady() }
                 Text(if (g2pwOk) tr("多音字模型（G2PW）：已装，中文多音字按整句上下文判读（如「银行 / 行走」「长大 / 很长」）")
                      else tr("多音字模型（G2PW，可选，约 {0} MB）：未装，多音字按词典读。导入「GPT-SoVITS 多音字模型」包（g2pw.onnx + g2pw_meta.txt）后自动启用", TtsAssetStore.G2PW_MB),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
+                val q8Ok = remember(st.ttsModelItems, st.importing) { vm.ttsVitsInt8Ready() }
+                Text(if (q8Ok) tr("INT8 声码器（vits_int8.onnx）：已装，合成更快（可在「生成方式」里关掉）")
+                     else tr("INT8 声码器（可选，约 {0} MB）：未装。手机合成跟不上播放（段与段之间卡顿）时，导入「GPT-SoVITS INT8 声码器」包（{1}）可快约一倍", TtsAssetStore.VITS_INT8_MB, TtsAssetStore.VITS_INT8_PACK),
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
                 val enOk = remember(st.ttsModelItems, st.importing) { vm.ttsEnReady() }
                 Text(if (enOk) tr("英文前端包：已装，可读英文和中英混合文本")

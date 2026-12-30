@@ -58,8 +58,8 @@ data class TtsUi(
     /** C2-19：GSV 首段切短先出；TTS 页边生成边播；正在流式播放；上次结果的真实首块（毫秒） */
     val leadChunk: Boolean = true,
     val streamPlay: Boolean = true,
-    /** GSV 语义 token 流式（实验，默认关，需要流式 VITS：vits_stream.onnx）；2026-12-30 起只在 debug / bench 包显示 */
-    val gsvStream: Boolean = false,
+    /** GSV：装了 INT8 SoVITS（vits_int8.onnx）时用它（默认开） */
+    val gsvVitsInt8: Boolean = true,
     /** 边生成边播的起播等待（[TtsStartHold]，默认开） */
     val holdStart: Boolean = true,
     val streaming: Boolean = false,
@@ -789,7 +789,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 gsvVoice = prefs.getString("ttsGsvVoice", "") ?: "",
                 m5Parallel = prefs.getBoolean("ttsM5Parallel", true),
                 leadChunk = prefs.getBoolean("ttsLeadChunk", true), streamPlay = prefs.getBoolean("ttsStreamPlay", true),
-                gsvStream = prefs.getBoolean("ttsGsvStream", false), holdStart = prefs.getBoolean("ttsHoldStart", true),
+                gsvVitsInt8 = prefs.getBoolean("ttsGsvVitsInt8", true), holdStart = prefs.getBoolean("ttsHoldStart", true),
                 cut = TtsText.Cut.of(prefs.getString("ttsCut", null)).id, pauseMs = prefs.getInt("ttsPauseMs", TtsText.PAUSE_MS)),
             qqAutoSend = prefs.getBoolean("qqAutoSend", false),
             // 默认外放：耳机通路已实测证伪（耳机麦收不到喇叭声）
@@ -5914,7 +5914,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (uris.isEmpty() || _state.value.importing) return
         if (_state.value.ttsBusy || TtsHub.busy) { _state.value = _state.value.copy(toast = tr("正在合成，完成后再导入")); return }
         val names = (TtsAssetStore.MODELS.keys + TtsAssetStore.SHARED_DATA + TtsAssetStore.ASSETS + TtsAssetStore.VOICE_MODELS +
-            TtsAssetStore.G2PW_FILES + TtsAssetStore.STREAM_MODELS + TtsAssetStore.EN_FILES).toSet()
+            TtsAssetStore.G2PW_FILES + TtsAssetStore.VITS_INT8_FILES + TtsAssetStore.EN_FILES).toSet()
         fun target(n: String): String? = when {
             n in names -> n
             Regex("^ref_[\\w]+\\.(refbin|txt)$").matches(n) -> "ref/$n"
@@ -7343,10 +7343,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             temperature = s.ttsTemperature, topK = s.ttsTopK, topP = s.ttsTopP, repetition = s.ttsRepetition,
             remote = s.ts.remote, m5Voice = s.ts.m5Voice, m5Parallel = s.ts.m5Parallel,
             leadChunk = s.ts.leadChunk, cut = TtsText.Cut.of(s.ts.cut), pauseMs = s.ts.pauseMs,
-            gsvStream = BuildConfig.DEBUG && s.ts.gsvStream, gsvStreamParallel = prefs.getBoolean("ttsGsvStreamPar", true),
-            gsvStreamFirst = prefs.getInt("ttsGsvStreamFirst", TtsHub.GSV_STREAM_FIRST),
             gsvPipeline = prefs.getBoolean("ttsGsvPipeline", true), gsvArThreads = prefs.getInt("ttsGsvArThreads", 0),
-            holdCapMs = if (s.ts.holdStart) TtsHub.HOLD_CAP_MS else 0,
+            gsvVitsInt8 = s.ts.gsvVitsInt8,
+            holdCapMs = if (s.ts.holdStart) TtsHub.HOLD_CAP_MAX_MS else 0,
         )
     }
 
@@ -7469,9 +7468,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(ts = _state.value.ts.copy(streamPlay = v))
     }
 
-    fun setTtsGsvStream(v: Boolean) {
-        prefs.edit().putBoolean("ttsGsvStream", v).apply()
-        _state.value = _state.value.copy(ts = _state.value.ts.copy(gsvStream = v))
+    fun setTtsGsvVitsInt8(v: Boolean) {
+        prefs.edit().putBoolean("ttsGsvVitsInt8", v).apply()
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(gsvVitsInt8 = v))
     }
 
     fun setTtsHoldStart(v: Boolean) {
@@ -7479,8 +7478,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(ts = _state.value.ts.copy(holdStart = v))
     }
 
-    /** 模型目录里有没有流式 VITS（GSV 语义 token 流式要用） */
-    fun gsvStreamModelsPresent(): Boolean = TtsEngine.STREAM_MODELS.all { TtsAssetStore.locate(ctx, it) != null }
+    /** 模型目录里有没有 INT8 SoVITS（gsv-vits-int8-model.zip） */
+    fun ttsVitsInt8Ready(): Boolean = TtsAssetStore.vitsInt8Ready(ctx)
 
     fun setTtsLeadChunk(v: Boolean) {
         prefs.edit().putBoolean("ttsLeadChunk", v).apply()

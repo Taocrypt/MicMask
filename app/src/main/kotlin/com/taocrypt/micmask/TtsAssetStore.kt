@@ -77,8 +77,15 @@ object TtsAssetStore {
     /** 建自定义音色用的两个可选模型（[GsvVoices]），不影响合成是否就绪 */
     val VOICE_MODELS = GsvVoices.MODELS
 
-    /** 可选：拆分的 vits（GSV 语义 token 流式，两个合计约 170 MB，有它们时不加载 vits.onnx） */
-    val STREAM_MODELS = TtsEngine.STREAM_MODELS
+    /**
+     * 可选：INT8 SoVITS（gsv-vits-int8-model.zip，约 140 MB，2026-12-30）。装了默认代替 vits.onnx（TTS 页可关），SoVITS 约快 2×（沙盒）。
+     */
+    val VITS_INT8_FILES = listOf(TtsEngine.VITS_INT8)
+    const val VITS_INT8_PACK = "gsv-vits-int8-model.zip"
+    const val VITS_INT8_MB = 140
+    fun vitsInt8Ready(ctx: Context): Boolean = locate(ctx, TtsEngine.VITS_INT8) != null
+    /** 旧版导入过的段内流式 vits_stream.onnx：不再加载，只在删除模型时一并删 */
+    private val LEGACY_FILES = listOf(TtsEngine.LEGACY_STREAM_VITS)
 
     /** 可选多音字模型（G2PW，约 152 MB）：装了中文多音字按整句上下文判读，没装用词典 */
     val G2PW_FILES = micmask.core.G2pw.FILES
@@ -87,7 +94,7 @@ object TtsAssetStore {
 
     /** 可删的大文件：六个模型 + 共享权重 + 建音色模型（文本前端和参考特征是小文件，自定义音色也留着） */
     private fun bigFiles(ctx: Context): List<File> =
-        candidateDirs(ctx).flatMap { d -> (MODELS.keys + SHARED_DATA + VOICE_MODELS + G2PW_FILES + STREAM_MODELS + EN_FILES).map { File(d, it) } }.filter { it.isFile }
+        candidateDirs(ctx).flatMap { d -> (MODELS.keys + SHARED_DATA + VOICE_MODELS + G2PW_FILES + VITS_INT8_FILES + LEGACY_FILES + EN_FILES).map { File(d, it) } }.filter { it.isFile }
     fun modelBytes(ctx: Context): Long = bigFiles(ctx).sumOf { it.length() }
     /** 删除合成模型，返回释放的字节数 */
     fun deleteModels(ctx: Context): Long {

@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 2026-12-30 段间断粮修复：逗号再切（[TtsText.capSegments]）、起播等待（[TtsStartHold]）、基准按提示开播的模拟 */
+/** 2026-12-30 段间断粮修复：逗号再切（[TtsText.capSegments]）、起播等待（[TtsStartHold]）、线程分配（[GsvThreads]）、播放断粮估计、基准按提示开播的模拟 */
 class TtsPipelineTest {
     private fun seg(t: String, p: Int) = TtsText.Segment(t, p)
 
@@ -37,34 +37,75 @@ class TtsPipelineTest {
         out.drop(1).forEach { assertTrue(it.text, TtsText.units(it.text) >= 6) }
     }
 
+    // 起播等待第二版（2026-12-30）：按测到的每字 AR / SoVITS 耗时把后面每段推一遍；期望值与 /workspace/work/gsvq8/hold_port.py 一致
     @Test fun holdSerialSlowPhone() {
-        // 串行，首段 10 字：AR 1.2 s + SoVITS 1.6 s，音频 1.9 s；后面还有 50 字、两处 120 ms 停顿 → 后面要约 15 s 合成、只有约 9.7 s 音频
-        val h = TtsStartHold(6000, pipelined = false)
-        val ms = h.update(elapsedMs = 3000, units = 10, audioMs = 1900, pauseAfterMs = 60, synthesized = true, arMs = 1200, vitsMs = 1600,
-            remUnits = 50, remPauseMs = 240)!!
-        assertEquals(3000L, ms)   // 差额远大于上限：等到开始后 6 s
-        assertEquals(280.0, h.synthMsPerUnit, 1e-9)
+        // 串行，首段 10 字：AR 1.2 s + SoVITS 1.6 s，音频 1.9 s；后面 25 + 25 字 → 段 3 约 18.1 s 才出来，要 11.3 s 才开播；预计总音频 11.6 s → 上限 6 s
+        val h = TtsStartHold(listOf(10, 25, 25), listOf(60L, 120L, 0L), pipelined = false)
+        assertEquals(3000L, h.update(0, elapsedMs = 3000, audioMs = 1900, synthesized = true, arMs = 1200, vitsMs = 1600))
+        assertEquals(6000L, h.lastCapMs)
+        assertEquals(120.0, h.arMsPerUnit, 1e-9); assertEquals(160.0, h.vitsMsPerUnit, 1e-9); assertEquals(190.0, h.audioMsPerUnit, 1e-9)
     }
 
-    @Test fun holdFastPhoneNoWait() {
-        val h = TtsStartHold(6000, pipelined = true)
-        // 并行、每字 0.12 s 合成、0.19 s 音频：现在播不会断
-        assertEquals(0L, h.update(1500, 10, 1900, 120, true, 800, 1000, 40, 360))
+    @Test fun holdPipelinedExactTimeline() {
+        // 段间并行：AR 第一段单独跑 900 ms（8 字）→ 并行时按 ×1.35 估；SoVITS 162.5 ms/字，音频 187.5 ms/字。
+        // 段 2 AR 约 3524 ms 出来、SoVITS 到约 6332 ms，前面只有 1620 ms 音频 → 最早约 4712 ms 开播 → 从 2300 ms 再等 2412 ms（没到 6 s 上限）
+        val h = TtsStartHold(listOf(8, 16, 16), listOf(120L, 120L, 0L), pipelined = true)
+        h.arDone(0, 900)
+        assertEquals(2412L, h.update(0, 2300, 1500, true, 900, 1300))
+        assertEquals(151.875, h.arMsPerUnit, 1e-9)
     }
 
-    @Test fun holdPartialAndExpiry() {
-        val h = TtsStartHold(6000, pipelined = true)
-        // 每字 max(1200,1600)·1.2/10 = 192 ms；剩 30 字 → 30·192·1.1 = 6336；可用 1900+60 + 30·190 + 120 = 7780 → 不等
-        assertEquals(0L, h.update(3000, 10, 1900, 60, true, 1200, 1600, 30, 120))
-        // 第二段送出：实际吞吐（5000−3000）/8 = 250 ms/字；剩 22 字 → 22·250·1.1 = 6050；可用 1960+1500+120 + 22·(3400/18) ≈ 7735 → 仍不等
-        assertEquals(0L, h.update(5000, 8, 1500, 120, true, 900, 1700, 22, 0))
+    @Test fun holdDeviceLogCappedAtTen() {
+        // f966502 真机那句（7 段）第一段送出时：已用 4969 ms，AR 段 1916 ms、SoVITS 3050 ms、音频 2240 ms。预计总音频约 29 s → 上限 10 s（旧版 6 s）
+        val h = TtsStartHold(listOf(9, 18, 17, 21, 6, 19, 23), listOf(120L, 120L, 300L, 120L, 300L, 120L, 0L), pipelined = true)
+        assertEquals(5031L, h.update(0, 4969, 2240, true, 1916, 3050))
+        assertEquals(TtsHub.HOLD_CAP_MAX_MS, h.lastCapMs)
         // 过了上限：不再提示
-        assertNull(h.update(6500, 10, 1800, 0, true, 1000, 2000, 12, 0))
+        assertNull(h.update(1, 10500, 3800, true, 3700, 4900))
+    }
+
+    @Test fun holdUsesArDoneAndFastPhoneNoWait() {
+        val a = TtsStartHold(listOf(10, 12, 12), listOf(120L, 120L, 0L), pipelined = true)
+        a.arDone(0, 800)
+        assertEquals(0L, a.update(0, 1500, 1900, true, 800, 1000))
+        val withAr = a.lastRemSynthMs
+        val b = TtsStartHold(listOf(10, 12, 12), listOf(120L, 120L, 0L), pipelined = true)
+        b.arDone(0, 800); b.arDone(1, 2000)   // 段 2 的 AR 已经出来：按真实时刻算，剩余合成更短
+        assertEquals(0L, b.update(0, 1500, 1900, true, 800, 1000))
+        assertTrue("${b.lastRemSynthMs} < $withAr", b.lastRemSynthMs < withAr)
+    }
+
+    @Test fun holdShortLeadThenLongSegmentWaits() {
+        // 首句短块后接 30 字长段：旧版按总量线性估计说「不用等」，其实段 2 要约 8 s 才出来（首块音频只有 1.9 s）
+        val h = TtsStartHold(listOf(10, 30), listOf(120L, 0L), pipelined = true)
+        assertEquals(4500L, h.update(0, 1500, 1900, true, 800, 1000))
+        // 下一段命中缓存就不用等
+        assertEquals(0L, TtsStartHold(listOf(10, 30), listOf(120L, 0L), pipelined = true, cached = listOf(false, true)).update(0, 1500, 1900, true, 800, 1000))
     }
 
     @Test fun holdNoEstimateFromCacheOnly() {
-        val h = TtsStartHold(6000, pipelined = false)
-        assertNull(h.update(10, 10, 1900, 120, false, 0, 0, 20, 0))
+        val h = TtsStartHold(listOf(10, 20), listOf(0L, 0L), pipelined = false)
+        assertNull(h.update(0, 10, 1900, false, 0, 0))
+    }
+
+    @Test fun gsvThreadSplit() {
+        // 8 核（SM8650 1+5+2）：段间并行 AR 2 + SoVITS 4（留出 2 个小核），串行两边都用 threads
+        assertEquals(2 to 4, GsvThreads.split(8, 4, pipelined = true))
+        assertEquals(2 to 4, GsvThreads.split(8, 6, pipelined = true))
+        assertEquals(4 to 4, GsvThreads.split(8, 4, pipelined = false))
+        assertEquals(2 to 4, GsvThreads.split(6, 4, pipelined = true))
+        assertEquals(1 to 3, GsvThreads.split(4, 4, pipelined = true))
+        assertEquals(1 to 1, GsvThreads.split(2, 4, pipelined = true))
+        // 用户 / 基准指定优先
+        assertEquals(4 to 4, GsvThreads.split(8, 4, pipelined = true, userAr = 4, userVits = 4))
+        assertEquals(3 to 3, GsvThreads.split(8, 4, pipelined = true, userAr = 3))
+    }
+
+    @Test fun streamPlayerUnderrunEstimate() {
+        // 开始等下一块时音轨里还剩 300 ms，等了 1000 ms → 断粮约 700 ms；来得及就是 0
+        assertEquals(700L, TtsStreamPlayer.underrunMs(300, 1000))
+        assertEquals(0L, TtsStreamPlayer.underrunMs(300, 200))
+        assertEquals(500L, TtsStreamPlayer.underrunMs(-5, 500))
     }
 
     @Test fun benchPlaybackHoldSimulation() {
