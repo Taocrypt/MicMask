@@ -16,6 +16,8 @@ internal object FileParamKeys {
         "setFileOverlap" to "file_overlap",
         "setFileFp32" to FileVcModels.PREF_FP32,
         "setFileNpuF0" to FileVcModels.PREF_NPU_F0,
+        "setFileF0" to FileVcModels.PREF_F0,
+        "setFileSepNpu" to FileVcModels.PREF_NPU_SEP,
         "setSvcSpk" to SvcModels.PREF_SPK,
         "setSvcNoise" to SvcModels.PREF_NOISE,
         "setSvcMix" to SvcModels.PREF_MIX,
@@ -26,6 +28,7 @@ internal object FileParamKeys {
         "setFileSepKeep" to MainViewModel.PREF_SEP_KEEP,
         "setFileSepVolV" to MainViewModel.PREF_SEP_VOL_V,
         "setFileSepVolA" to MainViewModel.PREF_SEP_VOL_A,
+        "setFileSepQuality" to VocalSepTier.PREF,
     )
 
     /** 文件页上不算「参数」的 setter：引擎、所选音色 / 模型，恢复默认不动 */

@@ -265,7 +265,7 @@ object QnnRmvpe {
             val nNodes = try { writeHead(src, t, headF, dataF) } catch (e: Throwable) { headF.delete(); dataF.delete(); return bad("写图失败", e) }
             L.i("骁龙 NPU 音高$tag：已写出 ${headF.name}（$nNodes 个节点，权重 ${dataF.length() shr 20} MB，${(System.nanoTime() - t0) / 1_000_000}ms）")
             val tmp = File(ctx.path + ".tmp"); tmp.delete()
-            try { env.createSession(headF.absolutePath, opts(dir, tmp)).close() } catch (e: Throwable) {
+            try { QnnShim.locked(null, "骁龙 NPU 音高编译") { env.createSession(headF.absolutePath, opts(dir, tmp)).close() } } catch (e: Throwable) {
                 tmp.delete(); headF.delete(); dataF.delete(); return bad("生成 QNN 上下文失败（$soc）", e)
             }
             if (!tmp.isFile || tmp.length() == 0L || !tmp.renameTo(ctx)) { tmp.delete(); headF.delete(); dataF.delete(); return bad("没生成 QNN 上下文文件") }
@@ -278,7 +278,7 @@ object QnnRmvpe {
         }
         val tail = try { mkTail(tailF) } catch (e: Throwable) { tailF.delete(); return bad("尾段（GRU）建会话失败", e) }
         val t1 = System.nanoTime()
-        val head = try { env.createSession(ctx.absolutePath, opts(dir, null)) } catch (e: Throwable) {
+        val head = try { QnnShim.locked(null, "骁龙 NPU 音高加载") { env.createSession(ctx.absolutePath, opts(dir, null)) } } catch (e: Throwable) {
             closeTail(tail); L.e("骁龙 NPU 音高$tag：从缓存加载失败，删缓存下次重建", e); ctx.delete(); dataF.delete(); return null
         }
         val loadMs = (System.nanoTime() - t1) / 1_000_000

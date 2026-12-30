@@ -30,7 +30,7 @@ class KxSlot(
     fun state(): KxInst {
         val i = KxInst(pgm, mc)
         i.conns.putAll(conns)
-        if (guid == KxPlugins.FXBUS) for (c in i.code.indices) i.code[c] = intArrayOf(0, 0x2040, 0x2040, 0x2040, 0x2040)
+        if (guid == KxPlugins.FXBUS && mc.source != KxRack.FXBUS_GEN) for (c in i.code.indices) i.code[c] = intArrayOf(0, 0x2040, 0x2040, 0x2040, 0x2040)
         runCatching { def?.apply(i, params) }
         i.mode = mode
         return i
@@ -43,6 +43,16 @@ class KxRack(var name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
     companion object {
         const val OK = 0; const val APPROX = 1; const val SKIP = 2
         const val SKIP_NOTE = "未找到该插件的源码，已按直通旁路"
+        /**
+         * batch33：FXBus 的输出就是物理 FX 总线。以前把它的唯一一条（无效）指令清零、输出寄存器从不写入，接在 FXBus 输出上的插件永远读到 0。
+         * 现在给被引用的每个输出生成一条「输出 = KX_FX(k)」（ACC3 out, 0, KX_FX(k), 0），运行时拷贝，旁路 / 静音时按原生规则清零（伴奏「直通」时见 [KxBp]）。
+         */
+        const val FXBUS_GEN = "batch33-fxbus"
+        fun fxbusMc(m: KxMicrocode, used: Set<Int>?): KxMicrocode {
+            val outs = m.outputs.filter { (used == null || it.num in used) && it.num - 0x8000 in 0 until 0x40 }
+            val code = outs.map { intArrayOf(KxConst.ACC3, it.num, KxConst.C_0, KxConst.KX_FX(it.num - 0x8000), KxConst.C_0) }
+            return KxMicrocode(m.guid, m.name, m.itram, m.xtram, FXBUS_GEN, m.copyright, m.regs, code)
+        }
         const val VARIANT_NOTE = "该插件与已知版本的输入不符（连了微码里没有的输入），参数布局无法确认，已按直通旁路"
 
         /** 从 .kx 文档建机架（lib = 微码表） */
@@ -53,7 +63,7 @@ class KxRack(var name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
             for (p in pgms) for (s in p.conns.values) if (s.pgm >= 0) usedOut.getOrPut(s.pgm) { sortedSetOf() } += s.num
             val slots = pgms.map { p ->
                 val def = KxPlugins.def(p.guid, lib)
-                val mc = def?.microcode(lib)
+                val mc = def?.microcode(lib)?.let { m -> if (p.guid.lowercase() == KxPlugins.FXBUS) fxbusMc(m, usedOut[p.id] ?: emptySet()) else m }
                 val mode0 = when { p.flag and 4 != 0 -> 1; p.flag and 2 == 0 -> 2; else -> 0 }
                 if (def == null || mc == null) {
                     val ins = p.conns.keys.filter { it in 0x4000..0x7fff }.sorted()
@@ -106,7 +116,8 @@ class KxRack(var name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
 
     fun slot(pgm: Int) = slots.firstOrNull { it.pgm == pgm }
 
-    fun compile(): KxCompiled = KxCompiler.compile(slots.map { it.state() }, outSel)
+    /** [accDirect]：伴奏「直通」（batch33 B，见 [KxBp]） */
+    fun compile(accDirect: Boolean = false): KxCompiled = KxCompiler.compile(slots.map { it.state() }, outSel, accDirect)
 
     fun toJson(): String {
         val a = JSONArray()
@@ -125,8 +136,8 @@ class KxRack(var name: String, val slots: List<KxSlot>, var outSel: Int = 0) {
 }
 
 /** 运行中的机架：持有编译结果与每个插件的上一次状态，参数变化 → 引擎命令 */
-class KxLive(val rack: KxRack) {
-    val compiled: KxCompiled = rack.compile()
+class KxLive(val rack: KxRack, val accDirect: Boolean = false) {
+    val compiled: KxCompiled = rack.compile(accDirect)
     private val last = rack.slots.map { it.state() }.toMutableList()
 
     /** 改一个参数，返回要下发的命令（空 = 没变化） */

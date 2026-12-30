@@ -21,6 +21,8 @@ class HubCheck(val each: DoubleArray, val block: Int = 50) {
      */
     var x: FloatArray? = null
     var padSec: Double = 0.0
+    /** feat/qnn-shim：整段对 CPU 的 SNR（dB，10·log10(Σref² / Σ(ref−got)²)，按共同帧），[of] 算；只用于日志 */
+    var snr: Double? = null
 
     /** 最差 [k] 帧（从低到高）：帧号、余弦、在送入音频里的时间（帧 × 20 ms），有 [padSec] 时再写减去静音后的时间，有 [x] 时写响度 dBFS */
     fun worst(k: Int = 3): List<Int> = each.indices.sortedBy { each[it] }.take(k)
@@ -50,7 +52,9 @@ class HubCheck(val each: DoubleArray, val block: Int = 50) {
         }
         fun of(ref: Array<FloatArray>, got: Array<FloatArray>, block: Int = 50): HubCheck {
             val n = minOf(ref.size, got.size)
-            return HubCheck(DoubleArray(n) { cos(ref[it], got[it]) }, block)
+            var sig = 0.0; var err = 0.0
+            for (i in 0 until n) { val a = ref[i]; val b = got[i]; for (j in 0 until minOf(a.size, b.size)) { val r = a[j].toDouble(); val d = r - b[j]; sig += r * r; err += d * d } }
+            return HubCheck(DoubleArray(n) { cos(ref[it], got[it]) }, block).also { it.snr = if (err <= 0.0) 200.0 else 10 * kotlin.math.log10(sig / err) }
         }
     }
 }

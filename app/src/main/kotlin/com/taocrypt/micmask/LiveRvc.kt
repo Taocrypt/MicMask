@@ -8,6 +8,8 @@ import android.content.Context
 import com.taocrypt.micmask.inject.OverrunGuard
 import micmask.core.Fcpe
 import micmask.core.FcpeMel
+import micmask.core.AstraF0
+import micmask.core.AstraMel
 import com.taocrypt.micmask.OrtLoad.closeOwned
 import micmask.core.BenchmarkSpeech
 import micmask.core.CaptureWindow
@@ -128,7 +130,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     @Volatile private var ph0Now = 0f
     private fun open(n: String): Any? {
         val f = open0(n)
-        if (!phaseLock || f !is File || n == ModelStore.HUBERT || n == ModelStore.RMVPE || n == ModelStore.FCPE) return f
+        if (!phaseLock || f !is File || n == ModelStore.HUBERT || n == ModelStore.RMVPE || n == ModelStore.FCPE || n == ModelStore.ASTRAF0) return f
         // 只改写合成器 ONNX：检索索引（*_stream_index.bin）等非 .onnx 文件原样返回（以前每次启动都报 wire 6 并重读整文件）
         if (!f.name.endsWith(".onnx", ignoreCase = true)) return f
         return PhaseLock.prepare(f) ?: f
@@ -217,6 +219,35 @@ class LiveRvc(private val open0: (String) -> Any?) {
         const val SYN_THREADS = 4
         /** setVocoder 位域：低 2 位声码器、4 = HuBERT NPU、8 = 音高 FCPE（alpha.27）、16 = NEON 合并计算（PR #3 原为 8，合并时让给 FCPE） */
         const val FCPE_FLAG = 8
+        /** setVocoder 位域 32 = 音高 AstraF0（KdaiP/AstraF0，CPU fp32；8 / 16 已占）。和 FCPE 位同时置位时按 AstraF0 */
+        const val ASTRA_FLAG = 32
+        /** 音高算法种类：0 = RMVPE，1 = FCPE，2 = AstraF0 */
+        const val F0_RMVPE = 0
+        const val F0_FCPE = 1
+        const val F0_ASTRA = 2
+        fun f0KindOf(v: Int) = if (v and ASTRA_FLAG != 0) F0_ASTRA else if (v and FCPE_FLAG != 0) F0_FCPE else F0_RMVPE
+        fun f0FlagOf(kind: Int) = when (kind) { F0_ASTRA -> ASTRA_FLAG; F0_FCPE -> FCPE_FLAG; else -> 0 }
+        fun f0Label(kind: Int) = when (kind) { F0_ASTRA -> "AstraF0"; F0_FCPE -> "FCPE"; else -> "RMVPE" }
+        /**
+         * 音高热切换后改写档位说明：去掉旧的「 · 音高 X」，非 RMVPE 时接在「初筛估算负载 N%（· 串行）」后面；
+         * 「特征 Nms」换成新的特征合计，负载按说明里的合成耗时重算（[featMs] ≤ 0 时不动耗时和负载）。纯字符串，单测 F0RelabelTest
+         */
+        fun relabelF0(sum: String, kind: Int, featMs: Long, blockMs: Int, serial: Boolean): String {
+            var s = sum.replace(Regex(" · 音高 (FCPE|AstraF0|RMVPE)"), "")
+            if (featMs > 0) {
+                s = s.replace(Regex("特征 \\d+ms"), "特征 ${featMs}ms")
+                val syn = Regex("合成 (\\d+)ms").find(s)?.groupValues?.get(1)?.toLongOrNull()
+                if (syn != null && blockMs > 0) {
+                    val load = "%.0f".format((if (serial) syn + featMs else maxOf(syn, featMs)) * 100.0 / blockMs)
+                    s = s.replace(Regex("初筛估算负载 \\d+%"), "初筛估算负载 $load%")
+                }
+            }
+            if (kind == F0_RMVPE) return s
+            val m = Regex("初筛估算负载 \\d+%( · 串行)?").find(s) ?: return s
+            return s.substring(0, m.range.last + 1) + " · 音高 ${f0Label(kind)}" + s.substring(m.range.last + 1)
+        }
+        /** 音高算法位（FCPE / AstraF0）：变声中直接热切换，不算进测速配置 */
+        const val F0_FLAGS = FCPE_FLAG or ASTRA_FLAG
         /** 延迟高反馈 12-21：声码器设为 NPU 但 NPU 声码器不可用时，档位说明末尾的标记（延迟自检据此不把「换手机」排第一） */
         const val NPU_VOC_FAIL_NOTE = NpuVocFallback.NOTE
         /** 共振峰算法（formantAlgo）：0 = PSOLA（默认），1 = 真包络 warp（实验） */
@@ -233,6 +264,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         /** MeanVC2 高频补全下发值（TX_LIVE_TUNE）的日志名 */
         fun bweModeLabel(m: Int) = when (m) { 0 -> "关"; 1 -> "自动"; 2 -> "LavaSR"; 3 -> "NovaSR"; else -> "未下发（旧版 App）" }
         const val FUSED_NEON_FLAG = 16
+        /** feat/qnn-shim：「HuBERT NPU 关激活融合」实验开关（setVocoder 的值再加 64）：HuBERT 首次编译 QNN 时经垫片加 HTP 图配置 15=0（[QnnShim]） */
+        const val HUB_NOFUSE_FLAG = 64
         val NETG_FILES = ModelStore.LIVE_NETG_ALL
         const val SR = 48000
         const val T = 100                 // 流式窗口帧数（10 ms/帧）
@@ -269,15 +302,15 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     private val env = OrtEnvironment.getEnvironment()
     private var hubert: OrtSession? = null
-    /** 音高会话：RMVPE（默认）或 FCPE（2.1.1-alpha.27，可选）；[kind] 0=RMVPE 1=FCPE。会话和种类放一起，热切换时一次换掉 */
-    private class F0(val s: OrtSession, val kind: Int) { val name get() = if (kind == 1) "FCPE" else "RMVPE" }
+    /** 音高会话：RMVPE（默认）、FCPE（2.1.1-alpha.27，可选）或 AstraF0（可选，CPU fp32）；[kind] 见 [F0_RMVPE] / [F0_FCPE] / [F0_ASTRA]。会话和种类放一起，热切换时一次换掉 */
+    private class F0(val s: OrtSession, val kind: Int) { val name get() = f0Label(kind) }
     @Volatile private var f0: F0? = null
-    /** 想用的音高算法（setVocoder 的第 4 位，值 8 = FCPE）；上次按它加载过的（FCPE 缺失 / 失败退回 RMVPE 时不反复重试） */
+    /** 想用的音高算法（setVocoder 的 8 = FCPE、32 = AstraF0）；上次按它加载过的（FCPE 缺失 / 失败退回 RMVPE 时不反复重试） */
     @Volatile var f0Want = 0; private set
     @Volatile private var f0Tried = -1
     /** 上次测速里音高那一段的耗时（热切换算法时据此更新特征合计） */
     @Volatile private var f0Ms = 0L
-    private val f0Tag get() = if (f0?.kind == 1) " f0=FCPE" else ""
+    private val f0Tag get() = f0?.kind?.takeIf { it != F0_RMVPE }?.let { " f0=${f0Label(it)}" } ?: ""
     private var netG: OrtSession? = null
     /** 拆分声码器通路（ORT 前半图 + NEON fp16 或 NPU 跑 dec），owner = 它所属的整图会话 */
     private class VocPath(val owner: OrtSession, val pre: OrtSession, val split: NeonVocoder.Split, val desc: String, val kind: String,
@@ -412,6 +445,14 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private var backendTrial: RvcScheduleTrial? = RvcScheduleTrial()
     @Volatile private var useResidentOrt = false
     private val affinity = CpuPin()
+    /** r303 方案二 P0：推理两段线程（CpuPin.stageTids）当前在哪个核上，形如「1234@cpu6/1240@cpu7」；没有在跑的为空 */
+    fun stageCpus(): String = affinity.stageTids.joinToString("/") { tid ->
+        "$tid@cpu" + com.taocrypt.micmask.inject.CpuGroup.lastCpu(runCatching { java.io.File("/proc/self/task/$tid/stat").readText() }.getOrNull())
+    }
+    /** r303：加载时的允许核数（CpuPin 布局，变了只记日志、不重绑） */
+    fun pinAllowed(): List<Int> = affinity.layout.allowed
+    /** r303b 第 5 项：当前测速配置记录的测速时允许核数（没有测速配置 / 旧配置没记录 → null） */
+    fun profileCalCpus(): Int? = profile?.calCpus?.size
     @Volatile private var profile: RvcProfile? = null
     @Volatile private var measuredStartRejected = false
     private var quick: RvcQuick? = null
@@ -524,7 +565,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         profile = config
         // Compatibility models use the selected block size when cropping their full-length output.
         tier = when (config.blockMs) { 250 -> 3; 300 -> 1; else -> 2 }
-        setVocoder((if (config.backend == "NEON") 2 else 1) or (if (fusedNeon) FUSED_NEON_FLAG else 0) or (if (f0Want == 1) FCPE_FLAG else 0))
+        setVocoder((if (config.backend == "NEON") 2 else 1) or (if (fusedNeon) FUSED_NEON_FLAG else 0) or f0FlagOf(f0Want))
     }
 
     fun quickTrial(): RvcQuick {
@@ -545,7 +586,20 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     private fun effThreads() {
         baseSerial = false
-        profile?.let { effF = it.featThreads; effS = it.synThreads; serial = it.serial; return }
+        profile?.let {
+            effF = it.featThreads; effS = it.synThreads; serial = it.serial
+            // r303 方案二：允许核比全部核少一半以上（推理进程落在受限 cpuset）时按允许核截断测速配置的线程数
+            val allowed = CpuPin.topology().allowed.size
+            val all = com.taocrypt.micmask.inject.CpuGroup.parseCpus(runCatching { java.io.File("/sys/devices/system/cpu/possible").readText() }.getOrNull())?.size
+                ?: Runtime.getRuntime().availableProcessors()
+            // r303b 第 5 项：和测速时的允许核数比（旧配置没有记录 → 全部核数）
+            val ref = com.taocrypt.micmask.inject.CpuGroup.refCount(it.calCpus?.size, all)
+            com.taocrypt.micmask.inject.CpuGroup.truncThreads(effF, effS, serial, allowed, ref)?.let { (f, sy) ->
+                L.w("线程：允许核只有 $allowed 个（测速时 ${it.calCpus?.size?.toString() ?: "未记录，按全部 $all"} 个，推理进程 cpuset 受限），测速配置 $effF/$effS${if (serial) " 串行" else " 并行"} 截断为 $f/$sy")
+                effF = f; effS = sy
+            }
+            return
+        }
         effF = featThreads; effS = synThreads; serial = false
         if (pinCores.isNotEmpty()) {
             val n = pinCores.size
@@ -634,15 +688,23 @@ class LiveRvc(private val open0: (String) -> Any?) {
         val backend = v and 3
         val hubNpu = v and 4 != 0
         val fused = rvcCanUseNeon(backend) && (v and FUSED_NEON_FLAG) != 0
-        val changed = backend != vocoder || hubNpu != hubWant || fused != fusedNeon
+        val noFuse = v and HUB_NOFUSE_FLAG != 0
+        // 关激活融合只在 HuBERT 用 NPU 时有意义：开关变了且 HuBERT 用 NPU 才重新加载
+        val changed = backend != vocoder || hubNpu != hubWant || fused != fusedNeon || (hubNpu && noFuse != QnnShim.hubNoFuse)
         vocoder = backend; hubWant = hubNpu; fusedNeon = fused
-        // 第 4 位（值 8 = FCPE_FLAG）= 音高用 FCPE。只换音高会话（后台加载、在特征线程上换），不重载 HuBERT / 合成器
-        setPitch(v and FCPE_FLAG != 0)
+        // 进程级开关（QnnShim.hubNoFuse）只在这次要 HuBERT 上 NPU 时跟着改：别的调用（如只用 ORT 的临时引擎）不带这一位，不能把它清掉
+        if (hubNpu) {
+            if (noFuse != QnnShim.hubNoFuse) L.i("HuBERT NPU 关激活融合（实验）→ ${if (noFuse) "开" else "关"}")
+            QnnShim.hubNoFuse = noFuse
+        }
+        // 8 = FCPE_FLAG 音高用 FCPE，32 = ASTRA_FLAG 音高用 AstraF0。只换音高会话（后台加载、在特征线程上换），不重载 HuBERT / 合成器
+        setPitchKind(f0KindOf(v))
         return changed
     }
     /** 音高算法（alpha.27）：与声码器/测速配置无关，变声中热切换 */
-    fun setPitch(fcpe: Boolean) {
-        val fk = if (fcpe) 1 else 0
+    fun setPitch(fcpe: Boolean) = setPitchKind(if (fcpe) F0_FCPE else F0_RMVPE)
+    /** [fk] 见 [F0_RMVPE] / [F0_FCPE] / [F0_ASTRA] */
+    fun setPitchKind(fk: Int) {
         // a16fix：引擎正在 release 时只记下想要的算法，不再起热切换（新引擎按 f0Want 加载）
         if (fk != f0Want) { f0Want = fk; if (f0 != null && !retiring) swapF0Async() }
     }
@@ -793,6 +855,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private val streamMel = Mel.Sliding()
     private val streamFcpe = FcpeMel.Sliding()
     private var lastFcpeEnd = 0L
+    private val streamAstra = AstraMel.Sliding()
+    private var lastAstraEnd = 0L
     private val fadeIn = FloatArray(XF_FR * UPP) { i -> (0.5 - 0.5 * cos(PI * (i + 0.5) / (XF_FR * UPP))).toFloat() }
     /** SOLA 拼接状态（合成线程独占）：锚点偏移 + 30 ms 淡化曲线 */
     private val solaSplice = micmask.core.Sola(SOLA_SEARCH, SOLA_FADE, SR)
@@ -804,7 +868,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private fun pickKey() = (NETG_FILES + listOf(ModelStore.HUBERT, ModelStore.RMVPE, ModelStore.LIVE_INDEX)).joinToString(",") { n ->
         "$n:" + ((open(n) as? File)?.let { "${it.absolutePath}/${it.length()}@${it.lastModified()}" } ?: "-")
     } + "|v4/${android.os.Build.FINGERPRINT}/${env.version}/${CpuPin.topology().key}" +
-        "|t$tier f$effF s$effS serial=$serial voc=$vocoder fused=$fusedNeon hub=$hubWant pl=$phaseLock" + (if (f0Want == 1) "|fcpe" else "")
+        "|t$tier f$effF s$effS serial=$serial voc=$vocoder fused=$fusedNeon hub=$hubWant pl=$phaseLock" + (if (f0Want != F0_RMVPE) "|" + f0Label(f0Want).lowercase() else "")
 
     private fun pickRows() = pickCache?.takeIf { it.isFile && it.length() <= 256 * 1024 }
         ?.readLines()?.chunked(4).orEmpty().filter { it.size == 4 }
@@ -947,7 +1011,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         fun load(label: String, n: String): OrtSession {
             onLog("加载 $label …")
             val f = need(n); val t = System.nanoTime()
-            val feature = n == ModelStore.HUBERT || n == ModelStore.RMVPE || n == ModelStore.FCPE
+            val feature = n == ModelStore.HUBERT || n == ModelStore.RMVPE || n == ModelStore.FCPE || n == ModelStore.ASTRAF0
             val th = if (feature) effF else effS
             val create = { when (f) {
                 is File -> OrtLoad.create(env, f) { sessionOptions(th, feature) }
@@ -1012,7 +1076,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             // 音高算法变了（且这个选择还没试过）：只换音高会话，特征重新测速（alpha.27）
             // a16fix：加载线程和音高热切换都会换 f0，先等在路上的热切换做完
             quiesceF0Swap().let { if (it > 0) L.i("live 加载：先等音高热切换做完 ${it}ms") }
-            if (f0 != null && f0Tried != f0Want) { L.i("live 音高算法 → ${if (f0Want == 1) "FCPE" else "RMVPE"}，重新加载音高模型"); runCatching { f0?.s?.closeOwned() }; f0 = null; benchFeatMs = 0 }
+            if (f0 != null && f0Tried != f0Want) { L.i("live 音高算法 → ${f0Label(f0Want)}，重新加载音高模型"); runCatching { f0?.s?.closeOwned() }; f0 = null; benchFeatMs = 0 }
             val featWarm = reusedFeatures && f0 != null && benchFeatMs > 0 && !force
             if (f0 == null) { f0Tried = f0Want; f0 = openF0(f0Want) { l, n -> load(l, n) } }
             onLog("预热特征模型 …")
@@ -1249,7 +1313,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
         firstSpeechBenchMs = if (featMs > 0 && synMs > 0) featMs + synMs else 0L
         val tier = if (BLOCK <= 25) "高级" else if (BLOCK <= 30) "标准" else "省电"
-        benchSummary = (if (compatOf(netG!!) != null) "兼容模式·" else "") + "${tier}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote$vocFailMark" +
+        benchSummary = (if (compatOf(netG!!) != null) "兼容模式·" else "") + "${tier}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${f0?.kind?.takeIf { it != F0_RMVPE }?.let { " · 音高 ${f0Label(it)}" } ?: ""}$vocNote$vocFailMark" +
             (if (hubNpuNote.isEmpty()) "" else " · $hubNpuNote") + (if (resume) " · 沿用本次降档" else "")
         L.i("live 选用 ${pick.name} → $benchSummary")
         // phone15：第三段 fail = 有拆分通路（NPU/NEON）不是「更慢」而是「试跑出错」（如 QNN 6031/6033，NPU 被占用或上下文没释放）。
@@ -1550,7 +1614,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         startT = System.nanoTime(); synchronized(trouble) { trouble.clear() }
         // 上次运行高级 0.25s 跟不上退回了标准：重新开始时恢复
         if ((tier == 3 || autoCut) && LEN == 35 && CUT == 0 && netG != null) { CUT = 5; L.i("live 高级 0.25s：恢复每步 ${BLOCK * 10}ms"); onConfig?.invoke(BLOCK * 10) }
-        lastFcpeEnd = 0L; streamFcpe.reset()
+        lastFcpeEnd = 0L; streamFcpe.reset(); lastAstraEnd = 0L; streamAstra.reset()
         history.clear(); gtIn.reset(); fresh = 0; sinceSub = 0; pulledTotal = 0; dnFresh = true; tgIn.reset(); tgOut.reset(); prevTail = null; solaSplice.reset(); pauseCtx.reset(); fenv.reset(); fenvLatMs = 0; df3?.reset(); df3Was = false; df3LatMs = 0; synchronized(stFenv) { stFenv.clear() }; dropped = 0; gated = 0; blkSeq = 0; synchronized(this) { wWork.clear(); wFeat.clear(); wSyn.clear(); wLag.clear(); stFeat.clear(); stSyn.clear(); stLag.clear(); stPre.clear(); stDec.clear(); nBlocks = 0; nOver = 0
             stQueue.clear(); stWait.clear(); stLagIn.clear(); stCapDrops = 0; stCapMs = 0; capDrops = 0; capDroppedSamples = 0
             stSilMs = 0; silenceTrimmedSamples = 0; admitDrops = 0; wAdm.clear(); twDrop0 = 0; twGated0 = 0 }
@@ -2044,7 +2108,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
     private fun hotSummary(synMs: Long, compat: Boolean, vocNote: String): String {
         val featMs = benchFeatMs
         val tn = if (BLOCK <= 25) "高级" else if (BLOCK <= 30) "标准" else "省电"
-        return (if (compat) "兼容模式·" else "") + "${tn}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${if (f0?.kind == 1) " · 音高 FCPE" else ""}$vocNote$vocFailMark"
+        return (if (compat) "兼容模式·" else "") + "${tn}档：每步 ${BLOCK * 10}ms · 特征 ${featMs}ms · 合成 ${synMs}ms · 初筛估算负载 ${"%.0f".format((if (serial) synMs + featMs else maxOf(synMs, featMs)) * 100.0 / (BLOCK * 10))}%${if (serial) " · 串行" else ""}${f0?.kind?.takeIf { it != F0_RMVPE }?.let { " · 音高 ${f0Label(it)}" } ?: ""}$vocNote$vocFailMark"
     }
 
     fun stop() {
@@ -2658,7 +2722,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
             for (k in 0 until maxRuns) {
                 val a = System.nanoTime(); runHubert(z); val b = System.nanoTime(); runF0(z); val c = System.nanoTime()
                 val h = (b - a) / 1_000_000; val r = (c - b) / 1_000_000
-                parts += "hubert=${h} ${if (f0?.kind == 1) "fcpe" else "rmvpe"}=${r}ms"
+                parts += "hubert=${h} ${f0Label(f0?.kind ?: F0_RMVPE).lowercase()}=${r}ms"
                 lastFeatT = c
                 if (benchFeatMs > 0 && h + r <= benchFeatMs * 3 / 2) break
             }
@@ -2926,7 +2990,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
         }
     }
 
-    /** RMVPE 最近一次解码的逐帧 salience 峰值（runRmvpe 写、特征线程读；FCPE 时 [rmConfN] = 0） */
+    /** RMVPE 最近一次解码的逐帧 salience 峰值（runRmvpe 写、特征线程读；FCPE / AstraF0 时 [rmConfN] = 0） */
     private var rmConf = FloatArray(0)
     private var rmConfN = 0
     /** 置信度门控的跨块参考音高（特征线程独占） */
@@ -2934,7 +2998,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
 
     /** F0 后处理（特征线程，原地改 [f0All]，在取 f0[i] = f0All[i+1] 之前做，整窗处理以便看到块边界两侧） */
     private fun cleanF0(f0All: FloatArray, id: Long, trace: Boolean) {
-        val st = if (rmConfN == f0All.size) micmask.core.F0Cleanup.rmvpe(f0All, rmConf, f0Gate) else micmask.core.F0Cleanup.fcpe(f0All)
+        // AstraF0 走 FCPE 那条：不做置信度门控（门限按 RMVPE salience 标定），只桥接 + 清八度毛刺
+        val st = if (rmConfN == f0All.size) micmask.core.F0Cleanup.rmvpe(f0All, rmConf, f0Gate)
+            else if (f0?.kind == F0_ASTRA) micmask.core.F0Cleanup.astraF0(f0All) else micmask.core.F0Cleanup.fcpe(f0All)
         if (trace && (st.gated or st.bridged or st.despiked) != 0)
             L.m("live 块#$id F0 后处理：门控 ${st.gated} 桥接 ${st.bridged} 去毛刺 ${st.despiked} 帧")
     }
@@ -2945,15 +3011,27 @@ class LiveRvc(private val open0: (String) -> Any?) {
         return rmConf
     }
 
-    /** 音高：按当前音高会话走 RMVPE 或 FCPE，输出同为 100 帧/秒的 f0（Hz，0 = 清音），1.02 s 窗口 103 帧 */
+    /** 音高：按当前音高会话走 RMVPE / FCPE / AstraF0，输出同为 100 帧/秒的 f0（Hz，0 = 清音），1.02 s 窗口 103 帧 */
     private fun runF0(x16: FloatArray, advance: Int = 0, captureEnd: Long? = null, liveBlockMs: Int = 0): FloatArray {
         val p = f0!!
-        return if (p.kind == 1) runFcpe(p.s, x16, captureEnd) else runRmvpe(p.s, x16, advance, liveBlockMs)
+        return when (p.kind) {
+            F0_FCPE -> runFcpe(p.s, x16, captureEnd)
+            F0_ASTRA -> runAstra(p.s, x16, captureEnd)
+            else -> runRmvpe(p.s, x16, advance, liveBlockMs)
+        }
     }
 
-    /** 加载音高会话：要 FCPE 但文件缺失或加载失败时退回 RMVPE 并记警告 */
+    /** 加载音高会话：要 FCPE / AstraF0 但文件缺失或加载失败时退回 RMVPE 并记警告 */
     private fun openF0(want: Int, mk: (String, String) -> OrtSession): F0 {
-        if (want == 1) {
+        if (want == F0_ASTRA) {
+            val r = runCatching {
+                if (open(ModelStore.ASTRAF0) == null) throw IllegalStateException("没有 ${ModelStore.ASTRAF0}（未下载，或下载后还没重新开始变声）")
+                mk("AstraF0", ModelStore.ASTRAF0)
+            }
+            r.getOrNull()?.let { return F0(it, F0_ASTRA) }
+            L.w("live AstraF0 不可用（${r.exceptionOrNull()?.message ?: r.exceptionOrNull()?.javaClass?.simpleName}），用 RMVPE")
+        }
+        if (want == F0_FCPE) {
             val r = runCatching {
                 if (open(ModelStore.FCPE) == null) throw IllegalStateException("没有 ${ModelStore.FCPE}（未下载，或下载后还没重新开始变声）")
                 mk("FCPE", ModelStore.FCPE)
@@ -2986,7 +3064,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
                         // a16fix：retiring 在 release 的特征线程栅栏之前置位，所以栅栏之后才跑到这里的任务一定看得到它
                         if (retiring || hubert == null || want != f0Want) {
                             runCatching { nf.s.closeOwned() }
-                            if (retiring) L.i("live 音高算法热切换取消：引擎正在释放（新引擎按 ${if (want == 1) "FCPE" else "RMVPE"} 加载）")
+                            if (retiring) L.i("live 音高算法热切换取消：引擎正在释放（新引擎按 ${f0Label(want)} 加载）")
                             return@execute
                         }
                         val old = f0
@@ -3000,11 +3078,13 @@ class LiveRvc(private val open0: (String) -> Any?) {
                             if (benchFeatMs > 0) benchFeatMs = (benchFeatMs - f0Ms + ms).coerceAtLeast(1)
                             f0Ms = ms
                             L.i("live 音高算法热切换 → ${nf.name}：用时 ${(System.nanoTime() - t0) / 1_000_000}ms，音高 ${ms}ms，特征合计≈${benchFeatMs}ms")
+                            // 12-28 用户反馈：热切换后档位说明里「音高 X」和特征耗时不跟着变，这里按新算法改写
+                            benchSummary = relabelF0(benchSummary, want, benchFeatMs, BLOCK * 10, serial)
                         }.onFailure { L.e("live 音高算法热切换后测速失败", it) }
                         }
                 } catch (_: java.util.concurrent.RejectedExecutionException) {
                     runCatching { nf.s.closeOwned() }   // 引擎已释放：新会话没人用
-                    L.i("live 音高算法热切换取消：引擎已释放（新引擎按 ${if (want == 1) "FCPE" else "RMVPE"} 加载）")
+                    L.i("live 音高算法热切换取消：引擎已释放（新引擎按 ${f0Label(want)} 加载）")
                 }
             } catch (t: Throwable) {
                 made?.let { m -> if (f0 !== m) runCatching { m.s.closeOwned() } }
@@ -3034,6 +3114,31 @@ class LiveRvc(private val open0: (String) -> Any?) {
                 val all = FloatArray(tt * d); o.floatBuffer.get(all)
                 rmConfN = 0
                 return Fcpe.decode(all, tt)
+            }
+        }
+    }
+
+    /** AstraF0：Slaney log-mel（20–8000 Hz，居中）[1,128,T] → 概率 [1,T,360] → ±4 加权（阈值 0.06）；CPU fp32，不走 NPU */
+    private fun runAstra(s: OrtSession, x16: FloatArray, captureEnd: Long?): FloatArray {
+        val mel = if (captureEnd != null && BLOCK == 30 && CpuPin.qualcomm) {
+            val delta = captureEnd - lastAstraEnd
+            val shift = if (lastAstraEnd > 0 && delta in 1 until WIN48.toLong() && delta % 3L == 0L)
+                (delta / 3L).toInt() else 0
+            lastAstraEnd = captureEnd
+            streamAstra.borrowLogMel(x16, shift)
+        } else {
+            if (captureEnd != null) lastAstraEnd = 0L
+            AstraMel.logMel(x16)
+        }
+        val t = AstraMel.frames(x16.size)
+        OnnxTensor.createTensor(env, RvcFeatureInput.fill(mel), longArrayOf(1, AstraMel.N_MELS.toLong(), t.toLong())).use { tin ->
+            s.run(mapOf(s.inputInfo.keys.first() to tin)).use { res ->
+                val o = res.get(0) as OnnxTensor
+                val sh = (o.info as TensorInfo).shape
+                val tt = sh[1].toInt(); val d = sh[2].toInt()
+                val all = FloatArray(tt * d); o.floatBuffer.get(all)
+                rmConfN = 0
+                return AstraF0.decode(all, tt, stride = d)
             }
         }
     }

@@ -37,11 +37,12 @@ class FileParamKeysTest {
 
     @Test fun setterWritesRegisteredKey() {
         val consts = mapOf(
-            FileVcModels.PREF_FP32 to "FileVcModels.PREF_FP32", FileVcModels.PREF_NPU_F0 to "FileVcModels.PREF_NPU_F0",
+            FileVcModels.PREF_FP32 to "FileVcModels.PREF_FP32", FileVcModels.PREF_NPU_F0 to "FileVcModels.PREF_NPU_F0", FileVcModels.PREF_F0 to "FileVcModels.PREF_F0", FileVcModels.PREF_NPU_SEP to "FileVcModels.PREF_NPU_SEP",
             SvcModels.PREF_SPK to "SvcModels.PREF_SPK", SvcModels.PREF_NOISE to "SvcModels.PREF_NOISE", SvcModels.PREF_MIX to "SvcModels.PREF_MIX",
             SvcModels.PREF_MIX_MODE to "SvcModels.PREF_MIX_MODE", SvcModels.PREF_NPU to "SvcModels.PREF_NPU", SvcModels.PREF_THREADS to "SvcModels.PREF_THREADS",
             MainViewModel.PREF_SEP to "PREF_SEP", MainViewModel.PREF_SEP_KEEP to "PREF_SEP_KEEP",
-            MainViewModel.PREF_SEP_VOL_V to "PREF_SEP_VOL_V", MainViewModel.PREF_SEP_VOL_A to "PREF_SEP_VOL_A")
+            MainViewModel.PREF_SEP_VOL_V to "PREF_SEP_VOL_V", MainViewModel.PREF_SEP_VOL_A to "PREF_SEP_VOL_A",
+            VocalSepTier.PREF to "VocalSepTier.PREF")
         for ((setter, key) in FileParamKeys.SETTERS) {
             val b = body(setter)
             val ref = consts[key]
@@ -54,9 +55,9 @@ class FileParamKeysTest {
         assertTrue("resetFileParams 应按 FileParamKeys.KEYS 清", r.contains("FileParamKeys.KEYS.forEach"))
         assertTrue("resetFileParams 应按 fileParamsFromPrefs 重读默认值", r.contains("fileParamsFromPrefs("))
         val read = vm.substring(vm.indexOf("private fun fileParamsFromPrefs("), vm.indexOf("fun resetFileParams("))
-        val stateFields = listOf("pitchShift", "useIndex", "indexRate", "protect", "threads", "fileMaxSec", "fileOverlap", "fileFp32", "fileNpuF0",
+        val stateFields = listOf("pitchShift", "useIndex", "indexRate", "protect", "threads", "fileMaxSec", "fileOverlap", "fileFp32", "fileNpuF0", "fileF0",
             "fileSvcSpk", "fileSvcNoise", "fileSvcMix", "fileSvcMixMode", "fileSvcNpu", "fileSvcThreads",
-            "fileSep", "fileSepKeep", "fileSepVolV", "fileSepVolA")
+            "fileSep", "fileSepKeep", "fileSepVolV", "fileSepVolA", "fileSepNpu", "fileSepHq")
         assertEquals(FileParamKeys.SETTERS.size, stateFields.size)
         for (f in stateFields) assertTrue("fileParamsFromPrefs 应重读 $f", Regex("\\b$f = ").containsMatchIn(read))
         for (k in FileParamKeys.KEEP) assertTrue("恢复默认不应清 $k", k !in FileParamKeys.KEYS)
@@ -76,6 +77,14 @@ class FileParamKeysTest {
         assertTrue(body("setFileNpuF0").contains("putBoolean(FileVcModels.PREF_NPU_F0, v)"))
         assertTrue(body("syncNpuNoPack").contains("putBoolean(FileVcModels.PREF_NPU_F0, false)"))
         assertTrue("其它源码不应写 PREF_NPU_F0", !vm.contains("remove(FileVcModels.PREF_NPU_F0)"))
+    }
+
+    /** 音高算法（RMVPE / AstraF0）：默认 RMVPE，恢复默认回 RMVPE */
+    @Test fun f0DefaultsRmvpe() {
+        assertEquals("rmvpe", FileVcModels.F0_DEFAULT)
+        assertTrue(FileVcModels.PREF_F0 in FileParamKeys.KEYS)
+        assertEquals("astraf0", FileVcModels.f0Of("astraf0")); assertEquals("rmvpe", FileVcModels.f0Of("fcpe")); assertEquals("rmvpe", FileVcModels.f0Of(null))
+        assertTrue(vm.contains("val fileF0: String = FileVcModels.F0_DEFAULT"))
     }
 
     @Test fun includesTheOnesUsersHit() {

@@ -56,7 +56,8 @@ class MAct(val label: String, val enabled: Boolean = true, val run: () -> Unit)
  * - 标题栏右侧小号按钮 [headerActions]（test13：「导入皮肤 / 新建」「导入机架」放这里，不再单占一行）；
  * - 多时自动折叠（[KxRackListFold]，当前使用项始终可见）+「展开全部 (N)」/「收起」；
  * - 拖动排序（列表布局下按住左侧 ≡ 拖动，置顶组 / 普通组内各自移动）；置顶 = 卡片 / 行上的图钉图标，单击切换；
- * - 点名称 = 重命名（内置项除外）；连点两下卡片 = [onOpen]（皮肤进编辑页、机架进插件页）；
+ * - 点名称 = 重命名（内置项除外；[tapNameRename] = false 时关掉，名称区域按卡片本身处理，改名只走 ⋯ 菜单，机架用这个，免得误触）；
+ *   连点两下卡片 = [onOpen]（皮肤进编辑页、机架进插件页）；
  * - 长按进入多选：全选 / 全不选、批量分享、批量删除（需确认，内置项跳过），按钮小号；
  * - 每项 ⋯ 菜单：多列小卡片按钮网格（[menuActs] + 重命名 / 分享 / 删除 / 取消；删除警示色、取消单独着色）。
  * 顺序与置顶由调用方持久化（[items] 已按置顶 + 手动顺序排好，[onMove] 给完整列表里的下标）。
@@ -71,6 +72,7 @@ fun ManagedList(
     menuActs: (MItem) -> List<MAct> = { emptyList() },
     onOpen: ((MItem) -> Unit)? = null,
     fixedNote: String = tr("内置项不能改名或删除"),
+    tapNameRename: Boolean = true,
 ) {
     val ctx = LocalContext.current
     val pf = remember { com.taocrypt.micmask.Prefs.main(ctx) }
@@ -147,8 +149,8 @@ fun ManagedList(
         onSelect(e.id)
     }
     fun long(e: MItem) { val s = sel; sel = (s ?: emptySet()) + e.id }
-    // 点名称 = 重命名（多选时 / 内置项照常算点卡片）
-    fun nameMod(e: MItem): Modifier = if (sel == null && !e.fixed) Modifier.clickable { rename = e } else Modifier
+    // 点名称 = 重命名（多选时 / 内置项照常算点卡片）；tapNameRename = false（机架）时名称不挂点击，点名称等于点卡片
+    fun nameMod(e: MItem): Modifier = if (tapNameRename && sel == null && !e.fixed) Modifier.clickable { rename = e } else Modifier
 
     if (grid) Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         shown.chunked(2).forEach { pair ->
@@ -212,7 +214,7 @@ fun ManagedList(
     if (items.size > limit && sel == null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         MiniBtn(if (all) tr("收起") else tr("展开全部 ({0})", items.size)) { all = !all }
     }
-    if (sel == null && items.size > 1) Text(if (grid) tr("点名称改名，连点两下打开；长按多选；切到列表布局可按住 ≡ 拖动排序") else tr("按住 ≡ 或长按后直接移动可拖动排序；长按不动为多选"),
+    if (sel == null && items.size > 1) Text(if (grid) (if (tapNameRename) tr("点名称改名，连点两下打开；长按多选；切到列表布局可按住 ≡ 拖动排序") else tr("连点两下打开；改名在 ⋯ 菜单里；长按多选；切到列表布局可按住 ≡ 拖动排序")) else tr("按住 ≡ 或长按后直接移动可拖动排序；长按不动为多选"),
         Modifier.padding(horizontal = 18.dp), fontSize = 11.sp, color = Summary)
 
     menu?.let { e ->

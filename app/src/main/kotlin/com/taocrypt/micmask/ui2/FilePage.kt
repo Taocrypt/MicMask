@@ -49,6 +49,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -110,8 +115,14 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
     }
     // 阶段 B12：导入没选文件 / 选错时的弹窗
     val importHelp by vm.importHelp.collectAsState()
-    importHelp?.let { h -> ImportHelpDialog(h.what == MainViewModel.ImportHelp.SVC, h.msg) { vm.importHelp.value = null } }
+    importHelp?.let { h -> ImportHelpDialog(h.what, h.msg) { vm.importHelp.value = null } }
     var vsepDel by remember { mutableStateOf(false) }
+    // 分离质量「高质量」：导入 nvs-p-v5.pte（或装着它的 zip）、删除确认
+    // test5：没选文件也弹窗（test6 起和标准档同一套按钮：打开资源下载页 #vocal-sep / 去腾讯频道 / 取消）
+    val vsepHqPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
+        if (u != null) vm.vsepHqImport(u) else vm.importNoPick(MainViewModel.ImportHelp.VSEP_HQ)
+    }
+    var vsepHqDel by remember { mutableStateOf(false) }
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.startRecording() else Toast.makeText(ctx, tr("没有麦克风权限，无法录音"), Toast.LENGTH_LONG).show()
     }
@@ -300,11 +311,9 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
                         Text(st.vsepBusy, fontSize = 12.sp, color = Dim)
                         if (st.vsepBusy != tr("正在导入并校验…"))
                             TextButton(tr("取消下载"), onClick = { vm.vsepCancelDownload() }, modifier = Modifier.fillMaxWidth())
-                    } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(tr("下载模型"), onClick = { vm.vsepDownload() }, enabled = !st.busy, modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.textButtonColorsPrimary())
-                        TextButton(tr("导入模型文件"), onClick = { vsepPicker.launch(arrayOf("*/*")) }, enabled = !st.busy, modifier = Modifier.weight(1f))
-                    }
+                    } else OneLineButtons(listOf(   // test4：两个按钮等宽、单行（窄屏 / 英文不折行）
+                        LineBtn(tr("下载模型"), 1f, !st.busy, primary = true) { vm.vsepDownload() },
+                        LineBtn(tr("导入模型文件"), 1f, !st.busy) { vsepPicker.launch(arrayOf("*/*")) }))
                 }
             }
             if (sepSw.checked) {
@@ -314,7 +323,50 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
                     onValueClick = { sepEdit = NumEdit(tr("人声音量"), tr("倍"), st.fileSepVolV, 0f, MainViewModel.SEP_VOL_MAX, 0.01f, 2) { vm.setFileSepVolV(it) } }) { vm.setFileSepVolV(it) }
                 LabeledSlider(tr("伴奏音量"), "%.2f".format(st.fileSepVolA), tr("分离出的伴奏乘的倍数，1.0 = 原样"), st.fileSepVolA, 0f..MainViewModel.SEP_VOL_MAX,
                     onValueClick = { sepEdit = NumEdit(tr("伴奏音量"), tr("倍"), st.fileSepVolA, 0f, MainViewModel.SEP_VOL_MAX, 0.01f, 2) { vm.setFileSepVolA(it) } }) { vm.setFileSepVolA(it) }
-                if (st.vsepReady) Text(tr("删除人声分离模型"), Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp).clip(RoundedCornerShape(10.dp))
+                // ---- 分离质量：标准（默认，nvs-m-v1，ORT）/ 高质量（nvs-p-v5，ExecuTorch CPU）。总内存 < 8 GB 整行灰掉（点了提示原因），8–12 GB 提示可能较慢；
+                // 高质量模型没下载时这里给下载 / 导入（没下载时转换照样按标准档分离并提示）；署名与许可（CC BY-NC-SA 4.0，非商用）写在下面
+                run {
+                    val tot = vm.totalMemBytes
+                    val memOk = com.taocrypt.micmask.VocalSepTier.hqAllowed(tot)
+                    val hqOn = com.taocrypt.micmask.VocalSepTier.hqEffective(st.fileSepHq, tot)
+                    GreyTap(memOk && !st.busy, com.taocrypt.micmask.GreyTip.sepQuality(memOk, st.busy)) {
+                        GlassDropdownPreference(items = listOf(tr("标准"), tr("高质量")), selectedIndex = if (hqOn) 1 else 0, title = tr("分离质量"),
+                            summary = when {
+                                !memOk -> tr("本机内存不足 8 GB，高质量档不可用")
+                                hqOn && com.taocrypt.micmask.VocalSepTier.hqSlow(tot) -> tr("高质量：人声更干净、伴奏里人声残留更少，比标准慢 3–4 倍。本机内存不到 12 GB，可能较慢、占内存较多")
+                                hqOn -> tr("高质量：人声更干净、伴奏里人声残留更少，比标准慢 3–4 倍")
+                                else -> tr("标准：速度快，模型约 27 MB。高质量：人声更干净，慢 3–4 倍，模型约 110 MB，需要 8 GB 以上内存")
+                            },
+                            enabled = memOk && !st.busy, onSelectedIndexChange = { vm.setFileSepQuality(it == 1) })
+                    }
+                    if (hqOn) Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+                        if (!st.vsepHqReady) {
+                            Text(tr("先下载或导入高质量模型（nvs-p-v5，约 110 MB）；没有时仍按标准档分离"), fontSize = 13.sp)
+                            Spacer(Modifier.height(6.dp))
+                            if (st.vsepHqBusy != null) {
+                                Text(st.vsepHqBusy, fontSize = 12.sp, color = Dim)
+                                if (st.vsepHqBusy != tr("正在导入并校验…"))
+                                    TextButton(tr("取消下载"), onClick = { vm.vsepHqCancelDownload() }, modifier = Modifier.fillMaxWidth())
+                            } else OneLineButtons(listOf(   // test4（用户 12-28：「下载高质量模型」在手机上折成两行）：上面已写明是高质量模型，按钮只写「下载模型」；等宽、单行
+                                LineBtn(tr("下载模型"), 1f, !st.busy, primary = true) { vm.vsepHqDownload() },
+                                LineBtn(tr("导入模型文件"), 1f, !st.busy) { vsepHqPicker.launch(arrayOf("*/*")) }))
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        Text(tr("高质量模型 nvs-p-v5 由 NeriPlayer 作者 cwuom 发布，许可为 CC BY-NC-SA 4.0（派生自 musetric 的 Apache-2.0 模型，这部分仍按 Apache-2.0），仅限非商业用途、不得商用；模型不随 App 分发，下载或导入的是原版文件"),
+                            fontSize = 12.sp, color = Dim)
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            for ((label, url) in listOf(tr("发布页") to com.taocrypt.micmask.VocalSepStore.HQ_RELEASE, tr("NOTICE") to com.taocrypt.micmask.VocalSepStore.HQ_NOTICE,
+                                    tr("许可协议") to com.taocrypt.micmask.VocalSepStore.HQ_LICENSE))
+                                Text(label, Modifier.clip(RoundedCornerShape(8.dp)).clickable { openUrl(ctx, url) }.padding(vertical = 6.dp, horizontal = 4.dp),
+                                    fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+                        }
+                        if (st.vsepHqReady) Text(tr("删除高质量模型"), Modifier.clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !st.busy) { vsepHqDel = true }.padding(vertical = 6.dp, horizontal = 4.dp),
+                            fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
+                    }
+                }
+                // test9（用户 12-29）：「删除人声分离模型」（标准档）只在分离质量为「标准」时出现；高质量档有自己的「删除高质量模型」
+                if (st.vsepReady && !com.taocrypt.micmask.VocalSepTier.hqEffective(st.fileSepHq, vm.totalMemBytes)) Text(tr("删除人声分离模型"), Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp).clip(RoundedCornerShape(10.dp))
                     .clickable(enabled = !st.busy) { vsepDel = true }.padding(vertical = 6.dp, horizontal = 4.dp),
                     fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
             }
@@ -322,7 +374,7 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
             // _inst、_vocal_orig 是分离出的原样，不乘伴奏音量、不限幅（用户 12-22 未反对，按此做）
             GreyTap(sepSw.keepEnabled, com.taocrypt.micmask.GreyTip.keep(st.vsepReady, sepSw.checked, st.busy)) {
                 SwitchPreference(checked = sepSw.keepChecked, onCheckedChange = { vm.setFileSepKeep(it) }, enabled = sepSw.keepEnabled, title = tr("另存人声和伴奏"),
-                    summary = tr("除了合并结果 _mix，再存三条：变声人声 _vocal、伴奏 _inst、原人声 _vocal_orig，都在历史结果里，方便自己混音。伴奏和原人声是分离出的原样，不乘伴奏音量、不限幅；会多占大约 2.5 倍空间"))
+                    summary = tr("除了合并结果 _mix，再存三条：变声人声 _vocal、伴奏 _inst、原人声 _vocal_orig（后两条名字带分离档：标准 _std、高质量 _hq），都在历史结果里，方便自己混音。伴奏和原人声是分离出的原样，不乘伴奏音量、不限幅；会多占大约 2.5 倍空间"))
             }
             // ---- 高级参数（阶段 B6：从单独的卡片挪进参数卡片，开关展开，默认折叠；文案不变） ----
             var advOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -361,15 +413,85 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
                 }
                 // 阶段 B12：本机或当前设置用不了就置灰（不再写芯片）。阶段 B14（用户 12-23 17:14）：声纹音色自带音高，开关直接不显示（值照存）
                 if (st.fileEngine != micmask.core.FileVcPick.VOICEPRINT) {
+                    // 音高算法（RVC 音色、SVC 模型）：RMVPE（默认）/ AstraF0（模型从模型仓库按需下载，没下载时选它先弹下载框）
+                    var astraHave by remember { mutableStateOf(vm.astraReady()) }
+                    var astraAsk by remember { mutableStateOf(false) }
+                    val astraProg by vm.astraProgress.collectAsState()
+                    val astraSel = st.fileF0 == "astraf0" && astraHave
+                    GlassDropdownPreference(items = listOf("RMVPE", "AstraF0"), selectedIndex = if (astraSel) 1 else 0,
+                        title = tr("音高算法"),
+                        summary = astraProg ?: when {
+                            astraSel -> tr("AstraF0：更快、更抗噪，实验；只用 CPU。和 RMVPE 有少量音高差别，不满意就切回 RMVPE")
+                            astraHave -> tr("RMVPE：默认，最稳。也可选 AstraF0：更快、更抗噪，实验")
+                            else -> tr("RMVPE：默认，最稳。也可选 AstraF0：更快、更抗噪，实验；需额外下载约 4.4 MB")
+                        },
+                        enabled = !st.busy && !vm.astraBusy(),
+                        onSelectedIndexChange = { i ->
+                            if (i == 1 && !vm.astraReady()) { if (vm.hasRepo()) astraAsk = true else vm.astraMiss.value = true }
+                            else vm.setFileF0(if (i == 1) "astraf0" else "rmvpe")
+                        })
+                    val astraPick = rememberPitchPicker(vm, "astraf0") { ok -> if (ok) { astraHave = true; vm.setFileF0("astraf0") } }
+                    PitchImportHelpDialog(vm)
+                    if (astraAsk) AstraF0DownloadDialog(vm, onDismiss = { astraAsk = false }, onImport = astraPick) { ok -> astraHave = ok; if (ok) vm.setFileF0("astraf0") }
+                    AstraF0MissDialog(vm)
                     val f0Why = remember(st.fileEngine, qnnHave) { vm.fileNpuF0Why(st, qnnHave) }
-                    val f0Ok = f0Why == null
-                    GreyTap(f0Ok && !st.busy, com.taocrypt.micmask.GreyTip.f0(f0Why, st.busy)) {
+                    val f0Ok = f0Why == null && !astraSel
+                    GreyTap(f0Ok && !st.busy, com.taocrypt.micmask.GreyTip.f0(f0Why, st.busy, astraSel)) {
                         SwitchPreference(checked = st.fileNpuF0 && f0Ok, onCheckedChange = { vm.setFileNpuF0(it) }, enabled = f0Ok && !st.busy, title = tr("音高用 NPU"),
-                            summary = if (f0Why == com.taocrypt.micmask.GreyTip.Why.NPU_NO_PACK) tr("先下载 NPU 组件") else tr("和实时变声共用同一张 NPU 音高图；不可用时自动用 CPU"))
+                            summary = when {
+                                f0Why == com.taocrypt.micmask.GreyTip.Why.NPU_NO_PACK -> tr("先下载 NPU 组件")
+                                astraSel -> tr("音高算法是 AstraF0 时不用 NPU，只用 CPU")
+                                else -> tr("和实时变声共用同一张 NPU 音高图；不可用时自动用 CPU")
+                            })
                     }
-                    // 骁龙没下载组件：两个开关下面放下载按钮（下载中也留着显示进度，下载完 qnnHave 变 true 后收起）
-                    if (qnnArch != null && !qnnHave) Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) { NpuPack(vm, qnnArch, qnnHave) { qnnHave = it } }
                 }
+                // vocalsep-npu：「分离用 NPU」放在「音高用 NPU」正下方（声纹音色不显示音高开关时也显示，分离和引擎无关）。默认关；
+                // 不支持的芯片、骁龙没下载 NPU 组件时置灰（复用 GreyTip 的原因），忙时禁用
+                // 分离质量选了「高质量」（nvs-p-v5 只有 ExecuTorch CPU）时整行灰掉，提示「高质量档暂不支持 NPU」；开关存的值不动，换回标准档照旧
+                run {
+                    val sepHq = com.taocrypt.micmask.VocalSepTier.hqEffective(st.fileSepHq, vm.totalMemBytes)
+                    val sepWhy = remember(qnnHave) { vm.fileSepNpuWhy(qnnHave) }
+                    val sepOk = sepWhy == null && !sepHq
+                    // test4：上次首次准备超时 / 被跳过 / 被取消时（同版本不再自动试），开关下说明并给「重试 NPU 准备」（清结论）
+                    var prepFail by remember { mutableStateOf<String?>(null) }
+                    androidx.compose.runtime.LaunchedEffect(st.busy) { if (!st.busy) prepFail = vm.sepNpuPrepFail() }
+                    val prepNote = if (sepOk && st.fileSepNpu) prepFail?.let { k -> com.taocrypt.micmask.VocalSepPrepText.note(k) } else null
+                    // feat/qnn-shim：长按开关切换「强制显示诊断入口」（真机测试用临时入口，校验通过的手机也能跑诊断）
+                    val longCtx = LocalContext.current
+                    var diagForce by remember { mutableStateOf(vm.sepNpuDiagForce()) }
+                    GreyTap(sepOk && !st.busy, com.taocrypt.micmask.GreyTip.sepNpu(sepWhy, st.busy, sepHq)) {
+                        Box(Modifier.longPressNoClick {
+                            diagForce = vm.toggleSepNpuDiagForce()
+                            Toast.makeText(longCtx, if (diagForce) tr("已显示 NPU 分离精度诊断入口（测试用，再长按隐藏）") else tr("已隐藏 NPU 分离精度诊断入口"), Toast.LENGTH_SHORT).show()
+                        }) {
+                        SwitchPreference(checked = st.fileSepNpu && sepOk, onCheckedChange = { vm.setFileSepNpu(it) }, enabled = sepOk && !st.busy, title = tr("分离用 NPU"),
+                            summary = if (sepHq) tr("高质量档暂不支持 NPU") else if (prepNote != null) prepNote else when (sepWhy) {
+                                com.taocrypt.micmask.GreyTip.Why.NPU_NO_PACK -> tr("先下载 NPU 组件")
+                                com.taocrypt.micmask.GreyTip.Why.NPU_UNSUPPORTED -> tr("本机不支持")
+                                else -> if (com.taocrypt.micmask.MtkVocoder.supported) tr("人声分离放到 NPU 上算；首次要准备，校验不过自动用 CPU。这类手机还没有真机实测过")
+                                    else tr("人声分离放到 NPU 上算；首次要准备，校验不过自动用 CPU")
+                            })
+                        }
+                    }
+                    if (prepNote != null) Text(tr("重试 NPU 准备"), Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp).clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !st.busy) { vm.sepNpuPrepRetry(); prepFail = vm.sepNpuPrepFail() }.padding(vertical = 6.dp, horizontal = 4.dp),
+                        fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
+                    // test9：「NPU 分离精度诊断」平时隐藏，只在本机 NPU 分离校验没通过后出现（骁龙、天玑；标准档模型就绪时；诊断不改正常路径结论）
+                    var diagShow by remember { mutableStateOf(false) }
+                    androidx.compose.runtime.LaunchedEffect(st.busy, st.vsepReady, diagForce) { if (!st.busy) diagShow = vm.sepNpuDiagAvailable() }
+                    if (sepWhy == null && !sepHq && st.vsepReady && diagShow) {
+                        var diagOpen by remember { mutableStateOf(false) }
+                        val diagProg by com.taocrypt.micmask.VocalSepNpuDiag.progress.collectAsState()
+                        val forcedOnly = remember(diagForce, diagShow, st.busy) { diagForce && !vm.sepNpuCheckFailed() }
+                        Text(if (diagProg != null) tr("NPU 分离精度诊断进行中…（点开查看）") else if (forcedOnly) tr("NPU 分离精度诊断（测试入口）") else tr("NPU 校验没通过：精度诊断（开发者）"),
+                            Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp).clip(RoundedCornerShape(10.dp))
+                                .clickable { diagOpen = true }.padding(vertical = 6.dp, horizontal = 4.dp),
+                            fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
+                        if (diagOpen) VocalSepNpuDiagDialog(vm, st.busy, forcedOnly) { diagOpen = false }
+                    }
+                }
+                // 骁龙没下载组件：NPU 开关下面放下载按钮（下载中也留着显示进度，下载完 qnnHave 变 true 后收起）
+                if (qnnArch != null && !qnnHave) Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) { NpuPack(vm, qnnArch, qnnHave) { qnnHave = it } }
                 LabeledSlider(tr("分段长度上限"), tr("{0} 秒", st.fileMaxSec.roundToInt()), tr("长音频在静音处切段，每段不超过这个长度；内存小的手机调短一些"),
                     st.fileMaxSec, micmask.core.FileSegments.MAX_SEC_MIN..micmask.core.FileSegments.MAX_SEC_MAX, 9,
                     onValueClick = { numEdit = NumEdit(tr("分段长度上限"), tr("秒"), st.fileMaxSec, micmask.core.FileSegments.MAX_SEC_MIN, micmask.core.FileSegments.MAX_SEC_MAX, 5f, 0) { vm.setFileMaxSec(it) } }) { vm.setFileMaxSec(it) }
@@ -410,7 +532,13 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
                     Spacer(Modifier.height(10.dp))
                     LinearProgressIndicator(progress = st.progress)
                     Text("${st.stage}  ${(st.progress * 100).roundToInt()}%", fontSize = 12.sp, color = Dim)
-                    if (st.fileVcStarted) TextButton(tr("取消转换"), onClick = { vm.cancelFileVc() }, modifier = Modifier.fillMaxWidth())
+                    // test4：人声分离首次准备 NPU 时多一个「跳过，用 CPU」（只跳过 NPU 准备，转换继续）；「取消转换」照旧取消整个转换
+                    val prepWait by com.taocrypt.micmask.VocalSepNpu.prepWaiting.collectAsState()
+                    if (st.fileVcStarted && prepWait != null) {
+                        OneLineButtons(listOf(
+                            LineBtn(tr("跳过，用 CPU"), 1f, true, primary = true) { com.taocrypt.micmask.VocalSepNpu.requestSkip() },
+                            LineBtn(tr("取消转换"), 1f, true) { vm.cancelFileVc() }))
+                    } else if (st.fileVcStarted) TextButton(tr("取消转换"), onClick = { vm.cancelFileVc() }, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -521,6 +649,16 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(tr("取消"), onClick = { svcDel = null }, modifier = Modifier.weight(1f))
                 TextButton(tr("删除"), onClick = { vm.deleteSvc(n); svcDel = null }, modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColorsPrimary())
+            }
+        }
+    }
+    if (vsepHqDel) {
+        val mb = remember { vm.vsepHqSizeMb() }
+        WindowDialog(show = true, title = tr("删除高质量模型"), summary = tr("释放约 {0} MB，需要时重新下载或导入。", mb), onDismissRequest = { vsepHqDel = false }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(tr("取消"), onClick = { vsepHqDel = false }, modifier = Modifier.weight(1f))
+                TextButton(tr("删除"), onClick = { vm.vsepHqDelete(); vsepHqDel = false }, modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
@@ -801,16 +939,20 @@ private fun TrackTag(f: File, short: Boolean, modifier: Modifier = Modifier) {
 private fun trackShort(f: File): String? = when (com.taocrypt.micmask.ResultTracks.kind(f.name)) {
     com.taocrypt.micmask.ResultTracks.Kind.MIX -> tr("合并")
     com.taocrypt.micmask.ResultTracks.Kind.VOCAL -> tr("变声人声")
-    com.taocrypt.micmask.ResultTracks.Kind.VOCAL_ORIG -> tr("原人声")
-    com.taocrypt.micmask.ResultTracks.Kind.INST -> tr("伴奏")
+    com.taocrypt.micmask.ResultTracks.Kind.VOCAL_ORIG -> withTier(tr("原人声"), f)
+    com.taocrypt.micmask.ResultTracks.Kind.INST -> withTier(tr("伴奏"), f)
     com.taocrypt.micmask.ResultTracks.Kind.MAIN -> null
 }
+
+/** test4（用户 12-28）：分离出的伴奏 / 原人声标明来自哪一档（文件名 _std / _hq，见 ResultTracks.Tier）；test4 以前的文件不带 */
+private fun withTier(base: String, f: File): String = com.taocrypt.micmask.ResultTracks.label(base, com.taocrypt.micmask.ResultTracks.tier(f.name),
+    { tr("{0}（标准）", it) }, { tr("{0}（高质量）", it) })
 
 private fun trackLabel(f: File): String = when (com.taocrypt.micmask.ResultTracks.kind(f.name)) {
     com.taocrypt.micmask.ResultTracks.Kind.MIX -> tr("合并结果")
     com.taocrypt.micmask.ResultTracks.Kind.VOCAL -> tr("变声人声")
-    com.taocrypt.micmask.ResultTracks.Kind.VOCAL_ORIG -> tr("原人声")
-    com.taocrypt.micmask.ResultTracks.Kind.INST -> tr("伴奏")
+    com.taocrypt.micmask.ResultTracks.Kind.VOCAL_ORIG -> withTier(tr("原人声"), f)
+    com.taocrypt.micmask.ResultTracks.Kind.INST -> withTier(tr("伴奏"), f)
     com.taocrypt.micmask.ResultTracks.Kind.MAIN -> tr("变声结果")
 }
 
@@ -820,7 +962,10 @@ private fun greyText(w: com.taocrypt.micmask.GreyTip.Why): String = when (w) {
     com.taocrypt.micmask.GreyTip.Why.SEP_OFF -> tr("先打开「分离人声和伴奏」")
     com.taocrypt.micmask.GreyTip.Why.NPU_UNSUPPORTED -> tr("本机不支持此项")
     com.taocrypt.micmask.GreyTip.Why.NPU_NO_PACK -> tr("先下载 NPU 组件")
+    com.taocrypt.micmask.GreyTip.Why.F0_ASTRA_CPU -> tr("音高算法是 AstraF0，只用 CPU，不需要 NPU")
     com.taocrypt.micmask.GreyTip.Why.BUSY -> tr("转换进行中，结束后再改")
+    com.taocrypt.micmask.GreyTip.Why.SEP_HQ_MEM -> tr("本机内存不足 8 GB，高质量档不可用")
+    com.taocrypt.micmask.GreyTip.Why.SEP_HQ_NO_NPU -> tr("高质量档暂不支持 NPU")
     else -> com.taocrypt.micmask.fileStartText(w) ?: ""
 }
 
@@ -848,7 +993,7 @@ private class NumEdit(val title: String, val unit: String, val value: Float, val
 private const val SVC_NPU_HINT = true
 
 /** [OneLineButtons] 的一个按钮：文字、正常字号下的宽度比例、是否可点、点击 */
-private class LineBtn(val text: String, val weight: Float, val enabled: Boolean, val onClick: () -> Unit)
+private class LineBtn(val text: String, val weight: Float, val enabled: Boolean, val primary: Boolean = false, val onClick: () -> Unit)
 
 /**
  * 一排普通按钮，保证单行（阶段 B7，做法同 [OneLineChoice]）：正常字号下按 weight 分宽度；字体放大放不下时每个按内容变宽
@@ -863,9 +1008,14 @@ private fun OneLineButtons(items: List<LineBtn>, modifier: Modifier = Modifier) 
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(gap)) {
             items.forEach { b ->
                 Button(onClick = b.onClick, enabled = b.enabled, modifier = Modifier.widthIn(min = free * (b.weight / total)),
-                    colors = ButtonDefaults.buttonColors(), minWidth = 0.dp, insideMargin = PaddingValues(horizontal = 12.dp, vertical = 12.dp)) {
-                    Text(b.text, color = if (b.enabled) MiuixTheme.colorScheme.onSecondaryVariant else MiuixTheme.colorScheme.disabledOnSecondaryVariant,
-                        fontSize = MiuixTheme.textStyles.button.fontSize, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                    colors = if (b.primary) ButtonDefaults.buttonColorsPrimary() else ButtonDefaults.buttonColors(), minWidth = 0.dp,
+                    insideMargin = PaddingValues(horizontal = 10.dp, vertical = 12.dp)) {
+                    val fg = when {
+                        b.primary -> if (b.enabled) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.disabledOnPrimaryButton
+                        b.enabled -> MiuixTheme.colorScheme.onSecondaryVariant
+                        else -> MiuixTheme.colorScheme.disabledOnSecondaryVariant
+                    }
+                    Text(b.text, color = fg, fontSize = MiuixTheme.textStyles.button.fontSize, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -893,6 +1043,24 @@ private fun OneLineChoice(items: List<String>, selected: Int, enabled: Boolean, 
                     }
                     Text(nm, color = fg, fontSize = MiuixTheme.textStyles.button.fontSize, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * feat/qnn-shim：长按触发 [onLong]，不吃掉普通点击（子组件照常收到点按）；长按后把这次手势剩下的事件消费掉，松手不再触发子组件的点击。
+ */
+private fun Modifier.longPressNoClick(onLong: () -> Unit): Modifier = this.pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation(PointerEventPass.Initial) }
+        if (up == null) {
+            onLong()
+            while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                ev.changes.forEach { it.consume() }
+                if (ev.changes.all { !it.pressed }) break
             }
         }
     }

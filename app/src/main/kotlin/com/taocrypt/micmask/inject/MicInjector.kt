@@ -273,7 +273,7 @@ object MicInjector {
                     Thread { exitInjector(prev, "被新的注入服务取代") }.start()
                 }
             }
-            L.i("MicInjector 注入服务已连接：$pg${if (injPid > 0) " pid=$injPid" else ""}")
+            L.i("MicInjector 注入服务已连接：$pg${if (injPid > 0) " pid=$injPid" else ""} build=${InjectorService.BUILD_ID}")
             appCtx?.let { app -> Thread { importGuardLog(app) }.start() }
             startShellLogPump()
             bindAttempt = 0
@@ -439,20 +439,79 @@ object MicInjector {
         // root 启动的 Shizuku：注入进程用 su 2000 降成真正的 shell 身份。
         // uid 0 的录音会让目标应用（TT 语音 realme/小米 实测）一直被系统静音；adb 启动（uid 2000）的机器正常。
         val root = rootAsShell && shell("id -u") == "0"
+        // r303 方案二 P1：ROOT 模式由 root 外层 sh 先把自己写进 top-app（cpuset / cpuctl / stune），再 exec su 2000 降权；
+        // 脚本由 CpuGroup.rootLaunch 生成，base64 交给 sh -c（不落盘，避免 shell 身份改脚本），结果 echo 进 shellmain.log。
+        // 只在 ROOT 模式（rootMode）且开关「ROOT：推理进程前台优先级」开时进组；Shizuku 用户服务是 root 时（rootMode=false）照旧
+        // r303b 第 3 项：外层组已含全部大核（cpufreq 最高频那档）就不进组
+        val launch = CpuGroup.rootLaunch("$dir/start.sh", "$pkg:injector", rootMode && rootTopApp, bigCores(), "$dir/${CpuGroup.ORIG_FILE}")
+        val b64 = android.util.Base64.encodeToString(launch.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
         val cmd = if (root)
             "rm -rf /data/local/tmp/andrvc-models; mkdir -p $dir; chown -R 2000:2000 $dir; " +
             "printf '%s\\n' \"$run\" > $dir/start.sh; chown 2000:2000 $dir/start.sh; " +
-            "setsid nohup su 2000 -c 'sh $dir/start.sh' >$logF 2>&1 </dev/null &"
+            "if command -v base64 >/dev/null 2>&1; then setsid nohup sh -c \"$(echo $b64 | base64 -d)\" >$logF 2>&1 </dev/null & " +
+            "else setsid nohup su 2000 -c 'sh $dir/start.sh' >$logF 2>&1 </dev/null & fi"
         else "rm -rf /data/local/tmp/andrvc-models; mkdir -p $dir; " +
             "setsid nohup sh -c \"$run\" >$logF 2>&1 </dev/null &"
         // exitstuck：同一时刻只留一个注入进程。新进程启动时自己也会清（InjectorGuard），这里先在 App 侧清一遍并记日志
         sweepInjectors(app, "启动新注入进程前")
-        L.i("MicInjector 改用自启注入进程（绕过 Shizuku 用户服务）${if (root) "，root → su 2000 降为 shell" else ""}")
+        L.i("MicInjector 改用自启注入进程（绕过 Shizuku 用户服务）${if (root) "，root → su 2000 降为 shell" + (if (rootMode) "，降权前进 top-app=${rootTopApp}" else "") else ""}")
         L.i("MicInjector 自启结果：${shell(cmd).ifEmpty { "已发出" }}")
     }
 
     /** 调试开关：root 下把注入进程降为 shell(2000)。降权失败（8 s 没交回 binder）会自动关掉并回退 root 用户服务 */
     @Volatile var rootAsShell = true
+    /** r303 方案二：设置「ROOT：推理进程前台优先级」（默认开）：ROOT 模式拉起注入进程时降权前先进 top-app，被挪出时用 su 写回 */
+    @Volatile var rootTopApp = true
+    /** r303：注入进程 cpuset 被挪出后 App 用 su 写回：每分钟最多 3 次；已处理到的挪动次数 */
+    private val cgBudget = CpuGroup.Budget(3)
+    @Volatile private var cgHandled = 0
+    @Volatile private var cgWarned = false
+    /** 注入服务报的「核心受限」（状态字段 cpulim=），没有为 null */
+    @Volatile var cpuLimit: CpuGroup.LimitInfo? = null
+    private var cpuLimLogged = ""
+    /** 状态字段 cgmv=（注入进程 cpuset 被挪动的次数）：ROOT 模式且开关开、挪出了 top-app → 用 su 写回（另起线程，不在状态轮询里阻塞） */
+    private fun cgOf(kv: Map<String, String>) {
+        val mv = CpuGroup.parseMove(kv["cgmv"]) ?: return
+        if (mv.moves < cgHandled) cgHandled = 0   // 新注入进程
+        if (mv.moves <= cgHandled) return
+        cgHandled = mv.moves
+        if (CpuGroup.inTop(mv.path)) { L.i("推理进程 cpuset 变化（第 ${mv.moves} 次）→ ${mv.path}，已在前台组"); return }
+        if (thermalOut) { L.i("推理进程 cpuset 被挪到 ${mv.path}（第 ${mv.moves} 次）：温控已退出 top-app，不写回"); return }
+        if (!rootMode || !rootTopApp || privMode) { L.w("推理进程 cpuset 被挪到 ${mv.path}（第 ${mv.moves} 次）：${if (!rootMode) "非 ROOT 模式" else "开关已关"}，不写回"); return }
+        if (!cgBudget.take(android.os.SystemClock.elapsedRealtime())) {
+            L.w("推理进程 cpuset 被挪到 ${mv.path}（第 ${mv.moves} 次）：1 分钟内已写回 3 次，这次不再写（不硬抢）")
+            if (!cgWarned) { cgWarned = true; main.post { onCpusetFight?.invoke() } }
+            return
+        }
+        Thread {
+            val out = suExec(CpuGroup.rewriteCmd(mv.pid, bigCores())).replace("\n", " ").take(200)
+            L.i("推理进程 cpuset 被挪到 ${mv.path}（第 ${mv.moves} 次），su 写回 top-app：$out")
+        }.start()
+    }
+    /** r303b：硬件大核（cpufreq 最高频那档，CpuPin.legacyBigCoresHw）；分不出为空（脚本按「需含全部核」判） */
+    private val bigCoresMemo: List<Int> by lazy { runCatching { com.taocrypt.micmask.CpuPin.legacyBigCoresHw() }.getOrDefault(emptyList()) }
+    private fun bigCores(): List<Int> = bigCoresMemo
+    /** r303b 第 4 项：注入进程报的温控请求（状态字段 cgth=）：1 = 退出 top-app（su 写回原组），2 = 降温 60 s 允许回 top-app */
+    @Volatile private var thHandled = -1
+    @Volatile private var thPid = 0
+    @Volatile var thermalOut = false; private set
+    private fun thOf(kv: Map<String, String>) {
+        val q = CpuGroup.parseThermal(kv["cgth"]) ?: return
+        if (q.pid != thPid) { thPid = q.pid; thHandled = 0; thermalOut = false }   // 新注入进程
+        if (q.seq <= thHandled) return
+        thHandled = q.seq
+        if (q.act != 1 && q.act != 2) return
+        thermalOut = q.act == 1
+        if (!rootMode || !rootTopApp || privMode) { L.w("温控：注入进程请求${if (q.act == 1) "退出" else "回到"} top-app，但${if (!rootMode) "非 ROOT 模式" else "开关已关"}，不写组"); return }
+        if (!cgBudget.take(android.os.SystemClock.elapsedRealtime())) { L.w("温控：注入进程请求${if (q.act == 1) "退出" else "回到"} top-app，1 分钟内写组已满 3 次，这次不写"); return }
+        Thread {
+            val cmd = if (q.act == 1) CpuGroup.exitCmd(q.pid, q.orig) else CpuGroup.rewriteCmd(q.pid, bigCores())
+            val out = suExec(cmd).replace("\n", " ").take(200)
+            L.i(if (q.act == 1) "温控：退出 top-app，su 写回原组（cpuset=${q.orig.cpuset} cpu=${q.orig.cpu ?: "不改"}）：$out" else "温控：降温后回 top-app：$out")
+        }.start()
+    }
+    /** 1 分钟内被挪出 3 次以上（厂商守护进程在抢）：界面提示一次 */
+    @Volatile var onCpusetFight: (() -> Unit)? = null
 
     // ------------------------------------------------------------ 系统权限模式（priv-app）
     /**
@@ -832,7 +891,7 @@ object MicInjector {
      * 注入进程没在跑也能清。返回给用户看的结果。
      */
     fun clearSwitchRecords(app: Context): String {
-        val names = listOf("tgt_silence_fail.txt", "voip_silence.txt")
+        val names = listOf("tgt_silence_fail.txt", "voip_silence.txt", "src6_dead.txt")
         val viaSvc = if (binder == null) null else runCatching {
             call(InjectorService.TX_GUARD, { it.writeInt(4) }) { r -> if (r.dataAvail() >= 8 && r.readInt() == InjectorService.GUARD_MAGIC) { r.readInt(); if (r.dataAvail() > 0) r.readString() else null } else null }
         }.getOrNull()
@@ -1114,6 +1173,13 @@ object MicInjector {
                     engGen = kv["gen"]?.toIntOrNull() ?: -1
                     kv["muted"]?.let { micMuted = it == "1" }
                     (kv["fxoff"]?.toIntOrNull() ?: 0).let { fo -> if (fo != fxAutoOff) { fxAutoOff = fo; main.post { onFxAutoOff?.invoke(fo) } } }
+                    // batch31：系统降噪没挂上（nsoff=1）/ kX 静音段底噪抬高（kxlift=dB）；旧注入进程没有这两项 → 不提示
+                    // batch32：kX 把声音压没了（kxmute=输入/输出 dB，空 = 没有）；旧注入进程没有这一项 → 不提示
+                    // r303b：蓝牙一键提示（bthint= 位 1 全 0 / 位 2 共用通话录音）；旧注入进程没有这一项 → 不提示。输入通道已不是蓝牙耳机时不显示
+                    val bh = BtHintField.parse(kv["bthint"]).let { (z, sh) -> if (tuneMic == 3) z to sh else false to false }
+                    LiveHints.set(LiveHints.H(kv["nsoff"] == "1", kv["kxlift"]?.toIntOrNull()?.coerceIn(0, 99) ?: 0, com.taocrypt.micmask.kx.KxMute.parse(kv["kxmute"]), bh.first, bh.second))
+                    // airwindows：超时只暂停最后开启的插槽，注入进程经 awoff= 报（旧注入进程没有这一项）；内容变了才回调
+                    kv["awoff"].orEmpty().let { ao -> if (ao != awAutoOff) { awAutoOff = ao; val l = AwAutoOff.parse(ao); main.post { onAwAutoOff?.invoke(l) } } }
                     engState = kv["eng"].orEmpty()
                     noteCorrupt(engState)
                     // round7 R1：注入进程报推理加载卡住（engineLock 30 s 无进展）→ 交给界面自动重启注入进程（每次变声只触发一次）
@@ -1126,12 +1192,14 @@ object MicInjector {
                     kv["bench"]?.takeIf { it.isNotEmpty() && it != lastBench }?.let { b -> lastBench = b; reportBench?.invoke(b) }
                     perfOf(kv)
                     main.post { if (livePollOwner.get() === poll) status((modeLabel ?: if (external) tr("AI 变声") else tr("普通变声")) + (if (kv["sink"] == "shm") tr(" · 进程内供音") else "") + tr(" · 麦电平 {0} · 目标在录={1} · 缓冲 {2} ms · 断流 {3}", kv["live"], kv["recs"], (kv["outBuf"]?.toIntOrNull() ?: 0) / 48, kv["under"]) + (kv["eng"]?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: statusExtra?.invoke()?.let { " · $it" } ?: "") +
-                        // shell 侧 micHint 原文（供 i18n_check）：tr("没有收到麦克风数据，正在重建录音") tr("麦克风被系统静音，采集到的是纯静音") tr("目标应用在录音，但采集到的一直是纯静音") tr("麦克风被系统静音") tr("通话占用了降噪录音，已自动改用原始麦克风") tr("麦克风只录到静音，正在换录音方式") tr("麦克风只录到静音：请检查系统的麦克风权限/隐私开关，或在设置里换录音方式")
+                        // shell 侧 micHint 原文（供 i18n_check）：tr("没有收到麦克风数据，正在重建录音") tr("麦克风被系统静音，采集到的是纯静音") tr("目标应用在录音，但采集到的一直是纯静音") tr("麦克风被系统静音") tr("通话占用了降噪录音，已自动改用原始麦克风") tr("麦克风只录到静音，正在换录音方式") tr("麦克风只录到静音：请检查系统的麦克风权限/隐私开关，或在设置里换录音方式") tr("语音识别录音读不到声音，已自动换成通话录音") tr("语音识别录音读不到声音，已自动换回原录音方式") tr("麦克风这条录音方式读不到声音，正在换录音方式")
+                        // batch31 开局避开源 7：tr("本机已知通话录音会和游戏等目标共用输入，已改用原始麦克风") tr("本机已知通话录音会和游戏等目标共用输入，已换录音方式")
                         // alpha.18 换源提示：tr("目标被系统静音，已切换方案：原始麦克风 + 无障碍登记") tr("目标被系统静音，已切换方案：无障碍录音") tr("目标被系统静音，已切换方案：未处理录音 + 无障碍登记") tr("目标被系统静音，已切换方案：原始麦克风") tr("目标仍被系统静音：已试过的录音方式都无法解除") tr("本机录音被路由进注入通道，已改用原始麦克风")
-                        // round11（alpha.23）：tr("蓝牙耳机麦没有声音，正在重建") tr("蓝牙耳机麦没有声音（系统没建立通话链路），已改用手机麦")
+                        // round11（alpha.23；r303b：开关「蓝牙麦用通话录音（源 7）」关时仍用）：tr("蓝牙耳机麦没有声音，正在重建") tr("蓝牙耳机麦没有声音（系统没建立通话链路），已改用手机麦")
+                        // r303（方案一）：tr("等待蓝牙麦…") tr("蓝牙麦没建立通话链路，已改用手机麦") tr("蓝牙麦 8 秒没收到声音，说话试试；一直没声音请把输入通道改成机身麦")
                         // round9（alpha.21）：tr("此机系统录音机在本机开麦时会被系统静音，请用传音（电脑发送变声、手机只接收注入）") tr("此应用在本机开麦时会被系统静音（换录音方式无效），请用传音（电脑发送变声、手机只接收注入）")
                         (if (sinkNow == "shm") zygModuleMismatch?.let { "\n⚠ $it" } ?: "" else "") +
-                        (kv["mic"]?.takeIf { it.isNotEmpty() }?.let { (if (MicZeroHint.noWarn(it)) "\n" else "\n⚠ ") + if (it.startsWith(InjectorService.ZYG_HINT_PREFIX)) tr("{0} 在录音但没有接入进程内供音：需重启这些应用（设置›进程内供音目标应用 可一键重启）", it.removePrefix(InjectorService.ZYG_HINT_PREFIX)) else tr(it) + (if (it.contains("请用传音")) tr("（若是误判，如换了耳机 / 升级了系统：设置›其他›重置换源）") else "") } ?: "") +
+                        (kv["mic"]?.takeIf { it.isNotEmpty() }?.let { (if (MicZeroHint.noWarn(it) || it == BtMicPolicy.TEXT_WAIT) "\n" else "\n⚠ ") + if (it.startsWith(InjectorService.ZYG_HINT_PREFIX)) tr("{0} 在录音但没有接入进程内供音：需重启这些应用（设置›进程内供音目标应用 可一键重启）", it.removePrefix(InjectorService.ZYG_HINT_PREFIX)) else tr(it) + (if (it.contains("请用传音")) tr("（若是误判，如换了耳机 / 升级了系统：设置›其他›重置换源）") else "") } ?: "") +
                         // shell 侧 note 原文（2.1.1-alpha.6，供 i18n_check）：tr("注入通道不再取声音（可能被游戏或系统接管），正在重建") tr("声纹聚焦：本机性能不足，已降级") tr("此音色缺标准档（0.3 s）模型，已按 0.5 s 块长运行，延迟偏高；可重新下载该音色") tr("此音色缺省电档（0.5 s）模型，已按标准档运行")
                         (kv["note"]?.takeIf { it.isNotEmpty() }?.let { "\n⚠ " + tr(it) } ?: "")) }
                     Thread.sleep(300)
@@ -1147,7 +1215,14 @@ object MicInjector {
     /** 注入进程报的「超时自动旁路」模块位（OverrunGuard.BIT_*；0 = 没有）；变化时在主线程回调 [onFxAutoOff] */
     @Volatile var fxAutoOff = 0; private set
     @Volatile var onFxAutoOff: ((Int) -> Unit)? = null
-    private fun clearFxAutoOff() { if (fxAutoOff != 0) { fxAutoOff = 0; main.post { onFxAutoOff?.invoke(0) } } }
+    private fun clearFxAutoOff() {
+        LiveHints.clear()
+        if (fxAutoOff != 0) { fxAutoOff = 0; main.post { onFxAutoOff?.invoke(0) } }
+        if (awAutoOff.isNotEmpty()) { awAutoOff = ""; main.post { onAwAutoOff?.invoke(emptyList()) } }
+    }
+    /** 注入进程报的被超时自动暂停的 airwindows 插槽（status 的 awoff= 原文；空 = 没有）；变化时在主线程回调 [onAwAutoOff] */
+    @Volatile private var awAutoOff = ""
+    @Volatile var onAwAutoOff: ((List<AwAutoOff>) -> Unit)? = null
 
     // ------------------------------------------------------------ shell 没有音频路由权限的记忆（alpha.32）
 
@@ -1308,7 +1383,15 @@ object MicInjector {
         slowApp = sa
         val sk = kv["slow"].orEmpty()
         if (sk != slowLogged) { slowLogged = sk; if (sa != null) L.w("限频提示：${sa.pkg} 在前台录音时丢块 ${sa.dropPct}%、大核约 ${sa.bigMhz} MHz（峰值的 ${sa.freqPct}%），调度=${if (sa.sched27) "27 版" else "PR #3"}") else L.i("限频提示：已撤掉") }
-        val slowTail = sa?.let { " · " + tr("{0} 录音时被限频，点「延迟太高？」", appLabel(it.pkg)) }.orEmpty()
+        runCatching { thOf(kv) }
+        runCatching { cgOf(kv) }
+        // r303 方案二：核心受限（推理进程允许核没有大核 / 少一半以上）与「被限频」分开显示
+        val cl = CpuGroup.parseLimit(kv["cpulim"])?.takeIf { it.limit != CpuGroup.Limit.OK }
+        cpuLimit = cl
+        val ck = kv["cpulim"].orEmpty()
+        if (ck != cpuLimLogged) { cpuLimLogged = ck; if (cl != null) L.w("核心受限：推理进程允许核 ${cl.allowed}/${cl.total}（${CpuGroup.limitLabel(cl.limit)}）") }
+        val limTail = cl?.let { " · " + tr("推理进程核心受限（可用 {0}/{1} 核）", it.allowed, it.total) }.orEmpty()
+        val slowTail = limTail + sa?.let { " · " + tr("{0} 录音时被限频，点「延迟太高？」", appLabel(it.pkg)) }.orEmpty()
         val p = kv["perf"].orEmpty().split(";").mapNotNull { it.split(":", limit = 2).takeIf { a -> a.size == 2 } }.associate { it[0] to (it[1].toLongOrNull() ?: 0L) }
         val ob = (kv["outBuf"]?.toIntOrNull() ?: 0) / 48
         val blk = p["blk"] ?: 0L
@@ -1516,7 +1599,7 @@ object MicInjector {
     @Volatile var tuneIdx = 0.3f
     /** 无声段保护（RVC protect）0..0.5，0.5 = 关；默认 0.33 */
     @Volatile var tuneProtect = 0.33f
-    /** 声码器 0=自动 1=ORT 整图 2=NEON fp16 3=NPU；+4 = HuBERT 上 NPU；+8 = 音高用 FCPE */
+    /** 声码器 0=自动 1=ORT 整图 2=NEON fp16 3=NPU；+4 = HuBERT 上 NPU；+8 = 音高用 FCPE；+16 = NEON 合并计算；+32 = 音高用 AstraF0（整数原样下发，不截位） */
     @Volatile var tuneVoc = 0
     @Volatile var tuneRms = 0f
     @Volatile var tuneFormant = 0f
@@ -1553,6 +1636,10 @@ object MicInjector {
     @Volatile var tuneSched = 0
     /** 2.1.4-alpha.2：蓝牙麦只在目标录音时占用通话链路（输入通道 = 蓝牙耳机时才起作用）；默认关 */
     @Volatile var tuneBtLazy = false
+    /** batch31 B：有线 / USB 耳机麦 +「降噪模式」时保留通话录音（源 7），开局不改无障碍录音；默认关 */
+    @Volatile var tuneKeep7 = false
+    /** r303b：蓝牙麦用通话录音（源 7）：输入通道 = 蓝牙耳机时，安卓 12+ 固定通话录音源 7、等通话链路就绪（r303 蓝牙路径）；默认开。关 = r303 之前的旧蓝牙逻辑 */
+    @Volatile var tuneBt7 = true
     /** 首句缓冲保护（PR #9，实验，默认关；只对骁龙生效） */
     @Volatile var tuneFirstSpeechGuard = false
     /** MeanVC2 高频补全开关 / 引擎（BweSr.liveMode：0 关 1 自动 2 LavaSR 3 NovaSR），变声中改了经 pushTune 实时下发 */
@@ -1613,6 +1700,10 @@ object MicInjector {
         d.writeInt(if (tuneSola) 1 else 0)
         // 停顿后保留上文：追加在SOLA 拼接之后；旧版 shell 读完SOLA 拼接就停，忽略此字段（= 关）
         d.writeInt(if (tuneKeepContext) 1 else 0)
+        // batch31 B：保留通话录音（源 7，有线 / USB 耳机麦）：追加在停顿后保留上文之后；旧版 shell 读完停顿后保留上文就停，忽略此字段（= 关）
+        d.writeInt(if (tuneKeep7) 1 else 0)
+        // r303b：蓝牙麦用通话录音（源 7）：追加在保留通话录音之后；旧版 shell 读完保留通话录音就停，忽略此字段（旧版本来就没有 r303 蓝牙路径）
+        d.writeInt(if (tuneBt7) 1 else 0)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,
@@ -1659,10 +1750,11 @@ object MicInjector {
         runCatching { call(InjectorService.TX_LIVE_TUNE, { d -> writeTune(d) }) { } }
     }
 
-    /** postFx：after-211 AI 后期来源（0 无 / 1 普通音色 / 2 声卡），-1 = 不是 AI 模式；追加在参数之后，注入进程只用来写日志 */
-    fun setFx(a: FloatArray, postFx: Int = -1, jdsp: JdspCfg? = null) {
+    /** postFx：after-211 AI 后期来源（0 无 / 1 普通音色 / 2 声卡），-1 = 不是 AI 模式；追加在参数之后，注入进程只用来写日志。
+     *  feat/airwindows：JamesDSP 段之后再追加 airwindows 插槽（null = 全关；旧注入进程读到 JamesDSP 段就停，忽略多出的数据） */
+    fun setFx(a: FloatArray, postFx: Int = -1, jdsp: JdspCfg? = null, aw: AwCfg? = null) {
         if (!liveOn) return
-        runCatching { call(InjectorService.TX_LIVE_FX, { d -> d.writeInt(a.size); a.forEach { d.writeFloat(it) }; d.writeInt(postFx); (jdsp ?: JdspCfg()).write(d) }) { } }
+        runCatching { call(InjectorService.TX_LIVE_FX, { d -> d.writeInt(a.size); a.forEach { d.writeFloat(it) }; d.writeInt(postFx); (jdsp ?: JdspCfg()).write(d); (aw ?: AwCfg.OFF).write(d) }) { } }
     }
 
     /** feat/kx-rack：最近一次成功载入注入进程的 kX 机架签名（注入重启 / 停止后清零，下次 sendFx 时重载） */
@@ -1740,6 +1832,46 @@ object MicInjector {
         }
         return res.getOrNull()
     }
+    /** 播放器卡片：[mediaNow] 的结果 */
+    sealed class MediaRes {
+        class Ok(val now: MediaNow?) : MediaRes()
+        /** 注入进程不认识 TX_MIX op 13（没重启的旧注入服务） */
+        object Old : MediaRes()
+        /** 没在变声 / 连接中 / 调用异常 */
+        object None : MediaRes()
+    }
+    /** 播放器卡片：当前播放快照（TX_MIX op 13）。[prefer] = 上次显示的包名，[haveArt] / [haveQ] = 已有的封面 / 队列哈希（相同就不再传） */
+    fun mediaNow(prefer: String, haveArt: Int, haveQ: Int): MediaRes {
+        if (!liveOn || binder == null || phase == Phase.CONNECTING) return MediaRes.None
+        return runCatching { call(InjectorService.TX_MIX, { d -> d.writeInt(13); d.writeString(prefer); d.writeInt(haveArt); d.writeInt(haveQ) }) { r ->
+            if (!mixOk(r)) return@call MediaRes.None
+            if (r.dataAvail() < 8) return@call MediaRes.Old
+            val ver = r.readInt()
+            if (r.readInt() == 0) return@call MediaRes.Ok(null)
+            val pkg = r.readString().orEmpty(); val title = r.readString().orEmpty(); val artist = r.readString().orEmpty(); val album = r.readString().orEmpty()
+            val aa = r.readString().orEmpty(); val dt = r.readString().orEmpty(); val ds = r.readString().orEmpty()
+            val dur = r.readLong(); val state = r.readInt(); val pos = r.readLong(); val speed = r.readFloat(); val at = r.readLong(); val actions = r.readLong()
+            val ca = List(r.readInt().coerceIn(0, 32)) { MediaAction(r.readString().orEmpty(), r.readString().orEmpty()) }
+            val ah = r.readInt(); val al = r.readInt()
+            val art = if (al > 0) ByteArray(al).also { r.readByteArray(it) } else null
+            val qh = r.readInt()
+            // 队列没变时注入进程写 int -1，正好就是 Parcel 里 null 字符串的编码
+            val q = if (r.dataAvail() >= 4) {
+                val qt = r.readString()
+                if (qt == null) null else { val act = r.readLong(); val n = r.readInt().coerceIn(0, 2 * MediaNow.QUEUE_SIDE + 1)
+                    MediaQueue(qt, act, List(n) { MediaQItem(r.readLong(), r.readString().orEmpty(), r.readString().orEmpty()) }) }
+            } else null
+            // 版本 2：循环 / 随机当前模式、扩展歌词键、来源
+            var rep = -1; var shf = -1; var lyr = ""; var via = MediaNow.VIA_API
+            if (ver >= 2 && r.dataAvail() >= 12) { rep = r.readInt(); shf = r.readInt(); lyr = r.readString().orEmpty(); if (r.dataAvail() >= 4) via = r.readInt() }
+            MediaRes.Ok(MediaNow(pkg, title, artist, album, aa, dt, ds, dur, state, pos, speed, at, actions, ca, ah, art, qh, q, rep, shf, lyr, via))
+        } }.getOrDefault(MediaRes.None)
+    }
+    /** 播放器卡片：控制（TX_MIX op 12，命令见 [MediaCmd]）；返回 MediaCmd.VIA_*，旧注入进程 / 没在变声 -1 */
+    fun mediaCtl(prefer: String, cmd: Int, arg: Long = 0L, sArg: String = ""): Int = if (!liveOn) -1 else runCatching {
+        call(InjectorService.TX_MIX, { d -> d.writeInt(12); d.writeString(prefer); d.writeInt(cmd); d.writeLong(arg); d.writeString(sArg) }) { r ->
+            if (mixOk(r) && r.dataAvail() >= 4) r.readInt() else -1 }
+    }.getOrDefault(-1)
     /** 导入伴奏：48k mono s16le 文件（null = 卸载）；返回样本数，失败 -1 */
     fun accLoad(f: File?): Int = if (!liveOn) -1 else runCatching {
         if (f == null) call(InjectorService.TX_MIX, { d -> d.writeInt(3); d.writeInt(0) }) { if (mixOk(it)) it.readInt() else -1 }

@@ -39,11 +39,13 @@ class GreyTipTest {
         assertNull(GreyTip.f0Why(mtk = false, qnn = true, qnnPack = true))
         assertEquals(W.NPU_UNSUPPORTED, GreyTip.f0Why(mtk = false, qnn = false, qnnPack = false))
         // 阶段 B14：去掉 F0_VOICEPRINT（声纹音色时开关不显示），加 NPU_NO_PACK
-        // 阶段 B15：加「开始变声」的六个原因
-        assertEquals(setOf("NO_SEP_MODEL", "SEP_OFF", "NPU_UNSUPPORTED", "NPU_NO_PACK", "BUSY",
+        // 阶段 B15：加「开始变声」的六个原因；AstraF0：音高算法选它时「音高用 NPU」置灰（F0_ASTRA_CPU）；分离质量（nvs-p-v5）加内存不足、高质量档不支持 NPU
+        assertEquals(setOf("NO_SEP_MODEL", "SEP_OFF", "NPU_UNSUPPORTED", "NPU_NO_PACK", "BUSY", "F0_ASTRA_CPU", "SEP_HQ_MEM", "SEP_HQ_NO_NPU",
             "RVC_NONE", "RVC_NOT_SELECTED", "MV2_NONE", "MV2_NOT_SELECTED", "SVC_NONE", "SVC_NOT_SELECTED"), GreyTip.Why.values().map { it.name }.toSet())
         assertEquals(W.BUSY, GreyTip.f0(null, busy = true))
         assertEquals(W.NPU_NO_PACK, GreyTip.f0(W.NPU_NO_PACK, busy = true))
+        assertEquals(W.F0_ASTRA_CPU, GreyTip.f0(null, busy = true, astra = true))
+        assertEquals(W.NPU_NO_PACK, GreyTip.f0(W.NPU_NO_PACK, busy = false, astra = true))
     }
 
     /** 阶段 B14：FilePage 里「音高用 NPU」在声纹音色下不显示（不是置灰），「文件模式 fp32」只在 RVC 音色下显示；灰开关提示有「先下载 NPU 组件」 */

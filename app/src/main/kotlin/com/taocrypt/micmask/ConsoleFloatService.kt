@@ -86,11 +86,14 @@ class ConsoleFloatService : Service() {
     private var panel: View? = null
     private var expanded = false
     private var page = 0
+    /** 播放器卡片：悬浮窗停在伴奏页且抓取播放中时占用 PlayerHub 轮询 */
+    private var hubHeld = false
     /** 主控页通道条改的是：0 通道推子、1 送发送、2 送耳返 */
     private var edit = 0
     private var ballSide = 1
     private var screenOn = true
     @Volatile private var meter: MixMeter? = null
+    @Volatile private var meterAt = 0L
     private val prefs get() = Prefs.main(applicationContext)
     private val screenRx = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) { screenOn = i?.action != Intent.ACTION_SCREEN_OFF; h.post { applyBgPlaying() } }
@@ -150,6 +153,7 @@ class ConsoleFloatService : Service() {
     private val shyL: () -> Unit = { if (root != null) OverlayShy.apply(wm, root, lp) }
 
     private fun remove() {
+        if (hubHeld) { PlayerHub.release(); hubHeld = false }
         OverlayShy.unlisten(shyL)
         h.removeCallbacksAndMessages(null); ph.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(screenRx) }
@@ -481,12 +485,17 @@ class ConsoleFloatService : Service() {
     private var popTitle: TextView? = null
     private val popSecs = HashMap<Int, View>()
     private val popTitles = HashMap<Int, String>()
+    /** 浮层里可滚动的块（如播放列表）：显示时按面板可用高度收矮，[popScrollMax] = 原定高度 */
+    private val popScrolls = HashMap<Int, View>()
+    private val popScrollMax = HashMap<Int, Int>()
     /** 长按能开 / 关浮层的快捷键：落在它们上面的触摸穿过遮罩交给按键本身（再次长按关闭、点按照常开关） */
     private val popAnchors = ArrayList<View>()
     private var popKind = -1
+    /** 浮层：伴奏页播放列表（与快捷键 id 不冲突） */
+    private val POP_QUEUE = 1001
     private var popAnchorOf: (Int) -> View? = { null }
     private fun buildPop() {
-        popSecs.clear(); popTitles.clear(); popAnchors.clear(); popKind = -1
+        popSecs.clear(); popTitles.clear(); popAnchors.clear(); popScrolls.clear(); popScrollMax.clear(); popKind = -1
         val layer = FrameLayout(this).apply {
             visibility = View.GONE
             background = GradientDrawable().apply { cornerRadius = dp(sk.radius).toFloat(); setColor(0x40000000) }
@@ -522,14 +531,27 @@ class ConsoleFloatService : Service() {
         popKind = kind
         popSecs.forEach { (k, v) -> v.visibility = if (k == kind) View.VISIBLE else View.GONE }
         popTitle?.text = popTitles[kind].orEmpty()
-        // 卡片放在触发键下方（放不下就贴面板底）
+        // 卡片放在触发键下方；放不下就上移，底边与面板底至少留面板内边距（与各页内容到面板底的距离一致，且避开圆角）；
+        // 先按面板宽度量出卡片高度再定位（不靠 post 之后读旧位置）；播放列表这类可滚动的块再按可用高度收矮
         val a = popAnchorOf(kind)
         val host = layer.parent as? View
-        if (a != null && host != null) {
+        if (a != null && host != null && host.height > 0) {
+            val lpC = card.layoutParams as FrameLayout.LayoutParams
+            val padB = maxOf(dp(10f), dp(sk.radius) / 2)
+            val avail = host.height - padB - dp(4f)
+            val wSpec = View.MeasureSpec.makeMeasureSpec((host.width - lpC.leftMargin - lpC.rightMargin).coerceAtLeast(0), View.MeasureSpec.EXACTLY)
+            val hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            popScrolls[kind]?.let { sc -> (sc.layoutParams as? LinearLayout.LayoutParams)?.height = popScrollMax[kind] ?: dp(200f) }
+            card.measure(wSpec, hSpec)
+            popScrolls[kind]?.let { sc ->
+                val over = card.measuredHeight - avail
+                val lpS = sc.layoutParams as? LinearLayout.LayoutParams
+                if (over > 0 && lpS != null) { lpS.height = (lpS.height - over).coerceAtLeast(dp(60f)); card.measure(wSpec, hSpec) }
+            }
             val la = IntArray(2); val lh = IntArray(2); a.getLocationOnScreen(la); host.getLocationOnScreen(lh)
-            (card.layoutParams as FrameLayout.LayoutParams).topMargin = (la[1] - lh[1] + a.height + dp(4f)).coerceAtLeast(dp(4f))
+            val want = la[1] - lh[1] + a.height + dp(4f)
+            lpC.topMargin = want.coerceAtMost(host.height - padB - card.measuredHeight).coerceAtLeast(dp(4f))
             card.requestLayout()
-            card.post { val over = card.bottom - (host.height - dp(4f)); if (over > 0) { (card.layoutParams as FrameLayout.LayoutParams).topMargin = maxOf(dp(4f), card.top - over); card.requestLayout() } }
         }
         layer.visibility = View.VISIBLE
         refreshNow()
@@ -637,7 +659,9 @@ class ConsoleFloatService : Service() {
             val name = tv(names[k], 11f).apply { gravity = Gravity.CENTER }
             val fader = FaderView()
             val value = tv("", 10f, SUB).apply { gravity = Gravity.CENTER }
-            val mute = if (k < 3) chip("M") { val s = st() ?: return@chip; val i = ConsoleMix.idx(k, ConsoleMix.O_MUTE); vm()?.setMix(i, if (s.mix[i] > 0.5f) 0f else 1f); refreshNow() } else null
+            // 通道 M = 通道静音（O_MUTE）；发送 / 耳返的 M = 总线静音（P_SEND_MUTE / P_MON_MUTE，推子位置保留）
+            val muteIdx = if (k < 3) ConsoleMix.idx(k, ConsoleMix.O_MUTE) else if (k == 3) ConsoleMix.P_SEND_MUTE else ConsoleMix.P_MON_MUTE
+            val mute: TextView? = chip("M") { val s = st() ?: return@chip; vm()?.setMix(muteIdx, if (s.mix.getOrElse(muteIdx) { 0f } > 0.5f) 0f else 1f); refreshNow() }
             fun param(): Int = if (k < 3) ConsoleMix.idx(k, when (edit) { 1 -> ConsoleMix.O_SEND; 2 -> ConsoleMix.O_MON; else -> ConsoleMix.O_FADER }) else if (k == 3) ConsoleMix.P_SEND_MASTER else ConsoleMix.P_MON_MASTER
             fader.onDb = { db -> if (!needApp()) { vm()?.setMix(param(), db); value.text = dbLabel(db) } }
             strip.addView(name, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -650,7 +674,7 @@ class ConsoleFloatService : Service() {
                 val s = st()
                 if (s != null && !fader.dragging) { val db = s.mix.getOrElse(param()) { 0f }; fader.db = db; value.text = dbLabel(db) }
                 fader.peak = meter?.peaks?.getOrNull(k) ?: 0f; fader.invalidate()
-                if (mute != null && s != null) { val on = s.mix.getOrElse(ConsoleMix.idx(k, ConsoleMix.O_MUTE)) { 0f } > 0.5f; (mute.background as? GradientDrawable)?.setColor(if (on) HOT else TRACK) }
+                if (mute != null && s != null) { val on = s.mix.getOrElse(muteIdx) { 0f } > 0.5f; (mute.background as? GradientDrawable)?.setColor(if (on) HOT else TRACK) }
             }
         }
         col.addView(row)
@@ -658,7 +682,7 @@ class ConsoleFloatService : Service() {
         col.addView(hint)
         refreshers += {
             segs.forEachIndexed { i, v -> setChipOn(v, i == edit) }
-            hint.text = when (edit) { 1 -> tr("正在调：各通道送进「发送」总线的电平（对方听到）"); 2 -> tr("正在调：各通道送进「耳返」总线的电平（本机耳机）"); else -> tr("正在调：通道推子（同时作用于两条总线）。M = 静音，双击推子复位") }
+            hint.text = when (edit) { 1 -> tr("正在调：各通道送进「发送」总线的电平（对方听到）"); 2 -> tr("正在调：各通道送进「耳返」总线的电平（本机耳机）"); else -> tr("正在调：通道推子（同时作用于两条总线）。M = 静音（发送 / 耳返的 M 只静那条总线，推子位置保留），双击推子复位") }
         }
         return col
     }
@@ -666,7 +690,8 @@ class ConsoleFloatService : Service() {
     /** 第二页：伴奏 */
     private fun accPage(): View {
         val sv = ScrollView(this)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // 底部留 6dp：滚到底时最后一块（播放模式 / 播放列表、音量 / 微调）不贴面板底边
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(6f)) }
         sv.addView(col)
         val srcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val srcs = listOf(tr("关"), tr("抓取播放"), tr("导入文件")).mapIndexed { i, t ->
@@ -680,25 +705,72 @@ class ConsoleFloatService : Service() {
         col.addView(srcRow)
         val info = tv("", 11f, SUB).apply { setSingleLine(false); maxLines = 3; setPadding(0, dp(6f), 0, dp(4f)) }
         col.addView(info)
-        // 导入：列表 + 控制
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(list)
-        val ctl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6f), 0, 0) }
-        // test15：播放控制改图标按钮（与 App 内调音台卡同一套 AccIcons），进度条单独一行（细轨道 + 小圆点，两端 当前 / 总时长）
-        val prev = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PREV, tr("上一首"), dp(28f)) { vm()?.stepAcc(-1); refreshNow() }
-        val play = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PLAY, tr("播放"), dp(32f)) { val v = vm() ?: return@IconBtn; v.accCtl(if (v.accPlay(meter)?.playing == true) 2 else 1); refreshNow() }
-        val next = IconBtn(com.taocrypt.micmask.ui2.AccIcons.NEXT, tr("下一首"), dp(28f)) { vm()?.stepAcc(1); refreshNow() }
-        val loop = IconBtn(com.taocrypt.micmask.ui2.AccIcons.LOOP_OFF, "", dp(28f)) { val s = st() ?: return@IconBtn; vm()?.setAccLoopMode(AccLoop.next(s.accLoopMode)); refreshNow() }
-        for (v in listOf(prev, play, next)) ctl.addView(v, LinearLayout.LayoutParams(v.sz, v.sz).apply { rightMargin = dp(6f) })
-        ctl.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        ctl.addView(loop, LinearLayout.LayoutParams(loop.sz, loop.sz))
-        col.addView(ctl)
+        // 精简播放器：抓取播放与导入文件共用同一套控件（与 App 声卡页播放器卡片同一逻辑）：
+        // 小封面 + 歌名 · 歌手；三句歌词（上一句 / 当前句 / 下一句）；进度条；上一首 / 播放暂停 / 下一首；「播放模式」「播放列表」
+        val mini = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(2f), 0, dp(2f)) }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val cover = android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP; clipToOutline = true
+            background = GradientDrawable().apply { cornerRadius = dp(6f).toFloat(); setColor(TRACK) } }
+        val miniT = tv("", 12f, TXT).apply { setSingleLine(false); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        head.addView(cover, LinearLayout.LayoutParams(dp(40f), dp(40f)).apply { rightMargin = dp(8f) })
+        head.addView(miniT, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        mini.addView(head)
+        val strip = LyricStrip()
+        mini.addView(strip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4f) })
         val progRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2f), 0, dp(2f)) }
         val posT = tv("0:00", 10f, SUB); val lenT = tv("0:00", 10f, SUB)
         var seekLen = 1
-        val prog = ThinBar(dp(2f).toFloat(), dp(3f).toFloat(), 1000) { p, done -> if (done) vm()?.accCtl(3, p / 1000f * seekLen) }
+        var seekCap = false
+        val prog = ThinBar(dp(2f).toFloat(), dp(3f).toFloat(), 1000) { p, done -> if (done) {
+            if (seekCap) PlayerHub.ctl(com.taocrypt.micmask.inject.MediaCmd.SEEK, p.toLong() * seekLen / 1000) else vm()?.accCtl(3, p / 1000f * seekLen) } }
         progRow.addView(posT); progRow.addView(prog, LinearLayout.LayoutParams(0, dp(18f), 1f).apply { leftMargin = dp(6f); rightMargin = dp(6f) }); progRow.addView(lenT)
-        col.addView(progRow)
+        mini.addView(progRow)
+        // 三键：三等分，每格居中（与 App 卡片一致）
+        var capMode = false
+        val ctl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2f), 0, dp(4f)) }
+        val prev = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PREV, tr("上一首"), dp(28f)) { if (capMode) PlayerHub.ctl(com.taocrypt.micmask.inject.MediaCmd.PREV) else vm()?.stepAcc(-1); refreshNow() }
+        val play = IconBtn(com.taocrypt.micmask.ui2.AccIcons.PLAY, tr("播放"), dp(32f)) {
+            if (capMode) PlayerHub.ctl(com.taocrypt.micmask.inject.MediaCmd.TOGGLE) else { val v = vm() ?: return@IconBtn; v.accCtl(if (v.accPlay(meter)?.playing == true) 2 else 1) }; refreshNow() }
+        val next = IconBtn(com.taocrypt.micmask.ui2.AccIcons.NEXT, tr("下一首"), dp(28f)) { if (capMode) PlayerHub.ctl(com.taocrypt.micmask.inject.MediaCmd.NEXT) else vm()?.stepAcc(1); refreshNow() }
+        for (v in listOf(prev, play, next)) ctl.addView(FrameLayout(this).apply { addView(v, FrameLayout.LayoutParams(v.sz, v.sz, Gravity.CENTER)) },
+            LinearLayout.LayoutParams(0, maxOf(v.sz, dp(32f)), 1f))
+        mini.addView(ctl)
+        // 播放模式 / 播放列表：两等分，左右边界与三键行相同
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val modeB = IconChip { if (capMode) PlayerHub.cycleMode() else { val s = st() ?: return@IconChip; vm()?.setAccLoopMode(PlayMode.nextAcc(s.accLoopMode)) }; refreshNow() }
+        val listB = IconChip { togglePop(POP_QUEUE) }
+        btnRow.addView(modeB, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        btnRow.addView(listB, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6f) })
+        mini.addView(btnRow)
+        col.addView(mini)
+        // 播放列表浮层（悬浮窗自己的浮层，不依赖 Activity 的底部弹窗）：当前曲目高亮并滚到它，点一项切过去并收起
+        val qScroll = ScrollView(this)
+        val qList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        qScroll.addView(qList)
+        addPopSec(POP_QUEUE, tr("播放列表"), qScroll)
+        (qScroll.layoutParams as? LinearLayout.LayoutParams)?.height = dp(200f)
+        popScrolls[POP_QUEUE] = qScroll; popScrollMax[POP_QUEUE] = dp(200f)
+        val anchorPrev = popAnchorOf
+        popAnchorOf = { k -> if (k == POP_QUEUE) listB else anchorPrev(k) }
+        var qSig = ""
+        var qCurRow: View? = null
+        fun fillQueue(items: List<Triple<Long, String, String>>, cur: Long, onPick: (Long) -> Unit) {
+            val sig = items.joinToString("\u0001") { "${it.first}|${it.second}" } + "|" + cur
+            if (sig == qSig) return
+            qSig = sig; qList.removeAllViews(); qCurRow = null
+            items.forEachIndexed { i, (id, t, sub) ->
+                val on = id == cur
+                val row = tv("${i + 1}. " + t.ifBlank { tr("未知曲目") } + if (sub.isNotBlank()) "  ·  $sub" else "", 12f, if (on) ACCENT else TXT, bold = on).apply {
+                    setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
+                    setOnClickListener { if (!on) onPick(id); hidePop(); refreshNow() }
+                    if (on) background = GradientDrawable().apply { cornerRadius = dp(6f).toFloat(); setColor((ACCENT and 0xFFFFFF) or 0x26000000) }
+                }
+                qList.addView(row)
+                if (on) qCurRow = row
+            }
+            qScroll.post { qCurRow?.let { r -> qScroll.scrollTo(0, (r.top - dp(48f)).coerceAtLeast(0)) } }
+        }
+        var miniArt: android.graphics.Bitmap? = null
         // test17：音量 / 对齐微调放进一块浅底分组（与上面的进度条区分）：标签固定宽、− 滑块 + 、数值右对齐固定宽；
         // 微调为居中滑块（0 在中间，从中间往两边填色），点数值归零；− / + 每次 5 %（音量）/ 5 ms（微调）
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8f), dp(2f), dp(6f), dp(2f))
@@ -721,7 +793,6 @@ class ConsoleFloatService : Service() {
         val (vol, volT) = seekRow(tr("音量"), 150, false, 5, { p -> vm()?.accCtl(5, p / 100f) }, null)
         val (trim, trimT) = seekRow(tr("对齐微调"), ConsoleMix.TRIM_MS * 2 / 5, true, 1, { p -> vm()?.setMix(ConsoleMix.P_ACC_TRIM, p * 5f - ConsoleMix.TRIM_MS) },
             { vm()?.setMix(ConsoleMix.P_ACC_TRIM, 0f); refreshNow() })
-        var listSig = ""
         refreshers += {
             val s = st(); val mt = meter
             srcs.forEachIndexed { i, v -> setChipOn(v, s?.accSrc == i) }
@@ -732,6 +803,7 @@ class ConsoleFloatService : Service() {
                     val way = if (mt?.capPath == AccCapPath.QUVE) tr("Quve 方式") else if (mt?.capPath == AccCapPath.SCRCPY) tr("scrcpy 方式") else ""
                     val st0 = when {
                         mt == null -> if (s.liveOn) ConsoleQuick.meterNullText() else tr("开始变声后开始抓取")
+                        mt.capStatus == AccCapture.ST_UNSUP -> tr("本机不支持抓取，请用导入")
                         mt.capStatus == AccCapture.ST_FAIL -> tr("抓取失败：{0}", mt.capNote)
                         mt.capStatus == AccCapture.ST_SILENT -> tr("有媒体在播放但抓不到声音：该 App 可能禁止被捕获（或有版权保护），也可能不在抓取范围")
                         mt.capStatus == AccCapture.ST_RUN -> if (mt.renderKept) tr("抓取中：本机照常播放原声") else tr("抓取中：本机原声已被接走，改由耳返播放")
@@ -739,43 +811,243 @@ class ConsoleFloatService : Service() {
                     }
                     listOf(st0, if (way.isEmpty()) "" else if (mt?.capMode == AccCapMode.AUTO) tr("抓取方式：自动（当前 {0}）", way) else tr("抓取方式：{0}", way)).filter { it.isNotEmpty() }.joinToString("\n")
                 }
-                src == 2 -> if (s.accItems.isEmpty()) tr("还没有导入伴奏：在 App 声卡页调音台「伴奏 → 导入文件」里添加") else if (!s.liveOn) tr("没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播") else if (mt == null) ConsoleQuick.meterNullText() else ""
+                src == 2 -> if (s.accItems.isEmpty()) tr("还没有导入伴奏：在 App 声卡页的播放器卡片里点「添加」") else if (!s.liveOn) tr("没在变声：在本机预览播放（对方听不到），开始变声后自动切到变声里接着播") else if (mt == null) ConsoleQuick.meterNullText() else ""
                 else -> tr("伴奏关闭")
             }
+            if (s != null) PlayerHub.source(src)   // 与 App 卡同一来源开关：切换时清空上一来源的歌词 / 快照
             val imp = src == 2 && s != null && s.accItems.isNotEmpty()
-            list.visibility = if (imp) View.VISIBLE else View.GONE; ctl.visibility = list.visibility; progRow.visibility = list.visibility
-            vol.parent.let { (it as View).visibility = list.visibility }
+            val cap = src == 1 && s != null && s.liveOn
+            capMode = cap
+            // 抓取：注入进程的当前播放，悬浮窗停在伴奏页时每秒读一次；导入：导入时读出的文件信息 + 本 App 的伴奏播放
+            val capOn = cap && page == 1 && root != null
+            if (capOn != hubHeld) { if (capOn) PlayerHub.acquire(this) else PlayerHub.release(); hubHeld = capOn }
+            val c = if (src == 1) PlayerHub.cap.value else null
+            val lyr = PlayerHub.lyrics.value
+            var art: android.graphics.Bitmap? = null; var title = ""
+            var posMs = -1L; var lenMs = 0L; var playing = false; var canSeek = false; var enabled = false; var canPrev = false; var canNext = false
+            var mode = PlayMode.UNKNOWN; var modeOk = false; var acc = false; var capNoMode = false
+            var queue: List<Triple<Long, String, String>> = emptyList(); var qCur = -1L; var onPick: (Long) -> Unit = {}
+            var carLines: List<String>? = null; var carSeq = 0
+            var lyrKey = ""   // 当前曲目的歌词键（来源 + 曲目），只显示键相同的歌词：切换来源后不再显示上一个来源的歌词
+            if (cap && c?.now != null) {
+                val n: com.taocrypt.micmask.inject.MediaNow = c.now
+                val dump = n.via == com.taocrypt.micmask.inject.MediaNow.VIA_DUMP
+                val carOn = c.carLyric || c.extLyrics != null
+                // 歌名行只放真实歌名：车载歌词未识别 / 疑似时 CarLyric 也给出真实歌名（显示标题、队列当前项、这首歌第一次的标题，都不能是歌词），不再出现「歌词 · 歌手」
+                // 拿不到真歌名（显示标题 / 队列当前项 / 元数据标题都缺或都是歌词）时 t0 为空，歌名行只显示歌手
+                val t0 = if (c.titleFixed) c.realTitle else c.realTitle.ifBlank { n.title.ifBlank { n.displayTitle } }
+                val a0 = (if (carOn || c.realArtist.isNotBlank()) c.realArtist else n.artist).ifBlank { n.albumArtist }
+                art = c.art; title = listOf(t0, a0).filter { it.isNotBlank() }.joinToString(" · ")
+                val ref = PlayerHub.TrackRef(1, n.pkg, t0, a0, n.album, n.durMs); lyrKey = ref.stateKey
+                PlayerHub.track(ref, carLines = c.carLyric, ext = c.extLyrics)
+                posMs = n.posNow(android.os.SystemClock.elapsedRealtime()); lenMs = n.durMs; playing = n.playing
+                canSeek = !dump && n.can(com.taocrypt.micmask.inject.MediaNow.A_SEEK); enabled = c.connected
+                canPrev = n.can(com.taocrypt.micmask.inject.MediaNow.A_PREV) || n.actions == 0L; canNext = n.can(com.taocrypt.micmask.inject.MediaNow.A_NEXT) || n.actions == 0L
+                mode = c.mode; modeOk = !dump && c.modeKind != PlayCap.NONE; capNoMode = !dump && c.modeKind == PlayCap.NONE
+                c.queue?.takeIf { !dump }?.let { q -> queue = q.items.map { Triple(it.id, it.title, it.sub) }; qCur = q.activeId }
+                onPick = { id -> PlayerHub.ctl(com.taocrypt.micmask.inject.MediaCmd.QUEUE, id) }
+                if (c.carLyric && lyr.source != PlayerHub.L_MANUAL) { carLines = c.carLines; carSeq = c.carSeq }
+            } else if (imp) {
+                val item = s.accItems.firstOrNull { it.id == s.accCur }
+                val ps = vm()?.accPlay(mt)
+                if (item != null) {
+                    val meta = AccMeta.get(this, item.id)
+                    art = AccMeta.art(this, item.id)
+                    val t0 = meta?.title?.ifBlank { null } ?: item.name.substringBeforeLast('.', item.name)
+                    title = listOf(t0, meta?.artist.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
+                    PlayerHub.init(this)
+                    val ref = PlayerHub.TrackRef(2, item.id, t0, meta?.artist.orEmpty(), meta?.album.orEmpty(), item.lenMs.toLong(), accId = item.id); lyrKey = ref.stateKey
+                    PlayerHub.track(ref)
+                    posMs = (ps?.posMs ?: 0).toLong(); lenMs = (ps?.lenMs?.takeIf { it > 0 } ?: s.accLenMs).toLong(); canSeek = true
+                } else title = tr("未选择")
+                playing = ps?.playing == true; enabled = true
+                canPrev = s.accItems.size > 1; canNext = canPrev
+                mode = PlayMode.fromAcc(s.accLoopMode); modeOk = true; acc = true
+                queue = s.accItems.mapIndexed { i, it -> Triple(i.toLong(), AccMeta.get(this, it.id)?.title?.ifBlank { null } ?: it.name, AccMeta.get(this, it.id)?.artist.orEmpty()) }
+                qCur = s.accItems.indexOfFirst { it.id == s.accCur }.toLong()
+                val items = s.accItems
+                onPick = { i -> items.getOrNull(i.toInt())?.let { vm()?.selectAcc(it.id) } }
+            }
+            if (src == 1 && c != null && c.old) { title = tr("变声服务版本过旧，需重启变声服务才能控制播放器"); enabled = false }
+            else if (cap && c?.now == null) title = tr("没有检测到正在播放的媒体")
+            mini.visibility = if (cap || imp) View.VISIBLE else View.GONE
+            miniT.text = title
+            if (art !== miniArt) { miniArt = art; if (art != null) cover.setImageBitmap(art) else cover.setImageDrawable(null) }
+            // 封面位置固定占 40dp（没有封面时空底块），歌名行高度不随有无封面变化
+            cover.visibility = View.VISIBLE
+            // 三句歌词：同步歌词（手动 / 扩展键 / 内嵌 / 在线）按进度；车载歌词逐句（只有上一句 / 当前句，不划过）
+            val l = lyr.lyrics?.takeIf { it.synced && !it.isEmpty && lyrKey.isNotEmpty() && lyr.key == lyrKey }
+            strip.set(l, carLines, carSeq, posMs, playing && (cap || imp))
+            strip.live = expanded && screenOn && page == 1
+            // 歌词区固定三行高：不论同步歌词、车载歌词（只有上一句 / 当前句）还是暂无歌词都占同样高度，不再在「三行」与「只剩歌名一行」之间跳
+            strip.visibility = if (cap || imp) View.VISIBLE else View.GONE
+            seekCap = cap
+            progRow.visibility = if (lenMs > 0) View.VISIBLE else if (cap || imp) View.INVISIBLE else View.GONE
+            seekLen = lenMs.toInt().coerceAtLeast(1)
+            val pms = if (prog.dragging) prog.value.toLong() * seekLen / 1000 else posMs.coerceAtLeast(0)
+            posT.text = fmt(pms.toInt()); lenT.text = fmt(lenMs.toInt())
+            if (!prog.dragging) prog.value = (pms * 1000 / seekLen).toInt().coerceIn(0, 1000)
+            prog.isEnabled = enabled && canSeek; prog.alpha = if (prog.isEnabled) 1f else 0.4f
+            play.set(if (playing) com.taocrypt.micmask.ui2.AccIcons.PAUSE else com.taocrypt.micmask.ui2.AccIcons.PLAY, if (playing) tr("暂停") else tr("播放"), primary = true)
+            for ((b, ok) in listOf(prev to canPrev, play to true, next to canNext)) { b.isEnabled = enabled && ok; b.alpha = if (b.isEnabled) 1f else 0.4f }
+            val ml = com.taocrypt.micmask.ui2.playModeLabel(mode, acc)
+            // 抓取的播放器没提供播放模式 / 播放列表：按钮置灰，无障碍描述说明原因（悬浮窗没有提示行）
+            modeB.set(com.taocrypt.micmask.ui2.AccIcons.modeKind(mode), ml, if (capNoMode) tr("播放模式（这个播放器没有提供）") else tr("播放模式：{0}", ml), enabled && modeOk)
+            listB.set(-1, tr("播放列表"), if (cap && c?.now != null && queue.isEmpty()) tr("播放列表（这个播放器没有提供）") else tr("播放列表"), enabled && queue.isNotEmpty())
+            if (popKind == POP_QUEUE) { if (queue.isEmpty()) hidePop() else fillQueue(queue, qCur, onPick) } else qSig = ""
+            vol.parent.let { (it as View).visibility = if (imp) View.VISIBLE else View.GONE }
             trim.parent.let { (it as View).visibility = if (src != 0) View.VISIBLE else View.GONE }
             box.visibility = if (src != 0) View.VISIBLE else View.GONE
-            if (imp && s != null) {
-                val sig = s.accItems.joinToString(",") { it.id } + "|" + s.accCur
-                if (sig != listSig) {
-                    listSig = sig; list.removeAllViews()
-                    s.accItems.take(30).forEachIndexed { i, item ->
-                        val cur = item.id == s.accCur
-                        val row = tv((if (cur) "▶ " else "${i + 1}. ") + item.name, 12f, if (cur) ACCENT else TXT).apply {
-                            setPadding(dp(6f), dp(4f), dp(6f), dp(4f)); setOnClickListener { if (!cur) { vm()?.selectAcc(item.id); refreshNow() } }
-                            if (cur) background = GradientDrawable().apply { cornerRadius = dp(6f).toFloat(); setColor((ACCENT and 0xFFFFFF) or 0x26000000) }
-                        }
-                        list.addView(row)
-                    }
-                }
-                prev.visibility = if (s.accItems.size > 1) View.VISIBLE else View.GONE; next.visibility = prev.visibility
-                // test16：没在变声时显示 App 内本地预览的状态
-                val ps = vm()?.accPlay(mt)
-                val playing = ps?.playing == true
-                play.set(if (playing) com.taocrypt.micmask.ui2.AccIcons.PAUSE else com.taocrypt.micmask.ui2.AccIcons.PLAY, if (playing) tr("暂停") else tr("播放"), primary = true)
-                loop.set(com.taocrypt.micmask.ui2.AccIcons.loopKind(s.accLoopMode), com.taocrypt.micmask.ui2.accLoopLabel(s.accLoopMode), on = s.accLoopMode != AccLoop.ONE)
-                val len = (ps?.lenMs?.takeIf { it > 0 } ?: s.accLenMs)
-                seekLen = len.coerceAtLeast(1)
-                val pms = if (prog.dragging) prog.value * seekLen / 1000 else (ps?.posMs ?: 0)
-                posT.text = fmt(pms); lenT.text = fmt(len)
-                if (!prog.dragging) prog.value = (pms.toLong() * 1000 / seekLen).toInt().coerceIn(0, 1000)
-                if (!vol.dragging) vol.value = (s.accVol * 100).roundToInt(); volT.text = "${(s.accVol * 100).roundToInt()}%"
-            }
+            if (imp) { if (!vol.dragging) vol.value = (s.accVol * 100).roundToInt(); volT.text = "${(s.accVol * 100).roundToInt()}%" }
             if (s != null) { val tr0 = s.mix.getOrElse(ConsoleMix.P_ACC_TRIM) { 0f }; if (!trim.dragging) trim.value = ((tr0 + ConsoleMix.TRIM_MS) / 5f).roundToInt(); trimT.text = (if (tr0 > 0) "+" else "") + "${tr0.roundToInt()} ms" }
         }
-        return sv.apply { layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240f)) }
+        return sv.apply { layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280f)) }
+    }
+
+    /** 播放模式 / 播放列表按钮：左侧图标（AccIcons，-1 = 无）+ 文字，皮肤配色的圆角底 */
+    private inner class IconChip(onTap: () -> Unit) : LinearLayout(this@ConsoleFloatService) {
+        private val icon = object : View(this@ConsoleFloatService) {
+            var kind = -1; var color = TXT
+            override fun onDraw(c: Canvas) { if (kind >= 0) com.taocrypt.micmask.ui2.AccIcons.draw(c, kind, width / 2f, height / 2f, minOf(width, height).toFloat(), color) }
+        }
+        private val label = tv("", 12f, TXT)
+        init {
+            orientation = HORIZONTAL; gravity = Gravity.CENTER; isClickable = true; setOnClickListener { onTap() }
+            setPadding(dp(8f), dp(5f), dp(8f), dp(5f))
+            background = GradientDrawable().apply { cornerRadius = dp(8f).toFloat(); setColor(TRACK) }
+            addView(icon, LayoutParams(dp(16f), dp(16f)).apply { rightMargin = dp(4f) })
+            addView(label, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        fun set(kind: Int, text: String, desc: String, enabled: Boolean) {
+            icon.visibility = if (kind >= 0) View.VISIBLE else View.GONE
+            if (icon.kind != kind) { icon.kind = kind; icon.invalidate() }
+            label.text = text; contentDescription = desc
+            isEnabled = enabled; alpha = if (enabled) 1f else 0.4f
+        }
+    }
+
+    /**
+     * 悬浮窗的三句歌词（自绘 View）：上一句 / 当前句 / 下一句，左对齐；当前句 15 sp 加粗强调色，上下句 12 sp（= 原来悬浮窗歌词字号）半透明。
+     * 换到下一句时 280 ms 平滑上移：旧当前句缩小淡出到上一句位置，下一句放大淡入到当前句位置，旧上一句移出顶部、新下一句从底部淡入。
+     * 当前句从左到右「划过」：有逐字时间按字，没有按本句到下一句线性（[Lyrics.sweepChars]），渐变遮罩。车载歌词（无时间轴）只显示上一句 / 当前句（下一句位置留空），不划过。
+     * 高度固定三行（[onMeasure]），任何来源、缺行、暂无歌词都不改变高度；长句单行按宽度省略（字号不变）。
+     * 只在 [live]（面板展开、亮屏、停在伴奏页）且自身可见时自己定时重绘（动画中约 60 帧、播放中约 20 帧划过）；收起、熄屏、换页即停，不碰音频线程。
+     */
+    private inner class LyricStrip : View(this@ConsoleFloatService) {
+        var live = false
+        private var lyrics: Lyrics? = null; private var car: List<String>? = null; private var carSeq = 0
+        private var basePos = -1L; private var baseAt = 0L; private var playing = false
+        private val small = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics)
+        private val big = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 15f, resources.displayMetrics)
+        private val hS = small * 1.45f; private val hB = big * 1.45f
+        private val paint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
+        private var shownSeq = Int.MIN_VALUE; private var animAt = 0L; private var oldPrev = ""; private var framePrev = ""
+        private val dec = android.view.animation.DecelerateInterpolator(1.6f)
+        private val noLyric = tr("暂无歌词")
+
+        fun set(l: Lyrics?, carLines: List<String>?, seq: Int, posMs: Long, playing: Boolean) {
+            if (l !== lyrics) basePos = -1L
+            lyrics = l; car = if (l == null) carLines else null; carSeq = seq
+            // 播放中新位置只比外推位置小一点（< 1.5 s，电平应答的位置有延迟）就沿用外推，不让当前句在两句交界处来回跳；大幅回退（拖动 / 换歌）照常
+            val ext = pos()
+            val now = android.os.SystemClock.uptimeMillis()
+            if (playing && this.playing && ext >= 0 && posMs >= 0 && posMs < ext && ext - posMs < 1500) { basePos = ext; baseAt = now }
+            else { basePos = posMs; baseAt = now }
+            this.playing = playing
+            invalidate()
+        }
+        private fun pos(): Long = if (basePos < 0) -1 else if (playing) basePos + (android.os.SystemClock.uptimeMillis() - baseAt) else basePos
+
+        override fun onMeasure(ws: Int, hs: Int) { setMeasuredDimension(MeasureSpec.getSize(ws), (hS * 2 + hB).toInt() + dp(2f)) }
+
+        /** 槽位 s（0 上一句、1 当前句、2 下一句，可带小数、可越界）的行中心 y */
+        private fun cy(s: Float): Float {
+            val c0 = hS / 2; val c1 = hS + hB / 2; val c2 = hS + hB + hS / 2
+            return when {
+                s <= 0f -> c0 + s * (c1 - c0)
+                s <= 1f -> c0 + s * (c1 - c0)
+                s <= 2f -> c1 + (s - 1f) * (c2 - c1)
+                else -> c2 + (s - 2f) * (c2 - c1)
+            }
+        }
+        private fun mix(a: Int, b: Int, f: Float): Int {
+            val g = f.coerceIn(0f, 1f)
+            fun ch(sh: Int) = (((a ushr sh) and 0xFF) + (((b ushr sh) and 0xFF) - ((a ushr sh) and 0xFF)) * g).toInt().coerceIn(0, 255)
+            return (ch(24) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+        }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            if (w <= 0f) return
+            var prev = ""; var cur = ""; var next = ""; var seq: Int; var sweep = -1f
+            val l = lyrics; val cl = car
+            if (l != null) {
+                // 当前句落在空行（间奏）时保持上一句；上下句也跳过空行
+                val p = pos(); val i = l.shownAt(p)
+                seq = i
+                prev = l.lines.getOrNull(l.prevText(i))?.text.orEmpty(); cur = l.lines.getOrNull(i)?.text.orEmpty()
+                next = l.lines.getOrNull(if (i < 0) l.nextText(-1) else l.nextText(i))?.text.orEmpty()
+                if (i >= 0) sweep = l.sweepChars(i, p)
+            } else if (!cl.isNullOrEmpty()) {
+                seq = carSeq; cur = cl.last(); prev = cl.getOrNull(cl.size - 2).orEmpty()
+            } else {
+                // 暂无歌词：三行位置照留，中间一行淡色提示
+                shownSeq = Int.MIN_VALUE; animAt = 0L
+                paint.shader = null; paint.textSize = small; paint.isFakeBoldText = false
+                paint.color = (SUB and 0xFFFFFF) or (0x99 shl 24)
+                val fm = paint.fontMetrics
+                c.drawText(noLyric, 0f, cy(1f) - (fm.ascent + fm.descent) / 2, paint)
+                return
+            }
+            val now = android.os.SystemClock.uptimeMillis()
+            if (seq != shownSeq) {
+                if (shownSeq != Int.MIN_VALUE && seq == shownSeq + 1) { animAt = now; oldPrev = framePrev } else animAt = 0L
+                shownSeq = seq
+            }
+            framePrev = prev
+            val t = if (animAt == 0L) 1f else dec.getInterpolation(((now - animAt) / 280f).coerceIn(0f, 1f))
+            val back = 1f - t   // 动画开始时整体在下方一格，逐渐上移到位
+            val sub = SUB; val acc = ACCENT
+            fun line(text: String, s: Float, isCur: Boolean) {
+                if (text.isBlank()) return
+                val d = kotlin.math.abs(s - 1f)
+                if (d >= 2f) return
+                paint.textSize = big + (small - big) * minOf(d, 1f)
+                paint.isFakeBoldText = d < 0.5f
+                val a = if (d <= 1f) 1f - 0.45f * d else 0.55f * (2f - d)
+                val base = mix(acc, sub, minOf(d, 1f))
+                val txt = android.text.TextUtils.ellipsize(text, paint, w, android.text.TextUtils.TruncateAt.END).toString()
+                val fm = paint.fontMetrics
+                val y = cy(s) - (fm.ascent + fm.descent) / 2
+                paint.shader = null
+                if (isCur && sweep >= 0f && d < 0.5f) {
+                    // 划过：底层强调色半透明，上层强调色渐变遮罩从左到右
+                    paint.color = (base and 0xFFFFFF) or ((0x80 * a).toInt() shl 24)
+                    c.drawText(txt, 0f, y, paint)
+                    val k = sweep.toInt().coerceIn(0, txt.length)
+                    var x = paint.measureText(txt, 0, k)
+                    if (k < txt.length) x += paint.measureText(txt, k, k + 1) * (sweep - k)
+                    if (x > 0f) {
+                        val edge = paint.textSize * 0.8f
+                        val solid = (acc and 0xFFFFFF) or ((0xFF * a).toInt() shl 24)
+                        paint.shader = android.graphics.LinearGradient(0f, 0f, x + edge, 0f, intArrayOf(solid, solid, solid and 0xFFFFFF),
+                            floatArrayOf(0f, x / (x + edge), 1f), android.graphics.Shader.TileMode.CLAMP)
+                        paint.color = solid
+                        c.drawText(txt, 0f, y, paint)
+                        paint.shader = null
+                    }
+                } else {
+                    paint.color = (base and 0xFFFFFF) or ((0xFF * a).toInt().coerceIn(0, 255) shl 24)
+                    c.drawText(txt, 0f, y, paint)
+                }
+            }
+            if (back > 0f) line(oldPrev, -1f + back, false)
+            line(prev, 0f + back, false)
+            line(cur, 1f + back, true)
+            line(next, 2f + back, false)
+            val anim = back > 0f
+            if (live && isShown && screenOn && (anim || (l != null && playing))) postInvalidateDelayed(if (anim) 16L else 50L)
+        }
     }
 
     /**
@@ -941,6 +1213,7 @@ class ConsoleFloatService : Service() {
         private fun at(x: Float): Int { val w = (width - 2 * pad()).coerceAtLeast(1f); return (((x - pad()) / w).coerceIn(0f, 1f) * max).roundToInt() }
         @android.annotation.SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (!isEnabled) return false
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { dragging = true; parent?.requestDisallowInterceptTouchEvent(true); value = at(e.x); onSet(value, false) }
                 MotionEvent.ACTION_MOVE -> { value = at(e.x); onSet(value, false) }
@@ -963,7 +1236,10 @@ class ConsoleFloatService : Service() {
         if (root == null) return
         if (expanded && screenOn && panel != null) {
             ph.post {
-                meter = runCatching { if (vm() != null) com.taocrypt.micmask.inject.MicInjector.mixMeter() else null }.getOrNull()
+                // 电平应答偶尔一次没拿到（返回 null）时 1 s 内沿用上一次，免得伴奏位置瞬间归零、导入文件的歌词一闪一闪
+                val m0 = runCatching { if (vm() != null) com.taocrypt.micmask.inject.MicInjector.mixMeter() else null }.getOrNull()
+                val tNow = android.os.SystemClock.uptimeMillis()
+                if (m0 != null) { meter = m0; meterAt = tNow } else if (tNow - meterAt > 1000L || vm() == null) meter = null
                 // test17：链路延迟约每秒取一次（信息行用，与悬浮 kX 调音台同口径）
                 val now = android.os.SystemClock.uptimeMillis()
                 if (now - latT >= 1000L) { latT = now; lat = runCatching { if (vm() != null) com.taocrypt.micmask.inject.MicInjector.chainLatency() else null }.getOrNull() }

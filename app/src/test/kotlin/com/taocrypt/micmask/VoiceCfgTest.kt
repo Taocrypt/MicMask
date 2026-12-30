@@ -92,6 +92,11 @@ class VoiceCfgTest {
         // 缺字段取 base（合并），越界夹回
         val p = VoiceCfg.decode("{\"semis\": 99, \"f0\": \"xx\", \"index\": 0.8}", base = a0)!!
         assertEquals(24f, p.semis); assertEquals("rmvpe", p.f0); assertEquals(0.8f, p.index); assertEquals(a0.formant, p.formant); assertTrue(p.phaseLock)
+
+        // AstraF0（音高算法第三种）原样往返
+        val astra = a0.copy(f0 = "astraf0")
+        assertEquals(astra, VoiceCfg.decode(VoiceCfg.encode(astra)))
+        assertEquals("AstraF0", VoiceTune.f0Label("astraf0")); assertEquals("RMVPE", VoiceTune.f0Label("xx"))
     }
 
     @Test fun manifestConfigRoundTrip() {

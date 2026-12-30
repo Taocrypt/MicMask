@@ -18,6 +18,7 @@ class DownloadTopicTest {
         assertEquals(DownloadNetHint.TOPIC_RVC_VOICE, DownloadTopic.refine(DownloadNetHint.TOPIC_MODEL, "myvoice_stream_b50_qdq.onnx"))
         assertEquals(DownloadNetHint.TOPIC_RVC_VOICE, DownloadTopic.refine(DownloadNetHint.TOPIC_MODEL, "myvoice_stream_index.bin"))
         assertTrue(DownloadTopic.isRvcBase("fcpe_q8.onnx"))
+        assertTrue(DownloadTopic.isRvcBase("astraf0_fp32.onnx"))
         assertFalse(DownloadTopic.isRvcBase("myvoice.index.bin"))
     }
 
@@ -29,6 +30,7 @@ class DownloadTopicTest {
     @Test fun otherEntriesUnchanged() {
         assertEquals(DownloadNetHint.TOPIC_MV2, DownloadTopic.refine(DownloadNetHint.TOPIC_MV2, "speaker.int8.onnx"))
         assertEquals(DownloadNetHint.TOPIC_FCPE, DownloadTopic.refine(DownloadNetHint.TOPIC_FCPE, "fcpe_q8.onnx"))
+        assertEquals(DownloadNetHint.TOPIC_ASTRAF0, DownloadTopic.refine(DownloadNetHint.TOPIC_ASTRAF0, "astraf0_fp32.onnx"))
         assertEquals(DownloadNetHint.TOPIC_GENERIC, DownloadTopic.refine(DownloadNetHint.TOPIC_GENERIC, "x.onnx"))
     }
 }

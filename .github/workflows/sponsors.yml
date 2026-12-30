@@ -1,11 +1,11 @@
 name: 更新赞赏墙
 on:
   schedule:
-    - cron: "17 */6 * * *"   # 每 6 小时：爱发电 → sponsors/sponsors.json
-    # 后台快照 → sponsors/wall.json：CF 额度 UTC 0 点重置，00:05（北京 08:05）拉一次；
-    # GitHub 定时任务常晚到几小时甚至被跳过，02:05（北京 10:05）再补一次，内容没变不提交
-    - cron: "5 0 * * *"
-    - cron: "5 2 * * *"
+    - cron: "17 */6 * * *"   # 每 6 小时：爱发电 → sponsors/sponsors.json；GitHub 贡献者 → sponsors/contributors.json（每次都跑）
+    # 后台快照 → sponsors/wall.json：CF 额度 UTC 0 点（北京 8 点）重置，北京 10 点左右就用完。
+    # 主要靠 Beacon 在 8 点额度重置后用 workflow_dispatch 触发（what=wall，基本不延迟）；
+    # 定时只是兜底，GitHub 定时常晚到，所以压在 8:01–8:45 之间；拿不到保留旧的，内容没变不提交
+    - cron: "1,15,30,45 0 * * *"
   workflow_dispatch:
     inputs:
       what:
@@ -50,6 +50,13 @@ jobs:
           BEACON_APP_ID: ${{ secrets.BEACON_APP_ID }}
           BEACON_KEY: ${{ secrets.BEACON_KEY }}
         run: python3 tools/beacon_wall_snapshot.py
+      - name: 拉取 GitHub 贡献者
+        # 不经过后台、直接从 GitHub 拉（同爱发电那一步的做法）：后台额度用完时贡献者也能更新。
+        # 放在后台快照之后，顺带把 wall.json 里的贡献者刷新（快照里后台给的名单可能是旧的）。拉不到只记警告、保留旧名单。
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/github_contributors.py
       - name: 提交
         run: |
           git config user.name "Taocrypt"
@@ -57,6 +64,8 @@ jobs:
           # 每份名单单独一个提交、只改它自己那一个文件，发版时好辨认、rebase 也不会冲突
           git add sponsors/sponsors.json
           git diff --cached --quiet || git commit -m "chore: 更新赞赏墙"
+          if [ -f sponsors/contributors.json ]; then git add sponsors/contributors.json; fi
+          git diff --cached --quiet || git commit -m "chore: 更新贡献者名单"
           if [ -f sponsors/wall.json ]; then git add sponsors/wall.json; fi
           git diff --cached --quiet || git commit -m "chore: 更新赞赏墙快照"
           [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/${{ github.ref_name }})" ] && exit 0

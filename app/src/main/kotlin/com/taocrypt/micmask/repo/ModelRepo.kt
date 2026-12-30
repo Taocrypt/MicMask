@@ -26,7 +26,7 @@ import java.security.MessageDigest
  * }
  * url 可写绝对地址，也可写相对清单所在目录的路径（GitHub raw / HF resolve 都行）。
  * base = 所有音色共用的特征模型（hubert/rmvpe），缺了才下（下任意音色时一起下）。
- * pitch = 可选音高模型（目前只有 FCPE：{"name":"fcpe_q8.onnx","url":"…","sha256":"…","size":…}），2.1.1-alpha.27 之后的版本起，
+ * pitch = 可选音高 / 降噪模型（FCPE：{"name":"fcpe_q8.onnx","url":"…","sha256":"…","size":…}、AstraF0 astraf0_fp32.onnx 等），2.1.1-alpha.27 之后的版本起，
  *   只在用户选该音高算法时下载。故意不放 base：旧版只读固定的几个顶层段（JSONObject.optJSONArray），
  *   不认识的 "pitch" 段整段忽略；放进 base 则旧版下载音色时会把它算进「缺的基础文件」，且文件名不在白名单里会报「文件名不合法」。
  * 大文件可写 "parts":[url…]（按顺序拼接，sha256/size 是拼好后的整体），url 仍填第一片以兼容旧版。
@@ -406,7 +406,7 @@ object ModelRepo {
         downloadMirrors(mirrors.map { listOf(it) }, dst, sha256, size, progress = progress)
 
     /**
-     * 可选音高模型（清单 pitch 段，目前只有 FCPE）：在 [man].pitch 里找名为 [name] 的条目，
+     * 可选模型（清单 pitch 段：FCPE、AstraF0、DeepFilterNet3 等）：在 [man].pitch 里找名为 [name] 的条目，
      * 以第一个（优先级最高的仓库）为准，所有仓库里 sha256 相同的条目都当镜像按仓库顺序回退；
      * 分片（parts）照常拼接，sha256 + 大小必须一致。仓库里没有这个文件返回 false（不抛）。
      */

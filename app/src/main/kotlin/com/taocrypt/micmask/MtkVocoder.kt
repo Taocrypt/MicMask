@@ -378,7 +378,7 @@ object MtkVocoder {
         if (pids.isEmpty()) return 0
         var c = 0
         for (dir in dirs) if (dir.isDirectory) dir.walkTopDown().maxDepth(3)
-            .filter { it.isFile && it.name.endsWith(".running") && (".mtk" in it.name || ".qnnrmv" in it.name) }
+            .filter { it.isFile && it.name.endsWith(".running") && (".mtk" in it.name || ".qnnrmv" in it.name || ".vsnpu" in it.name) }
             .forEach { f -> val pid = runCatching { f.readText().trim().split(' ').getOrNull(1)?.toInt() }.getOrNull(); if (pid != null && pid in pids) { f.delete(); c++ } }
         if (c > 0) L.i("天玑 / 骁龙 NPU：上次 App 进程是$why，清除 $c 个编译进行中标记（不计为崩溃）")
         return c

@@ -15,7 +15,7 @@ import kotlin.math.pow
  * 阈值与原实现一致；三步都原地改数组，返回改动的帧数（日志用）。
  *
  * 顺序：RMVPE 先 [gateByConf]（需要逐帧峰值置信度，见 [Rmvpe.decode] 的 conf 参数），再桥接、再清毛刺；
- * FCPE 没有可比的置信度，只做后两步（[fcpe]）。
+ * FCPE 没有可比的置信度，只做后两步（[fcpe]）。AstraF0 的峰值概率口径也和 RMVPE salience 不同（门控阈值没按它标定），同样只做后两步（[astraF0]）。
  */
 object F0Cleanup {
 
@@ -156,6 +156,9 @@ object F0Cleanup {
 
     /** FCPE：只桥接 + 清毛刺 */
     fun fcpe(f0: FloatArray): Stats = Stats(0, bridgeShortUnvoiced(f0), cleanSpikes(f0))
+
+    /** AstraF0：同 FCPE，只桥接 + 清毛刺（不做置信度门控） */
+    fun astraF0(f0: FloatArray): Stats = fcpe(f0)
 
     /**
      * 文件变声整段：门控按 [segment] 帧（默认 1 s，与实时窗口同量级）分段取参考、状态跨段延续，

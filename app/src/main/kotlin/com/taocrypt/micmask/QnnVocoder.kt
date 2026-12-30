@@ -164,7 +164,7 @@ object QnnVocoder {
             val g = File(base.path + ".dec.onnx")
             try {
                 DecOnnx.writeGraph(DecOnnx.parse(split.blob, weights = true), t, hasCond, g)
-                env.createSession(g.absolutePath, qnnOpts(dir, ctx)).close()
+                QnnShim.locked(null, "NPU 声码器编译") { env.createSession(g.absolutePath, qnnOpts(dir, ctx)).close() }
             } catch (e: Throwable) {
                 ctx.delete()
                 L.e("NPU 声码器：生成 QNN 上下文失败", e)
@@ -176,7 +176,7 @@ object QnnVocoder {
         }
         val sp = DecOnnx.parse(split.blob, weights = false)   // 运行只要结构，权重已在 QNN 上下文里
         val t1 = System.nanoTime()
-        val s = try { env.createSession(ctx.absolutePath, qnnOpts(dir, null)) } catch (e: Throwable) {
+        val s = try { QnnShim.locked(null, "NPU 声码器加载") { env.createSession(ctx.absolutePath, qnnOpts(dir, null)) } } catch (e: Throwable) {
             L.e("NPU 声码器：从缓存加载失败，删缓存下次重建", e); ctx.delete(); return null
         }
         val loadMs = (System.nanoTime() - t1) / 1_000_000
@@ -282,7 +282,7 @@ object QnnVocoder {
                 onStage(tr("首次准备 NPU，大约需要 1 分钟"))
                 L.i("SVC NPU 合成器：开始编译 QNN 上下文（T=$t，图 ${g.length() shr 20}MB），编译前 ${heap()}")
                 val t0 = System.nanoTime()
-                try { env.createSession(g.absolutePath, qnnOpts(dir, ctx)).close() } catch (e: Throwable) {
+                try { QnnShim.locked(null, "SVC NPU 合成器编译") { env.createSession(g.absolutePath, qnnOpts(dir, ctx)).close() } } catch (e: Throwable) {
                     ctx.delete()
                     L.e("SVC NPU 合成器：生成 QNN 上下文失败", e)
                     meta.writeText(org.json.JSONObject().put("ok", false).put("why", "生成失败：${e.message?.take(160)}").toString())
@@ -293,7 +293,7 @@ object QnnVocoder {
             }
             g.delete()
             val t1 = System.nanoTime()
-            val s = try { env.createSession(ctx.absolutePath, qnnOpts(dir, null)) } catch (e: Throwable) {
+            val s = try { QnnShim.locked(null, "SVC NPU 合成器加载") { env.createSession(ctx.absolutePath, qnnOpts(dir, null)) } } catch (e: Throwable) {
                 L.e("SVC NPU 合成器：从缓存加载失败，删缓存下次重建", e); ctx.delete()
                 lastSvcWhy = tr("加载 NPU 图失败：{0}", e.message?.take(80) ?: ""); return null
             }
@@ -365,7 +365,7 @@ object QnnVocoder {
                 DecOnnx.Runner(env, env.createSession(g.absolutePath, so), spS, t, hasCond, true).use { it.runAll(z, har, cond) }
             }
             val t1 = System.nanoTime()
-            val got = DecOnnx.Runner(env, env.createSession(g.absolutePath, qnnOpts(dir, null)), spS, t, hasCond, true).use { it.runAll(z, har, cond) }
+            val got = DecOnnx.Runner(env, QnnShim.locked(null, "SVC NPU 合成器逐层对比") { env.createSession(g.absolutePath, qnnOpts(dir, null)) }, spS, t, hasCond, true).use { it.runAll(z, har, cond) }
             val npuMs = (System.nanoTime() - t1) / 1_000_000
             val order = DecOnnx.tapNames(sp, hasCond, SVC_LAST_MAX).map { "tap_$it" } + "y"
             val stages = order.mapNotNull { n ->

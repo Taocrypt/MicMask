@@ -129,6 +129,8 @@ object AboutLinks {
             Triple("scrcpy", tr("伴奏抓取 scrcpy 方式：回环并外放的播放音频源思路参考（Genymobile，Apache-2.0），代码自写"), "https://github.com/Genymobile/scrcpy"),
             Triple("ViPER4Shizuku", tr("伴奏抓取自建录音 sink 时归属 shell 包的做法参考（TheIceJi，GPL-3.0）"), "https://github.com/Jirayu-ninl/ViPER4Shizuku"),
             Triple("kX Project", tr("声卡「kX 机架」：FX8010 指令语义与 LOG/EXP 算法依据其头文件与文档，插件微码表抽取自其插件源码并保留各插件版权行（Eugene Gavrilov 等，GPL-2.0 或更高，以 GPL-3.0 随附）；解释器代码自写"), "https://github.com/kxproject/kx-audio-driver"),
+            Triple("airwindows", tr("声卡「高级」卡的 airwindows 效果插槽：磁带、调音台、温暖、压缩、混响等人声效果的算法与源码（Chris Johnson，MIT），单独原生库，按需加载"), "https://github.com/airwindows/airwindows"),
+            Triple("airwin2rack", tr("airwindows 效果的统一接口改写版（AirwinConsolidated），MicMask 内置的效果源码取自此项目（baconpaul，MIT）"), "https://github.com/baconpaul/airwin2rack"),
             Triple("libjamesdsp", tr("声卡「高级」卡的 JamesDSP 音效引擎（james34602，GPL-2.0，按「任一版本」以 GPL-3.0 随附），单独原生库，按需加载"), "https://github.com/james34602/JamesDSPManager"),
             Triple("RootlessJamesDSP", tr("JamesDSP 原生封装接口与预设导入格式参考（ThePBone，GPL-3.0），代码自写"), "https://github.com/ThePBone/RootlessJamesDSP"),
         ),
@@ -144,12 +146,16 @@ object AboutLinks {
         tr("文件变声") to listOf(
             Triple("so-vits-svc", tr("文件变声的 SVC 模型（4.0 / 4.1，vec768l12 / vec256l9）；手机直接导入 .pth 用的模型结构模板由其代码导出，只含结构、不含权重（AGPL-3.0，模板部分按 AGPL-3.0 分发）"), "https://github.com/svc-develop-team/so-vits-svc"),
             Triple("neri-vocal-separation", tr("文件变声「分离人声和伴奏」：分离前后处理照其代码用 Kotlin 重写，APK 里的 ONNX 模板由其模型代码导出，只含结构、不含权重（GPL-3.0）；模型 nvs-m-v1 由 NeriPlayer 作者 cwuom 发布，仅限非商用，按需下载或导入，不随 APK 分发"), "https://github.com/cwuom/neri-vocal-separation"),
+            Triple("nvs-p-v5", tr("「分离质量 → 高质量」的模型：NeriPlayer 作者 cwuom 发布，CC BY-NC-SA 4.0（派生自 musetric 的 Apache-2.0 模型），仅限非商用、不得商用，按需下载或导入，不随 APK 分发"), "https://github.com/cwuom/NeriPlayer/releases/tag/vocal-separation-v4"),
         ),
         tr("文字转语音") to listOf(
             Triple("GPT-SoVITS", tr("文本转语音与语气参考"), "https://github.com/RVC-Boss/GPT-SoVITS"),
         ),
         tr("音高提取与人声处理") to listOf(
+            // 三个音高模型放一组：RMVPE → FCPE → AstraF0
+            Triple("RMVPE", tr("实时与文件变声默认的音高提取模型（Dream-High，Apache-2.0），由 MicMask 转成 ONNX 并量化，按需下载"), "https://github.com/Dream-High/RMVPE"),
             Triple("FCPE", tr("可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载"), "https://github.com/CNChTu/FCPE"),
+            Triple("AstraF0", tr("可选的轻量音高提取模型，更快、更抗噪（KdaiP，MIT），由 MicMask 转成 ONNX，按需下载"), "https://github.com/KdaiP/AstraF0"),
             Triple("Alkove", tr("可选的声纹聚焦（端侧目标人声提取，Apache-2.0），原生库随 APK，模型按需下载"), "https://github.com/alkove-ai/alkove"),
             Triple("GTCRN", tr("AI 变声「输入降噪」默认用的超轻量流式降噪模型（Rong Xiaobin，MIT），随 APK 附带"), "https://github.com/Xiaobin-Rong/gtcrn"),
             Triple("android-realtime-voice-isolation", tr("GTCRN 在安卓上逐帧流式调用的做法参考（André Naumann，MIT），代码自写"), "https://github.com/sk2andy/android-realtime-voice-isolation"),
@@ -157,6 +163,7 @@ object AboutLinks {
         tr("推理运行时") to listOf(
             Triple("LiteRT", tr("Google 端侧推理引擎（Apache-2.0），天玑 NPU 声码器（测试中）经它调用联发科 NPU"), "https://github.com/google-ai-edge/LiteRT"),
             Triple("ONNX Runtime", tr("端侧推理引擎"), "https://github.com/microsoft/onnxruntime"),
+            Triple("ExecuTorch", tr("人声分离高质量档的推理运行时（Meta，BSD-3-Clause），直接运行原版 .pte 模型"), "https://github.com/pytorch/executorch"),
         ),
         tr("系统权限与注入") to listOf(
             Triple("Shizuku", tr("免 Root 获取 shell 权限，注入麦克风"), "https://github.com/RikkaApps/Shizuku"),

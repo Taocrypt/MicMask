@@ -70,6 +70,7 @@ class BenchAlignTest {
         val base = RvcCalSettings.of(0, 3, 4, true, 0.3f, 0)
         // 检索比例、音高算法（FCPE 位）不作废配置；检索开关、线程、绑核、声码器会
         assertEquals(base, RvcCalSettings.of(0, 3, 4, true, 0.75f, LiveRvc.FCPE_FLAG))
+        assertEquals(base, RvcCalSettings.of(0, 3, 4, true, 0.75f, LiveRvc.ASTRA_FLAG))
         assertNotEquals(base, RvcCalSettings.of(0, 3, 4, true, 0f, 0))
         assertNotEquals(base, RvcCalSettings.of(0, 3, 3, true, 0.3f, 0))
         assertNotEquals(base, RvcCalSettings.of(0, 3, 4, false, 0.3f, 0))

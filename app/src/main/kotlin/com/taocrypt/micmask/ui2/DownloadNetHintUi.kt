@@ -40,7 +40,10 @@ internal fun resourceName(anchor: String): String = when (anchor) {
 internal fun resourceTip(topic: Int, baseReady: Boolean): String {
     val a = ResourcePage.anchors(topic, baseReady)
     return when {
-        topic == DownloadNetHint.TOPIC_VOCALSEP -> tr("去官网资源下载页找人声分离模型 nvs-m-v1（.pte 或装着它的 zip），下好后回 App 在文件变声页用「导入模型文件」导入。")
+        // test6：高质量档单独说明（nvs-p-v5 / 高质量压缩包，和标准包在资源页「人声分离模型」同一个链接里）
+        topic == DownloadNetHint.TOPIC_VOCALSEP_HQ -> tr("去官网资源下载页「人声分离模型」里下载高质量档压缩包 MicMask-人声分离模型-高质量.zip（里面是 nvs-p-v5.pte），下好后回 App 在文件变声页把「分离质量」切到「高质量」，用那里的「导入模型文件」导入。")
+        topic == DownloadNetHint.TOPIC_VOCALSEP -> tr("去官网资源下载页找人声分离模型 nvs-m-v1（nvs-m-v1.pte，或压缩包 MicMask-人声分离模型-标准.zip），下好后回 App 在文件变声页用「导入模型文件」导入。")
+        topic == DownloadNetHint.TOPIC_ASTRAF0 -> tr("去官网资源下载页「RVC 基础模型」卡片找 AstraF0 音高模型 astraf0_fp32.onnx，下好后回 App 用「导入模型」导入。")
         topic == DownloadNetHint.TOPIC_FCPE -> tr("去官网资源下载页下载「RVC 基础模型」（内含 FCPE 音高模型 fcpe_q8.onnx），下好后回 App 用「导入模型」导入。")
         a == listOf(ResourcePage.RVC_BASE, ResourcePage.RVC_VOICE) -> tr("这台手机还没有 RVC 基础模型：去官网资源下载页先下载「RVC 基础模型」，再下载需要的「RVC 音色模型」，下好后回 App 用「导入模型」导入。")
         a == listOf(ResourcePage.TTS_BASE, ResourcePage.TTS_VOICE) -> tr("去官网资源下载页下载「GPT-SoVITS 基础模型」（文字转语音必需）和需要的「GPT-SoVITS 音色模型」，下好后回 App 在文字转语音页用「从手机导入」导入。")
@@ -81,10 +84,12 @@ internal fun ResourcePageButtons(anchors: List<String>, top: androidx.compose.ui
  * 问一句是不是手上没有，并给一个跳官网资源页对应锚点的按钮（导入模型 → RVC 音色模型；音效包 → 音效包；提取音色选音频 → MeanVC2 音色模型）。
  */
 @Composable
-internal fun NoPickDialog(title: String, anchor: String, onDismiss: () -> Unit) {
+internal fun NoPickDialog(title: String, anchor: String, desc: String? = null, lead: String? = null, onDismiss: () -> Unit) {
     WindowDialog(show = true, title = title, onDismissRequest = onDismiss) {
-        // 用户 12-16 23:06：加「去腾讯频道」按钮，说明可以去频道的「素材分享」板块找
-        Text(tr("可以去官网资源下载页下载「{0}」，也可以去腾讯频道的「素材分享」板块找，下好后回来再选。", resourceName(anchor)), fontSize = 14.sp)
+        // test5（分离）：[lead] 正文前多一句（写明要选的文件和官方压缩包名）
+        if (lead != null) Text(lead, fontSize = 14.sp, modifier = Modifier.padding(bottom = 6.dp))
+        // 用户 12-16 23:06：加「去腾讯频道」按钮，说明可以去频道的「素材分享」板块找。12-28：[desc] 非空时换成写明具体文件的说明（音高模型导入）
+        Text(desc ?: tr("可以去官网资源下载页下载「{0}」，也可以去腾讯频道的「素材分享」板块找，下好后回来再选。", resourceName(anchor)), fontSize = 14.sp)
         ResourcePageButtons(listOf(anchor), top = 12.dp, onOpen = onDismiss)
         val ctx = LocalContext.current
         TextButton(tr("去腾讯频道"), onClick = {
@@ -117,6 +122,7 @@ internal fun DownloadNetHintDialog(openRepo: () -> Unit, manualImport: ((Int) ->
         WindowDialog(show = true, title = if (noRepo) tr("还没有启用模型仓库") else tr("没有启用官方模型仓库"), onDismissRequest = { show = false }) {
             if (noRepo) Text(tr("在线下载要先在「设置 › 模型仓库」添加并启用官方仓库，地址可在 QQ 群或腾讯频道获取。"), fontSize = 14.sp)
             // 阶段 B13：人声分离入口用自己的说法（不是「基础模型」）
+            else if (topic == DownloadNetHint.TOPIC_VOCALSEP_HQ) Text(tr("已启用的模型仓库都不是官方仓库。第三方仓库由第三方维护，MicMask 无法审核其内容，这个仓库里可能没有高质量人声分离模型（nvs-p-v5），下载可能失败。建议在「设置 › 模型仓库」添加并启用官方仓库，地址可在 QQ 群或腾讯频道获取。"), fontSize = 14.sp)
             else if (topic == DownloadNetHint.TOPIC_VOCALSEP) Text(tr("已启用的模型仓库都不是官方仓库。第三方仓库由第三方维护，MicMask 无法审核其内容，这个仓库里可能没有人声分离模型，下载可能失败。建议在「设置 › 模型仓库」添加并启用官方仓库，地址可在 QQ 群或腾讯频道获取。"), fontSize = 14.sp)
             else Text(tr("已启用的模型仓库都不是官方仓库。第三方仓库由第三方维护，MicMask 无法审核其内容，里面可能没有基础模型等文件，下载可能失败或用不了。建议在「设置 › 模型仓库」添加并启用官方仓库，地址可在 QQ 群或腾讯频道获取。"), fontSize = 14.sp)
             Text(tr("也可以：") + resourceTip(topic, baseReady), fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
@@ -164,18 +170,32 @@ internal fun DownloadNetHintDialog(openRepo: () -> Unit, manualImport: ((Int) ->
  * 阶段 B13（用户 12-23 16:02 / 16:06）：资源页按钮带锚点（SVC → #svc-voice，分离 → #vocal-sep）；
  * 没选文件时直接用 [NoPickDialog]（和导入模型 / 音效包 / 提取音色没选文件时同一个弹窗：资源页按钮、「去腾讯频道」、着主色的「取消」）。
  * 选错时仍是这里的说明 + 资源页按钮 + 取消。App 里不写网盘地址。
+ * test5（用户 12-28）：[what] 加高质量档 [MainViewModel.ImportHelp.VSEP_HQ]；标准档的说明也写上压缩包名。
+ * test6（用户 12-28）：高质量压缩包 MicMask-人声分离模型-高质量.zip 已和标准包放在资源页「人声分离模型」同一个网盘链接里，
+ * 高质量档的弹窗和标准档完全同一套按钮（没选文件：资源页 #vocal-sep +「去腾讯频道」+ 取消；出错：资源页 #vocal-sep + 取消），不再给「下载模型」。
  */
 @Composable
-internal fun ImportHelpDialog(svc: Boolean, msg: String, onDismiss: () -> Unit) {
+internal fun ImportHelpDialog(what: Int, msg: String, onDismiss: () -> Unit) {
+    val svc = what == com.taocrypt.micmask.MainViewModel.ImportHelp.SVC
+    val hq = what == com.taocrypt.micmask.MainViewModel.ImportHelp.VSEP_HQ
     val anchor = if (svc) ResourcePage.SVC_VOICE else ResourcePage.VOCAL_SEP
     if (msg.isEmpty()) {
-        NoPickDialog(if (svc) tr("没有想导入的 SVC 模型？") else tr("没有人声分离模型文件？"), anchor, onDismiss)
+        when {
+            svc -> NoPickDialog(tr("没有想导入的 SVC 模型？"), anchor, onDismiss = onDismiss)
+            hq -> NoPickDialog(tr("没有高质量分离模型文件？"), anchor,
+                lead = tr("高质量档要选 nvs-p-v5.pte，或装着它的压缩包：在资源下载页「人声分离模型」里下载「MicMask-人声分离模型-高质量.zip」（名字不限，按内容校验）。"), onDismiss = onDismiss)
+            else -> NoPickDialog(tr("没有人声分离模型文件？"), anchor,
+                lead = tr("要选 nvs-m-v1.pte，或装着它的压缩包（官方资源里叫 MicMask-人声分离模型-标准.zip，名字不限，按内容校验）。"), onDismiss = onDismiss)
+        }
         return
     }
-    WindowDialog(show = true, title = if (svc) tr("没能导入 SVC 模型") else tr("没能导入人声分离模型"), onDismissRequest = onDismiss) {
+    WindowDialog(show = true, title = when { svc -> tr("没能导入 SVC 模型"); hq -> tr("没能导入高质量分离模型"); else -> tr("没能导入人声分离模型") }, onDismissRequest = onDismiss) {
         Text(msg, fontSize = 14.sp, modifier = Modifier.padding(bottom = 6.dp))
-        Text(if (svc) tr("SVC 模型要选训练出来的 G_xxx.pth 加 config.json，或电脑导出的 <名字>_SoVits.onnx 加 <名字>.json，也可以是装着它们的 zip，详见「SVC 模型怎么导入」。可以去官网资源下载页看看，下好后回来再导入。")
-            else tr("人声分离模型要选 nvs-m-v1.pte，或装着它的 zip。可以去官网资源下载页看看，下好后回来再导入。"), fontSize = 14.sp)
+        Text(when {
+            svc -> tr("SVC 模型要选训练出来的 G_xxx.pth 加 config.json，或电脑导出的 <名字>_SoVits.onnx 加 <名字>.json，也可以是装着它们的 zip，详见「SVC 模型怎么导入」。可以去官网资源下载页看看，下好后回来再导入。")
+            hq -> tr("高质量分离模型要选 nvs-p-v5.pte，或装着它的压缩包：在官网资源下载页「人声分离模型」里下载「MicMask-人声分离模型-高质量.zip」（名字不限，按内容校验），下好后回来再导入。")
+            else -> tr("人声分离模型（标准档）要选 nvs-m-v1.pte，或装着它的压缩包（官方资源里叫 MicMask-人声分离模型-标准.zip，名字不限，按内容校验）。可以去官网资源下载页看看，下好后回来再导入。")
+        }, fontSize = 14.sp)
         ResourcePageButtons(listOf(anchor), top = 12.dp, onOpen = onDismiss)
         TextButton(tr("取消"), onClick = onDismiss, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             colors = ButtonDefaults.textButtonColorsPrimary())

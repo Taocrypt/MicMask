@@ -99,17 +99,21 @@ class VocalSepCache(val root: File, val indexFile: File, keep: Int = 2) {
 
     private fun dropIfEmpty(fp: String) { recs[fp]?.let { if (!it.cached && it.orig == null && it.inst == null) recs.remove(fp) } }
 
-    /** 快速预判：这个 URI + 大小 + 修改时间以前算过指纹就直接给（修改时间读不到时不预判） */
-    @Synchronized fun hint(uri: String, size: Long, mtime: Long): String? {
+    /**
+     * 快速预判：这个 URI + 大小 + 修改时间以前算过指纹就直接给（修改时间读不到时不预判）。
+     * 指纹里含分离模型 SHA-256，同一首歌两档（标准 / 高质量）的指纹不同，所以预判也按档分开：[tier] 为空 = 标准档（键和以前一样，旧索引照用），
+     * 其它档在键后面加上档的名字，两档的预判互不覆盖。
+     */
+    @Synchronized fun hint(uri: String, size: Long, mtime: Long, tier: String = ""): String? {
         if (size < 0 || mtime <= 0) return null
-        val h = hintKey(uri, size, mtime)
+        val h = hintKey(uri, size, mtime, tier)
         return recs.entries.firstOrNull { h in it.value.hints }?.key
     }
 
-    @Synchronized fun addHint(fp: String, uri: String, size: Long, mtime: Long) {
+    @Synchronized fun addHint(fp: String, uri: String, size: Long, mtime: Long, tier: String = "") {
         if (size < 0 || mtime <= 0) return
         val r = recs.getOrPut(fp) { Rec() }
-        val h = hintKey(uri, size, mtime)
+        val h = hintKey(uri, size, mtime, tier)
         recs.values.forEach { it.hints.remove(h) }
         r.hints += h
         while (r.hints.size > 4) r.hints.remove(r.hints.first())
@@ -214,7 +218,7 @@ class VocalSepCache(val root: File, val indexFile: File, keep: Int = 2) {
         const val MAX_OUTS = 60
         const val PART = 1L shl 20
 
-        private fun hintKey(uri: String, size: Long, mtime: Long) = "$uri|$size|$mtime"
+        private fun hintKey(uri: String, size: Long, mtime: Long, tier: String = "") = "$uri|$size|$mtime" + if (tier.isEmpty()) "" else "|$tier"
 
         private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
 

@@ -41,7 +41,7 @@ object DownloadNetRules {
      */
     fun topicName(t: Int): String = when (t) {
         0 -> "通用"; 1 -> "声纹音色 MeanVC2"; 2 -> "音效包"; 3 -> "模型"; 5 -> "文字转语音"; 6 -> "RVC 基础模型"; 7 -> "RVC 音色"
-        8 -> "文字转语音基础模型"; 9 -> "文字转语音音色"; 10 -> "FCPE"; 11 -> "人声分离"; else -> "未知"
+        8 -> "文字转语音基础模型"; 9 -> "文字转语音音色"; 10 -> "FCPE"; 11 -> "人声分离"; 12 -> "AstraF0"; 13 -> "高质量人声分离"; else -> "未知"
     }
 
     /** 是否像网络问题（断线、超时、DNS、连接被重置、5xx…）；校验失败、LFS 指针、清单错误等不算 */
@@ -97,12 +97,12 @@ class SlowDownloadDetector(private val windowMs: Long = DownloadNetRules.SLOW_WI
 
 /**
  * round7：下载入口细化（round8 起用于选官网资源下载页锚点，原为腾讯频道搜索 tag）（纯逻辑，不碰 Android / Compose）。[entry] = 入口 DownloadNetHint.TOPIC_*，[item] = 正在下的文件名 / TTS 路径（空 = 还没开始下文件）。
- * AI 变声 / 文件变声：hubert / rmvpe / fcpe → #RVC基础模型（TOPIC_RVC_BASE），其余（音色合成器、索引）→ #RVC音色模型（TOPIC_RVC_VOICE）；
+ * AI 变声 / 文件变声：hubert / rmvpe / fcpe / astraf0 → #RVC基础模型（TOPIC_RVC_BASE），其余（音色合成器、索引）→ #RVC音色模型（TOPIC_RVC_VOICE）；
  * 文字转语音：ref/ 下的参考音色 → #GPT-SoVITS音色模型（TOPIC_TTS_VOICE），其余 → #GPT-SoVITS基础模型（TOPIC_TTS_BASE）；其它入口不变。
  */
 object DownloadTopic {
     fun isRvcBase(name: String): Boolean = name.substringAfterLast('/').lowercase().let {
-        it.startsWith("hubert") || it.startsWith("rmvpe") || it.startsWith("fcpe")
+        it.startsWith("hubert") || it.startsWith("rmvpe") || it.startsWith("fcpe") || it.startsWith("astraf0")
     }
 
     fun refine(entry: Int, item: String): Int = when {
@@ -150,11 +150,11 @@ object ResourcePage {
     fun anchors(topic: Int, rvcBaseReady: Boolean? = null): List<String> = when (topic) {
         DownloadNetHint.TOPIC_MV2 -> listOf(MV2_BASE)
         DownloadNetHint.TOPIC_SFX -> listOf(SOUNDPACK)
-        DownloadNetHint.TOPIC_RVC_BASE, DownloadNetHint.TOPIC_FCPE -> listOf(RVC_BASE)
+        DownloadNetHint.TOPIC_RVC_BASE, DownloadNetHint.TOPIC_FCPE, DownloadNetHint.TOPIC_ASTRAF0 -> listOf(RVC_BASE)
         DownloadNetHint.TOPIC_RVC_VOICE -> listOf(RVC_VOICE)
         DownloadNetHint.TOPIC_TTS_BASE -> listOf(TTS_BASE)
         DownloadNetHint.TOPIC_TTS_VOICE -> listOf(TTS_VOICE)
-        DownloadNetHint.TOPIC_VOCALSEP -> listOf(VOCAL_SEP)
+        DownloadNetHint.TOPIC_VOCALSEP, DownloadNetHint.TOPIC_VOCALSEP_HQ -> listOf(VOCAL_SEP)
         DownloadNetHint.TOPIC_MODEL -> when (rvcBaseReady) {
             true -> listOf(RVC_VOICE)
             false -> listOf(RVC_BASE, RVC_VOICE)

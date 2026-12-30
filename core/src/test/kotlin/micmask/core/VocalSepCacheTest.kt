@@ -76,6 +76,28 @@ class VocalSepCacheTest {
         } finally { d.deleteRecursively() }
     }
 
+    @Test fun tiersDoNotShareResults() {
+        // 高质量档（nvs-p-v5）与标准档的指纹不同；快速预判按档分开，互不覆盖，也不会拿另一档的结果复用
+        val d = dir()
+        try {
+            val f = File(d, "歌.mp3"); song(f, 3)
+            val c = VocalSepCache(File(d, "c"), File(d, "idx.json"))
+            val fpStd = VocalSepCache.fingerprint(f, VocalSep.STD.sha256)
+            val fpHq = VocalSepCache.fingerprint(f, VocalSep.HQ.sha256)
+            assertNotEquals(fpStd, fpHq)
+            putInternal(c, fpStd)
+            c.addHint(fpStd, "content://a/1", f.length(), f.lastModified())
+            assertNull(c.hint("content://a/1", f.length(), f.lastModified(), VocalSep.HQ.id))   // 高质量档预判不到标准档的
+            assertNull(c.findInternal(fpHq))
+            putInternal(c, fpHq)
+            c.addHint(fpHq, "content://a/1", f.length(), f.lastModified(), VocalSep.HQ.id)
+            val c2 = VocalSepCache(File(d, "c"), File(d, "idx.json"))
+            assertEquals(fpStd, c2.hint("content://a/1", f.length(), f.lastModified()))       // 标准档的键和以前一样，没被高质量档覆盖
+            assertEquals(fpHq, c2.hint("content://a/1", f.length(), f.lastModified(), VocalSep.HQ.id))
+            assertNotNull(c2.findInternal(fpStd)); assertNotNull(c2.findInternal(fpHq))
+        } finally { d.deleteRecursively() }
+    }
+
     @Test fun modifiedMisses() {
         val d = dir()
         try {

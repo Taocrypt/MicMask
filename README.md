@@ -132,6 +132,8 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 - [scrcpy](https://github.com/Genymobile/scrcpy)：伴奏抓取 scrcpy 方式：回环并外放的播放音频源思路参考（Genymobile，Apache-2.0），代码自写
 - [ViPER4Shizuku](https://github.com/Jirayu-ninl/ViPER4Shizuku)：伴奏抓取自建录音 sink 时归属 shell 包的做法参考（TheIceJi，GPL-3.0）
 - [kX Project](https://github.com/kxproject/kx-audio-driver)：声卡「kX 机架」：FX8010 指令语义与 LOG/EXP 算法依据其头文件与文档，插件微码表抽取自其插件源码并保留各插件版权行（Eugene Gavrilov 等，GPL-2.0 或更高，以 GPL-3.0 随附）；解释器代码自写
+- [airwindows](https://github.com/airwindows/airwindows)：声卡「高级」卡的 airwindows 效果插槽：磁带、调音台、温暖、压缩、混响等人声效果的算法与源码（Chris Johnson，MIT），单独原生库，按需加载
+- [airwin2rack](https://github.com/baconpaul/airwin2rack)：airwindows 效果的统一接口改写版（AirwinConsolidated），MicMask 内置的效果源码取自此项目（baconpaul，MIT）
 - [libjamesdsp](https://github.com/james34602/JamesDSPManager)：声卡「高级」卡的 JamesDSP 音效引擎（james34602，GPL-2.0，按「任一版本」以 GPL-3.0 随附），单独原生库，按需加载
 - [RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP)：JamesDSP 原生封装接口与预设导入格式参考（ThePBone，GPL-3.0），代码自写
 
@@ -150,7 +152,9 @@ MicMask **不附带任何音色模型**。在「设置 → 模型仓库」填写
 - [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS)：文本转语音
 
 **音高提取与人声处理**
+- [RMVPE](https://github.com/Dream-High/RMVPE)：实时与文件变声默认的音高提取模型（Dream-High，Apache-2.0），由 MicMask 转成 ONNX 并量化，按需下载
 - [FCPE](https://github.com/CNChTu/FCPE)：可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载
+- [AstraF0](https://github.com/KdaiP/AstraF0)：可选的轻量音高提取模型，更快、更抗噪（KdaiP，MIT），由 MicMask 转成 ONNX，按需下载
 - [Alkove](https://github.com/alkove-ai/alkove)：可选的声纹聚焦（端侧目标人声提取，Apache-2.0），原生库随 APK，模型按需下载
 - [GTCRN](https://github.com/Xiaobin-Rong/gtcrn)：AI 变声「输入降噪」默认用的超轻量流式降噪模型（MIT），随 APK 附带
 - [android-realtime-voice-isolation](https://github.com/sk2andy/android-realtime-voice-isolation)：GTCRN 在安卓上逐帧流式调用的做法参考（MIT），代码自写

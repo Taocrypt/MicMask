@@ -32,4 +32,13 @@ class VoiceExportBaseTest {
         assertEquals(listOf(F), pick(true, setOf(F)).names)
         assertEquals(emptyList<String>(), pick(false, emptySet()).names)
     }
+
+    /** AstraF0 与 FCPE 同一口径：HuBERT + AstraF0 + RMVPE；本机没有 AstraF0 时只打 HuBERT + RMVPE */
+    @Test fun astraF0SameAsFcpe() {
+        val A = "astraf0_fp32.onnx"
+        val p = VoiceExportBase.pick(true, { it in setOf(H, R, A) }, H, R, A)
+        assertEquals(listOf(H, A, R), p.names); assertFalse(p.fcpeMissing)
+        val q = VoiceExportBase.pick(true, { it in setOf(H, R) }, H, R, A)
+        assertEquals(listOf(H, R), q.names); assertTrue(q.fcpeMissing)
+    }
 }

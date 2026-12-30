@@ -5,14 +5,41 @@ import java.io.File
 /**
  * 阶段 B12：文件变声结果区的几条输出（合并结果和另存的三条）。纯逻辑，单测见 ResultTracksTest。
  *  - 名字后缀：_mix 合并结果（打开分离时的主结果）、_vocal 变声人声、_vocal_orig 原人声（分离出的原样）、_inst 伴奏（分离出的原样）；
+ *    test4 起后两条再带分离档 _std / _hq（[Tier]）；
  *  - 结果区只画一条波形：点哪一条的「试听」就切到哪一条（[shown]），峰值从 [WavePeaks] 缓存读，不整文件解码。
  */
 object ResultTracks {
     enum class Kind { MAIN, MIX, VOCAL, VOCAL_ORIG, INST }
 
+    /**
+     * test4（用户 12-28）：分离出的原样两条（伴奏 _inst、原人声 _vocal_orig）在名字里标明来自哪一档分离：
+     * 标准 nvs-m-v1 → _inst_std / _vocal_orig_std，高质量 nvs-p-v5 → _inst_hq / _vocal_orig_hq。
+     * 按实际用的档（缓存按缓存所属档，高质量回落时是标准），见 VocalSepRun.mix。test4 以前的文件没有档后缀（[tier] 为 null）。
+     */
+    enum class Tier(val tag: String) { STD("std"), HQ("hq") }
+
+    fun tierOf(hq: Boolean): Tier = if (hq) Tier.HQ else Tier.STD
+
+    /** 另存文件名的后缀（不含扩展名）：伴奏 / 原人声带档，其余不带 */
+    fun suffix(kind: Kind, tier: Tier): String = when (kind) {
+        Kind.INST -> "_inst_${tier.tag}"
+        Kind.VOCAL_ORIG -> "_vocal_orig_${tier.tag}"
+        Kind.VOCAL -> "_vocal"
+        Kind.MIX -> "_mix"
+        Kind.MAIN -> ""
+    }
+
+    private fun stripTier(b: String): Pair<String, Tier?> {
+        for (t in Tier.values()) if (b.endsWith("_" + t.tag)) {
+            val r = b.removeSuffix("_" + t.tag)
+            if (r.endsWith("_inst") || r.endsWith("_vocal_orig")) return r to t
+        }
+        return b to null
+    }
+
     /** 按文件名后缀分类（不看扩展名）；没有这几个后缀的是普通主结果 */
     fun kind(name: String): Kind {
-        val b = name.substringBeforeLast('.')
+        val b = stripTier(name.substringBeforeLast('.')).first
         return when {
             b.endsWith("_vocal_orig") -> Kind.VOCAL_ORIG
             b.endsWith("_vocal") -> Kind.VOCAL
@@ -20,6 +47,19 @@ object ResultTracks {
             b.endsWith("_mix") -> Kind.MIX
             else -> Kind.MAIN
         }
+    }
+
+    /** 伴奏 / 原人声来自哪一档分离（test4 以前的文件、其它几条为 null） */
+    fun tier(name: String): Tier? = stripTier(name.substringBeforeLast('.')).second
+
+    /**
+     * 结果区标签：[base] 是不带档的名字（「伴奏」「原人声」，已经 tr 过）。[tier] 为 null 时原样（test4 以前的文件），
+     * 否则交给 [std] / [hq] 套上档名（界面传 tr("{0}（标准）") / tr("{0}（高质量）")，英文是 "{0} (standard)" 之类）。
+     */
+    fun label(base: String, tier: Tier?, std: (String) -> String, hq: (String) -> String): String = when (tier) {
+        null -> base
+        Tier.STD -> std(base)
+        Tier.HQ -> hq(base)
     }
 
     /** 结果区波形该画哪一条：选中的还在（主结果或另存的之一）就用它，否则回到主结果 */
@@ -38,6 +78,10 @@ object GreyTip {
      */
     enum class Why {
         NO_SEP_MODEL, SEP_OFF, NPU_UNSUPPORTED, NPU_NO_PACK, BUSY,
+        /** 音高算法选了 AstraF0：只走 CPU，「音高用 NPU」置灰 */
+        F0_ASTRA_CPU,
+        /** 分离质量：本机总内存不足 8 GB，高质量档不可用；选了高质量档时「分离用 NPU」不可用 */
+        SEP_HQ_MEM, SEP_HQ_NO_NPU,
         /** 阶段 B15：「开始变声」置灰的原因（RVC / 声纹音色 / SVC：这一类一个都没有、有但没选中），文案见 [fileStartText] */
         RVC_NONE, RVC_NOT_SELECTED, MV2_NONE, MV2_NOT_SELECTED, SVC_NONE, SVC_NOT_SELECTED,
     }
@@ -71,7 +115,16 @@ object GreyTip {
     /**
      * 「音高用 NPU」：[f0] = 当前设置下能不能用（MainViewModel.fileNpuF0Why 给出原因，null = 能用）
      */
-    fun f0(f0: Why?, busy: Boolean): Why? = f0 ?: if (busy) Why.BUSY else null
+    fun f0(f0: Why?, busy: Boolean, astra: Boolean = false): Why? = f0 ?: if (astra) Why.F0_ASTRA_CPU else if (busy) Why.BUSY else null
+
+    /**
+     * 「分离用 NPU」：[why] = MainViewModel.fileSepNpuWhy（判定同 [f0Why]），忙时也置灰。
+     * 选了高质量档（[hq]，nvs-p-v5 只有 ExecuTorch CPU）时一律灰掉，原因写「高质量档暂不支持 NPU」，优先于芯片原因。
+     */
+    fun sepNpu(why: Why?, busy: Boolean, hq: Boolean = false): Why? = if (hq) Why.SEP_HQ_NO_NPU else why ?: if (busy) Why.BUSY else null
+
+    /** 「分离质量」：本机内存不够高质量档时整行灰掉（点了提示原因），忙时也灰 */
+    fun sepQuality(memOk: Boolean, busy: Boolean): Why? = when { !memOk -> Why.SEP_HQ_MEM; busy -> Why.BUSY; else -> null }
 
     /**
      * 「音高用 NPU」为什么用不了（null = 能用）。和 MainViewModel.fileNpuF0Usable 同一套判定：

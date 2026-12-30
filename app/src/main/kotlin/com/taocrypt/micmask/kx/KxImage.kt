@@ -39,13 +39,32 @@ class KxInst(val pgm: Int, val mc: KxMicrocode) {
     fun num(name: String): Int = mc.regs.firstOrNull { it.name == name }?.num ?: -1
 }
 
+/**
+ * batch33 B：编译期生成的「影子」程序（排在所属插件之后、nbp = 0、mode 0 运行 / 1 不做事）。
+ * [kind] = [KxBp.ALL]（多输入调音台旁路：各输入按左右求和到主输出）或 [KxBp.FX]（直通：只把来自 FX 总线的输入求和到主输出；FXBus 为把 KX_FX 拷到各输出）。
+ */
+class KxShadow(val img: Int, val kind: Int, val bpKind: Int, val len: Int)
+
 /** 编译结果：Image（交给原生 / 参考引擎）+ 槽位布局（运行时把参数变化翻成命令） */
 class KxCompiled(val image: IntArray, private val insts: List<KxInst>, private val slotOf: List<Map<Int, Int>>, private val codeStart: IntArray,
-                 private val glob: Map<Int, Int>, val outPair: Pair<Int, Int>, val outName: String) {
+                 private val glob: Map<Int, Int>, val outPair: Pair<Int, Int>, val outName: String,
+                 /** batch33：每个插件在 Image 里的程序号（影子程序插在中间，不再等于插件下标） */
+                 private val progPos: IntArray = IntArray(insts.size) { it },
+                 private val shadows: List<List<KxShadow>> = insts.map { emptyList() },
+                 /** 编译时的伴奏方式：true = 直通（[KxBp]） */
+                 val accDirect: Boolean = false) {
     val progCount get() = insts.size
     fun progIndex(pgm: Int) = insts.indexOfFirst { it.pgm == pgm }
     fun slot(pi: Int, num: Int, isR: Boolean): Int = KxCompiler.operand(num, slotOf[pi], glob, isR)
-    fun instrCount(): Int = insts.sumOf { if (it.mode == 0) it.code.size else 0 }
+    fun instrCount(): Int = insts.indices.sumOf { pi -> (if (insts[pi].mode == 0) insts[pi].code.size else 0) +
+        shadows[pi].sumOf { if (KxBp.active(it.kind, it.bpKind, insts[pi].mode, accDirect)) it.len else 0 } }
+    /** Image 程序号 → 插件下标（影子程序归到所属插件）；越界 -1 */
+    fun instOfProg(img: Int): Int {
+        for (pi in insts.indices) { if (progPos[pi] == img) return pi; if (shadows[pi].any { it.img == img }) return pi }
+        return -1
+    }
+    /** 影子程序（诊断 / 单测） */
+    fun shadowsOf(pi: Int): List<KxShadow> = shadows.getOrElse(pi) { emptyList() }
 
     /** old → new 的差异命令（四元组），new 必须与 old 同一插件 */
     fun diff(pi: Int, old: KxInst, new: KxInst): IntArray {
@@ -61,8 +80,45 @@ class KxCompiled(val image: IntArray, private val insts: List<KxInst>, private v
             val v = if (f == 0) new.code[i][0] and 0xf else slot(pi, new.code[i][f], f == 1)
             out += listOf(KxEngineCmd.PATCH, codeStart[pi] + i, f, v)
         }
-        if (old.mode != new.mode) out += listOf(KxEngineCmd.MODE, pi, new.mode, 0)
+        if (old.mode != new.mode) {
+            out += listOf(KxEngineCmd.MODE, progPos[pi], new.mode, 0)
+            // batch33：影子程序跟着所属插件的运行方式开关（运行 = 0，不做事 = 1；nbp = 0 所以 1 / 2 都不写任何寄存器）
+            for (sh in shadows[pi]) out += listOf(KxEngineCmd.MODE, sh.img, if (KxBp.active(sh.kind, sh.bpKind, new.mode, accDirect)) 0 else 1, 0)
+        }
         return out.toIntArray()
+    }
+}
+
+/**
+ * batch33 B：插件关掉（旁路 / 静音）时伴奏与多输入调音台的处理（全在 Kotlin 编译期生成指令，原生代码不变）。
+ * - 多输入调音台（MX6、Mixer 6，即按 MX6 推断的第三方调音台；含输入数不符按直通的 MX6 变体）：旁路时各输入按左右声道求和到主输出左右（[ALL]，两种伴奏方式都生效）；
+ *   原生的输入 j → 输出 j 逐个拷贝仍在先执行，主输出随后被求和值覆盖，其余输出（录音 / 发送）保持原样。
+ * - 伴奏「直通」时（[FX]）：调音台静音、AC97 旁路 / 静音时，把其输入中来自 FX 总线（KX_FX 或 FXBus 插件输出，沿连线追溯）的左右声道分别求和送主输出；
+ *   AC97 本身只读物理话筒，关掉只断话筒那一路；FXBus 关掉时照样把 KX_FX 拷到它的输出。
+ */
+object KxBp {
+    const val NONE = 0; const val MIXER = 1; const val AC97 = 2; const val FXBUS = 3
+    const val ALL = 1; const val FX = 2
+    const val MX6 = "1175058b-a0df-4960-bdfb-0d4d2b3fd750"
+    const val MIXER6 = "f02fc662-a8b0-45fa-bde5-459c23549314"
+    const val AC97_GUID = "9a35a629-3467-4fbe-bab9-99fa62fc2a73"
+    /** Image 程序区里影子程序的标记（放在 bpIn[0]，nbp = 0 时原生 / 参考引擎都不读它） */
+    const val MARK = 0x53484457
+    fun kind(guid: String): Int = when (guid.lowercase()) { MX6, MIXER6 -> MIXER; AC97_GUID -> AC97; KxPlugins.FXBUS -> FXBUS; else -> NONE }
+    /** 影子程序此刻该不该运行 */
+    fun active(kind: Int, bpKind: Int, mode: Int, direct: Boolean): Boolean = when (kind) {
+        ALL -> bpKind == MIXER && mode == 1
+        FX -> direct && when (bpKind) { MIXER -> mode == 2; AC97, FXBUS -> mode == 1 || mode == 2; else -> false }
+        else -> false
+    }
+    fun isFxPhys(n: Int) = n in KxConst.KX_FX(0)..KxConst.KX_FX(0x3f)
+    /** 哪些插件的输出带 FX 总线（FXBus 本身，及沿连线下游、有任一输入来自 FX 总线的插件；保守：混了话筒的也算） */
+    fun fxCarriers(insts: List<KxInst>): Set<Int> {
+        val s = HashSet<Int>(); insts.filter { kind(it.mc.guid) == FXBUS }.forEach { s += it.pgm }
+        var ch = true; var pass = 0
+        while (ch && pass++ < 300) { ch = false
+            for (i in insts) if (i.pgm !in s && i.conns.values.any { c -> (c.pgm < 0 && isFxPhys(c.num)) || c.pgm in s }) { s += i.pgm; ch = true } }
+        return s
     }
 }
 
@@ -75,6 +131,23 @@ object KxCompiler {
 
     /** 输出取自：0 自动；1 前置 KX_OUT(0/1)；2 ADC 录音 KX_OUT(0xA/0xB)；3 ASIO 录音 KX_FX2(0/1)；4 耳机 KX_OUT(6/7)；5 后置 KX_OUT(8/9) */
     val OUT_CHOICES = listOf(0x2300 to "前置输出", 0x230a to "录音通道", 0x2500 to "ASIO 录音", 0x2306 to "耳机输出", 0x2308 to "后置输出", 0x2302 to "数字输出")
+
+    /** 诊断：机架 Image 里有指令读伴奏输入 KX_FX(0/1)（头里的 aux 槽）的插件数；Image 无效返回 -1。是 0 时「伴奏送入 kX 机架」开了也没有作用 */
+    fun auxReaders(img: IntArray): Int {
+        if (img.size < HDR || img[0] != MAGIC) return -1
+        val codeN = img[2]; val progN = img[3]; val fx0 = img[10]; val fx1 = img[11]
+        val codeAt = HDR + img[1]; val progAt = codeAt + codeN * 5
+        if (img[1] < 0 || codeN < 0 || progN < 0 || progAt + progN.toLong() * PROG_INTS > img.size) return -1
+        var cnt = 0
+        for (p in 0 until progN) {
+            val b = progAt + p * PROG_INTS; val cs = img[b]; val cl = img[b + 1]
+            if (img[b + 3] == 0 && img[b + 4] == KxBp.MARK) continue   // batch33 影子程序不算插件
+            var hit = false
+            for (k in cs until minOf(cs + cl, codeN)) { if (k < 0) continue; val o = codeAt + k * 5; for (j in 2..4) if (img[o + j] == fx0 || img[o + j] == fx1) hit = true }
+            if (hit) cnt++
+        }
+        return cnt
+    }
 
     internal fun operand(num: Int, sm: Map<Int, Int>, glob: Map<Int, Int>, isR: Boolean): Int {
         sm[num]?.let { return it }
@@ -93,7 +166,7 @@ object KxCompiler {
      * 把按执行顺序排好的实例编成 Image。物理输入：KX_IN(0/1) = 话筒（左右同），KX_FX(0/1) = 伴奏（aux）。
      * outSel：[OUT_CHOICES] 下标 +1；0 = 自动（按 OUT_CHOICES 顺序取第一个有指令写入的那对）。
      */
-    fun compile(insts: List<KxInst>, outSel: Int = 0): KxCompiled {
+    fun compile(insts: List<KxInst>, outSel: Int = 0, accDirect: Boolean = false): KxCompiled {
         val init = ArrayList<Int>(); repeat(S_FIRST) { init += 0 }
         fun alloc(v: Int): Int { init += v; return init.size - 1 }
         val glob = HashMap<Int, Int>()
@@ -132,30 +205,83 @@ object KxCompiler {
             }
         }
         // 输入寄存器：指向来源插件的寄存器槽位（同一个 GPR），未接 = 0
-        insts.forEachIndexed { pi, inst ->
-            for (r in inst.mc.inputs) {
-                val src = inst.conns[r.num]
-                val s = when {
-                    src == null -> S_ZERO
-                    src.pgm < 0 -> glob[src.num] ?: operand(src.num, emptyMap(), glob, false)
-                    else -> { val si = insts.indexOfFirst { it.pgm == src.pgm }; if (si < 0) S_ZERO else slotOf[si][src.num] ?: S_ZERO }
-                }
-                slotOf[pi][r.num] = s
-            }
+        fun resolve(src: KxSrc?): Int = when {
+            src == null -> S_ZERO
+            src.pgm < 0 -> glob[src.num] ?: operand(src.num, emptyMap(), glob, false)
+            else -> { val si = insts.indexOfFirst { it.pgm == src.pgm }; if (si < 0) S_ZERO else slotOf[si][src.num] ?: S_ZERO }
         }
+        insts.forEachIndexed { pi, inst -> for (r in inst.mc.inputs) slotOf[pi][r.num] = resolve(inst.conns[r.num]) }
         val code = ArrayList<IntArray>(); val codeStart = IntArray(insts.size); val progs = ArrayList<IntArray>()
         insts.forEachIndexed { pi, inst ->
             codeStart[pi] = code.size
             for (c in inst.code) code += intArrayOf(c[0] and 0xf, operand(c[1], slotOf[pi], glob, true), operand(c[2], slotOf[pi], glob, false),
                 operand(c[3], slotOf[pi], glob, false), operand(c[4], slotOf[pi], glob, false))
+        }
+        // batch33 B：影子程序（多输入调音台旁路求和 / 伴奏直通），代码放在所有插件代码之后，程序排在所属插件之后
+        val fxc = KxBp.fxCarriers(insts)
+        val shCode = ArrayList<IntArray>()
+        class ShDraft(val kind: Int, val bpKind: Int, val code: List<IntArray>)
+        fun sumTo(list: List<Int>, tmp: Int, out: Int): List<IntArray> {
+            val c = ArrayList<IntArray>()
+            if (list.size <= 2) { c += intArrayOf(KxConst.ACC3, out, S_ZERO, list.getOrElse(0) { S_ZERO }, list.getOrElse(1) { S_ZERO }); return c }
+            var k = 0
+            while (k < list.size) { c += intArrayOf(KxConst.ACC3, tmp, if (k == 0) S_ZERO else tmp, list[k], list.getOrElse(k + 1) { S_ZERO }); k += 2 }
+            c += intArrayOf(KxConst.ACC3, out, tmp, S_ZERO, S_ZERO)
+            return c
+        }
+        val drafts = insts.mapIndexed { pi, inst ->
+            val bk = KxBp.kind(inst.mc.guid)
+            val outs = inst.mc.outputs.mapNotNull { slotOf[pi][it.num] }
+            val l = ArrayList<ShDraft>()
+            if (bk == KxBp.FXBUS) {
+                if (accDirect) {
+                    val c = inst.mc.outputs.mapNotNull { r -> val k = r.num - 0x8000; val o = slotOf[pi][r.num]
+                        if (k in 0 until 0x40 && o != null) intArrayOf(KxConst.ACC3, o, S_ZERO, glob[KxConst.KX_FX(k)]!!, S_ZERO) else null }
+                    if (c.isNotEmpty()) l += ShDraft(KxBp.FX, bk, c)
+                }
+            } else if (bk != KxBp.NONE && outs.size >= 2) {
+                // 输入：微码声明的输入 + 连线里多出来的（输入数不符的变体），按寄存器号排序，偶数位 = 左、奇数位 = 右
+                val nums = (inst.mc.inputs.map { it.num } + inst.conns.keys.filter { it in 0x4000..0x7fff }).distinct().sorted()
+                fun slotIn(n: Int) = slotOf[pi][n] ?: resolve(inst.conns[n])
+                fun isFx(n: Int) = inst.conns[n]?.let { c -> (c.pgm < 0 && KxBp.isFxPhys(c.num)) || c.pgm in fxc } == true
+                fun lr(sel: (Int) -> Boolean): Pair<List<Int>, List<Int>> {
+                    val ls = ArrayList<Int>(); val rs = ArrayList<Int>()
+                    for (n in nums) if (sel(n)) { val s = slotIn(n); if (s == S_ZERO) continue; if ((n - 0x4000) % 2 == 0) ls += s else rs += s }
+                    return ls to rs
+                }
+                fun gen(sel: (Int) -> Boolean): List<IntArray>? {
+                    val (ls, rs) = lr(sel); if (ls.isEmpty() && rs.isEmpty()) return null
+                    val tL = alloc(0); val tR = alloc(0)
+                    return sumTo(ls, tL, outs[0]) + sumTo(rs, tR, outs[1])
+                }
+                if (bk == KxBp.MIXER) gen { true }?.let { l += ShDraft(KxBp.ALL, bk, it) }
+                if (accDirect) gen { isFx(it) }?.let { l += ShDraft(KxBp.FX, bk, it) }
+            }
+            l
+        }
+        val progPos = IntArray(insts.size)
+        val shadows = ArrayList<List<KxShadow>>()
+        val shBase = code.size
+        insts.forEachIndexed { pi, inst ->
             val p = IntArray(PROG_INTS)
             p[0] = codeStart[pi]; p[1] = inst.code.size; p[2] = inst.mode
             val ins = inst.mc.inputs.map { slotOf[pi][it.num] ?: S_ZERO }; val outs = inst.mc.outputs.map { slotOf[pi][it.num]!! }
             val nbp = minOf(MAX_BP, outs.size)
             p[3] = nbp
             for (j in 0 until nbp) { p[4 + j] = ins.getOrElse(j) { S_ZERO }; p[4 + MAX_BP + j] = outs[j] }
+            progPos[pi] = progs.size
             progs += p
+            val sl = ArrayList<KxShadow>()
+            for (d in drafts[pi]) {
+                val q = IntArray(PROG_INTS)
+                q[0] = shBase + shCode.size; q[1] = d.code.size; q[2] = if (KxBp.active(d.kind, d.bpKind, inst.mode, accDirect)) 0 else 1; q[3] = 0; q[4] = KxBp.MARK
+                shCode += d.code
+                sl += KxShadow(progs.size, d.kind, d.bpKind, d.code.size)
+                progs += q
+            }
+            shadows += sl
         }
+        code += shCode
         // 输出选择
         val written = HashSet<Int>(); for (c in code) written += c[1]
         val chosen = if (outSel in 1..OUT_CHOICES.size) OUT_CHOICES[outSel - 1]
@@ -169,6 +295,6 @@ object KxCompiler {
         for (p in progs) img += p.toList()
         img += trams
         for (a in accs) img += a.toList()
-        return KxCompiled(img.toIntArray(), insts, slotOf, codeStart, glob, outL to outR, chosen.second)
+        return KxCompiled(img.toIntArray(), insts, slotOf, codeStart, glob, outL to outR, chosen.second, progPos, shadows, accDirect)
     }
 }

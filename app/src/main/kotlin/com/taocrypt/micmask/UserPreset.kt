@@ -15,7 +15,7 @@ import com.taocrypt.micmask.UserPreset.Companion.BIG
 data class UserPreset(val name: String, val mode: Int, val semis: Float, val fx: List<Float>, val card: CardExtra? = null) {
 
     fun toMap(): LinkedHashMap<String, Any?> = linkedMapOf<String, Any?>("v" to 2, "name" to name, "mode" to mode, "semis" to semis.toDouble(),
-        "fx" to fx.map { it.toDouble() }).also { m -> card?.let { m["card"] = it.toMap() } }
+        "fx" to fx.map { it.toDouble() }, "dnV" to com.taocrypt.micmask.inject.DnMap.VERSION).also { m -> card?.let { m["card"] = it.toMap() } }
     fun toJson(): String = Jc.str(toMap())
 
     /**
@@ -40,6 +40,11 @@ data class UserPreset(val name: String, val mode: Int, val semis: Float, val fx:
             val mode = ((o["mode"] as? Number)?.toInt() ?: 2).coerceIn(1, 2)
             val semis = ((o["semis"] as? Number)?.toFloat() ?: 0f).coerceIn(-24f, 24f)
             val card = if (mode == 2) com.taocrypt.micmask.skin.J.obj(o["card"])?.let { CardExtra.fromMap(it) } else null
+            // batch31：降噪强度改为「最大衰减量」；没有 dnV（旧预设 / 旧分享码 / 旧 .mvscp）按静音段衰减相同换算，见 DnMap
+            if (((o["dnV"] as? Number)?.toInt() ?: 0) < com.taocrypt.micmask.inject.DnMap.VERSION) {
+                val DM = com.taocrypt.micmask.inject.DnMap
+                return UserPreset(name, mode, semis, DM.migrateFx(fx), card?.let { c -> c.modBak[DM.MOD_KEY]?.let { c.copy(modBak = c.modBak + (DM.MOD_KEY to DM.migrateModBak(it))) } ?: c })
+            }
             return UserPreset(name, mode, semis, fx, card)
         }
         /** 存在 Prefs 里的预设列表（JSON 数组；v1 / v2 混存都能读，坏的一项跳过） */
@@ -61,6 +66,7 @@ data class UserPreset(val name: String, val mode: Int, val semis: Float, val fx:
  * - [jdsp]：JamesDSP 整份设置（JdspCfg.toJson，键 on / rv / … / lo / ln / lp）；lp = Liveprog 脚本正文。
  * - [kxOn] / [kx]：kX 总开关与当前机架引用。
  * - [mix]（test13）：调音台各通道 / 总线推子、静音、伴奏对齐微调（ConsoleMix.P_*）；旧预设没有 → null，套用时调音台保持不变。伴奏来源与文件不进预设。
+ * - [aw]（feat/airwindows）：声卡 airwindows 插槽，0–8 个（AwCfg.toJson：{"v":2,"slots":[{"id":编号,"fx":效果原名,"on":开关,"p":[参数 0..1…]}…]}；旧 v1 固定 3 项照常可读）；旧预设没有 → null，套用时清空。
  * - [files]：引用的外部文件（kX 机架 .kxrack、Liveprog 脚本），打包 .mvscp 时放进 files/，文本码里只留名字与 sha256。
  */
 data class CardExtra(
@@ -70,9 +76,10 @@ data class CardExtra(
     val kx: KxRef? = null,
     val files: List<ExtFile> = emptyList(),
     val mix: List<Float>? = null,
+    val aw: String? = null,
 ) {
     fun toMap(): LinkedHashMap<String, Any?> = linkedMapOf<String, Any?>("modBak" to LinkedHashMap(modBak), "jdsp" to jdsp?.let { SkinJson.parse(it, 8, BIG) },
-        "kxOn" to kxOn, "kx" to kx?.toMap(), "files" to files.map { it.toMap() }).also { m -> mix?.let { m["mix"] = it.map { v -> v.toDouble() }; m["mixV"] = MIX_V } }
+        "kxOn" to kxOn, "kx" to kx?.toMap(), "files" to files.map { it.toMap() }).also { m -> mix?.let { m["mix"] = it.map { v -> v.toDouble() }; m["mixV"] = MIX_V }; aw?.let { m["aw"] = SkinJson.parse(it, 8, BIG) } }
 
     /** 文本码用：去掉 Liveprog 正文（只留名字，sha256 在 files 里） */
     fun forText(): CardExtra = copy(jdsp = jdsp?.let { stripLive(it) })
@@ -91,6 +98,7 @@ data class CardExtra(
             com.taocrypt.micmask.skin.J.obj(o["kx"])?.let { KxRef.fromMap(it) },
             (o["files"] as? List<*>).orEmpty().mapNotNull { com.taocrypt.micmask.skin.J.obj(it)?.let { m -> ExtFile.fromMap(m) } },
             (o["mix"] as? List<*>)?.let { l -> mixFrom(l).let { m -> if (((o["mixV"] as? Number)?.toInt() ?: 0) >= MIX_V) m else migrateSfxMon(m) } },
+            (o["aw"] as? Map<*, *>)?.let { Jc.str(it) },
         )
         /** 调音台参数版本：20 = test20 起音效送耳返默认 0 dB。没有这个键的是旧预设（test13–test19 保存） */
         const val MIX_V = 20
@@ -127,15 +135,19 @@ data class CardExtra(
  * kX 机架引用：[name] 显示名、[sig] 结构签名（插件 id / guid / 连线，不含参数，见 [rackSig]）、[file] 对应外部文件路径（files/ 下），
  * [state] 每个插件的参数与运行模式（0 运行 / 1 旁路 / 2 静音）、[pins] 固定到首页（KxPins.format 格式）。
  */
-data class KxRef(val name: String, val sig: String, val file: String, val state: List<KxSlotState>, val pins: String) {
+data class KxRef(val name: String, val sig: String, val file: String, val state: List<KxSlotState>, val pins: String,
+                 /** batch33 A：效果来源（[FX_KX] kX 机架 / [FX_APP] App 效果）；旧预设没有 fxSrc 键 = kX 机架；旧版本读新码时忽略这个键 */
+                 val fxSrc: Int = FX_KX) {
     fun toMap(): LinkedHashMap<String, Any?> = linkedMapOf("name" to name, "sig" to sig, "file" to file,
-        "state" to state.map { linkedMapOf<String, Any?>("id" to it.pgm, "p" to it.params.toList(), "m" to it.mode) }, "pins" to pins)
+        "state" to state.map { linkedMapOf<String, Any?>("id" to it.pgm, "p" to it.params.toList(), "m" to it.mode) }, "pins" to pins, "fxSrc" to fxSrc)
     companion object {
+        const val FX_KX = 0; const val FX_APP = 1
         fun fromMap(o: Map<String, Any?>): KxRef = KxRef((o["name"] as? String).orEmpty().take(48), (o["sig"] as? String).orEmpty().take(80), (o["file"] as? String).orEmpty().take(200),
             (o["state"] as? List<*>).orEmpty().take(512).mapNotNull { e -> com.taocrypt.micmask.skin.J.obj(e)?.let { m ->
                 val id = (m["id"] as? Number)?.toInt() ?: return@let null
                 KxSlotState(id, (m["p"] as? List<*>).orEmpty().take(256).map { (it as? Number)?.toInt() ?: 0 }.toIntArray(), ((m["m"] as? Number)?.toInt() ?: 0).coerceIn(0, 2))
-            } }, (o["pins"] as? String).orEmpty().take(512))
+            } }, (o["pins"] as? String).orEmpty().take(512),
+            if ((o["fxSrc"] as? Number)?.toInt() == FX_APP) FX_APP else FX_KX)
         /**
          * 机架结构签名：保存的机架 JSON（KxRack.toJson）里每个插件的 id / g / n / c 拼起来取 sha256 前 16 字节（hex）。
          * 参数（p / p0）与旁路（f）不参与，所以同一份 .kx 导入后改过参数仍算同一套。

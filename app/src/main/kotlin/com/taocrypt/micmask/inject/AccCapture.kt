@@ -19,6 +19,8 @@ import android.os.Build
 class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) : AccSource {
     companion object {
         const val ST_IDLE = 0; const val ST_RUN = 1; const val ST_SILENT = 2; const val ST_FAIL = 3
+        /** fb-0612-nohear：自动模式两种方式都注册失败 / 运行出错（注入进程回给 App 的状态，抓取对象自己不用） */
+        const val ST_UNSUP = 4
 
         /**
          * 自建回环 sink：REMOTE_SUBMIX + "addr=<mix 注册地址>" + SUBMIX_FIXED_VOLUME，用 [ctx]（注入进程的 ShellContext，
@@ -44,18 +46,38 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) :
         }.onFailure { log('W', "$tag：自建 sink（shell 归属）失败 ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
 
         /** 系统 sink startRecording 后没进录音态：换成 shell 归属的自建 sink 再开一次；成功返回新 sink（旧的已释放），否则 null（旧的保留，按原逻辑报 -3） */
-        fun restartAsShell(old: AudioRecord, ctx: Context?, mix: Any?, sr: Int, tag: String, log: (Char, String) -> Unit): AudioRecord? {
+        fun restartAsShell(old: AudioRecord, ctx: Context?, mix: Any?, sr: Int, tag: String, log: (Char, String) -> Unit, force: Boolean = false): AudioRecord? {
             if (ctx == null || mix == null) return null
-            if (runCatching { old.recordingState }.getOrDefault(-1) == AudioRecord.RECORDSTATE_RECORDING) return null
+            // force（fb-0612-nohear）：Java 层录音态是「录音中」但连续 1 s 读到 0 帧（audioserver 里 sink 没在录）也换
+            if (!force && runCatching { old.recordingState }.getOrDefault(-1) == AudioRecord.RECORDSTATE_RECORDING) return null
             val bytes = maxOf(runCatching { old.bufferSizeInFrames * 4 }.getOrDefault(0),
                 AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT), sr / 25 * 4)
             val n = shellSink(ctx, mix, sr, bytes, tag, log) ?: return null
             runCatching { n.startRecording() }
             if (n.recordingState != AudioRecord.RECORDSTATE_RECORDING) { log('W', "$tag：shell 归属的 sink 也没进录音态（${n.recordingState}）"); n.release(); return null }
             runCatching { old.stop() }; runCatching { old.release() }
-            log('I', "$tag：系统 sink 没进录音态，已改用 shell 归属的自建 sink")
+            log('I', "$tag：系统 sink ${if (force) "读不到数据" else "没进录音态"}，已改用 shell 归属的自建 sink")
             return n
         }
+
+        /**
+         * fb-0612-nohear：startRecording 后无论成败记一行：录音态、归属 uid / 包名（系统 sink 归属 = 本进程 uid + ActivityThread 包名，
+         * 自建 sink = ShellContext）、系统录音列表里有没有这路。没进录音态时顺带捞 audioserver 日志（[diagStartFail]）
+         */
+        fun startLine(r: AudioRecord, am: AudioManager?, ctx: Context?, shell: Boolean, tag: String, log: (Char, String) -> Unit): Int {
+            val st = runCatching { r.recordingState }.getOrDefault(-1)
+            val pkg = if (shell) runCatching { if (Build.VERSION.SDK_INT >= 29) ctx?.opPackageName else ctx?.packageName }.getOrNull()
+                else runCatching { Class.forName("android.app.ActivityThread").getMethod("currentOpPackageName").invoke(null) as String? }.getOrNull()
+            val sid = runCatching { r.audioSessionId }.getOrDefault(-1)
+            val active = if (Build.VERSION.SDK_INT >= 24) runCatching { am?.activeRecordingConfigurations?.any { it.clientAudioSessionId == sid } }.getOrNull() else null
+            log(if (st == AudioRecord.RECORDSTATE_RECORDING) 'I' else 'W',
+                "$tag：startRecording 后录音态=$st（3=录音中）归属=uid ${android.os.Process.myUid()}/${pkg ?: "?"}（${if (shell) "shell 自建 sink" else "系统 sink"}）session=$sid 系统录音列表=${when (active) { true -> "有"; false -> "无"; else -> "?" }}")
+            if (st != AudioRecord.RECORDSTATE_RECORDING) diagStartFail(r, tag, log)
+            return st
+        }
+
+        /** 连续 1 s 读到 0 帧时的提示（伴奏卡「抓取失败：…」后面） */
+        const val NOTE_NOT_RECORDING = "抓取没开起来（系统没有开始录这一路）"
 
         /** startRecording 后没进录音态（read 立刻 -3）时调用：记录录音状态，并从系统日志里捞最近几秒音频服务的相关行（注入进程是 shell，能读全部 logcat） */
         @Volatile private var lastDumpNs = 0L
@@ -91,6 +113,8 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) :
     private var am: AudioManager? = null
     private var sinkCtx: Context? = null
     private var sinkMix: Any? = null
+    /** 当前 sink 是 shell 归属的自建 sink（不是系统 createAudioRecordSink 建的） */
+    private var sinkShell = false
     /** 抓到的非零样本时刻（判断「App 禁止捕获 / DRM」用） */
     @Volatile private var lastSoundNs = 0L
 
@@ -147,7 +171,8 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) :
                     runCatching { r?.release() }
                     r = shellSink(ctx, mix!!, sr, AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT) * 2, "伴奏抓取（scrcpy 方式）", log)
                     if (r != null) log('I', "伴奏抓取（scrcpy 方式）：系统 sink 建不出来，改用 shell 归属的自建 sink")
-                }
+                    sinkShell = r != null
+                } else sinkShell = false
                 if (r == null || r.state != AudioRecord.STATE_INITIALIZED) {
                     errs += "$name: createAudioRecordSink state=${r?.state}"
                     runCatching { r?.release() }
@@ -184,12 +209,27 @@ class AccCapture(private val sr: Int, private val log: (Char, String) -> Unit) :
         val st = ShortArray(n * 2); val mono = FloatArray(n)
         var r = r0
         try {
+            val tag = "伴奏抓取（scrcpy 方式）"
             r.startRecording()
-            restartAsShell(r, sinkCtx, sinkMix, sr, "伴奏抓取（scrcpy 方式）", log)?.let { r = it; rec = it }
+            startLine(r, am, sinkCtx, sinkShell, tag, log)
+            restartAsShell(r, sinkCtx, sinkMix, sr, tag, log)?.let { r = it; rec = it; sinkShell = true; startLine(it, am, sinkCtx, true, tag, log) }
             var silentLogged = false
+            val zero = AccZeroRead(); var shellRetried = sinkShell
             while (running) {
                 val k = r.read(st, 0, st.size)
-                if (k < 0) { status = ST_FAIL; note = "read=$k"; log('W', "伴奏抓取：read 返回 $k，停止"); if (k == AudioRecord.ERROR_INVALID_OPERATION) diagStartFail(r, "伴奏抓取（scrcpy 方式）", log); break }
+                if (k < 0) { status = ST_FAIL; note = "read=$k"; log('W', "伴奏抓取：read 返回 $k，停止"); if (k == AudioRecord.ERROR_INVALID_OPERATION) diagStartFail(r, tag, log); break }
+                if (zero.onRead(k, System.nanoTime())) {
+                    // fb-0612-nohear：连续 1 s 读到 0 帧 = sink 没在录（startRecording 没报错，audioserver 里却是 Inactive）
+                    log('W', "$tag：连续 1 s 读到 0 帧，sink 没在录（录音态=${runCatching { r.recordingState }.getOrDefault(-1)}，${if (sinkShell) "shell 自建 sink" else "系统 sink"}）")
+                    if (!shellRetried) {
+                        shellRetried = true
+                        val nr = restartAsShell(r, sinkCtx, sinkMix, sr, tag, log, force = true)
+                        if (nr != null) { r = nr; rec = nr; sinkShell = true; startLine(nr, am, sinkCtx, true, tag, log); zero.reset(); continue }
+                    }
+                    diagStartFail(r, tag, log)
+                    status = ST_FAIL; note = NOTE_NOT_RECORDING; log('W', "$tag：$note，停止"); break
+                }
+                if (k == 0) runCatching { Thread.sleep(5) }
                 val f = k / 2
                 var any = false
                 for (i in 0 until f) { val v = (st[2 * i] + st[2 * i + 1]) / 65536f; mono[i] = v; if (st[2 * i].toInt() != 0 || st[2 * i + 1].toInt() != 0) any = true }

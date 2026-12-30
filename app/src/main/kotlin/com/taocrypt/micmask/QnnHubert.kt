@@ -185,10 +185,23 @@ object QnnHubert {
         "QNN 分区 $ep 个，CPU 节点 ${ops.values.sum()} 个${if (ops.isNotEmpty()) "（" + ops.entries.sortedByDescending { it.value }.take(8).joinToString(" ") { "${it.key}×${it.value}" } + "）" else ""}"
     }.getOrElse { "读取失败：${it.javaClass.simpleName}" }
 
+    /** feat/qnn-shim：关激活融合开着且垫片就绪时首次编译带 HTP 图配置（缓存名加 _g150），带配置编译失败改用原样再来一次 */
     fun open(env: OrtEnvironment, dir: File, src: File, n: Int, ref: OrtSession, outName: String): OrtSession? {
         val arch = QnnPack.deviceArch() ?: return null
+        val want = QnnShim.hubCfg()
+        fun baseOf(c: String?) = File(src.parentFile, src.name.removeSuffix(".onnx") + ".qnn${n}_${arch}_${QnnPack.VERSION}${QnnShim.tag(c)}")
+        val cfg = QnnShimUse.effective(dir, want) { File(baseOf(want).path + ".ctx.onnx").let { it.isFile && it.length() > 0 } }
+        L.i("NPU HuBERT：关激活融合（实验）${QnnShimUse.stateLine(want, cfg)}")
+        val r = openCfg(env, dir, src, n, ref, outName, baseOf(cfg), cfg)
+        if (r == null && cfg != null && QnnShimUse.genFailed(File(baseOf(cfg).path + ".json"))) {
+            L.w("NPU HuBERT：带图配置 $cfg 编译失败，改用不带配置的（原样）")
+            return openCfg(env, dir, src, n, ref, outName, baseOf(null), null)
+        }
+        return r
+    }
+
+    private fun openCfg(env: OrtEnvironment, dir: File, src: File, n: Int, ref: OrtSession, outName: String, base: File, cfg: String?): OrtSession? {
         knownBad(src)?.let { L.w("NPU HuBERT：本机不支持（之前判定：$it），跳过，用 CPU"); return null }
-        val base = File(src.parentFile, src.name.removeSuffix(".onnx") + ".qnn${n}_${arch}_${QnnPack.VERSION}")
         val ctx = File(base.path + ".ctx.onnx"); val meta = File(base.path + ".json")
         if (meta.isFile && runCatching { !org.json.JSONObject(meta.readText()).optBoolean("ok", true) }.getOrDefault(false)) {
             L.w("NPU HuBERT：之前判定不可用（${runCatching { org.json.JSONObject(meta.readText()).optString("why") }.getOrNull()}）"); return null
@@ -204,20 +217,22 @@ object QnnHubert {
             try {
                 val c = rewrite(src, g)
                 L.i("NPU HuBERT：已改写 $c 个动态量化矩阵乘（${g.length() shr 20} MB，${(System.nanoTime() - t0) / 1_000_000}ms）")
-                env.createSession(g.absolutePath, opts(dir, ctx, n)).close()
+                QnnShimUse.compile(cfg, "NPU HuBERT 编译") { env.createSession(g.absolutePath, opts(dir, ctx, n, cfg)).close() }
             } catch (e: Throwable) { ctx.delete(); return fail("生成 QNN 上下文失败", e) } finally { g.delete() }
             genMs = (System.nanoTime() - t0) / 1_000_000
             L.i("NPU HuBERT：已生成 QNN 上下文 ${ctx.name}（${ctx.length() shr 10} KB，${genMs}ms）；${ctxSummary(ctx)}")
         }
         val t1 = System.nanoTime()
-        val s = try { env.createSession(ctx.absolutePath, opts(dir, null, n)) } catch (e: Throwable) {
+        val s = try { QnnShim.locked(null, "NPU HuBERT 加载") { env.createSession(ctx.absolutePath, opts(dir, null, n)) } } catch (e: Throwable) {
             L.e("NPU HuBERT：从缓存加载失败，删缓存下次重建", e); ctx.delete(); return null
         }
         L.i("NPU HuBERT：加载 ${(System.nanoTime() - t1) / 1_000_000}ms${if (genMs > 0) " · 首次编译 ${genMs}ms" else ""}")
         if (!meta.isFile) {
+            var snr = Double.NaN
             val cos = runCatching {
                 val x = FloatArray(n) { i -> (kotlin.math.sin(i * 0.031) * 0.3 + kotlin.math.sin(i * 0.0071) * 0.2 + (Math.random() - 0.5) * 0.05).toFloat() }
                 val a = run(env, ref, x, outName); val bb = run(env, s, x, outName)
+                snr = QnnShimUse.snrDb(QnnShimUse.flat(a), QnnShimUse.flat(bb))
                 var sum = 0.0; var m = 0
                 for (i in 0 until minOf(a.size, bb.size)) {
                     var ab = 0.0; var aa = 0.0; var b2 = 0.0
@@ -228,11 +243,11 @@ object QnnHubert {
             }.onFailure { L.e("NPU HuBERT 校验出错 ${qnnErrName(it.message)}", it); markBad(src, "校验出错：${qnnErrName(it.message).ifEmpty { it.message ?: it.javaClass.simpleName }}") }.getOrNull()
             if (cos == null || cos.isNaN()) { s.close(); return null }
             val ok = cos >= CHECK_COS
-            val why = "与 CPU 版平均余弦相似度 ${"%.4f".format(cos)}（阈值 $CHECK_COS）"
+            val why = "与 CPU 版平均余弦相似度 ${"%.4f".format(cos)}（阈值 $CHECK_COS），SNR ${"%.1f".format(snr)} dB，关激活融合 ${if (cfg != null) "开" else "关"}"
             L.i("NPU HuBERT 校验：$why → ${if (ok) "通过" else "不通过"}")
             meta.writeText(org.json.JSONObject().put("ok", ok).put("why", why).toString())
             if (!ok) { s.close(); ctx.delete(); return null }
-        }
+        } else L.i("NPU HuBERT 校验（已记）：${runCatching { org.json.JSONObject(meta.readText()).optString("why") }.getOrDefault("?")}")
         return s
     }
 
@@ -250,12 +265,12 @@ object QnnHubert {
         }
     }
 
-    private fun opts(dir: File, gen: File?, n: Int): OrtSession.SessionOptions = OrtSession.SessionOptions().apply {
+    private fun opts(dir: File, gen: File?, n: Int, cfg: String? = null): OrtSession.SessionOptions = OrtSession.SessionOptions().apply {
         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         setIntraOpNumThreads(2); setInterOpNumThreads(1)
         setSymbolicDimensionValue("T", n.toLong())
         addQnn(mapOf(
-            "backend_path" to File(dir, "libQnnHtp.so").absolutePath,
+            "backend_path" to QnnShimUse.backend(dir, cfg),
             "htp_performance_mode" to "burst",
             "enable_htp_fp16_precision" to "1",
             "htp_graph_finalization_optimization_mode" to "3",

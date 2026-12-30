@@ -13,7 +13,8 @@ import java.nio.LongBuffer
  *  1. HuBERT 整段（16 kHz → 50 帧/秒，v2 取 feat 768 维，v1 取 feat9 256 维）
  *  2. 检索混合（音色的 *_stream_index.bin，比例 indexRate）
  *  3. 最近邻 ×2 → 100 帧/秒
- *  4. RMVPE 整段（CPU 会话；或调用方给的 [npuF0]，如天玑 NPU 按 1.02 s 窗口跑再拼）
+ *  4. 音高整段：RMVPE（CPU 会话；或调用方给的 [npuF0]，如天玑 NPU 按 1.02 s 窗口跑再拼）；
+ *     给了 [astra]（音高算法选 AstraF0）时改用 AstraF0 CPU 整段（[AstraF0File]），不用 RMVPE、不走 NPU
  *  5. 变调 → pitch / pitchf；无声段保护（清音帧按 protect 混回未检索特征，与句级管线同口径）
  *  6. 合成：
  *     - 流式合成器（实时同款图，fp32 或 int8）：100 帧窗口、每次取末尾 LEN 帧（48 kHz），窗口每次前进 LEN − 5 帧，
@@ -26,10 +27,13 @@ import java.nio.LongBuffer
 class RvcFilePipeline(
     private val env: OrtEnvironment,
     private val hubert: OrtSession,
-    private val rmvpe: OrtSession,
+    private val rmvpe: OrtSession?,
     private val synth: OrtSession,
     private val index: FaissIvfIndex?,
+    /** AstraF0 会话（音高算法选 AstraF0 时）；非 null 时 [rmvpe] 可为 null */
+    private val astra: OrtSession? = null,
 ) {
+    init { require(rmvpe != null || astra != null) { "缺音高模型" } }
     /** 可选的 NPU 音高：16 kHz 段 → f0（100 帧/秒，长度 n/160+1）；返回 null 或抛异常就用 CPU 会话 */
     var npuF0: ((FloatArray) -> FloatArray?)? = null
     /** 最近一段音高实际用的是什么（日志用） */
@@ -70,7 +74,7 @@ class RvcFilePipeline(
         val up = Rmvpe.nearestUp2(cur)
         val upRaw = if (cur !== raw && p.protect < 0.5f) Rmvpe.nearestUp2(raw) else null
 
-        progress("RMVPE", 0.3f)
+        progress(if (astra != null) "AstraF0" else "RMVPE", 0.3f)
         t = System.nanoTime()
         val f0 = runF0(x)
         timings["f0"] = ms(t)
@@ -210,6 +214,7 @@ class RvcFilePipeline(
     }
 
     private fun runF0(x: FloatArray): FloatArray {
+        if (astra != null) { f0Used = "AstraF0 CPU"; return AstraF0File.f0(env, astra, x) }
         npuF0?.let { f ->
             val r = runCatching { f(x) }.getOrNull()
             if (r != null && r.size >= x.size / HOP16) { f0Used = "RMVPE NPU"; return r }
@@ -220,6 +225,7 @@ class RvcFilePipeline(
 
     /** CPU 会话整段 RMVPE（与句级管线 RvcPipeline 相同） */
     fun cpuF0(x: FloatArray): FloatArray {
+        val rmvpe = rmvpe ?: return AstraF0File.f0(env, astra!!, x)
         val mel = Mel.logMel(x)
         val (flat, total) = Rmvpe.padMel(mel)
         val inName = rmvpe.inputNames.first()

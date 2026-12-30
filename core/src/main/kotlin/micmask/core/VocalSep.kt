@@ -20,6 +20,10 @@ import kotlin.math.sqrt
  *  - 相邻窗线性交叉淡化，第一窗开头和最后一窗结尾不淡化；窗起点 0, step, 2·step, …，最后一窗贴着结尾（n − 窗长）。
  * 伴奏 = 原曲 − 人声（调用方算）。
  *
+ * 高质量档（nvs-p-v5，NeriPlayer Ultra）流程完全相同，只是 STFT 参数不同：2048 点 / hop 441 / 1024 bin / 768 帧
+ * （每窗 767 × 441 = 338,247 点 ≈ 7.67 s），上游 `nvs/separator.py` 的 `LAYOUTS = {2048: (4096, 1024), 1024: (2048, 441)}` 按 bin 数切换。
+ * 所以参数都放进模型描述 [Model]（[STD] / [HQ]），[Codec] / [Separator] 按它取；上面这些 const 仍是 nvs-m-v1 的值，老代码不变。
+ *
  * 这里不碰模型：推理由调用方传入（[Separator.infer]），便于单测用假模型核对拼接。
  */
 object VocalSep {
@@ -45,10 +49,85 @@ object VocalSep {
     const val TEMPLATE_FILE = "nvs-m-v1.onnx"
 
     /** 校验：null = 通过；"size" / "sha" = 哪一项不符 */
-    fun checkModel(size: Long, sha256: String): String? = when {
-        size != MODEL_SIZE -> "size"
-        !sha256.equals(MODEL_SHA256, true) -> "sha"
-        else -> null
+    fun checkModel(size: Long, sha256: String): String? = STD.check(size, sha256)
+
+    /** 推理后端：ORT 跑不含权重的 ONNX 模板（外部数据指向原版 .pte）/ ExecuTorch 直接跑原版 .pte */
+    enum class Runtime { ORT_TEMPLATE, EXECUTORCH }
+
+    /**
+     * 一个分离模型的描述：文件、校验值、STFT 参数、窗函数、输入布局、窗间重叠、推理后端。
+     * 输入输出都是 [1, 4, bins, frames] float32，通道顺序 左实、右实、左虚、右虚（上游 `stft_ri`：先所有声道的实部再所有声道的虚部），
+     * 窗函数是 nFft 点周期汉宁窗（torch.hann_window），center=True 反射补边。目前两个模型都是这一种，[window] / [layout] 留着做校验。
+     */
+    class Model(
+        val id: String,
+        val file: String,
+        val size: Long,
+        val sha256: String,
+        val nFft: Int,
+        val hop: Int,
+        val bins: Int,
+        val frames: Int,
+        val runtime: Runtime,
+        /** ORT 模板文件名（[Runtime.ORT_TEMPLATE] 才有） */
+        val template: String? = null,
+        val overlap: Double = OVERLAP,
+        val window: String = WINDOW_HANN_PERIODIC,
+        val layout: String = LAYOUT_LR_RE_IM,
+        /** iSTFT 前丢掉 DC bin 的虚部（= torch.istft / irfft 的做法），见 [Codec.exactC2r]；nvs-m-v1 为了输出逐位不变保持 false */
+        val exactC2r: Boolean = false,
+    ) {
+        /** 每窗样本数（单声道计） */
+        val win: Int get() = (frames - 1) * hop
+        /** 每窗谱的 float 个数 */
+        val spec: Int get() = 4 * bins * frames
+        val shape: LongArray get() = longArrayOf(1, 4, bins.toLong(), frames.toLong())
+        fun check(size: Long, sha256: String): String? = when {
+            size != this.size -> "size"
+            !sha256.equals(this.sha256, true) -> "sha"
+            else -> null
+        }
+        fun codec() = Codec(this)
+        fun separator(n: Int) = Separator(n, codec(), overlap)
+        fun step(): Int = (win * (1 - overlap)).toInt()
+        override fun toString() = id
+    }
+
+    const val WINDOW_HANN_PERIODIC = "hann-periodic"
+    const val LAYOUT_LR_RE_IM = "1x4xFxT:Lre,Rre,Lim,Rim"
+
+    /** 标准档：nvs-m-v1（4096 / 1024 / 2048 / 256，ORT 模板） */
+    val STD = Model(MODEL_FILE.removeSuffix(".pte"), MODEL_FILE, MODEL_SIZE, MODEL_SHA256, N_FFT, HOP, BINS, FRAMES, Runtime.ORT_TEMPLATE, TEMPLATE_FILE)
+
+    /**
+     * 高质量档：nvs-p-v5（NeriPlayer Ultra，发布页 vocal-separation-v4，CC BY-NC-SA 4.0，不得商用）。
+     * ExecuTorch + XNNPACK 单委托，8 位动态量化；2048 / 441 / 1024 / 768；重叠同评估脚本与上游 Separator 默认 6%。
+     */
+    val HQ = Model("nvs-p-v5", "nvs-p-v5.pte", 109_215_552L, "a2237ef7d292945c6da89a76433feba6029e7d1e0f925a2eeb1472e68ae4dfa2",
+        2048, 441, 1024, 768, Runtime.EXECUTORCH, exactC2r = true)
+
+    val MODELS = listOf(STD, HQ)
+    fun model(id: String): Model? = MODELS.firstOrNull { it.id == id }
+
+    /**
+     * test5（用户 12-28）：官方资源里两个分离模型压缩包的文件名（界面说明里提到；导入按内容校验，任何名字、旧名字
+     * MicMask-人声分离模型.zip / nvs-p-v5-model.zip 都能导入）。test6 起英文界面也写网盘里的真实文件名（不另起英文名）。
+     */
+    const val ZIP_STD = "MicMask-人声分离模型-标准.zip"
+    const val ZIP_HQ = "MicMask-人声分离模型-高质量.zip"
+    fun zipName(m: Model): String = if (m.id == HQ.id) ZIP_HQ else ZIP_STD
+
+    /**
+     * test5：导入时选错档——zip 里没有 [m] 的文件但有另一档的（[zipNames] = 条目名，任意目录），或 .pte 大小正好是另一档的（[size]）→ 另一档；否则 null。
+     * 只用于给出「到另一处导入」的说明，不自动改档导入。
+     */
+    fun otherTier(m: Model, zipNames: Collection<String>? = null, size: Long? = null): Model? {
+        val o = if (m.id == HQ.id) STD else HQ
+        return when {
+            zipNames != null && zipNames.any { it.substringAfterLast('/') == o.file } -> o
+            size != null && size == o.size -> o
+            else -> null
+        }
     }
 
     fun sha256(f: java.io.File): String {
@@ -81,7 +160,18 @@ object VocalSep {
      * STFT / iSTFT 编解码器（一窗）。实例不是线程安全的：一个线程一个实例。
      * [win] / [frames] 可调小，只给单测用；正式流程用默认值。
      */
-    class Codec(val nFft: Int = N_FFT, val hop: Int = HOP, val bins: Int = BINS, val frames: Int = FRAMES) {
+    class Codec(val nFft: Int = N_FFT, val hop: Int = HOP, val bins: Int = BINS, val frames: Int = FRAMES,
+                /**
+                 * true：逆变换前把 DC bin 的虚部当 0（torch.istft 走 irfft，DC / Nyquist 的虚部本来就不参与）。
+                 * [RealFft.inverse] 会把 im[0] 也算进去：模型输出 DC 虚部不为 0 时和上游有微小差别。nvs-p-v5 的 DC 虚部较大
+                 * （逐窗回放实测不丢时整段人声对上游只有 58.6 dB），所以高质量档打开；nvs-m-v1 维持原样（输出逐位不变，当时整首对上游 ≥ 60 dB）。
+                 */
+                val exactC2r: Boolean = false) {
+        /** 按模型描述取参数（窗函数、布局目前只有一种，不符就报错） */
+        constructor(m: Model) : this(m.nFft, m.hop, m.bins, m.frames, m.exactC2r) {
+            require(m.window == WINDOW_HANN_PERIODIC) { "不支持的窗函数：${m.window}" }
+            require(m.layout == LAYOUT_LR_RE_IM) { "不支持的输入布局：${m.layout}" }
+        }
         val win = (frames - 1) * hop
         private val fft = RealFft(nFft)
         private val window = DoubleArray(nFft) { 0.5 - 0.5 * cos(2.0 * PI * it / nFft) }
@@ -130,6 +220,7 @@ object VocalSep {
                 val pr = plane * ch; val pi = plane * (2 + ch)
                 for (t in 0 until frames) {
                     for (b in 0 until bins) { re[b] = spec[pr + b * frames + t].toDouble(); im[b] = spec[pi + b * frames + t].toDouble() }
+                    if (exactC2r) im[0] = 0.0
                     fft.inverse(re, im, frame)
                     val o = t * hop
                     for (n in 0 until nFft) padded[o + n] += frame[n] * window[n]

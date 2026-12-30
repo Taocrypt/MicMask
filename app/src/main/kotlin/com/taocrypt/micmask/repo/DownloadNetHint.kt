@@ -1,7 +1,7 @@
 package com.taocrypt.micmask.repo
 
 /**
- * 下载慢 / 中断时弹一次网络说明（dl-net-hint）。模型、音色、TTS、FCPE、声纹、NPU 组件下载入口调 [begin]，
+ * 下载慢 / 中断时弹一次网络说明（dl-net-hint）。模型、音色、TTS、FCPE、AstraF0、声纹、NPU 组件下载入口调 [begin]，
  * 读数据时调 [bytes]，分片重试调 [retry]，失败时调 [failed]；同一次下载（两次 begin 之间）最多弹一次。
  * 全部 runCatching：JVM 单测里调到也不会因 Android 存根崩。
  */
@@ -37,6 +37,10 @@ object DownloadNetHint {
     const val TOPIC_FCPE = 10
     /** 阶段 B12：文件变声的人声分离模型 nvs-m-v1（阶段 B13 起打开资源页 #vocal-sep 卡片） */
     const val TOPIC_VOCALSEP = 11
+    /** AstraF0 音高模型 astraf0_fp32.onnx（实时 / 文件变声「音高算法」选 AstraF0 时下载；打开资源页 RVC 基础模型卡片） */
+    const val TOPIC_ASTRAF0 = 12
+    /** test6（用户 12-28）：高质量档人声分离模型 nvs-p-v5（同样打开资源页 #vocal-sep：标准 / 高质量两个压缩包在同一个网盘链接里），弹窗说明写高质量档 */
+    const val TOPIC_VOCALSEP_HQ = 13
 
     /** round7：按正在下载的文件把入口细化成基础 / 音色 tag，规则见 [DownloadTopic.refine]（纯逻辑，单测 DownloadTopicTest） */
     fun refine(entry: Int, item: String): Int = DownloadTopic.refine(entry, item)

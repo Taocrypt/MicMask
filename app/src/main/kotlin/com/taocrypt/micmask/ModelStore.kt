@@ -29,6 +29,8 @@ object ModelStore {
     const val RMVPE = "rmvpe_q8.onnx"
     /** FCPE 音高模型（可选，按需下载，见 FcpeStore）；不放进 [optional]，文件变声的模型列表里不显示 */
     const val FCPE = "fcpe_q8.onnx"
+    /** AstraF0 音高模型（可选，按需下载，见 AstraF0Store）；同 FCPE，不放进 [optional] */
+    const val ASTRAF0 = micmask.core.AstraF0.FILE
     /** 实时变声用的流式合成器（48k，可选）。标准名（见 [SynthNames]），手机上的文件名用 [voiceFile] 换算 */
     const val LIVE_NETG = "micmask_stream_qdq.onnx"
     /** 兼容模式：直接导入的 w-okada voice-changer 导出 ONNX（整段动态长度、fp32），存成 <音色>_stream_compat.onnx */
@@ -48,14 +50,16 @@ object ModelStore {
         // MeanVC2 声纹音色（feat/meanvc2）：送 MeanVC2 套装 + 声纹文件（shell 侧统一叫 mv2_voice.emb），不送 RVC 合成器
         if (isMv2(ctx, v)) {
             // 套装没下载时 locate 找不到 → 不送；shell 加载时报「缺 MeanVC2 模型」显示在状态行
-            return listOf(HUBERT, RMVPE) + MeanVc2Stream.SHELL.values + mv2Emb(v) + voiceprintNames(ctx) + focusNames(ctx) + fcpeNames(ctx) + df3Names(ctx) + BweSr.liveNames(ctx)
+            return listOf(HUBERT, RMVPE) + MeanVc2Stream.SHELL.values + mv2Emb(v) + voiceprintNames(ctx) + focusNames(ctx) + fcpeNames(ctx) + astraNames(ctx) + df3Names(ctx) + BweSr.liveNames(ctx)
         }
         val netg = LIVE_NETG_ALL.map { voiceFile(v, it) }.filter { locate(ctx, it) != null }
             .let { l -> if (l.size > 1) l.filterNot { it.endsWith("_d8.onnx") } else l }
-        return listOf(HUBERT, RMVPE) + netg + listOfNotNull(voiceFile(v, LIVE_INDEX).takeIf { locate(ctx, it) != null }) + voiceprintNames(ctx) + focusNames(ctx) + fcpeNames(ctx) + df3Names(ctx)
+        return listOf(HUBERT, RMVPE) + netg + listOfNotNull(voiceFile(v, LIVE_INDEX).takeIf { locate(ctx, it) != null }) + voiceprintNames(ctx) + focusNames(ctx) + fcpeNames(ctx) + astraNames(ctx) + df3Names(ctx)
     }
     /** FCPE 音高模型：下载过就一起交给 shell（不管选没选），变声中切换音高算法不用重传模型 */
     private fun fcpeNames(ctx: Context): List<String> = listOfNotNull(FCPE.takeIf { FcpeStore.ready(ctx) })
+    /** AstraF0 音高模型：同 FCPE，下载过就一起交给 shell，变声中切换不用重传 */
+    private fun astraNames(ctx: Context): List<String> = listOfNotNull(ASTRAF0.takeIf { AstraF0Store.ready(ctx) })
     /** DeepFilterNet3 输出降噪模型：下载过就一起交给 shell（不管选没选），变声中切换即时生效 */
     private fun df3Names(ctx: Context): List<String> = listOfNotNull(Df3Store.FILE.takeIf { Df3Store.ready(ctx) }, LvqeStore.FILE.takeIf { LvqeStore.ready(ctx) })
     /** 声纹门限模型：下载过就一起交给 shell（不管开关），变声中开关声纹门限即时生效，不用重传模型 */

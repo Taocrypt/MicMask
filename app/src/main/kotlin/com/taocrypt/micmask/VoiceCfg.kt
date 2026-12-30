@@ -24,7 +24,7 @@ data class VoiceTune(
     val rms: Float = 0f,
     /** 输出增益 ai_gain（dB） */
     val gain: Float = 0f,
-    /** 音高算法 ai_f0："rmvpe" / "fcpe" */
+    /** 音高算法 ai_f0："rmvpe" / "fcpe" / "astraf0" */
     val f0: String = "rmvpe",
     /** 相位锁定 ai_phase_lock */
     val phaseLock: Boolean = false,
@@ -33,13 +33,19 @@ data class VoiceTune(
     fun sane(): VoiceTune = copy(
         semis = fin(semis, 0f).coerceIn(-24f, 24f), formant = fin(formant, 0f).coerceIn(-6f, 6f), formantAlgo = formantAlgo.coerceIn(0, 1),
         index = fin(index, 0.3f).coerceIn(0f, 1f), protect = fin(protect, 0.33f).coerceIn(0f, 0.5f), rms = fin(rms, 0f).coerceIn(0f, 1f),
-        gain = fin(gain, 0f).coerceIn(-24f, 24f), f0 = if (f0 == "fcpe") "fcpe" else "rmvpe")
+        gain = fin(gain, 0f).coerceIn(-24f, 24f), f0 = f0Of(f0))
 
     /** 日志用一行 */
     fun logLine(): String = "音高=${semis} 共振峰=${formant} 共振峰算法=${if (formantAlgo == 1) "包络" else "PSOLA"} 检索=$index " +
-        "保护=${if (protect >= 0.5f) "关" else protect.toString()} 响度跟随=$rms 增益=${gain}dB 音高算法=${if (f0 == "fcpe") "FCPE" else "RMVPE"} 相位锁定=$phaseLock"
+        "保护=${if (protect >= 0.5f) "关" else protect.toString()} 响度跟随=$rms 增益=${gain}dB 音高算法=${f0Label(f0)} 相位锁定=$phaseLock"
 
     private fun fin(v: Float, d: Float) = if (v.isNaN() || v.isInfinite()) d else v
+
+    companion object {
+        /** 音高算法取值归一：只认 "fcpe" / "astraf0"，其余（含旧数据、null）按 "rmvpe" */
+        fun f0Of(v: String?): String = when (v) { "fcpe" -> "fcpe"; "astraf0" -> "astraf0"; else -> "rmvpe" }
+        fun f0Label(v: String?): String = when (f0Of(v)) { "fcpe" -> "FCPE"; "astraf0" -> "AstraF0"; else -> "RMVPE" }
+    }
 }
 
 object VoiceCfg {

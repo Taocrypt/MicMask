@@ -57,6 +57,14 @@ AI 实时变声的「音高后处理」（`core/.../F0Cleanup.kt`：RMVPE 置信
 
 ## 第三方组件 · 虚拟声卡
 
+### airwindows 与 airwin2rack（MIT）
+
+声卡「高级」卡的 airwindows 效果插槽（`app/src/main/cpp/airwindows/`，编译为单独的 `libmicmask_aw.so`，只在打开插槽时加载）随附
+airwindows 效果源码（Chris Johnson，[airwindows/airwindows](https://github.com/airwindows/airwindows)，MIT，Copyright (c) 2018 Chris Johnson），
+取自其统一接口改写版 [baconpaul/airwin2rack](https://github.com/baconpaul/airwin2rack)（AirwinConsolidated，MIT，Copyright 2019-2026 Paul Walker），
+只带用到的 84 个效果。两份 MIT 许可原文见 `app/src/main/cpp/airwindows/LICENSE`，来源提交与对上游的修改（GlitchShifter / ButterComp2 / VariMu 整型溢出修补、Swell 次正规数修补、32 位浮点抖动行的逐位等价快速版）见
+`app/src/main/cpp/airwindows/README.micmask`；版权头原样保留。工厂与 JNI 封装（`aw_core.cpp`、`jni_airwindows.cpp`）为自写。
+
 ### libjamesdsp（GPL-2.0，按「任一版本」以 GPL-3.0 随附）与 RootlessJamesDSP（GPL-3.0）
 
 声卡「高级」卡的 JamesDSP 引擎（`app/src/main/cpp/jamesdsp/`，编译为单独的 `libmicmask_jdsp.so`，只在启用该卡时加载）随附
@@ -186,6 +194,25 @@ GPL-3.0 与 AGPL-3.0 第 13 条允许二者合成一个作品分发，各部分�
 
 原作者不为本应用背书。
 
+### 人声分离高质量档：模型 nvs-p-v5（CC BY-NC-SA 4.0，不得商用，不随 APK 分发）与 ExecuTorch 运行时（BSD-3-Clause）
+
+文件变声「分离质量 → 高质量」（3.0.2 测试中）：
+
+- **模型 nvs-p-v5.pte**（109,215,552 字节，sha256 `a2237ef7d292945c6da89a76433feba6029e7d1e0f925a2eeb1472e68ae4dfa2`）由
+  [NeriPlayer](https://github.com/cwuom/NeriPlayer) 作者 cwuom 发布（[发布页 vocal-separation-v4](https://github.com/cwuom/NeriPlayer/releases/tag/vocal-separation-v4)，
+  [NOTICE](https://github.com/cwuom/NeriPlayer/releases/download/vocal-separation-v4/nvs-p-v5-NOTICE.txt)）。
+  许可：**Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International（CC BY-NC-SA 4.0）**，<https://creativecommons.org/licenses/by-nc-sa/4.0/>，
+  **不得用于商业用途**；派生自 [musetric/mel-band-roformer-duality-student](https://huggingface.co/musetric/mel-band-roformer-duality-student)（Apache-2.0），
+  取自它的部分仍按 Apache License 2.0（全文见 `notices/Apache-2.0.txt`）。训练数据与谱系见上游 NOTICE。
+  它不在本仓库、不进 APK：用户在文件变声页从上游发布页下载原文件（失败时试自己启用的模型仓库），或自己导入，都校验大小和 SHA-256；
+  App 只在手机上原样读取运行，不修改、不转换、不分发权重。界面上写明出处、许可和「仅限非商用」，并链接发布页、NOTICE 与许可全文。
+  权利归原作者所有；原作者不为本应用背书。
+- **前后处理**同上一节（按模型参数化：2048 点 / hop 441 / 1024 bin / 768 帧，同上游 `nvs/separator.py` 的 `LAYOUTS`）。
+- **ExecuTorch Android** `org.pytorch:executorch-android:1.5.1`（Maven Central，含 `libexecutorch.so`，arm64-v8a）：BSD-3-Clause，
+  Copyright (c) Meta Platforms, Inc. and affiliates 等，全文见 `notices/ExecuTorch-BSD-3.txt`。它依赖的
+  fbjni `com.facebook.fbjni:fbjni:0.7.0`（含 `libfbjni.so`、`libc++_shared.so`）与 SoLoader `com.facebook.soloader:nativeloader:0.10.5` 为 Apache-2.0
+  （libc++ 为 Apache-2.0 WITH LLVM-exception）。
+
 ## 第三方组件 · 音高提取与人声处理
 
 ### FCPE 音高模型（MIT，按需下载，不随 APK 分发）
@@ -198,6 +225,17 @@ mel 前端与 local_argmax 解码（`core/Fcpe.kt`）按 torchfcpe 源码用 Kot
 > FCPE — https://github.com/CNChTu/FCPE （PyPI: torchfcpe）
 > MIT License
 > Copyright (c) 2023 CN_ChiTu
+
+### AstraF0 音高模型（MIT，按需下载，不随 APK 分发）
+
+实时变声与文件变声的可选「音高算法 → AstraF0」使用 AstraF0（PyPI `astraf0` 0.1.0）自带的权重。音高网络（含 sigmoid）的 ONNX 导出（fp32，opset 17）由 MicMask 完成，
+得到 `astraf0_fp32.onnx`（4,392,090 字节，sha256 `1031225996741a6a8bbef2169bcf4b75d5077bee1a35163c86f85cd1137c88b8`），
+托管在官方模型仓库（CNB `taocrypt/MicMask` 与魔搭镜像，附 `base/LICENSE-AstraF0.txt`，清单 `pitch` 段），只在用户选择 AstraF0 时从用户添加的模型仓库下载，不包含在本仓库与 APK 中。
+mel 前端与解码（`core/AstraF0.kt`）按 astraf0 源码用 Kotlin 重写。MIT 全文见 notices/AstraF0-MIT.txt。
+
+> AstraF0 — https://github.com/KdaiP/AstraF0 （PyPI: astraf0）
+> MIT License
+> Copyright (c) 2026 AstraF0 contributors
 
 ### Alkove（声纹聚焦，Apache-2.0：代码与模型权重）
 
@@ -460,6 +498,7 @@ VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件
 | mobile-rvc：AI 实时「响度跟随」「共振峰」「相位锁定」的思路与默认值（LiveRvc.kt、PhaseLock.kt，Kotlin 重写，共振峰改为 PSOLA） | MIT（见上文） |
 | RVC WebUI：合成器 / 声码器结构（经 mobile-rvc） | MIT（见 notices/RVC-MIT.txt） |
 | RVC Studio（Mavic-png/rvc-ui-）：AI 实时「音高后处理」「咬字增强」「辅音少用检索」「清辅音保护增强」的擦音强度、「SOLA 拼接」（F0Cleanup.kt、OnsetBoost.kt、TransientIndex.kt、Protect.kt、Sola.kt，Kotlin 重写） | MIT（见 notices/RVC-Studio-MIT.txt） |
+| airwindows（Chris Johnson）经 airwin2rack（baconpaul）：声卡「高级」卡 airwindows 效果插槽（app/src/main/cpp/airwindows，libmicmask_aw.so） | MIT（见 app/src/main/cpp/airwindows/LICENSE） |
 | libjamesdsp（james34602/JamesDSPManager，经 JDSP4Linux）：声卡「高级」卡 JamesDSP 引擎（app/src/main/cpp/jamesdsp，libmicmask_jdsp.so） | GPL-2.0，按「任一版本」以 GPL-3.0 随附（个别文件 MIT / zlib 类等，见 README.micmask） |
 | RootlessJamesDSP（ThePBone）：JNI 封装接口与预设导入格式思路（jni_jamesdsp.c、JdspPresetImport.kt，自写） | GPL-3.0（见上文） |
 | RNNoise v0.1.1（xiph/rnnoise）：声卡降噪与语音判定（app/src/main/cpp/rnnoise） | BSD-3-Clause（见 notices/RNNoise-BSD-3.txt） |
@@ -477,6 +516,8 @@ VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件
 | gpt-sovits-onnx-rs（bailu-dev）：GSV 段内语义 token 流式的块调度 / 拼接（core/GsvStream.kt，Kotlin 改写）与流式 VITS 导出（tools/gsv_stream_vits.py，改编） | MIT（见 notices/gpt-sovits-onnx-rs-MIT.txt） |
 | LiteRT `com.google.ai.edge.litert:litert:2.4.2` 与 `litert-npu-runtime-mediatek:2.4.2`：天玑 NPU 声码器（测试中）的推理运行时与联发科 NPU 调度库（NeuronAdapter 用手机系统自带的，不随包） | Apache-2.0 |
 | ONNX Runtime | MIT |
+| ExecuTorch Android `org.pytorch:executorch-android:1.5.1`（含 libexecutorch.so）：人声分离高质量档的推理运行时 | BSD-3-Clause（见上文） |
+| fbjni 0.7.0（含 libfbjni.so、libc++_shared.so）/ SoLoader nativeloader 0.10.5：ExecuTorch 的依赖 | Apache-2.0（libc++：Apache-2.0 WITH LLVM-exception） |
 | Shizuku API / Provider | Apache-2.0 |
 | VirtuMic：Magisk 系统权限模块的安装入口与 priv-app / privapp-permissions 结构（tools/magisk-module） | MIT（见上文） |
 | GlassMic：模块「进程内供音」的 Zygisk loader / 录音 hook / 读取器结构（tools/magisk-module/native，改写） | GPL-3.0（见上文） |

@@ -18,12 +18,18 @@ data class RvcProfile @JvmOverloads constructor(
     val serial: Boolean,
     val placement: CpuPolicy,
     val startupHoldMs: Int? = null,
+    /**
+     * r303b 第 5 项：测速时允许的核（CpuTopology.allowed）。不进 [encode]（测速断点键、配置文件主体格式不变），
+     * 存在配置旁边的 .cpus 文件里（旧版不认识，直接忽略）；旧配置没有 → null，「核心受限」判定退回全部核数
+     */
+    val calCpus: Set<Int>? = null,
 ) {
     init {
         require(model.matches(Regex("[A-Za-z0-9_-]+\\.onnx")))
         require(blockMs in listOf(250, 300, 500) && backend in listOf("ORT", "NEON"))
         require(featThreads in 1..8 && synThreads in 1..8)
         require(startupHoldMs == null || (startupHoldMs in 20 until blockMs && startupHoldMs % 10 == 0))
+        require(calCpus == null || (calCpus.isNotEmpty() && calCpus.all { it in 0..1023 }))
     }
 
     fun label() = "$model ${blockMs}ms $backend ${featThreads}/$synThreads ${if (serial) "serial" else "parallel"} $placement"
@@ -461,21 +467,39 @@ object RvcProfileCache {
             if (!f.isFile || f.length() !in 1..256) return null
             val p = f.readText().split('|')
             if (p.size !in 7..8) return null
+            // r303b：测速时允许核（旁路 .cpus 文件；旧配置没有 → null）
+            val cpus = runCatching { file(dir, key, "cpus").takeIf { it.isFile && it.length() in 1..4096 }?.let { decodeCpus(it.readText()) } }.getOrNull()
             val config = RvcProfile(p[0], p[1].toInt(), p[2], p[3].toInt(), p[4].toInt(),
-                p[5].toBooleanStrict(), CpuPolicy.valueOf(p[6]))
+                p[5].toBooleanStrict(), CpuPolicy.valueOf(p[6]), calCpus = cpus)
             // A damaged optional startup measurement must not discard a valid, independently measured graph.
             val hold = p.getOrNull(7)?.toIntOrNull() ?: return config
             runCatching { config.copy(startupHoldMs = hold) }.getOrDefault(config)
         }.getOrNull()
     }
 
+    /** r303b：.cpus 文件「核数|列表」，如「8|0,1,2,3,4,5,6,7」 */
+    fun encodeCpus(c: Set<Int>): String = "${c.size}|${c.sorted().joinToString(",")}"
+    /** 核数与列表对不上 / 解析失败 → null（按旧配置处理） */
+    fun decodeCpus(t: String?): Set<Int>? = runCatching {
+        val a = t!!.trim().split('|')
+        if (a.size != 2) return null
+        val s = a[1].split(',').map { it.trim().toInt() }.toSortedSet()
+        if (s.isEmpty() || s.size != a[0].toInt() || s.any { it !in 0..1023 }) null else s
+    }.getOrNull()
+
     fun progress(dir: File, key: String, pitch: Float, log: (String) -> Unit) =
         RvcTrialProgress(file(dir, key, "pending"), pitch, log)
 
-    fun write(dir: File, key: String, p: RvcProfile) = writeAtomic(file(dir, key)) { it.writeText(p.encode()) }
+    fun write(dir: File, key: String, p: RvcProfile) {
+        val c = p.calCpus
+        // 先写 / 删旁路文件再写主体：主体在时旁路一定是这一份的（或没有）
+        if (c != null) writeAtomic(file(dir, key, "cpus")) { it.writeText(encodeCpus(c)) } else Files.deleteIfExists(file(dir, key, "cpus").toPath())
+        writeAtomic(file(dir, key)) { it.writeText(p.encode()) }
+    }
 
     fun forget(dir: File, key: String) {
         Files.deleteIfExists(file(dir, key).toPath())
+        Files.deleteIfExists(file(dir, key, "cpus").toPath())
         Files.deleteIfExists(file(dir, key, "pending").toPath())
     }
 }

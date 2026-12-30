@@ -13,7 +13,7 @@ import java.nio.LongBuffer
  *  1. 段首尾各补 0.5 s 静音
  *  2. 内容特征：基础模型 hubert_dyn8.onnx 按编码器取输出（50 帧/秒）：vec768l12 取 feat（ContentVec 第 12 层，768 维），
  *     vec256l9 取 feat9（第 9 层 + final_proj，256 维，阶段 B6）
- *  3. 音高：RMVPE（CPU 会话，或调用方给的 [npuF0]），100 帧/秒
+ *  3. 音高：RMVPE（CPU 会话，或调用方给的 [npuF0]），100 帧/秒；给了 [astra]（音高算法选 AstraF0）时改用 AstraF0 CPU 整段，不走 NPU
  *  4. 对齐到 SVC 帧率（Rate / Hop，默认 44.1 kHz / 512 ≈ 86.1 帧/秒）：内容与音高按最近邻展开，无声帧 f0 线性插值，uv = 有声
  *     （[SvcModel.alignContent] / [SvcModel.alignF0]）；带音量嵌入时按帧算均方根音量
  *  4b. 阶段 B4：挂了聚类 / 特征检索文件且占比 > 0 时，在对齐后的内容特征上混合（[mixer]，与官方 get_unit_f0 同一位置，读码）
@@ -36,11 +36,14 @@ import java.nio.LongBuffer
 class SvcFilePipeline(
     private val env: OrtEnvironment,
     private val hubert: OrtSession,
-    private val rmvpe: OrtSession,
+    private val rmvpe: OrtSession?,
     private val synth: OrtSession,
     val conf: SvcModel.Conf,
     private val layout: SvcModel.Layout,
+    /** AstraF0 会话（音高算法选 AstraF0 时）；非 null 时 [rmvpe] 可为 null */
+    private val astra: OrtSession? = null,
 ) {
+    init { require(rmvpe != null || astra != null) { "缺音高模型" } }
     @Volatile var npuF0: ((FloatArray) -> FloatArray?)? = null
     /** 阶段 B12：NPU HuBERT 整段（输入整段 16 kHz 采样，输出逐帧特征；段太长返回 null，这一段用 CPU）；null = CPU 整段 */
     @Volatile var npuHubert: ((FloatArray) -> Array<FloatArray>?)? = null
@@ -105,7 +108,7 @@ class SvcFilePipeline(
             tm["mix"] = ms(t0)
         }
 
-        progress("RMVPE", 0.25f)
+        progress(if (astra != null) "AstraF0" else "RMVPE", 0.25f)
         t0 = System.nanoTime()
         val (f0raw, f0What) = runF0(x)
         val (f0, uv) = SvcModel.alignF0(f0raw, t, p.pitchShift)
@@ -263,6 +266,7 @@ class SvcFilePipeline(
 
     /** 返回（f0，日志说明） */
     private fun runF0(x: FloatArray): Pair<FloatArray, String> {
+        if (astra != null) return AstraF0File.f0(env, astra, x) to "AstraF0 CPU"
         var why = ""
         npuF0?.let { f ->
             val rr = runCatching { f(x) }
@@ -277,6 +281,7 @@ class SvcFilePipeline(
     }
 
     private fun runF0Cpu(x: FloatArray): FloatArray {
+        val rmvpe = rmvpe ?: return AstraF0File.f0(env, astra!!, x)
         val mel = Mel.logMel(x)
         val (flat, total) = Rmvpe.padMel(mel)
         OnnxTensor.createTensor(env, FloatBuffer.wrap(flat), longArrayOf(1, mel.size.toLong(), total.toLong())).use { tin ->

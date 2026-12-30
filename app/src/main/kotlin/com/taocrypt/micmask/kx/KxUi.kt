@@ -140,8 +140,12 @@ object KxUi {
     class Gain(val db: Double, val clip: Double) {
         /** 「增益过高」：估计增益 ≥ +12 dB 或削波 ≥ 1% */
         val high get() = db >= HIGH_DB || clip >= 0.01
+        /** batch32 B（fb-1415）：「几乎没有输出」：估计增益 ≤ −40 dB */
+        val low get() = lowDb(db)
     }
     const val HIGH_DB = 12.0
+    const val LOW_DB = -40.0
+    fun lowDb(db: Double) = !db.isNaN() && db <= LOW_DB
 
     /**
      * 离线估计：-18 dBFS RMS 的语音频段噪声（一阶低通 + 高通的白噪声，固定种子），48 kHz 跑 0.6 s，前 0.1 s 不计。

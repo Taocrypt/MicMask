@@ -29,7 +29,7 @@ class FxChain(private val sr: Int = 48000) {
         const val P_DUCK = 14     // 低音炮/低频增强 0..1（club）
         const val P_CRUSH = 15    // 全损：降采样+降位深 0..1
         const val P_PREAMP = 16   // 爆音：前级增益 dB 0..36，之后硬削波
-        const val P_DENOISE = 17  // 降噪（RNNoise）强度 0(关)..1
+        const val P_DENOISE = 17  // 降噪（RNNoise）强度 0(关)..1；batch31 起 = 最大衰减量（0..1 → 0..40 dB，1 = 全湿），见 DnMap
         const val P_HUM = 18      // 去嗡：0 关 / 1 = 50 Hz / 2 = 60 Hz（基频 + 3 个谐波陷波）
         const val P_TUBE = 19     // 电子管 0..1（偶次谐波温暖感）
         const val P_BASS = 20     // 动态低音 0..1（低频不足时补，够了就收，不抬底噪）
@@ -70,6 +70,20 @@ class FxChain(private val sr: Int = 48000) {
         private fun isNeutralN(q: FloatArray): Boolean {
             for (i in 0 until N) if (!SKIP[i] && abs(q[i] - NEUTRAL[i]) > 1e-3f) return false
             return true
+        }
+        /**
+         * batch31 A（fb-1239）：清理卡关键参数一行（注入进程收到参数时记，变了才记、限频；纯逻辑，单测 FxCleanDiagTest）。
+         * 模块开关与界面同口径：降噪 / 去嗡 / 噪声门任一不是中性值 = 开。[rnOk] = RNNoise 原生库可用。
+         */
+        fun cleanDiag(a: FloatArray, rnOk: Boolean): String {
+            val q = pad(a)
+            val dn = q[P_DENOISE]; val hum = q[P_HUM].roundToInt(); val g = q[P_GATE]
+            val on = dn > 1e-3f || hum != 0 || g > -79f
+            val gv = q[P_GATE_VAD]; val hp = q[P_GATE_HP]
+            return "模块=${if (on) "开" else "关"} 降噪=${if (dn <= 0.005f) "关" else "${(dn * 100).roundToInt()}%（${DnMap.label(dn)}）"}" +
+                " 去嗡=${when (hum) { 1 -> "50Hz"; 2 -> "60Hz"; else -> "关" }} 门=${if (g > -79f) "${g.roundToInt()}dB" else "关"}" +
+                " 门语音阈值=${if (gv <= 0.005f) "关" else "%.2f".format(gv)} 门侧链高通=${if (hp > 25f) "${hp.roundToInt()}Hz" else "关"}" +
+                " AGC=${if (q[P_AGC] > 0.5f) "开" else "关"} RNNoise=${if (rnOk) "可用" else "不可用"}"
         }
         private fun wantDn(q: FloatArray, sr: Int) = sr == 48000 && q[P_DENOISE] > 0f
         private fun wantVad(q: FloatArray, sr: Int) = sr == 48000 && q[P_DENOISE] <= 0f && (q[P_AGC] > 0.5f || (q[P_GATE] > -79f && q[P_GATE_VAD] > 0f))
@@ -170,12 +184,16 @@ class FxChain(private val sr: Int = 48000) {
     private var drvX1 = 0f; private var drvF1 = 0f; private var drvK = 1f; private var drvEnv = 0f
     private var bass = 0f; private var bassEnv = 0f; private var fullEnv = 0f; private var bassG = 0f
     private var limCeil = 0.9f; private var limRel = 0f
+    /** feat/airwindows：当前输出限幅天花板（线性），供链后的 airwindows 插槽再限一次幅用（音频线程读） */
+    val outCeil: Float get() = limCeil
     // ---- 降噪 ----
     private var dn = 0f; private var rn: RnNoise? = null
     private val dnIn = FloatArray(RnNoise.FRAME * 2); private var dnInN = 0
     private val dnOut = FloatArray(RnNoise.FRAME * 3); private var dnOutN = 0
     private val dnFrame = FloatArray(RnNoise.FRAME); private val dnDry = FloatArray(RnNoise.FRAME); private val dnDryPrev = FloatArray(RnNoise.FRAME)
     private var dnPrimed = false
+    /** batch31：降噪衰减下限（线性，DnMap.floorAmp）与上一帧补回干声的系数 */
+    private var dnFloor = 1f; private var dnC = 0f
     @Volatile var lastVad = -1f; private set
 
     // ---- 去齿音（分频式）：高通取出高频段，只看高频段包络、只压高频段；s - hi·(1-g)，g=1 时与原信号逐样本相同。
@@ -211,6 +229,7 @@ class FxChain(private val sr: Int = 48000) {
         limCeil = 10f.pow(n[P_LIM_TH].coerceIn(-24f, -0.5f) / 20f)
         limRel = exp(-1f / (n[P_LIM_REL].coerceIn(10f, 500f) / 1000f * sr))
         dn = if (sr == 48000) n[P_DENOISE].coerceIn(0f, 1f) else 0f   // RNNoise 只支持 48 kHz
+        dnFloor = DnMap.floorAmp(dn)   // batch31：强度 = 最大衰减量（旧干湿混合值在 App 侧读入时已迁移）
         if (dn > 0f && rn == null) { rn = rnSpare.getAndSet(null); rnHeld = rn != null }
         drive = n[P_DRIVE].coerceIn(0f, 1f); comp = n[P_COMP].coerceIn(0f, 1f); chorus = n[P_CHORUS].coerceIn(0f, 1f)
         echo = n[P_ECHO].coerceIn(0f, 1f); ecLen = (n[P_ECHO_MS].coerceIn(60f, 600f) * sr / 1000).toInt().coerceAtMost(ecBuf.size - 1); ecFb = n[P_ECHO_FB].coerceIn(0f, 0.85f)
@@ -287,14 +306,31 @@ class FxChain(private val sr: Int = 48000) {
         }
     }
 
+    /**
+     * batch31（fb-1239）：按「最大衰减量」出一帧（见 [DnMap]）：wet = RNNoise 输出，dry = 对齐的上一帧原声。
+     * 这一帧 RNNoise 压得比下限还狠时补回 (floor − g) 倍干声，补偿系数在帧内从上一帧的值线性过渡；全湿（floor = 0）直接用 wet。
+     */
+    private fun mixFloor(wet: FloatArray, out: FloatArray, off: Int) {
+        val nF = RnNoise.FRAME
+        val c1 = if (dnFloor <= 0f) 0f else {
+            var ew = 0f; var ed = 0f
+            for (j in 0 until nF) { val w = wet[j]; val d = dnDryPrev[j]; ew += w * w; ed += d * d }
+            DnMap.extraDry(ew, ed, dnFloor)
+        }
+        val c0 = dnC
+        if (c0 == 0f && c1 == 0f) System.arraycopy(wet, 0, out, off, nF)
+        else { val st = (c1 - c0) / nF; for (j in 0 until nF) out[off + j] = wet[j] + dnDryPrev[j] * (c0 + st * (j + 1)) }
+        dnC = c1
+    }
+
     /** 降噪：每 480 样本一帧（10 ms）；调用块正好 480 时不额外缓冲，否则走 FIFO（首帧补 480 个 0） */
     private fun denoise(x: FloatArray, n: Int) {
         val r = rn ?: return
         if (n == RnNoise.FRAME && dnInN == 0 && dnOutN == 0) {
             System.arraycopy(x, 0, dnFrame, 0, n); System.arraycopy(x, 0, dnDry, 0, n)
             lastVad = r.process(dnFrame)
-            // RNNoise 输出比输入晚一帧：干声也晚一帧再混，强度 < 1 时不梳状
-            for (i in 0 until n) x[i] = dnFrame[i] * dn + dnDryPrev[i] * (1f - dn)
+            // RNNoise 输出比输入晚一帧：补回的干声也用晚一帧的那份（对齐，不梳状）
+            mixFloor(dnFrame, x, 0)
             System.arraycopy(dnDry, 0, dnDryPrev, 0, n)
             return
         }
@@ -307,7 +343,7 @@ class FxChain(private val sr: Int = 48000) {
                 System.arraycopy(dnIn, 0, dnFrame, 0, RnNoise.FRAME); System.arraycopy(dnIn, 0, dnDry, 0, RnNoise.FRAME)
                 lastVad = r.process(dnFrame)
                 if (dnOutN + RnNoise.FRAME <= dnOut.size) {
-                    for (j in 0 until RnNoise.FRAME) dnOut[dnOutN + j] = dnFrame[j] * dn + dnDryPrev[j] * (1f - dn)
+                    mixFloor(dnFrame, dnOut, dnOutN)
                     dnOutN += RnNoise.FRAME
                 }
                 System.arraycopy(dnDry, 0, dnDryPrev, 0, RnNoise.FRAME)
@@ -322,9 +358,19 @@ class FxChain(private val sr: Int = 48000) {
     /** 一阶 ADAA：y = (F(x) - F(x1)) / (x - x1)，接近时退回 f((x + x1) / 2)。用于激励 tanh(kx)/k */
     private fun lcosh(v: Float): Float { val a = abs(v); return a + ln1p(exp(-2f * a)) - 0.6931472f }
 
+    /**
+     * batch33 A：音色类效果跳过（效果来源选了 kX 机架且 kX 在跑时由注入线程每块设置）。
+     * 跳过：三段 EQ、15 段 EQ、去齿音、低音炮、动态低音、爆音、全损、激励、电子管、压缩、合唱、回声、混响；
+     * 照常：降噪、去嗡、噪声门、低切、AGC、输出增益、软削波与限幅（安全与清理类），处理顺序不变。
+     */
+    @Volatile var toneBypass = false
+    private var tbLast = false
+
     /** 原地处理一块 float（-1..1） */
     fun process(x: FloatArray, n: Int) {
         if (box.poll(pIn)) apply(pIn)
+        val tb = toneBypass
+        if (tb != tbLast) { tbLast = tb; lo.reset(); mid.reset(); hi.reset(); for (k in 0 until EQ_N) eq[k].reset() }   // 切换时清滤波器状态，免得带着旧状态出声
         guardRn.rearmIfAsked()
         if (guardEq.rearmIfAsked()) for (k in 0 until EQ_N) eq[k].reset()
         // 全部中性时直接返回——但要等平滑都走完（否则从「有效果」切回「原声」时会卡在半路的系数上）
@@ -337,7 +383,7 @@ class FxChain(private val sr: Int = 48000) {
             if (dn > 0f) { denoise(x, n); vad = lastVad } else vadAnalyze(x, n)
             if ((dn > 0f && rn != null) || rnVad != null) guardRn.feed(System.nanoTime() - t0, audioNs)
         } else if (rnBy) vad = -1f
-        if (dn > 0f && !rnBy) Unit else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; java.util.Arrays.fill(dnDryPrev, 0f) }
+        if (dn > 0f && !rnBy) Unit else if (rn != null) { dnInN = 0; dnOutN = 0; dnPrimed = false; dnC = 0f; java.util.Arrays.fill(dnDryPrev, 0f) }
         // 三段逐样本处理（控制速率计数从同一处起，系数更新落在与原来一样的样本上，输出逐样本不变）
         val c0 = ctrlCnt
         var c = c0
@@ -355,13 +401,15 @@ class FxChain(private val sr: Int = 48000) {
                 gateG += (tgt - gateG) * (if (tgt > gateG) gateAtk else gateRelC); s *= gateG
             }
             if (lcOn) s = hpf.run(s)
-            if (curLow != 0f) s = lo.run(s)
-            if (curMid != 0f) s = mid.run(s)
-            if (curHigh != 0f) s = hi.run(s)
+            if (!tb) {
+                if (curLow != 0f) s = lo.run(s)
+                if (curMid != 0f) s = mid.run(s)
+                if (curHigh != 0f) s = hi.run(s)
+            }
             x[i] = s
         }
         // 15 段 EQ：单独一段、单独计时
-        if (!guardEq.bypassed && !eqIdle()) {
+        if (!tb && !guardEq.bypassed && !eqIdle()) {
             val t0 = System.nanoTime()
             c = c0
             for (i in 0 until n) {
@@ -376,7 +424,7 @@ class FxChain(private val sr: Int = 48000) {
         for (i in 0 until n) {
             if (++c >= CTRL) { c = 0; ctrlC(); if (agcOn) agcCtrl() }
             var s = x[i]
-            if (desAmt > 0f) {
+            if (!tb && desAmt > 0f) {
                 val h = desHp.run(s); val ah = abs(h)
                 desEnv += (ah - desEnv) * (if (ah > desEnv) desAtk else desRel)
                 var tg = 1f
@@ -389,6 +437,9 @@ class FxChain(private val sr: Int = 48000) {
                 agcG += (10f.pow(agcDb / 20f) - agcG) * 0.002f
                 s *= agcG
             }
+            if (tb) {
+                // 音色类全部跳过，直接到输出增益 / 软削波 / 限幅
+            } else {
             if (subAmt > 0f) s += sub.run(s) * subAmt * 2.5f
             if (bass > 0f) {
                 // 动态低音：低频包络不足时最多补 +12 dB，低频已经够 / 整体太小（底噪）时不补
@@ -455,6 +506,7 @@ class FxChain(private val sr: Int = 48000) {
                 }
                 for (a in 0 until 2) { val b = aps[a]; val bo = b[apI[a]]; val y = -acc + bo; b[apI[a]] = acc + bo * 0.5f; apI[a] = (apI[a] + 1) % b.size; acc = y }
                 s = s * (1f - rev * 0.35f) + acc * rev * 0.9f
+            }
             }
             s *= curOut
             if (sclip > 0f) {

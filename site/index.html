@@ -215,7 +215,6 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 650; font-size: 18px; white-space: nowrap; }
 .brand .mark { width: 26px; height: 26px; border-radius: 7px; flex: none; display: block; }
 .brand .mark svg { width: 16px; height: 16px; stroke: var(--on-ink); fill: none; stroke-width: 2.2; stroke-linecap: round; }
-.brand small { font-size: 11px; font-weight: 650; letter-spacing: .08em; color: var(--text-2); background: var(--fill); padding: 2px 7px; border-radius: 999px; }
 .nav-links { display: flex; gap: 22px; margin-left: auto; font-size: 15px; }
 .nav-links a { text-decoration: none; color: var(--text-2); }
 .nav-links a:hover { color: var(--text); }
@@ -254,10 +253,8 @@ html[lang="en"] .ui-tg span { white-space: nowrap; }
   .nav .wrap { gap: 10px; }
   .nav .btn { padding: 8px 15px; }
   .nav-links .lang a { padding: 0 9px; }
-  html[lang="en"] .brand small { display: none; }
 }
 @media (max-width: 360px) {
-  .brand small { display: none; }
   .nav .wrap { gap: 8px; }
   .nav .btn { padding: 8px 12px; }
   .nav-links .lang a { padding: 0 7px; }
@@ -514,6 +511,9 @@ a.qq:hover { text-decoration: underline; }
 /* 打开页面时赞助者与贡献者弹幕全屏飘过一遍 */
 .dm-fly { position: fixed; inset: 0; z-index: 9999; pointer-events: none; overflow: hidden; }
 .dm-fly .dm-chip { position: absolute; left: 100%; width: max-content; opacity: .92; -webkit-backdrop-filter: blur(6px) saturate(1.6); backdrop-filter: blur(6px) saturate(1.6); animation: dm-fly var(--dur, 9s) linear var(--delay, 0s) both; }
+/* 开场弹幕飘过时用户一触摸或点击，就把弹幕调得更淡，不挡视线 */
+.dm-fly .dm-chip { transition: opacity .3s; }
+.dm-fly.is-dim .dm-chip { opacity: .28; }
 @keyframes dm-fly { from { transform: translateX(0); } to { transform: translateX(calc(-100vw - 100% - 40px)); } }
 @media (prefers-reduced-motion: reduce) { .dm-fly { display: none; } }
 .dm-ct { margin-top: 22px; }
@@ -671,6 +671,53 @@ html[data-platform="win"] .not-win { display: none !important; }
 .desk-teaser { margin: 16px 0 0; color: var(--text-3); font-size: 14px; }
 .hero .win-lead { display: flex; gap: 10px; align-items: flex-start; background: var(--agent-light); color: var(--text); border-radius: 18px; padding: 12px 16px; margin: 18px 0 20px; font-size: 15px; }
 .hero .win-lead svg { flex: none; width: 20px; height: 20px; margin-top: 1px; fill: var(--agent); }
+
+/* The original phone stays visible with JavaScript disabled or on a slow link. */
+.hero .stage { --handset:300px; min-width:0; }
+.hero .stage .phone { width:min(100%,var(--handset)); aspect-ratio:404/874; border-radius:14.67% / 6.78%; }
+.stage:not(.mm-ready) .phone { overflow:hidden; }
+/* Avoid animating the 18 legacy bars while the interactive preview loads. */
+.mm-pending .ui-wave i, .mm-pending .ui-run .dot { animation:none; }
+.mm-pending .ui-wave i:nth-child(4n+1) { height:95%; opacity:.55; }
+.mm-pending .ui-wave i:nth-child(even) { height:60%; opacity:.42; }
+@supports (transform:scale(tan(atan2(1px,1px)))) {
+  /* Convert the responsive width to a unitless ratio, including in pre-CSS-division Safari. */
+  .hero .stage .phone .app { width:300px; height:649px; transform-origin:0 0;
+    transform:scale(tan(atan2(var(--handset),300px))); }
+}
+@supports not (transform:scale(tan(atan2(1px,1px)))) {
+  .hero .stage:not(.mm-ready) .phone { width:min(100%,280px); }
+}
+.hero .stage .float.ask { left:-16px; top:-47px; }
+.hero .stage .float.need { right:clamp(-44px,566px - 50vw,-8px); bottom:16%; }
+@media (min-width:961px) {
+  .hero .stage { --handset:clamp(248px, (100svh - 162px) * .462, 300px); }
+}
+@media (max-width:960px) {
+  .hero .stage { --handset:min(310px,100vw - 74px,max(194px,(100svh - 154px) * .462)); }
+  .hero .stage .float.ask { left:max(0px,50% - 366px); top:-24px; }
+  .hero .stage .float.need { right:max(0px,50% - 366px); }
+}
+@media (max-height:500px) and (orientation:landscape) and (max-width:960px) {
+  .hero .stage { --handset:clamp(104px,(100svh - 100px) * .462,185px); padding-right:150px; }
+}
+@media (max-width:711px), (max-height:550px) {
+  .hero .stage .float { display:none; }
+}
+@supports not (height:1svh) {
+  .hero .stage { --handset:280px; }
+}
+@supports not (aspect-ratio:1) {
+  .hero .stage .phone { width:260px; height:562px; }
+}
+/* 静态兜底：截图含机身外框和阴影，四周比手机框各多 6%（以宽度计） */
+.hero .stage .phone:has(.mm-static) { background:none; box-shadow:none; overflow:visible; }
+.mm-static { position:absolute; left:-6%; top:calc(-6% * 300 / 649); width:112%; pointer-events:none; }
+.mm-static img { display:block; width:100%; height:auto; }
+.stage.mm-ready .mm-static { display:none; }
+
+/* 能力卡片标题旁的小标签（实验性等） */
+.card h3 .tag { display:inline-block; vertical-align:middle; margin-left:4px; padding:3px 9px; border-radius:20px; color:var(--agent); background:var(--agent-light); font-size:12.5px; font-weight:600; line-height:1.3; }
 </style>
 <script>
 /* 访问平台：Windows 桌面 → data-platform="win"（首屏改为电脑版下载与说明）；手机 → phone；其它桌面（macOS / Linux）→ desk。
@@ -711,7 +758,7 @@ html[data-platform="win"] .not-win { display: none !important; }
 
 <header class="nav">
   <div class="wrap">
-    <a class="brand" href="#top" aria-label="MicMask 首页" data-i18n-attr="aria-label:nav.home"><img class="mark" src="icon.png" alt="" width="26" height="26">MicMask <small>2.0</small></a>
+    <a class="brand" href="#top" aria-label="MicMask 首页" data-i18n-attr="aria-label:nav.home"><img class="mark" src="icon.png" alt="" width="26" height="26">MicMask</a>
     <nav class="nav-links" aria-label="页面导航" data-i18n-attr="aria-label:nav.aria">
       <a class="opt" href="#how" data-i18n="nav.how">怎么用</a>
       <a class="opt" href="#features" data-i18n="nav.features">能力</a>
@@ -766,33 +813,13 @@ html[data-platform="win"] .not-win { display: none !important; }
       <p class="cta-note only-win"><span data-i18n="hero.noteWin">电脑版：Windows 10 / 11 64 位 · 配合手机 MicMask 使用 · 测试版</span> · <a class="link" href="?platform=phone" data-plat="phone" data-i18n="plat.toPhone">看手机版</a></p>
     </div>
 
-    <div class="stage" aria-hidden="true">
+    <div class="stage" aria-hidden="true" data-nosnippet>
       <div class="phone">
-        <div class="app">
-          <div class="island"></div>
-          <div class="ui-top"><b data-i18n="ph.title">AI 变声</b><span class="seg"><span class="on">AI</span><span data-i18n="ph.basic">普通</span><span data-i18n="ph.card">声卡</span></span></div>
-          <div class="ui-card ui-run"><span class="dot"></span><div><p data-i18n="ph.running">运行中 · QQ 语音</p><p data-i18n="ph.scope">生效范围：自动识别</p></div><em data-i18n="ph.injected">已注入</em></div>
-          <div class="ui-card">
-            <div class="ui-voice">
-              <span class="av"><svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="4"/><path d="M5 20c1.2-3.3 4-5 7-5s5.8 1.7 7 5"/></svg></span>
-              <div><p class="lbl" data-i18n="ph.cur">当前音色</p><p class="nm" data-i18n="ph.voice">正太音</p></div>
-              <span class="tag">RVC · .index</span>
-            </div>
-            <div class="ui-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-          </div>
-          <div class="ui-perf">
-            <div><b>~300ms</b><span data-i18n="ph.e2e">端到端</span></div>
-            <div><b>128ms</b><span data-i18n="ph.syn">合成</span></div>
-            <div><b>3ms</b><span data-i18n="ph.ret">检索</span></div>
-          </div>
-          <div class="ui-card ui-slider">
-            <div class="row"><span data-i18n="ph.pitch">音高</span><b>+6</b></div>
-            <div class="track"></div>
-          </div>
-          <div class="ui-card ui-tg"><span data-i18n="ph.monitor">耳返</span><i></i><span data-i18n="ph.nr">降噪</span><i class="on"></i></div>
-          <p class="ui-hint" data-i18n="ph.hint">悬浮窗已开启 · 可在游戏内切换</p>
-          <div class="ui-stop" data-i18n="ph.stop">停止变声</div>
-        </div>
+        <!-- 静态兜底：实机演示初始画面的截图（脚本未加载或加载前显示），演示挂载后隐藏 -->
+        <picture class="mm-static">
+          <source srcset="phone-static-zh-dark.webp" media="(prefers-color-scheme: dark)">
+          <img src="phone-static-zh-light.webp" width="756" height="1541" alt="" decoding="async" fetchpriority="high">
+        </picture>
       </div>
 
       <div class="float ask">
@@ -880,7 +907,7 @@ html[data-platform="win"] .not-win { display: none !important; }
   <div class="wrap">
     <p class="kicker" data-i18n="ft.k">能力</p>
     <h2 data-i18n="ft.h">不 Root、不装虚拟机，声音只在你的手机里变</h2>
-    <p class="sub" data-i18n="ft.sub">从 AI 音色到普通变声、虚拟声卡、文件变声，一个应用全包。</p>
+    <p class="sub" data-i18n="ft.sub">从 AI 音色到普通变声、虚拟声卡、传音、文件变声，一个应用全包。</p>
 
     <div class="grid">
       <div class="card wide">
@@ -940,26 +967,51 @@ html[data-platform="win"] .not-win { display: none !important; }
           <div><i data-i18n="ft.scope.gi">游</i><p data-i18n="ft.scope.g">游戏</p><em data-i18n="ft.scope.off">未在录音</em></div>
         </div>
       </div>
-
       <div class="card">
-        <h3 data-i18n="ft.basic.t">普通变声与虚拟声卡</h3>
-        <p data-i18n="ft.basic.p">不用 AI 模型的低延迟升降调预设，中端机也轻松；虚拟声卡适合唱歌、直播。</p>
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m4-15v18m4-14v10m4-7v4m3-3v2"/></svg></div>
+        <h3><span data-i18n="use.mean.t">声纹音色</span> <small class="tag" data-i18n="use.experimental">实验性</small></h3>
+        <p data-i18n="use.mean.p">基于 MeanVC2：在「提取音色」里录下自己的声音，或导入获准使用的音频，就能得到声纹音色，不用单独的模型文件。延迟低、机型要求低，实时通话和整段录音都能用。</p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Zm0 0v7h7m-7 7v-4l3-1m-3 5a2.3 1.8 0 1 1-4.6 0 2.3 1.8 0 1 1 4.6 0"/></svg></div>
+        <h3 data-i18n="ft.file.t">文件变声</h3>
+        <p data-i18n="ft.file.p">用 RVC 音色、声纹音色或 SVC 模型整段转换录音，长音频自动分段。给歌曲换声时可以分离人声和伴奏，只换歌声，再混合导出 WAV 或 M4A，也能直接送麦。</p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M3 5h12m-6 0v14m-3 0h6m3-10a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/></svg></div>
+        <h3 data-i18n="use.tts.t">文字转语音</h3>
+        <p data-i18n="use.tts.p">基于 GPT-SoVITS 的本地中文语音合成。即将推出语音合成中枢：统一管理音色，App、系统朗读引擎和本机接口都能用，也可接入远程服务；可选 Ming 0.5B（实验性），录几秒声音就能离线克隆音色。</p>
+      </div>
+      <div class="card">
+        <h3 data-i18n="ft.basic.t">普通变声</h3>
+        <p data-i18n="ft.basic.p">不用 AI 模型的低延迟升降调预设，中端机也轻松。音色可以细调，自定义预设能用分享码分享。</p>
         <div class="presets" aria-hidden="true">
           <span data-i18n="ft.basic.p1">原声</span><span class="on" data-i18n="ft.basic.p2">男变女</span><span data-i18n="ft.basic.p3">萝莉</span>
           <span data-i18n="ft.basic.p4">御姐</span><span data-i18n="ft.basic.p5">大叔</span><span data-i18n="ft.basic.p6">机器人</span>
         </div>
       </div>
       <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M5 3v8m0 4v6M3 11h4v4H3zM12 3v3m0 4v11M10 6h4v4h-4zM19 3v11m0 4v3m-2-7h4v4h-4z"/></svg></div>
+        <h3 data-i18n="use.vsc.t">虚拟声卡</h3>
+        <p data-i18n="use.vsc.p">不改变是谁的声音，只给人声加效果、混伴奏和音效，适合唱歌、直播。内置 KTV、唱歌、喊麦、主播等场景预设，调音台里人声、伴奏、音效可分别调发送和耳返音量。</p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
+        <h3 data-i18n="use.sfx.t">音效包送麦</h3>
+        <p data-i18n="use.sfx.p">内置 CC0 音效，一点就送进麦克风，也可同时在本机播放。手机里的音频能打包成 .mim3 音效包分享，别人的音效包直接导入。</p>
+      </div>
+      <div class="card wide">
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M3 9V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4M14 17h7m-3-3 3 3-3 3M5 11h4a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm16-1h-7m3-3-3 3 3 3"/></svg></div>
+        <h3 data-i18n="use.link.t">传音</h3>
+        <p data-i18n="use.link.p">用手机当电脑麦克风，或把电脑处理好的声音送回手机，在 QQ、微信或游戏里使用。两台装有 MicMask 的手机也能互传声音。</p>
+      </div>
+      <div class="card wide">
         <div class="ico"><svg viewBox="0 0 24 24"><circle cx="17" cy="7" r="3.5"/><rect x="3" y="11" width="12" height="10" rx="3"/></svg></div>
         <h3 data-i18n="ft.float.t">悬浮窗</h3>
         <p data-i18n="ft.float.p">游戏里不用切回来：单击悬浮球切换模式、选预设、看性能，开关耳返和降噪。</p>
       </div>
-      <div class="card">
-        <div class="ico"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
-        <h3 data-i18n="ft.file.t">文件变声 · TTS · 音效包</h3>
-        <p data-i18n="ft.file.p">整段音频高质量转换，中文文字转语音，内置和自制音效包，一点就送进麦克风。</p>
-      </div>
-    </div>
+
+          </div>
   </div>
 </section>
 
@@ -1190,7 +1242,7 @@ html[data-platform="win"] .not-win { display: none !important; }
     "how.s3p": "Tap Start Voice Changing, then open QQ, WeChat or your game and unmute as usual. Your apps stay exactly as they are — nothing to install in a virtual machine.",
     "ft.k": "Features",
     "ft.h": "No root, no virtual machine — your voice changes on your phone and nowhere else",
-    "ft.sub": "AI voices, basic voice effects, a virtual sound card and file conversion, all in one app.",
+    "ft.sub": "AI voices, basic voice effects, a virtual sound card, Link and file conversion, all in one app.",
     "ft.root.t": "No root needed",
     "ft.root.p": "Shizuku lets MicMask run with shell privileges and inject the changed voice straight into the system microphone. No bootloader unlock, no flashing.",
     "ft.root.c1": "Your mic",
@@ -1220,8 +1272,10 @@ html[data-platform="win"] .not-win { display: none !important; }
     "ft.scope.off": "Not recording",
     "ft.scope.gi": "G",
     "ft.scope.g": "Games",
-    "ft.basic.t": "Basic Voice &amp; Virtual Sound Card",
-    "ft.basic.p": "Low-latency pitch presets with no AI model, easy on mid-range phones. The virtual sound card is made for singing and streaming.",
+    "ft.basic.t": "Basic Voice",
+    "ft.basic.p": "Low-latency pitch presets with no AI model, easy on mid-range phones. Fine-tune the tone and share custom presets with a code.",
+    "use.vsc.t": "Virtual sound card",
+    "use.vsc.p": "Adds effects to your voice without changing who you sound like, and mixes in backing tracks and sound effects, for singing and streaming. Scene presets include KTV, Singing, MC and Host, and the mixer sets send and monitor levels separately for voice, backing track and effects.",
     "ft.basic.p1": "Original",
     "ft.basic.p2": "Male→Female",
     "ft.basic.p3": "Loli",
@@ -1230,9 +1284,18 @@ html[data-platform="win"] .not-win { display: none !important; }
     "ft.basic.p6": "Robot",
     "ft.float.t": "Floating window",
     "ft.float.p": "No need to leave your game: tap the floating ball to switch modes, pick presets, check performance, and toggle monitoring and noise reduction.",
-    "ft.file.t": "File conversion · TTS · Sound packs",
-    "ft.file.p": "Convert whole audio clips in high quality, turn Chinese text into speech, and play built-in or custom sound packs into the mic with one tap.",
+    "ft.file.t": "File conversion",
+    "ft.file.p": "Convert whole recordings with an RVC voice, a voiceprint or an SVC model, with long audio split automatically. For songs, separate the vocals, change just the singing voice and mix it back, then export WAV or M4A or send it straight to the mic.",
+    "use.sfx.t": "Sound packs to the mic",
+    "use.sfx.p": "Built-in CC0 sound effects play into the mic with one tap, and can play on your phone at the same time. Pack audio from your phone into a .mim3 sound pack to share, or import someone else's.",
     "sh.k": "Screenshots",
+    "use.experimental": "Experimental",
+    "use.link.t": "Link",
+    "use.link.p": "Use your phone as a PC microphone, or send processed audio from your PC to your phone for calls and games. Two phones running MicMask can also send audio to each other.",
+    "use.mean.t": "Voiceprints",
+    "use.mean.p": "Powered by MeanVC2: record your own voice in Extract Voice, or use an audio clip you have permission to use, and get a voiceprint with no separate model file. Low latency and modest hardware needs, for live calls and whole recordings.",
+    "use.tts.t": "Text to speech",
+    "use.tts.p": "Local Chinese speech synthesis powered by GPT-SoVITS. Coming soon: a speech synthesis hub that manages voices in one place for MicMask, the system text-to-speech engine and a local API, with remote services supported and optional Ming 0.5B offline cloning (experimental) from a few seconds of your voice.",
     "sh.h": "See it on a real phone",
     "sh.sub": "Swipe to see more.",
     "sh.aria": "MicMask screenshots",
@@ -1306,7 +1369,7 @@ html[data-platform="win"] .not-win { display: none !important; }
   var ZH = {}, listeners = [], cur = "zh";
   var nodes = document.querySelectorAll("[data-i18n]");
   var attrNodes = document.querySelectorAll("[data-i18n-attr]");
-  Array.prototype.forEach.call(nodes, function (el) { ZH[el.getAttribute("data-i18n")] = el.innerHTML; });
+  Array.prototype.forEach.call(nodes, function (el) { ZH[el.getAttribute("data-i18n")] = el.getAttribute("data-zh") || el.innerHTML; });
   Array.prototype.forEach.call(attrNodes, function (el) {
     el.getAttribute("data-i18n-attr").split(";").forEach(function (pair) {
       var p = pair.split(":"); ZH[p[1]] = el.getAttribute(p[0]);
@@ -1626,12 +1689,19 @@ html[data-platform="win"] .not-win { display: none !important; }
             img.alt = T("shotAlt", k + 1);
             window.MMI18N.onChange(function () { img.alt = T("shotAlt", k + 1); });
             img.decoding = "async";
+            // One image reveals the gallery. Leave bandwidth for the hero on slow links.
+            if (k) img.loading = "lazy";
+            img.fetchPriority = "low";
             var card = document.createElement("div");
             card.className = "shot";
             img.width = 1080;
             img.height = 2340;
             img.onload = function () { sec.hidden = false; };
-            img.onerror = function () { card.remove(); if (!row.children.length) sec.hidden = true; };
+            img.onerror = function () {
+              card.remove();
+              if (!row.children.length) sec.hidden = true;
+              else if (sec.hidden) row.querySelector("img").loading = "eager";
+            };
             img.src = SHOT_BASE + n;
             card.appendChild(img);
             row.appendChild(card);
@@ -1849,7 +1919,9 @@ html[data-platform="win"] .not-win { display: none !important; }
             seen[name.toLowerCase()] = 1;
             out.push({ name: name, contributor: true, avatar: s.avatar ? String(s.avatar) : "", remark: s.remark ? String(s.remark) : "" });
           });
-          (Array.isArray(d && d.contributors) ? d.contributors : []).forEach(function (g) {
+          // GitHub 贡献者：与 App 一致，只用这份名单自带的 contributors（后台实时的，或快照 wall.json 里 Actions 从 GitHub 刷新过的）
+          var gh = Array.isArray(d && d.contributors) ? d.contributors : [];
+          gh.forEach(function (g) {
             if (!g || typeof g !== "object") return;
             var name = String(g.name || g.login || ""); if (!name || seen[name.toLowerCase()]) return;
             out.push({ name: name, contributor: true, commits: num(g.contributions), avatar: g.avatar_url ? String(g.avatar_url) : "", remark: g.remark ? String(g.remark) : "" });
@@ -1886,18 +1958,26 @@ html[data-platform="win"] .not-win { display: none !important; }
           if (!items.length) return;
           var box = document.createElement("div");
           box.className = "dm-fly"; box.setAttribute("aria-hidden", "true");
-          var h = window.innerHeight, rows = Math.max(3, Math.floor((h - 80) / 68)), end = 0;
+          // 弹幕从顶栏下沿开始飞，不钻到顶栏底下（手机演示把弹幕层级放在手机后面、顶栏下面）
+          var nav = document.querySelector(".nav");
+          var top0 = nav ? Math.max(0, Math.round(nav.getBoundingClientRect().bottom)) : 0;
+          if (top0) box.style.top = top0 + "px";
+          var h = window.innerHeight - top0, rows = Math.max(3, Math.floor((h - 40) / 62)), end = 0;
+          // 车道打散步长要和车道数互质；以前固定 ×7，车道数是 7 的倍数（如 1366×640）时全挤在同一行
+          var stride = [7, 5, 3, 2, 1].filter(function (k) { for (var a = k, b = rows; b;) { var t = a % b; a = b; b = t; } return a === 1; })[0];
           items.forEach(function (s, i) {
             var c = chip(s, true);
             var dur = 8 + Math.random() * 4, delay = (i % rows) * 0.25 + Math.floor(i / rows) * 2.2 + Math.random() * 0.4;
-            c.style.top = (40 + (i * 7 % rows) * ((h - 80) / rows)) + "px";
+            c.style.top = (20 + (i * stride % rows) * ((h - 40) / rows)) + "px";
             c.style.setProperty("--dur", dur.toFixed(2) + "s");
             c.style.setProperty("--delay", delay.toFixed(2) + "s");
             end = Math.max(end, dur + delay);
             box.appendChild(c);
           });
           document.body.appendChild(box);
-          setTimeout(function () { box.remove(); }, (end + 0.5) * 1000);
+          function dim() { box.classList.add("is-dim"); document.removeEventListener("pointerdown", dim, true); }
+          document.addEventListener("pointerdown", dim, true);
+          setTimeout(function () { box.remove(); document.removeEventListener("pointerdown", dim, true); }, (end + 0.5) * 1000);
         }
         var sponState = null; // null=加载中, false=失败, 对象=数据
         var sponAsOf = 0;     // 名单不是后台实时数据时对应的时间（Unix 秒），0 = 实时，不显示
@@ -2311,6 +2391,56 @@ else if (location.hash === "#manual") location.replace("/manual/");
       if (!left && !document.hidden) location.href = href;
     }, 1600);
   });
+})();
+</script>
+<script>
+// Paint the original hero first. The optional demo never blocks the download controls.
+(function () {
+  var stage = document.querySelector(".hero .stage");
+  if (!stage || !window.ResizeObserver || !window.IntersectionObserver) return;
+  stage.classList.add("mm-pending");
+  var observer = new IntersectionObserver(function (entries) {
+    if (!entries.some(function (e) { return e.isIntersecting; })) return;
+    observer.disconnect();
+    function start() {
+      var sheet = document.createElement("link");
+      sheet.rel = "stylesheet";
+      sheet.href = "phone-demo.css";
+      sheet.fetchPriority = "low";
+      var ready = new Promise(function (resolve, reject) {
+        sheet.onload = resolve;
+        sheet.onerror = reject;
+      });
+      document.head.appendChild(sheet);
+      Promise.all([ready, import("./phone-demo.js")]).then(function (assets) {
+        return assets[1].mount(stage);
+      }).catch(function () { /* The original static preview is the fallback. */ })
+        .then(function () { stage.classList.remove("mm-pending"); });
+    }
+    // Wait for text to actually reach the display, even on a busy renderer.
+    function idle() {
+      if (window.requestIdleCallback) requestIdleCallback(start, {timeout:700});
+      else setTimeout(start, 32);
+    }
+    if (window.PerformanceObserver && (PerformanceObserver.supportedEntryTypes || []).includes("paint")) {
+      if (performance.getEntriesByName("first-contentful-paint").length) return idle();
+      var paints = new PerformanceObserver(function (list) {
+        if (list.getEntriesByName("first-contentful-paint").length) readyForDemo();
+      });
+      function readyForDemo() {
+        if (!paints) return;
+        paints.disconnect();
+        paints = null;
+        clearTimeout(fallback);
+        idle();
+      }
+      var fallback = setTimeout(readyForDemo, 1600);
+      paints.observe({type:"paint", buffered:true});
+    } else {
+      requestAnimationFrame(function () { requestAnimationFrame(idle); });
+    }
+  }, {rootMargin: "240px 0px"});
+  observer.observe(stage);
 })();
 </script>
 </body>

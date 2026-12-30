@@ -18,6 +18,9 @@ import java.io.File
  */
 object FcpeStore {
     const val FILE = ModelStore.FCPE
+    /** 本地导入时按它认文件（与官方仓库同一份） */
+    const val SIZE = 14_787_314L
+    const val SHA256 = "46c0e81a0d115e068f49df8d957fb29cc19d7e101b23013ce933e190de84f7e6"
 
     /** 仓库里拿不到 FCPE：[noRepo] = 没添加 / 没启用任何仓库；否则是已启用的仓库清单里都没有 FCPE */
     class Missing(val noRepo: Boolean) : java.io.IOException(

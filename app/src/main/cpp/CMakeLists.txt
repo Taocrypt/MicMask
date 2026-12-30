@@ -49,6 +49,18 @@ target_compile_options(micmask_jdsp PRIVATE -std=gnu11 -O2 -ffunction-sections -
 target_link_libraries(micmask_jdsp PRIVATE log m)
 target_link_options(micmask_jdsp PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
 
+# 虚拟声卡可选 airwindows 效果插槽：airwindows（Chris Johnson，MIT），取自 baconpaul/airwin2rack（MIT）的 AirwinConsolidated 改写版，
+# 只编选中的二十几个效果（见 airwindows/README.micmask）。单独一个 .so，加载失败时声卡照常工作、界面隐藏该分组。
+# 不加 -march / -ffast-math：保持 arm64-v8a 基线（armv8-a，无 SVE），并保留效果里依赖精确比较的防次正规数写法与 NaN 检查。
+# -O3：沙箱对拍 23 个效果输出与 -O2 逐位相同（耗时基本不变）；另试过 -fno-math-errno / -fomit-frame-pointer，同样逐位相同但没有可测收益，不加。
+# 主要提速在源码：aw_dither.h（32 位浮点抖动那行原本每样本走软件四精度 long double，改成逐位等价的快速版，单效果省约一半耗时）。
+file(GLOB MM_AW_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/airwindows/autogen_airwin/*.cpp)
+add_library(micmask_aw SHARED ${MM_AW_SRC} airwindows/airwin_consolidated_base.cpp airwindows/aw_core.cpp airwindows/jni_airwindows.cpp)
+target_include_directories(micmask_aw PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/airwindows)
+target_compile_options(micmask_aw PRIVATE -O3 -DNDEBUG -fvisibility=hidden -ffunction-sections -fdata-sections -w)
+target_link_libraries(micmask_aw PRIVATE log m)
+target_link_options(micmask_aw PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
+
 # 软件回声消除可选 LocalVQE 后端（实验）：localai-org/LocalVQE（Apache-2.0，ggml MIT），配置时按固定提交拉源码（含 ggml 子模块，
 # 其 CMake 会给 ggml 打 ggml_gru 补丁）；只编 C API + 依赖的静态库（EXCLUDE_FROM_ALL，测试程序不编）。
 # OpenMP 关掉（免得多带 libomp.so）；运行时 .so 或模型缺失时 App 自动退回 AEC3。
@@ -75,3 +87,10 @@ if(MM_LOCALVQE AND ANDROID_ABI STREQUAL "arm64-v8a")
   target_link_libraries(micmask_lvqe PRIVATE dvqe_graph log)
   target_link_options(micmask_lvqe PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
 endif()
+
+# QNN HTP 后端垫片（feat/qnn-shim，实验）：ORT QNN EP 的 backend_path 指向它，它加载用户下载的真 libQnnHtp.so（不随 APK 分发），
+# 建图时按环境变量 MM_QNN_GCFG 追加 HTP 自定义图配置（如 15=0 关高级激活融合、16=1 高精度 Sigmoid）。只链 libdl / liblog，不含高通头文件与代码。
+add_library(micmask_qnnshim SHARED qnnshim/qnnshim.c)
+target_compile_options(micmask_qnnshim PRIVATE -O2 -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(micmask_qnnshim PRIVATE dl log)
+target_link_options(micmask_qnnshim PRIVATE -Wl,-z,max-page-size=16384)
