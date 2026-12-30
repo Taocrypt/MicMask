@@ -4129,5 +4129,10 @@
   "约 12 分钟": "about 12 min",
   "正常路径": "normal path",
   "垫片不可用时的回退": "fallback when the shim is unavailable",
-  "{0}：未跑": "{0}: not run"
+  "{0}：未跑": "{0}: not run",
+  "起播等待后 {0} s 开播，断粮 {1} 次 / {2} s": "with start hold playback starts at {0} s, {1} stalls / {2} s",
+  "段间并行：下一段的 AR 与本段的 SoVITS 同时算\n": "Segment pipelining: the next segment's AR runs while this segment's SoVITS decodes\n",
+  "起播等待约 {0} ms（估计后面会断粮）\n": "Start held for about {0} ms (later segments would likely run dry)\n",
+  "起播前多攒一点": "Buffer a bit more before playing",
+  "估计手机算得比播得慢时，晚一点开播（最多到开始合成后约 6 秒），换后面段与段之间少断": "When the phone looks slower than playback, start a little later (at most about 6 s after synthesis begins) so there are fewer gaps between later segments"
 }

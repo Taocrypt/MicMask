@@ -375,6 +375,56 @@ object TtsText {
         return leadFallback(t, toks, total, min, max, fallbackMin, wordEnds)?.let { split(it, fallbackPauseMs) } ?: segs
     }
 
+    // ------------------------------------------------------------------ 段间并行时限制段长（2026-12-30）
+
+    /**
+     * GSV 段间并行 + 边生成边播时每段的可读字符上限。vivo V2329A（发热）实测 AR 约 22 ms/帧、SoVITS 约 35 ms/帧、音频 40 ms/帧：
+     * 下一段要等「它自己的 AR + SoVITS」才出声，一段太长（30–60 字）就比前一段的播放长、中间断粮。
+     * 时间线模型（work/b1230/sim，估算）：上限 20 字时 159 字长文断粮从约 17 s 降到约 1–2 s，再配合起播等待基本不断。
+     */
+    const val PIPE_SEG_UNITS = 20
+
+    /**
+     * 第一段（首句短块）之后、超过 [cap] 字的段在逗号类停顿处（，,、：:）再切，贪心凑到不超过 [cap]；每段至少 [min] 字（不够就并进前一段），
+     * 切点间停顿 [pauseMs]（同首句短块，比句间停顿短）；原来的段尾停顿留在最后一块。逗号两边都是数字（1,000）不切。
+     * 没有逗号的长段不硬切（硬切伤韵律，交给起播等待）。第一段不动。
+     * 上游 GPT-SoVITS 的「按标点符号切」本来就在逗号处切，所以逗号级的段是上游常见用法。
+     */
+    fun capSegments(segs: List<Segment>, cap: Int = PIPE_SEG_UNITS, min: Int = LEAD_MIN, pauseMs: Int = LEAD_PAUSE_MS): List<Segment> {
+        if (segs.size < 2 || cap <= 0) return segs
+        val out = ArrayList<Segment>(segs.size * 2)
+        out.add(segs[0])
+        for (seg in segs.drop(1)) {
+            if (units(seg.text) <= cap) { out.add(seg); continue }
+            val parts = commaParts(seg.text)
+            val pu = parts.map { units(it) }
+            val acc = StringBuilder(); var accU = 0
+            for (i in parts.indices) {
+                val rest = pu.subList(i, pu.size).sum()
+                if (accU > 0 && accU + pu[i] > cap && accU >= min && rest >= min) {
+                    out.add(Segment(acc.toString().trim(), pauseMs)); acc.clear(); accU = 0
+                }
+                acc.append(parts[i]); accU += pu[i]
+            }
+            if (acc.isNotBlank()) out.add(Segment(acc.toString().trim(), seg.pauseAfterMs))
+        }
+        return out
+    }
+
+    /** 在逗号类标点之后切开（标点留在左边）；两边都是数字的逗号（1,000）不切 */
+    private fun commaParts(s: String): List<String> {
+        val parts = ArrayList<String>()
+        val cur = StringBuilder()
+        for (i in s.indices) {
+            val c = s[i]
+            cur.append(c)
+            val digits = i > 0 && i + 1 < s.length && s[i - 1].isDigit() && s[i + 1].isDigit()
+            if (c in COMMA && !digits) { parts.add(cur.toString()); cur.clear() }
+        }
+        if (cur.isNotEmpty()) parts.add(cur.toString())
+        return parts
+    }
+
     /** 兜底切点（字符下标，切在它前面），见 [leadSplit] */
     private fun leadFallback(
         t: String, toks: List<Pair<String, Int>>, total: Int, min: Int, max: Int, fallbackMin: Int,

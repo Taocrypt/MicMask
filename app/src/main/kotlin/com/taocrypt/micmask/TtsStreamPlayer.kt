@@ -15,6 +15,7 @@ import java.util.concurrent.LinkedBlockingQueue
  *   合成结束（[finish]）时不够也立刻开播。
  * - AudioTrack 缓冲取最小缓冲的 2 倍：流式轨道要把缓冲填满才真正出声（AudioFlinger 的 filling 状态），缓冲越大首响越晚；
  *   Android 12+ 另设起播门限为最小值。
+ * - 起播等待（[holdUntil]，2026-12-30）：编排层估计「现在开播后面会断粮」时给一个开播时刻，攒够预缓冲后再等到那时；合成结束（[finish]）立刻开播。
  * - 断粮（合成跟不上）时 AudioTrack 自己输出静音，下一段到了接着播，听起来是一个稍长的停顿。
  * - 播放不做整段峰值归一化（还没合成完不知道峰值），只削顶到 ±1；落盘的 WAV 仍按整段归一化，两者音量可能略有差别。
  *
@@ -35,6 +36,10 @@ class TtsStreamPlayer(private val prebufferMs: Int = DEFAULT_PREBUFFER_MS, priva
     /** 已收到的样本数（含还在队列里的） */
     @Volatile var received = 0L; private set
     @Volatile var started = false; private set
+    /** 起播等待到这个时刻（[System.currentTimeMillis]）；0 = 不等。开播后不再看 */
+    @Volatile private var holdUntilMs = 0L
+    /** 实际因起播等待多等的毫秒数（攒够预缓冲之后） */
+    @Volatile var heldMs = 0L; private set
     private var thread: Thread? = null
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var doneSent = false
@@ -59,6 +64,9 @@ class TtsStreamPlayer(private val prebufferMs: Int = DEFAULT_PREBUFFER_MS, priva
         received += pcm.size
         q.put(pcm)
     }
+
+    /** 起播等待提示（见 [TtsHub.AudioSink.holdUntil]）；可多次调用，开播后忽略 */
+    fun holdUntil(epochMs: Long) { if (!started) holdUntilMs = epochMs }
 
     /** 合成结束：播完剩下的就结束 */
     @Synchronized fun finish() {
@@ -85,13 +93,21 @@ class TtsStreamPlayer(private val prebufferMs: Int = DEFAULT_PREBUFFER_MS, priva
             var preN = 0L
             val need = sr.toLong() * prebufferMs / 1000
             var ended = false
-            // 1. 攒预缓冲
-            while (!stopped && preN < need) {
-                val b = q.take()
+            // 1. 攒预缓冲；再按起播等待提示等到开播时刻（期间照收；合成结束就不等）
+            var tReady = 0L
+            while (!stopped) {
+                val now = System.currentTimeMillis()
+                if (preN >= need) {
+                    if (tReady == 0L) tReady = now
+                    if (now >= holdUntilMs) break
+                }
+                val b = if (preN < need) q.take() else q.poll(minOf(50L, (holdUntilMs - now).coerceAtLeast(1)), java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
                 if (b === END) { ended = true; break }
                 pre.add(b); preN += b.size
             }
             if (stopped) return
+            if (tReady > 0) heldMs = (System.currentTimeMillis() - tReady).coerceAtLeast(0)
+            if (heldMs > 0) L.i("TtsStreamPlayer 起播等待 $heldMs ms，已攒 ${preN * 1000 / sr} ms")
             started = true
             // 先 play() 再写：不在播放状态时 WRITE_BLOCKING 也是非阻塞的，预缓冲比音轨缓冲大，先写会写满返回 0（见 PcmWrite）。
             // 开播后音轨等起播门限 / 缓冲填满才真正出声，预缓冲已在手里，一口气写进去，效果同「攒够再播」。

@@ -84,7 +84,7 @@ object TtsBench {
             .put("app", "${ctx.packageName} $ver").put("git", BuildConfig.GIT_HEAD).put("build", BuildConfig.BUILD_STAMP).put("build_type", BuildConfig.BUILD_TYPE)
             .put("threads", threads).put("ep", "CPU").put("opt", "ALL_OPT").put("seed", SEED)
             .put("protocol", "1 warmup + $RUNS measured, median")
-            .put("streaming", "first_chunk_ms = first streamed PCM chunk (Ming streams, first 6 frames then doubling; GSV synthesizes whole segments, the first segment is split at its first comma into a 6-14 unit lead chunk, so first_chunk_ms = lead chunk done; gsv_stream* = semantic-token streaming with vits_stream.onnx (experimental, off by default in the app; default first block 15 tokens, two threads; gpt-sovits-onnx-rs scheme: first block N tokens + 6 lookahead, adaptive later blocks, 2-token crossfade, 11-frame generator halo, render thread), first_chunk_ms = first PCM chunk handed to the sink); every GSV mode records first_playable_ms (first chunk handed to the player) and stall_count/stall_ms/gapless_start_ms from simulated playback that starts the moment the first chunk arrives; rtf includes streaming overhead")
+            .put("streaming", "2026-12-30: gsv = serial whole-segment decode (reference, same as adb71eb); gsv_pipe = default: AR of segment n+1 runs while SoVITS decodes segment n (bit-identical output), segments after the lead chunk are re-cut at commas to <= ${TtsText.PIPE_SEG_UNITS} units, start hold <= ${TtsHub.HOLD_CAP_MS} ms; gsv_pipe_ar2 = same with 2 AR threads; hold_start_ms / hold_stall_* = simulated playback that waits for TtsHub's hold hint; stage vits_wait = time the SoVITS thread waited for AR. first_chunk_ms = first streamed PCM chunk (Ming streams, first 6 frames then doubling; GSV synthesizes whole segments, the first segment is split at its first comma into a 6-14 unit lead chunk, so first_chunk_ms = lead chunk done; gsv_stream* = semantic-token streaming with vits_stream.onnx (experimental, off by default in the app; default first block 15 tokens, two threads; gpt-sovits-onnx-rs scheme: first block N tokens + 6 lookahead, adaptive later blocks, 2-token crossfade, 11-frame generator halo, render thread), first_chunk_ms = first PCM chunk handed to the sink); every GSV mode records first_playable_ms (first chunk handed to the player) and stall_count/stall_ms/gapless_start_ms from simulated playback that starts the moment the first chunk arrives; rtf includes streaming overhead")
     }
 
     // ------------------------------------------------------------------ 统计
@@ -95,7 +95,7 @@ object TtsBench {
      * 按块到达时间模拟「收到第一块立刻播放」：[stallMs] = 播放中断粮的总时长；[gaplessMs] = 想一次不断地播完，最早能从什么时候开播
      * （= max(块到达时间 − 之前已收到的音频时长)）。[arrivals] 为 (距合成开始毫秒, 样本数)。
      */
-    class Playback(arrivals: List<Pair<Long, Int>>, sr: Int) {
+    class Playback(arrivals: List<Pair<Long, Int>>, sr: Int, holds: List<Pair<Long, Long>> = emptyList(), endMs: Long = Long.MAX_VALUE) {
         var stallMs = 0.0; private set
         /** 断粮次数（每次块到达晚于已排播放的结尾算一次） */
         var stalls = 0; private set
@@ -103,14 +103,34 @@ object TtsBench {
         /** 第一块可播放的时间（毫秒，距合成开始）；没有块时 −1 */
         val firstMs: Double = arrivals.firstOrNull()?.first?.toDouble() ?: -1.0
         val chunks = arrivals.size
+        /** 按起播等待提示（[holds] = (发出时刻, 等到时刻)，距合成开始）开播的时刻；合成结束（[endMs]）一定开播。没有提示时 = [firstMs] */
+        var holdStartMs = firstMs; private set
+        /** 按提示开播时的断粮总时长 / 次数 */
+        var holdStallMs = 0.0; private set
+        var holdStalls = 0; private set
         init {
-            var cum = 0.0; var playEnd = -1.0
-            for ((t, n) in arrivals) {
-                val dur = n * 1000.0 / sr
-                gaplessMs = maxOf(gaplessMs, t - cum)
-                if (playEnd < 0) playEnd = t + dur
-                else if (t > playEnd) { stallMs += t - playEnd; stalls++; playEnd = t + dur } else playEnd += dur
-                cum += dur
+            fun play(start: Double): Pair<Double, Int> {
+                var playEnd = -1.0; var st = 0.0; var c = 0
+                for ((t, n) in arrivals) {
+                    val dur = n * 1000.0 / sr
+                    if (playEnd < 0) playEnd = maxOf(start, t.toDouble()) + dur
+                    else if (t > playEnd) { st += t - playEnd; c++; playEnd = t + dur } else playEnd += dur
+                }
+                return st to c
+            }
+            var cum = 0.0
+            for ((t, n) in arrivals) { gaplessMs = maxOf(gaplessMs, t - cum); cum += n * 1000.0 / sr }
+            play(firstMs).let { stallMs = it.first; stalls = it.second }
+            if (arrivals.isNotEmpty()) {
+                // 播放器：第一块到了（预缓冲略去）且到了提示时刻就开播；提示可在开播前被后来的提示改掉
+                val hs = holds.sortedBy { it.first }
+                var t = firstMs; var until = hs.lastOrNull { it.first <= firstMs }?.second?.toDouble() ?: 0.0
+                while (true) {
+                    val c = minOf(maxOf(t, until), endMs.toDouble())
+                    val next = hs.firstOrNull { it.first > t && it.first <= c } ?: run { holdStartMs = c; null } ?: break
+                    t = next.first.toDouble(); until = next.second.toDouble()
+                }
+                play(holdStartMs).let { holdStallMs = it.first; holdStalls = it.second }
             }
         }
     }
@@ -130,6 +150,9 @@ object TtsBench {
         if (runs.all { it.play != null }) j.put("first_playable_ms", med { it.play!!.firstMs }).put("stall_count", med { it.play!!.stalls.toDouble() })
             .put("stall_ms", med { it.play!!.stallMs }).put("gapless_start_ms", med { it.play!!.gaplessMs })
             .put("chunks", med { it.play!!.chunks.toDouble() })
+            // 起播等待（2026-12-30）：按 TtsHub 的提示开播时的开播时刻 / 断粮（hold_start_ms = first_playable_ms 说明没等）
+            .put("hold_start_ms", med { it.play!!.holdStartMs }).put("hold_stall_count", med { it.play!!.holdStalls.toDouble() })
+            .put("hold_stall_ms", med { it.play!!.holdStallMs })
         val stages = JSONObject()
         for (k in runs.first().r.stageMs.keys) stages.put(k, med { (it.r.stageMs[k] ?: 0L).toDouble() })
         j.put("stage_ms", stages)
@@ -137,7 +160,8 @@ object TtsBench {
         if (fr > 0) j.put("ms_per_frame", ar / fr)
         j.put("runs", JSONArray().apply {
             for ((i, x) in (listOf(warm) + runs).withIndex()) put(JSONObject().put("warmup", i == 0).put("synth_ms", x.r.synthMs).put("rtf", x.rtf)
-                .put("first_chunk_ms", x.first).put("first_playable_ms", x.play?.firstMs ?: -1.0).put("stall_count", x.play?.stalls ?: -1).put("stall_ms", x.play?.stallMs ?: -1.0).put("gapless_start_ms", x.play?.gaplessMs ?: -1.0).put("audio_s", x.audioS).put("frames", x.r.steps).put("stage_ms", JSONObject(x.r.stageMs as Map<*, *>))
+                .put("first_chunk_ms", x.first).put("first_playable_ms", x.play?.firstMs ?: -1.0).put("stall_count", x.play?.stalls ?: -1).put("stall_ms", x.play?.stallMs ?: -1.0).put("gapless_start_ms", x.play?.gaplessMs ?: -1.0)
+                .put("hold_start_ms", x.play?.holdStartMs ?: -1.0).put("hold_stall_ms", x.play?.holdStallMs ?: -1.0).put("hold_stall_count", x.play?.holdStalls ?: -1).put("audio_s", x.audioS).put("frames", x.r.steps).put("stage_ms", JSONObject(x.r.stageMs as Map<*, *>))
                 .put("before", x.before).put("after", x.after))
         })
         return j
@@ -159,13 +183,17 @@ object TtsBench {
                 val b = state(ctx)
                 // 走流式回调（Ming 边合成边出块），首块按真实送出时间算；RTF 含流式的 vocoder 额外开销
                 val arrivals = ArrayList<Pair<Long, Int>>()
+                val holds = ArrayList<Pair<Long, Long>>()
                 val tStart = System.currentTimeMillis()
-                val r = TtsHub.synthesize(ctx, c.text, o, threads = threads, onAudio = { pcm, _ ->
-                    arrivals += (System.currentTimeMillis() - tStart) to pcm.size })
+                val r = TtsHub.synthesize(ctx, c.text, o, threads = threads, onAudio = object : TtsHub.AudioSink {
+                    override fun on(pcm: FloatArray, sampleRate: Int) { arrivals += (System.currentTimeMillis() - tStart) to pcm.size }
+                    override fun holdUntil(epochMs: Long) { val now = System.currentTimeMillis(); holds += (now - tStart) to (epochMs - tStart) }
+                })
                 if (r.loadMs > 0 && loadMs < 0) { loadMs = r.loadMs; loadLog = r.log.lineSequence().firstOrNull() ?: "" }
                 // 到达时间从合成开始（加载之后）算：TtsHub 的首块也是这个口径；第一块对齐到 firstAudioMs
                 val shift = if (arrivals.isNotEmpty() && r.firstAudioMs > 0) arrivals[0].first - r.firstAudioMs else 0L
-                return Run(r, b, state(ctx), Playback(arrivals.map { (it.first - shift) to it.second }, r.sampleRate))
+                return Run(r, b, state(ctx), Playback(arrivals.map { (it.first - shift) to it.second }, r.sampleRate,
+                    holds.map { (it.first - shift) to (it.second - shift) }, r.synthMs))
             }
             val cj = runCatching {
                 val warm = one(tr("预热"))
@@ -199,15 +227,20 @@ object TtsBench {
         // 1. GSV（只测中文）：两种模式都跑。基线 = 整段解码 + 首句短段（当前默认）；
         //    流式 = 语义 token 流式（实验，有 vits_stream.onnx 才跑），默认配置首块 15 token、两线程；再扫串行与首块 8 / 25（只测短句）
         //    每种都记真实首块（first_playable_ms）与按「第一块到就播」模拟的断粮次数 / 总时长（stall_count / stall_ms）
-        backends.put(runBackend(ctx, "gsv", common.copy(backend = TtsHub.GSV, gsvStream = false), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine)
+        // 2026-12-30：gsv = 旧的串行整段（对照，和 adb71eb 那轮同口径，起播等待只记提示不影响原指标）；
+        //    gsv_pipe = 现在的默认（段间并行 + 首句短块后长段按逗号切到 ≤20 字 + 起播等待 ≤6 s），AR / SoVITS 都用 [threads] 线程；
+        //    gsv_pipe_ar2 = 同上但 AR 侧 2 线程（看少给 AR 线程能不能减轻抢核）。段内流式不采用，只留默认一项做对照（装了 vits_stream.onnx 才跑）
+        val gsvBase = common.copy(backend = TtsHub.GSV, gsvStream = false, holdCapMs = TtsHub.HOLD_CAP_MS)
+        backends.put(runBackend(ctx, "gsv", gsvBase.copy(gsvPipeline = false), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine)
             .put("mode", "lead_chunk"))
+        backends.put(runBackend(ctx, "gsv_pipe", gsvBase.copy(gsvPipeline = true, gsvArThreads = 0), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine)
+            .put("mode", "pipeline").put("ar_threads", threads).put("seg_units", TtsText.PIPE_SEG_UNITS))
+        if (threads > 2) backends.put(runBackend(ctx, "gsv_pipe_ar2", gsvBase.copy(gsvPipeline = true, gsvArThreads = 2), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine)
+            .put("mode", "pipeline").put("ar_threads", 2).put("seg_units", TtsText.PIPE_SEG_UNITS))
         val splitOk = TtsEngine.STREAM_MODELS.all { TtsAssetStore.locate(ctx, it) != null }
-        val gs = common.copy(backend = TtsHub.GSV, gsvStream = true, gsvStreamParallel = true, gsvStreamFirst = TtsHub.GSV_STREAM_FIRST)
+        val gs = common.copy(backend = TtsHub.GSV, gsvStream = true, gsvStreamParallel = true, gsvStreamFirst = TtsHub.GSV_STREAM_FIRST, gsvPipeline = false)
         val streamRuns = listOf(
             Triple("gsv_stream", gs, listOf(ZH_SHORT, ZH_LONG)),
-            Triple("gsv_stream_serial", gs.copy(gsvStreamParallel = false), listOf(ZH_SHORT, ZH_LONG)),
-            Triple("gsv_stream_b8", gs.copy(gsvStreamFirst = 8), listOf(ZH_SHORT)),
-            Triple("gsv_stream_b25", gs.copy(gsvStreamFirst = 25), listOf(ZH_SHORT)),
         )
         for ((label, o, cs) in streamRuns) backends.put(
             if (!splitOk) JSONObject().put("backend", label).put("mode", "token_stream").put("skipped", "no ${TtsEngine.STREAM_MODELS.joinToString(" + ")}")
@@ -263,7 +296,9 @@ object TtsBench {
             for (k in 0 until cs.length()) { val c = cs.getJSONObject(k)
                 if (c.has("error")) sum.append("  ${c.optString("id")}：${tr("失败")} ${c.optString("error")}\n")
                 else sum.append("  %s：RTF %.2f，%s %.1f s，%s %.1f s%s\n".format(c.optString("id"), c.optDouble("rtf"), tr("首块"), c.optDouble("first_chunk_ms") / 1000, tr("总"), c.optDouble("synth_ms") / 1000,
-                    if (c.has("stall_count")) "，" + tr("断粮 {0} 次 / {1} s", c.optDouble("stall_count").toLong(), "%.1f".format(c.optDouble("stall_ms") / 1000)) else ""))
+                    (if (c.has("stall_count")) "，" + tr("断粮 {0} 次 / {1} s", c.optDouble("stall_count").toLong(), "%.1f".format(c.optDouble("stall_ms") / 1000)) else "") +
+                    (if (c.has("hold_start_ms") && c.optDouble("hold_start_ms") > c.optDouble("first_playable_ms") + 1) "；" + tr("起播等待后 {0} s 开播，断粮 {1} 次 / {2} s",
+                        "%.1f".format(c.optDouble("hold_start_ms") / 1000), c.optDouble("hold_stall_count").toLong(), "%.1f".format(c.optDouble("hold_stall_ms") / 1000)) else "")))
             }
         }
         val b0 = root.getJSONObject("state_start").getJSONObject("battery").optInt("pct"); val b1 = root.getJSONObject("state_end").getJSONObject("battery").optInt("pct")

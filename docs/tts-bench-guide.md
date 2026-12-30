@@ -21,7 +21,11 @@
 1. 建议：充电器拔掉、关掉省电模式、电量 50% 以上、其他 App 都关掉，和 Qwen3 那组条件一致。
 2. 「文字转语音」页最上面有「基准模式」卡片，线程数默认 4（要做线程扫描可以改成 2/6/8 各跑一次）。
 3. 点「开始基准」。依次跑：
-   - GPT-SoVITS：zh-short、zh-long（GSV 只支持中文）
+   - GPT-SoVITS：zh-short、zh-long（GSV 只支持中文），三种方式各跑一遍：
+     - `gsv`：逐段串行（对照，和之前那轮同口径）
+     - `gsv_pipe`：现在的默认——下一段的 AR 和这一段的 SoVITS 同时算（输出逐位相同），首句短段之后的长段在逗号处再切到 ≤20 字，并按估计做起播等待（最多到开始合成后 6 秒）
+     - `gsv_pipe_ar2`：同上，但 AR 那边只用 2 个线程（线程数设成 2 时不跑）
+     - 装了 vits_stream.onnx 才多跑一项 `gsv_stream`（段内流式，已决定不采用，只做对照）
    - Ming：先用内置参考音频（上游 lingguang.wav，约 3.3 秒）在端侧建音色，单独记编码耗时和峰值；再用这个音色跑 zh-short、zh-long、en-short
    - Ming + 骁龙 NPU：只在骁龙机上跑，天玑会自动记为跳过
 4. 全程大约 20–40 分钟，屏幕会保持常亮，请不要切后台或锁屏。卡片上会显示当前进度，跑完显示摘要。
@@ -35,8 +39,9 @@
 ## 5. 指标口径
 - 总合成时间：从开始合成到整段音频出来，不含模型加载（加载单独记在 load_ms，是冷启动那次）。
 - 首个可播块：第一段文本合成完、可以开始播放的时间。两个后端都是按句切段、逐段整段生成（不是流式），所以短句的首块 ≈ 总时间，长文的首块是第一句的时间。
-- 各阶段：GSV 为 G2P / BERT / encoder / prefill / AR / vits；Ming 为 tokenize / embed / prefill / AR（含 flow、aggregator、decode）/ flow / aggregator / decode / vocoder。
-- ms/帧：AR 总耗时 ÷ 帧数。GSV 一帧约 20 ms 音频（50 Hz 语义 token），Ming 一帧 80 ms 音频。
+- 断粮：按「第一块到了就播」模拟播放，合成跟不上时中断的次数和总时长（stall_count / stall_ms）；hold_start_ms / hold_stall_count / hold_stall_ms 是按 App 的起播等待提示开播时的开播时刻和断粮。
+- 各阶段：GSV 为 G2P / BERT / encoder / prefill / AR / vits（段间并行时 AR 和 vits 重叠，加起来会超过总时间；vits_wait = SoVITS 那边等 AR 的时间）；Ming 为 tokenize / embed / prefill / AR（含 flow、aggregator、decode）/ flow / aggregator / decode / vocoder。
+- ms/帧：AR 总耗时 ÷ 帧数。GSV 一帧约 40 ms 音频（25 Hz 语义 token），Ming 一帧 80 ms 音频。
 - 峰值 VmHWM：每个后端开始前清零一次（写 /proc/self/clear_refs），所以是各后端自己的峰值；bench.json 里 peak_reset=false 表示清不掉，那时是累计值。
 
 ## 6. 已知情况

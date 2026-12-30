@@ -24,6 +24,8 @@ interface TtsBackend {
     val mixedNormalize: Boolean get() = false
     /** 段内按语义 token 流式出声（GSV 有拆分 vits 且开了流式）：编排层不必再切首段短块 */
     val tokenStreaming: Boolean get() = false
+    /** 一段之内就分块送出音频（Ming、GSV 段内流式）；false = 整段合成完一次送出（编排层可在送出前决定起播等待） */
+    val chunkStreaming: Boolean get() = tokenStreaming
 
     /** 加载模型，返回给日志看的说明；失败时 [loaded] 仍为 false */
     fun load(threads: Int): String
@@ -38,6 +40,19 @@ interface TtsBackend {
     /** 分词词尾下标（给首段兜底切短用，见 [TtsText.leadSplit]）；后端没有分词器时为 null */
     fun wordEnds(text: String): Set<Int>? = null
 }
+
+/**
+ * 两段式后端（GSV：AR 出语义 token → SoVITS 出音频）。编排层可以让第 n+1 段的 [semantic] 与第 n 段的 [vocode]
+ * 在两个线程同时跑（段间并行，2026-12-30）；同一时间最多一个 [semantic]、一个 [vocode]。
+ * semantic + vocode 的结果与一次 [TtsBackend.synthesize] 逐位相同。
+ */
+interface TtsTwoStage {
+    fun semantic(req: TtsRequest, onStep: ((Int) -> Unit)?): TtsSemantic
+    fun vocode(s: TtsSemantic): TtsSegmentResult
+}
+
+/** [TtsTwoStage.semantic] 的结果（[payload] 由后端解释）；[arMs] = 这一步的耗时 */
+class TtsSemantic(val payload: Any, val steps: Int, val arMs: Long)
 
 /** 一段合成请求。[voice] 由后端解释：GSV 是语气 key（calm/joy…）。 */
 data class TtsRequest(
@@ -65,7 +80,12 @@ class TtsSegmentResult(
 )
 
 /** GPT-SoVITS v2ProPlus（端侧 ONNX）。参考特征来自 refbin，按语气取。 */
-class GsvBackend(private val dir: File, private val refs: (String) -> Pair<TtsEngine.RefFeatures, String>?) : TtsBackend {
+class GsvBackend(
+    private val dir: File,
+    /** AR 侧（BERT / encoder / prefill / decode）线程数；≤0 = 与 SoVITS 相同（见 [TtsEngine.load]） */
+    private val arThreads: Int = 0,
+    private val refs: (String) -> Pair<TtsEngine.RefFeatures, String>?,
+) : TtsBackend, TtsTwoStage {
     override val id = "gsv"
     override val sampleRate = TtsEngine.SAMPLE_RATE
     override val maxSegmentUnits = 50
@@ -86,7 +106,7 @@ class GsvBackend(private val dir: File, private val refs: (String) -> Pair<TtsEn
     override fun load(threads: Int): String {
         engine?.close()
         val e = TtsEngine(dir, dir)
-        val info = e.load(threads)
+        val info = e.load(threads, arThreads)
         if (!e.loaded) { e.close(); engine = null } else engine = e
         return info
     }
@@ -112,6 +132,24 @@ class GsvBackend(private val dir: File, private val refs: (String) -> Pair<TtsEn
             "prefill" to tm.prefillMs, "AR" to tm.arMs, "vits" to tm.vitsMs,
         )
         if (sc != null && tm.streamChunks > 0) { st["drain"] = tm.drainMs; st["backpressure"] = tm.backpressureMs }
+        return TtsSegmentResult(audio, tm.arSteps, st, tm.totalMs)
+    }
+
+    override fun semantic(req: TtsRequest, onStep: ((Int) -> Unit)?): TtsSemantic {
+        val e = engine ?: error(tr("未加载"))
+        val (ref, refText) = refs(req.voice) ?: error(tr("读取参考特征失败：ref_{0}.refbin", req.voice))
+        val s = e.semantic(req.text, refText, ref, req.temperature, req.topK, req.topP, req.repetition, minSteps = 45,
+            seed = req.seed, noiseSeed = req.seed, onStep = onStep)
+        return TtsSemantic(s, s.timings.arSteps, s.timings.totalMs)
+    }
+
+    override fun vocode(s: TtsSemantic): TtsSegmentResult {
+        val e = engine ?: error(tr("未加载"))
+        val (audio, tm) = e.vocode(s.payload as TtsEngine.Semantic)
+        val st = linkedMapOf(
+            "G2P" to tm.g2pMs, "BERT" to tm.bertMs, "encoder" to tm.encoderMs,
+            "prefill" to tm.prefillMs, "AR" to tm.arMs, "vits" to tm.vitsMs,
+        )
         return TtsSegmentResult(audio, tm.arSteps, st, tm.totalMs)
     }
 

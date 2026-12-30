@@ -311,13 +311,16 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
             if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) SwitchPreference(checked = st.ts.leadChunk, onCheckedChange = { vm.setTtsLeadChunk(it) },
                 enabled = st.ts.cut != com.taocrypt.micmask.TtsText.Cut.NONE.id,
                 title = tr("首句先出短段"), summary = tr("把第一句在逗号处切出一小段先合成，更快听到声音"))
-            if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
+            if (st.ts.streamPlay) SwitchPreference(checked = st.ts.holdStart, onCheckedChange = { vm.setTtsHoldStart(it) },
+                title = tr("起播前多攒一点"),
+                summary = tr("估计手机算得比播得慢时，晚一点开播（最多到开始合成后约 6 秒），换后面段与段之间少断"))
+            // 段内流式解码：2026-12-30 真机 + 试听不采用（句中卡顿），只在 debug / bench 包里留着做对比；装了 vits_stream.onnx 才显示
+            if (com.taocrypt.micmask.BuildConfig.DEBUG && st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
                 val splitOk = remember(st.ttsBusy) { vm.gsvStreamModelsPresent() }
-                SwitchPreference(checked = st.ts.gsvStream, onCheckedChange = { vm.setTtsGsvStream(it) },
-                    enabled = splitOk && st.ts.streamPlay,
+                if (splitOk) SwitchPreference(checked = st.ts.gsvStream, onCheckedChange = { vm.setTtsGsvStream(it) },
+                    enabled = st.ts.streamPlay,
                     title = tr("段内流式解码（实验）"),
-                    summary = if (splitOk) tr("一句话边推理边出声，首块不随句子变长；开着时不再切首句短段。手机慢时句中可能有停顿")
-                        else tr("需要导入 vits_stream.onnx（由 vits.onnx 加流式输入得到）"))
+                    summary = tr("一句话边推理边出声，首块不随句子变长；开着时不再切首句短段。手机慢时句中可能有停顿"))
             }
             val cuts = cutLabels()
             val ci = cuts.indexOfFirst { it.first == st.ts.cut }.coerceAtLeast(0)

@@ -29,6 +29,8 @@ class MingBackend(private val ctx: Context, private val npu: Boolean = false) : 
     override val sampleRate = MingEngine.SAMPLE_RATE
     override val maxSegmentUnits = 40
     override val latinOk = true
+    /** 边合成边分块送出（先 6 帧再倍增） */
+    override val chunkStreaming = true
 
     private var engine: MingEngine? = null
     private var tok: QwenTokenizer? = null
