@@ -4,10 +4,12 @@
   micmask-m5-lite-model.zip     m5/ 下 7 个合成文件 + LICENSE + NOTICE + README.md（watertang/M5-TTS-50M-ONNX-iOS-Lite @0718f4d8）
   micmask-m5-encoder-model.zip  m5/codec_encoder.onnx + LICENSE + NOTICE（ASLP-lab/M5-TTS-50M-ONNX @6a009494，建音色用，可选）
 每个 zip 根目录有 SHA256SUMS（按文件名校验，App 导入时逐个比对）。文件大小与 sha256 必须与 app 的 M5AssetStore 一致，脚本会核对。
+另写 m5-hashes.json：模型仓库 models.json 同目录 m5/hashes.json 的草稿（models.json 本身不改，同 meanvc2 / vocalsep 约定；
+仓库里存一份 docs/tts/m5-hashes.draft.json）。
 
 用法：python3 tools/m5_pack.py --lite <Lite 目录> --official <官方目录> --out <输出目录>
 """
-import argparse, hashlib, os, re, sys, zipfile
+import argparse, hashlib, json, os, re, sys, zipfile
 
 LITE = ["manifest.json", "codec_cached.json", "tokenizer.bin", "text_embeddings.qint8.bin", "backbone.onnx", "depth_frame.onnx",
         "codec_decoder_cached.onnx", "LICENSE", "NOTICE"]
@@ -67,3 +69,10 @@ if __name__ == "__main__":
     for name, files, rd in [("micmask-m5-lite-model.zip", lite, README), ("micmask-m5-encoder-model.zip", enc, README_ENC)]:
         h, sz = pack(os.path.join(a.out, name), files, rd)
         print(f"{name}  {sz} B  sha256 {h}")
+    roles = {n: "m5" for n in LITE[:7]} | {"LICENSE": "m5-legal", "NOTICE": "m5-legal", "codec_encoder.onnx": "m5-clone"}
+    hj = {"version": 1,
+          "_comment": "草稿：放在模型仓库 models.json 同目录的 m5/hashes.json（models.json 不改）；url 相对本文件，可换成 LFS 直链。"
+                      "来源 watertang/M5-TTS-50M-ONNX-iOS-Lite@0718f4d8（Apache-2.0）+ ASLP-lab/M5-TTS-50M-ONNX@6a009494 的 codec_encoder.onnx；LICENSE / NOTICE 必须一起放。",
+          "files": [{"path": n, "url": n, "sha256": pin[n][1], "size": pin[n][0], "role": roles[n]} for n in roles]}
+    with open(os.path.join(a.out, "m5-hashes.json"), "w", encoding="utf-8") as f: json.dump(hj, f, ensure_ascii=False, indent=1); f.write("\n")
+    print("m5-hashes.json written")

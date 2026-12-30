@@ -48,6 +48,8 @@ object M5AssetStore {
 
     /** 「导入模型」认的文件名（都装到 [dir]） */
     val IMPORT_NAMES: Set<String> get() = (MODELS + LEGAL + CLONE).map { it.file }.toSet()
+    /** 导入时按钉住的 sha256 校验（不依赖包里有没有 SHA256SUMS） */
+    val PINNED_SHA: Map<String, String> get() = (MODELS + LEGAL + CLONE).associate { it.file to it.sha256 }
     /** 与 GSV 文件不会重名、zip 里平铺也能认出是 M5 的文件 */
     val UNIQUE_NAMES = setOf("tokenizer.bin", "text_embeddings.qint8.bin", "backbone.onnx", "depth_frame.onnx",
         "codec_decoder_cached.onnx", "codec_cached.json", M5Engine.ENCODER)
@@ -132,7 +134,7 @@ object M5AssetStore {
     /** 下载建音色用的编码器 */
     fun downloadClone(ctx: Context, progress: (Float, String) -> Unit) = fetch(ctx, CLONE, progress)
 
-    /** 两处都删（含用户音色），返回释放的字节数 */
+    /** 两处都删模型文件（用户音色 voices/ 保留：只有几 KB，重新下载模型后照常可用），返回释放的字节数 */
     fun delete(ctx: Context): Long {
         var b = 0L
         for (d in listOf(externalDir(ctx), internalDir(ctx))) {

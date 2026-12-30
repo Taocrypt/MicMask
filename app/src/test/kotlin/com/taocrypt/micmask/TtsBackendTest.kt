@@ -39,4 +39,27 @@ class TtsBackendTest {
         assertNotEquals(a.cacheKey("gsv"), a.copy(seed = 2).cacheKey("gsv"))
         assertNotEquals(a.cacheKey("gsv"), a.cacheKey("m5"))
     }
+
+    /** Ming 已移除（2026-12-30）：旧配置存的 ming / 不认识的 id 都按 gsv；默认 gsv */
+    @Test fun legacyMingBackendMapsToGsv() {
+        assertEquals(listOf("gsv", "m5", "remote"), TtsHub.BACKENDS)
+        assertEquals(TtsHub.GSV, TtsHub.normalizeBackend("ming"))
+        assertEquals(TtsHub.GSV, TtsHub.normalizeBackend(null))
+        assertEquals(TtsHub.GSV, TtsHub.normalizeBackend("xyz"))
+        assertEquals(TtsHub.M5, TtsHub.normalizeBackend("m5"))
+        assertEquals(TtsHub.REMOTE, TtsHub.normalizeBackend("remote"))
+    }
+
+    /** M5AssetStore 钉的大小 / sha256 与仓库里的 m5/hashes.json 草稿（docs/tts/m5-hashes.draft.json）一致，引擎要的文件都在清单里 */
+    @Test fun m5PinsMatchHashesDraft() {
+        val f = java.io.File(System.getProperty("user.dir")).resolve("../docs/tts/m5-hashes.draft.json")
+        @Suppress("UNCHECKED_CAST")
+        val files = (micmask.core.MiniJson.parse(f.readText()) as Map<String, Any?>)["files"] as List<Map<String, Any?>>
+        val draft = files.associate { it["path"] as String to ((it["size"] as Number).toLong() to it["sha256"] as String) }
+        val pins = (M5AssetStore.MODELS + M5AssetStore.LEGAL + M5AssetStore.CLONE).associate { it.file to (it.size to it.sha256) }
+        assertEquals(pins, draft)
+        assertTrue(micmask.core.M5Engine.FILES.all { n -> M5AssetStore.MODELS.any { it.file == n } })
+        assertEquals(pins.keys, M5AssetStore.IMPORT_NAMES)
+        assertTrue(M5AssetStore.UNIQUE_NAMES.all { it in M5AssetStore.IMPORT_NAMES })
+    }
 }

@@ -5972,7 +5972,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val bad = ArrayList<String>()
                     var checked = 0; var n = 0
                     for (p in pending) {
-                        val want = sums[p.dst.name]
+                        // M5 文件一律按 M5AssetStore 钉住的 sha256 校验（单个文件导入、包里没有 SHA256SUMS 时也校验）
+                        val want = (if (p.dst.parentFile?.absolutePath == m5Dir.absolutePath) M5AssetStore.PINNED_SHA[p.dst.name] else null) ?: sums[p.dst.name]
                         if (want != null && want != p.sha) { bad += p.dst.name; p.tmp.delete(); L.w("TTS 导入校验失败：${p.dst.name} 应为 $want 实为 ${p.sha}"); continue }
                         if (want != null) checked++
                         OrtLoad.dropCache(p.dst)

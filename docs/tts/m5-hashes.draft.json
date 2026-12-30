@@ -1,0 +1,76 @@
+{
+ "version": 1,
+ "_comment": "草稿：放在模型仓库 models.json 同目录的 m5/hashes.json（models.json 不改）；url 相对本文件，可换成 LFS 直链。来源 watertang/M5-TTS-50M-ONNX-iOS-Lite@0718f4d8（Apache-2.0）+ ASLP-lab/M5-TTS-50M-ONNX@6a009494 的 codec_encoder.onnx；LICENSE / NOTICE 必须一起放。",
+ "files": [
+  {
+   "path": "manifest.json",
+   "url": "manifest.json",
+   "sha256": "014aebefbea89a186ee43f775b6b17b7eb534bf721a0f89b890d99ddf33c9f0c",
+   "size": 846,
+   "role": "m5"
+  },
+  {
+   "path": "codec_cached.json",
+   "url": "codec_cached.json",
+   "sha256": "2098e7439145aec44b6ae334610c8e97ccc29521f153944eebcb84e4cb59ca2a",
+   "size": 3234,
+   "role": "m5"
+  },
+  {
+   "path": "tokenizer.bin",
+   "url": "tokenizer.bin",
+   "sha256": "e3edd1c94d1cbcfa2af2dfe2bec21a60279e6c6640cd6d7160ed1b2e40458c42",
+   "size": 5484755,
+   "role": "m5"
+  },
+  {
+   "path": "text_embeddings.qint8.bin",
+   "url": "text_embeddings.qint8.bin",
+   "sha256": "c243fc9390ca901423c11b77576da55374c99fbfd1b2b81c6900b3c59b342134",
+   "size": 67075888,
+   "role": "m5"
+  },
+  {
+   "path": "backbone.onnx",
+   "url": "backbone.onnx",
+   "sha256": "c512168dbb97708c45ece8c9c534a66f11f0aba2650df9b039d78b704f6e0ed8",
+   "size": 34381878,
+   "role": "m5"
+  },
+  {
+   "path": "depth_frame.onnx",
+   "url": "depth_frame.onnx",
+   "sha256": "113f5d3c8e18f9f0c85cc4cd85cfdffde96a1078a946469688fe9e68a880c071",
+   "size": 75661653,
+   "role": "m5"
+  },
+  {
+   "path": "codec_decoder_cached.onnx",
+   "url": "codec_decoder_cached.onnx",
+   "sha256": "3a3ddfc33d6b88bc4bcdc7c7fe131fea34aa095ffa66f88d7f8171108aafd28d",
+   "size": 187174915,
+   "role": "m5"
+  },
+  {
+   "path": "LICENSE",
+   "url": "LICENSE",
+   "sha256": "a44a6081c73ad75f0255bb2bb5cab74ef1829565a895a24e53a4f11290ab7655",
+   "size": 11343,
+   "role": "m5-legal"
+  },
+  {
+   "path": "NOTICE",
+   "url": "NOTICE",
+   "sha256": "36e7ac48bead62373b9463acb24d9d125e95fd6cbaa8196d7584ef389ea88083",
+   "size": 918,
+   "role": "m5-legal"
+  },
+  {
+   "path": "codec_encoder.onnx",
+   "url": "codec_encoder.onnx",
+   "sha256": "ae0364957dd52df283e88baea8ea09d1f1f34b579cd53d2806b38290ebc03b57",
+   "size": 190632314,
+   "role": "m5-clone"
+  }
+ ]
+}
