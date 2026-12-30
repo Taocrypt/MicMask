@@ -73,6 +73,7 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -281,6 +282,9 @@ fun V2App(vm: MainViewModel) {
         BackHandler(enabled = navStack.isNotEmpty()) { goBack() }
 
         LaunchedEffect(Unit) { vm.initFx() }
+        // 文字转语音：离开整组页面（文字转语音及其二级页「模型管理」「接口」）时才停本页的试听和边生成边播；
+        // 进二级页不停（原来都在一页里，滚到下面也不停）。只停 TTS 的，别的页已开始播的不停（阶段 B13）
+        if ("tts" in navStack) DisposableEffect(Unit) { onDispose { ClipPlayer.app.stopIf { it.startsWith(ClipKeys.TTS) }; vm.stopTtsStream() } }
         // 子页面：从右侧推入 + 主页轻微后退变暗；返回时反向（仿 MIUI 页面转场）
         AnimatedContent(
             targetState = navStack,
@@ -302,7 +306,9 @@ fun V2App(vm: MainViewModel) {
             val page = stack.lastOrNull()
             Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
                 when (page) {
-                    "tts" -> SubPage(tr("文字转语音"), { goBack(page) }, underScroll = true) { TtsPage(vm, st) }
+                    "tts" -> SubPage(tr("文字转语音"), { goBack(page) }, underScroll = true) { TtsPage(vm, st, { openSub("tts_models") }, { openSub("tts_api") }) }
+                    "tts_models" -> SubPage(tr("模型管理"), { goBack(page) }, underScroll = true) { TtsModelsPage(vm, st) }
+                    "tts_api" -> SubPage(tr("接口"), { goBack(page) }, underScroll = true) { TtsApiPage(vm, st) }
                     "file" -> SubPage(tr("文件变声"), { goBack(page) }, underScroll = true) { FilePage(vm, st) }
                     "mv2extract" -> SubPage(tr("提取音色"), { goBack(page) }, underScroll = true) { Mv2ExtractPage(vm, st) }
                     "whitelist" -> SubPage(tr("目标应用"), { goBack(page) }, underScroll = true) { WhitelistPage(vm) }

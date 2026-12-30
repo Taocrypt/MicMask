@@ -4138,5 +4138,21 @@
   "解码与生成并行": "Decode in parallel with generation",
   "声码器单独开一个线程，和生成同时跑；多核手机更快，声音不变。卡顿或发热时可关": "Runs the vocoder on its own thread alongside generation; faster on multi-core phones, same sound. Turn off if it stutters or runs hot",
   "新建 M5 音色": "New M5 voice",
-  "依次测 GPT-SoVITS（整段 / 段内流式）和 M5 Lite（并行 / 串行解码；装了建音色模型时先在端上建音色）：每条语料预热 1 次 + 测 3 次取中位数。先把两个模型下好。全程约 20–40 分钟，屏幕保持常亮，别切后台。": "Tests GPT-SoVITS (whole segment / in-segment streaming) and M5 Lite (parallel / serial decoding; builds a voice on the device first if the cloning model is installed): 1 warm-up + 3 runs per text, median. Download both models first. Takes about 20–40 minutes; the screen stays on, don't switch away."
+  "依次测 GPT-SoVITS（整段 / 段内流式）和 M5 Lite（并行 / 串行解码；装了建音色模型时先在端上建音色）：每条语料预热 1 次 + 测 3 次取中位数。先把两个模型下好。全程约 20–40 分钟，屏幕保持常亮，别切后台。": "Tests GPT-SoVITS (whole segment / in-segment streaming) and M5 Lite (parallel / serial decoding; builds a voice on the device first if the cloning model is installed): 1 warm-up + 3 runs per text, median. Download both models first. Takes about 20–40 minutes; the screen stays on, don't switch away.",
+  "端侧 M5-TTS 50M Lite，中英文，24 kHz，边合成边出声；实验功能，建议旗舰机。先下载模型（约 {0} MB）": "On-device M5-TTS 50M Lite: Chinese and English, 24 kHz, starts speaking while it synthesizes. Experimental, flagship phones recommended. Download the model first (about {0} MB)",
+  "可选模型包、删除模型": "Optional model packs, delete models",
+  "远程服务设置": "Remote server settings",
+  "还没填服务地址，点这里设置": "No server address yet; tap to set it up",
+  "生成方式、切句和采样参数；不熟的话保持默认，默认值最稳": "Generation, sentence splitting and sampling; keep defaults if unsure, they are the most stable",
+  "采样参数": "Sampling",
+  "下载、导入和删除 GPT-SoVITS / M5 模型，可选模型包": "Download, import and delete GPT-SoVITS / M5 models; optional model packs",
+  "接口": "Interfaces",
+  "远程服务、本机 HTTP 接口、系统文字转语音引擎、自测": "Remote server, local HTTP API, system text-to-speech engine, self-test",
+  "GPT-SoVITS 模型": "GPT-SoVITS models",
+  "已就绪": "Ready",
+  "共约 {0} MB": "About {0} MB in total",
+  "可选模型包": "Optional model packs",
+  "INT8 声码器（vits_int8.onnx）：已装，合成更快（可在「高级参数」里关掉）": "INT8 vocoder (vits_int8.onnx): installed, faster synthesis (can be turned off under \"Advanced parameters\")",
+  "建音色模型：已装，可以用自己的录音建 GSV 音色": "Voice-building models: installed; you can build GSV voices from your own recordings",
+  "在「合成引擎」里选「远程服务」时才用这里的设置": "These settings are only used when \"Remote server\" is selected as the synthesis engine"
 }

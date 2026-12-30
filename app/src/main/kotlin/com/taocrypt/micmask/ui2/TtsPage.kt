@@ -133,13 +133,15 @@ internal fun LabeledSlider(title: String, value: String, hint: String?, v: Float
     }
 }
 
-/** 文本转语音（GPT-SoVITS）页 */
+/**
+ * 文本转语音（GPT-SoVITS）页。主页只留合成要用的：引擎、模型未就绪提示、文字、音色 / 语气、语速、合成按钮；
+ * 生成方式收进「高级参数」（默认收起）；合成结果与生成历史合成一节；模型下载 / 导入 / 删除在二级页「模型管理」（[onModels]），
+ * 远程服务与外部接口在二级页「接口」（[onApi]）。离开本页（含二级页）时停播由 V2App 负责。
+ */
 @Composable
-internal fun TtsPage(vm: MainViewModel, st: UiState) {
+internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, onApi: () -> Unit = {}) {
     val ctx = LocalContext.current
     val clip = ClipPlayer.app
-    // 阶段 B13：全 App 一个播放器；离开本页只停本页的（转场时别的页已开始播的不停）
-    DisposableEffect(Unit) { onDispose { clip.stopIf { it.startsWith(ClipKeys.TTS) }; vm.stopTtsStream() } }
     // 页面上已经没有的条目（结果换了、常用语音删了）还在播就停
     val ttsKeys = listOfNotNull(st.ttsResultFile?.let { ClipKeys.ttsResult(it) }) + st.library.map { ClipKeys.ttsLib(it.file) } +
         st.ts.history.map { ClipKeys.ttsHist(java.io.File(it.fileName)) } + listOfNotNull(st.ts.refClip?.let { ClipKeys.ttsRef(it.file) }) +
@@ -147,7 +149,6 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
     LaunchedEffect(ttsKeys) { clip.keepOnly(ClipKeys.TTS, ttsKeys) }
     LaunchedEffect(Unit) { vm.refreshTtsModels(); vm.refreshLibrary(); vm.refreshTtsHistory(); if (st.repoTtsSize == 0L && st.repoUrl.isNotBlank()) vm.refreshRepo() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.importTtsFiles(it) }
-    var delOpen by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 24.dp)) {
         com.taocrypt.micmask.ui2.chrome.ChromeTopSpacer()
@@ -172,22 +173,19 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                     }
                 }
                 Text(when (st.ts.backend) {
-                    com.taocrypt.micmask.TtsHub.M5 -> if (st.ts.m5Ready) tr("端侧 M5-TTS 50M Lite，中英文，24 kHz，边合成边出声；实验功能，建议旗舰机。内置一个音色，也能用自己的录音建音色") else tr("先在下方「M5 离线模型」下载模型（约 {0} MB），建议旗舰机", "%.0f".format(com.taocrypt.micmask.M5AssetStore.TOTAL_BYTES / 1048576.0))
+                    com.taocrypt.micmask.TtsHub.M5 -> if (st.ts.m5Ready) tr("端侧 M5-TTS 50M Lite，中英文，24 kHz，边合成边出声；实验功能，建议旗舰机。内置一个音色，也能用自己的录音建音色") else tr("端侧 M5-TTS 50M Lite，中英文，24 kHz，边合成边出声；实验功能，建议旗舰机。先下载模型（约 {0} MB）", "%.0f".format(com.taocrypt.micmask.M5AssetStore.TOTAL_BYTES / 1048576.0))
                     com.taocrypt.micmask.TtsHub.REMOTE -> tr("调用你自己的合成服务（电脑上的 GPT-SoVITS api_v2，或 OpenAI 兼容接口），需要网络")
                     else -> tr("端侧 GPT-SoVITS v2ProPlus，只读中文；内置音色有四种语气，也能用自己的录音建音色")
                 }, Modifier.padding(horizontal = 16.dp).padding(top = 8.dp), fontSize = 12.sp, color = Dim)
             }
         }
-        if (st.ts.backend == com.taocrypt.micmask.TtsHub.REMOTE) RemoteConfigCard(st, vm)
-        if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5 && st.ts.m5Ready) M5VoiceCard(st, vm)
-        if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) GsvVoiceCard(st, vm) { picker.launch(arrayOf("*/*")) }
 
-        // ---- 模型状态 ----
+        // ---- 模型未就绪（精简卡片：一键下载 / 导入，详细的在「模型管理」） ----
         val dl = st.dlId == "tts"
         if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV && (!st.ttsReady || dl)) {
-            SmallTitle(tr("模型"))
+            Spacer(Modifier.height(12.dp))
             Card(Modifier.fillMaxWidth().padding(Pad2)) {
-                Column(Modifier.padding(16.dp)) {
+                Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
                     Text(tr("合成模型未就绪"), fontWeight = FontWeight.SemiBold)
                     val miss = st.ttsMissing.size + (RefFeatureStore.EMOTIONS.size - st.ttsRefsReady.size)
                     Text(tr("还缺 {0} 个文件。从模型仓库一键下载（只下缺的），或导入模型 zip / 文件。", miss), fontSize = 13.sp, color = Dim)
@@ -206,10 +204,48 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                             enabled = !st.importing && st.dlId == null, modifier = Modifier.weight(1f))
                     }
                 }
+                ArrowPreference(title = tr("模型管理"), summary = tr("可选模型包、删除模型"), onClick = onModels)
             }
             // 推荐位 model_download：TTS 模型下载中显示在进度卡片下方，下载结束自动收起
             if (dl) BeaconSlotCard("model_download", st.liveOn, Modifier.fillMaxWidth().padding(Pad2).padding(top = 12.dp))
         }
+        if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5 && !st.ts.m5Ready) {
+            val mdl = st.dlId == "m5"
+            Spacer(Modifier.height(12.dp))
+            Card(Modifier.fillMaxWidth().padding(Pad2)) {
+                Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
+                    Text(tr("合成模型未就绪"), fontWeight = FontWeight.SemiBold)
+                    Text(if (st.ts.m5Bytes > 0) tr("下载了一部分（{0} MB），继续下载只补缺的", "%.0f".format(st.ts.m5Bytes / 1048576.0))
+                         else tr("未下载，共约 {0} MB", "%.0f".format(com.taocrypt.micmask.M5AssetStore.TOTAL_BYTES / 1048576.0)), fontSize = 13.sp, color = Dim)
+                    if (mdl) {
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator(progress = st.dlProgress)
+                        Text("%.0f%%  %s".format(st.dlProgress * 100, st.dlName), fontSize = 12.sp, color = Dim)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(if (mdl) tr("下载中…") else tr("下载（自动测速选镜像）"), onClick = { vm.downloadM5() },
+                            enabled = st.dlId == null, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+                        TextButton(if (st.importing) tr("导入 {0}…", st.importDone) else tr("从手机导入"), onClick = { picker.launch(arrayOf("*/*")) },
+                            enabled = !st.importing && st.dlId == null && !st.ttsBusy, modifier = Modifier.weight(1f))
+                    }
+                }
+                ArrowPreference(title = tr("模型管理"), summary = tr("可选模型包、删除模型"), onClick = onModels)
+            }
+        }
+
+        // ---- 音色 ----
+        if (st.ts.backend == com.taocrypt.micmask.TtsHub.REMOTE) {
+            Spacer(Modifier.height(12.dp))
+            Card(Modifier.fillMaxWidth().padding(Pad2)) {
+                val c = st.ts.remote
+                ArrowPreference(title = tr("远程服务设置"),
+                    summary = if (c.baseUrl.isBlank()) tr("还没填服务地址，点这里设置") else (if (c.kind == "openai") tr("OpenAI 兼容") else tr("GPT-SoVITS api_v2")) + " · " + c.baseUrl,
+                    onClick = onApi)
+            }
+        }
+        if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5 && st.ts.m5Ready) M5VoiceCard(st, vm)
+        if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) GsvVoiceCard(st, vm) { picker.launch(arrayOf("*/*")) }
 
         // ---- 文字 ----
         SmallTitle(tr("要读的文字"))
@@ -273,62 +309,6 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
             }
         }
 
-        // ---- 高级参数 ----
-        SmallTitle(tr("高级参数"))
-        Card(Modifier.fillMaxWidth().padding(Pad2)) {
-            SwitchPreference(checked = st.ttsAdvanced, onCheckedChange = { vm.setTtsAdvanced(it) }, title = tr("显示高级参数"),
-                summary = tr("不熟的话保持默认，默认值最稳"))
-            FoldContent(st.ttsAdvanced) {
-                LabeledSlider(tr("采样温度"), "%.2f".format(st.ttsTemperature), tr("越低越稳但平，越高起伏越大也越易跑调"),
-                    st.ttsTemperature, 0.1f..2f, 37) { vm.setTtsTemperature(it) }
-                LabeledSlider("Top-K", "${st.ttsTopK}", tr("每步只从概率最高的 K 个里挑"), st.ttsTopK.toFloat(), 1f..50f, 48) { vm.setTtsTopK(it.roundToInt()) }
-                LabeledSlider("Top-P", "%.2f".format(st.ttsTopP), tr("和 Top-K 一起控制随机程度"), st.ttsTopP, 0.1f..1f, 17) { vm.setTtsTopP(it) }
-                LabeledSlider(tr("重复惩罚"), "%.2f".format(st.ttsRepetition), tr("越大越不容易拖音、重复吐字"), st.ttsRepetition, 1f..2f, 19) { vm.setTtsRepetition(it) }
-                SwitchPreference(checked = st.ts.seedLocked, onCheckedChange = { vm.setTtsSeedLocked(it) },
-                    enabled = st.ts.seedLocked || st.ts.seed >= 0 || st.ts.lastSeed >= 0,
-                    title = tr("锁定种子"),
-                    summary = when {
-                        st.ts.seedLocked -> tr("固定用 {0}：同样的文字和参数会读得一样，改了一句时其余句子直接复用", st.ts.seed)
-                        st.ts.lastSeed >= 0 -> tr("每次随机，上次用的是 {0}", st.ts.lastSeed)
-                        else -> tr("每次随机；合成一次后可以锁定喜欢的读法")
-                    })
-                if (st.ts.lastSeed >= 0 && !(st.ts.seedLocked && st.ts.seed == st.ts.lastSeed)) {
-                    Text(tr("锁定上次的种子（{0}）", st.ts.lastSeed), Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(10.dp))
-                        .clickable { vm.reuseLastTtsSeed() }.padding(vertical = 6.dp, horizontal = 4.dp),
-                        fontSize = 14.sp, color = MiuixTheme.colorScheme.primary)
-                }
-            }
-        }
-        Text(tr("恢复默认参数"), Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(10.dp))
-            .clickable { vm.resetTtsParams() }.padding(vertical = 6.dp, horizontal = 4.dp),
-            fontSize = 14.sp, color = MiuixTheme.colorScheme.primary)
-
-        // ---- 生成方式（C2-19/20） ----
-        SmallTitle(tr("生成方式"))
-        Card(Modifier.fillMaxWidth().padding(Pad2)) {
-            SwitchPreference(checked = st.ts.streamPlay, onCheckedChange = { vm.setTtsStreamPlay(it) }, title = tr("边生成边播"),
-                summary = tr("第一段一出来就开始播，不用等整段合成完；手机慢时段与段之间可能多停一下"))
-            if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) SwitchPreference(checked = st.ts.leadChunk, onCheckedChange = { vm.setTtsLeadChunk(it) },
-                enabled = st.ts.cut != com.taocrypt.micmask.TtsText.Cut.NONE.id,
-                title = tr("首句先出短段"), summary = tr("把第一句在逗号处切出一小段先合成，更快听到声音"))
-            if (st.ts.streamPlay) SwitchPreference(checked = st.ts.holdStart, onCheckedChange = { vm.setTtsHoldStart(it) },
-                title = tr("起播前多攒一点"),
-                summary = tr("估计手机算得比播得慢时，晚一点开播（最多到开始合成后约 6–10 秒，文本越长越久），换后面段与段之间少断"))
-            // INT8 SoVITS：INT8 与原版 vits.onnx 都装了才显示开关（2026-12-31 起新装只带 INT8；段内流式 2026-12-30 起已移除）
-            if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
-                val q8 = remember(st.ttsModelItems, st.importing) { vm.ttsVitsBothReady() }
-                if (q8) SwitchPreference(checked = st.ts.gsvVitsInt8, onCheckedChange = { vm.setTtsGsvVitsInt8(it) }, enabled = !st.ttsBusy,
-                    title = tr("SoVITS 用 INT8 量化版"),
-                    summary = tr("已装 INT8 模型包：声码器约快一倍，段与段之间更少断；音质与原版有细微差别，觉得不好可以关掉"))
-            }
-            val cuts = cutLabels()
-            val ci = cuts.indexOfFirst { it.first == st.ts.cut }.coerceAtLeast(0)
-            com.taocrypt.micmask.ui2.chrome.GlassDropdownPreference(items = cuts.map { it.second }, selectedIndex = ci, title = tr("切句方式"),
-                summary = cutHint(cuts[ci].first), enabled = !st.ttsBusy) { vm.setTtsCut(cuts[it].first) }
-            LabeledSlider(tr("段间停顿"), tr("%.2f 秒").format(st.ts.pauseMs / 1000f), tr("每段之间插入的静音，段落之间再多 0.2 秒"),
-                st.ts.pauseMs / 1000f, 0f..2f, 39) { vm.setTtsPause((it * 1000).roundToInt()) }
-        }
-
         // ---- 合成 ----
         Spacer(Modifier.height(16.dp))
         Card(Modifier.fillMaxWidth().padding(Pad2)) {
@@ -349,29 +329,94 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
             }
         }
 
-        // ---- 结果 ----
-        st.ttsResultFile?.let { f ->
-            SmallTitle(tr("合成结果"))
-            Card(Modifier.fillMaxWidth().padding(Pad2)) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(tr("%s · %.2f 秒 · 用时 %.1f 秒").format(vm.gsvVoiceLabel(if (st.ts.gsvVoice.isNotEmpty()) com.taocrypt.micmask.GsvVoices.PREFIX + st.ts.gsvVoice else st.ttsEmotion),
-                        st.ttsResultSeconds, st.ttsElapsedMs / 1000.0), fontWeight = FontWeight.Medium)
-                    if (st.ts.firstChunkMs > 0) Text(tr("首块 %.1f 秒出声").format(st.ts.firstChunkMs / 1000.0), fontSize = 12.sp, color = Dim)
-                    // C2-22：波形进度条，已播部分高亮，点击 / 拖动跳转（没在播就从那里开始播）
-                    WaveSeekBar(clip, ClipKeys.ttsResult(f), android.net.Uri.fromFile(f), (st.ttsResultSeconds * 1000).roundToInt(),
-                        rememberWavPeaks(f), Modifier.fillMaxWidth().padding(top = 10.dp), onBeforePlay = { vm.stopTtsStream() })
-                    Text(tr("已加入常用语音"), fontSize = 12.sp, color = Dim)
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(if (clip.isPlaying(ClipKeys.ttsResult(f))) tr("停止") else tr("试听"), onClick = { vm.stopTtsStream(); clip.toggle(ctx, ClipKeys.ttsResult(f), f) }, modifier = Modifier.weight(1f))
-                        TextButton(tr("送麦"), onClick = { clip.stop(); vm.sendFileToMic(f, st.ttsText) }, modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.textButtonColorsPrimary())
+        // ---- 高级参数（含生成方式 C2-19/20；默认收起） ----
+        SmallTitle(tr("高级参数"))
+        Card(Modifier.fillMaxWidth().padding(Pad2)) {
+            SwitchPreference(checked = st.ttsAdvanced, onCheckedChange = { vm.setTtsAdvanced(it) }, title = tr("显示高级参数"),
+                summary = tr("生成方式、切句和采样参数；不熟的话保持默认，默认值最稳"))
+            FoldContent(st.ttsAdvanced) {
+                Column {
+                    Text(tr("生成方式"), Modifier.padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 2.dp), fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium, color = Dim)
+                    SwitchPreference(checked = st.ts.streamPlay, onCheckedChange = { vm.setTtsStreamPlay(it) }, title = tr("边生成边播"),
+                        summary = tr("第一段一出来就开始播，不用等整段合成完；手机慢时段与段之间可能多停一下"))
+                    if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) SwitchPreference(checked = st.ts.leadChunk, onCheckedChange = { vm.setTtsLeadChunk(it) },
+                        enabled = st.ts.cut != com.taocrypt.micmask.TtsText.Cut.NONE.id,
+                        title = tr("首句先出短段"), summary = tr("把第一句在逗号处切出一小段先合成，更快听到声音"))
+                    if (st.ts.streamPlay) SwitchPreference(checked = st.ts.holdStart, onCheckedChange = { vm.setTtsHoldStart(it) },
+                        title = tr("起播前多攒一点"),
+                        summary = tr("估计手机算得比播得慢时，晚一点开播（最多到开始合成后约 6–10 秒，文本越长越久），换后面段与段之间少断"))
+                    // INT8 SoVITS：INT8 与原版 vits.onnx 都装了才显示开关（2026-12-31 起新装只带 INT8；段内流式 2026-12-30 起已移除）
+                    if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
+                        val q8 = remember(st.ttsModelItems, st.importing) { vm.ttsVitsBothReady() }
+                        if (q8) SwitchPreference(checked = st.ts.gsvVitsInt8, onCheckedChange = { vm.setTtsGsvVitsInt8(it) }, enabled = !st.ttsBusy,
+                            title = tr("SoVITS 用 INT8 量化版"),
+                            summary = tr("已装 INT8 模型包：声码器约快一倍，段与段之间更少断；音质与原版有细微差别，觉得不好可以关掉"))
+                    }
+                    val cuts = cutLabels()
+                    val ci = cuts.indexOfFirst { it.first == st.ts.cut }.coerceAtLeast(0)
+                    com.taocrypt.micmask.ui2.chrome.GlassDropdownPreference(items = cuts.map { it.second }, selectedIndex = ci, title = tr("切句方式"),
+                        summary = cutHint(cuts[ci].first), enabled = !st.ttsBusy) { vm.setTtsCut(cuts[it].first) }
+                    LabeledSlider(tr("段间停顿"), tr("%.2f 秒").format(st.ts.pauseMs / 1000f), tr("每段之间插入的静音，段落之间再多 0.2 秒"),
+                        st.ts.pauseMs / 1000f, 0f..2f, 39) { vm.setTtsPause((it * 1000).roundToInt()) }
+                    Text(tr("采样参数"), Modifier.padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 2.dp), fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium, color = Dim)
+                    LabeledSlider(tr("采样温度"), "%.2f".format(st.ttsTemperature), tr("越低越稳但平，越高起伏越大也越易跑调"),
+                        st.ttsTemperature, 0.1f..2f, 37) { vm.setTtsTemperature(it) }
+                    LabeledSlider("Top-K", "${st.ttsTopK}", tr("每步只从概率最高的 K 个里挑"), st.ttsTopK.toFloat(), 1f..50f, 48) { vm.setTtsTopK(it.roundToInt()) }
+                    LabeledSlider("Top-P", "%.2f".format(st.ttsTopP), tr("和 Top-K 一起控制随机程度"), st.ttsTopP, 0.1f..1f, 17) { vm.setTtsTopP(it) }
+                    LabeledSlider(tr("重复惩罚"), "%.2f".format(st.ttsRepetition), tr("越大越不容易拖音、重复吐字"), st.ttsRepetition, 1f..2f, 19) { vm.setTtsRepetition(it) }
+                    SwitchPreference(checked = st.ts.seedLocked, onCheckedChange = { vm.setTtsSeedLocked(it) },
+                        enabled = st.ts.seedLocked || st.ts.seed >= 0 || st.ts.lastSeed >= 0,
+                        title = tr("锁定种子"),
+                        summary = when {
+                            st.ts.seedLocked -> tr("固定用 {0}：同样的文字和参数会读得一样，改了一句时其余句子直接复用", st.ts.seed)
+                            st.ts.lastSeed >= 0 -> tr("每次随机，上次用的是 {0}", st.ts.lastSeed)
+                            else -> tr("每次随机；合成一次后可以锁定喜欢的读法")
+                        })
+                    if (st.ts.lastSeed >= 0 && !(st.ts.seedLocked && st.ts.seed == st.ts.lastSeed)) {
+                        Text(tr("锁定上次的种子（{0}）", st.ts.lastSeed), Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(10.dp))
+                            .clickable { vm.reuseLastTtsSeed() }.padding(vertical = 6.dp, horizontal = 4.dp),
+                            fontSize = 14.sp, color = MiuixTheme.colorScheme.primary)
                     }
                 }
             }
         }
+        Text(tr("恢复默认参数"), Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(10.dp))
+            .clickable { vm.resetTtsParams() }.padding(vertical = 6.dp, horizontal = 4.dp),
+            fontSize = 14.sp, color = MiuixTheme.colorScheme.primary)
 
-        if (st.ttsResultFile != null) BeaconSlotCard("file_result", st.liveOn, Modifier.fillMaxWidth().padding(Pad2).padding(top = 12.dp))
+        // ---- 二级页入口 ----
+        Spacer(Modifier.height(12.dp))
+        Card(Modifier.fillMaxWidth().padding(Pad2)) {
+            ArrowPreference(title = tr("模型管理"), summary = tr("下载、导入和删除 GPT-SoVITS / M5 模型，可选模型包"), onClick = onModels)
+            ArrowPreference(title = tr("接口"), summary = tr("远程服务、本机 HTTP 接口、系统文字转语音引擎、自测"), onClick = onApi)
+        }
+
+        // ---- 合成结果 + 生成历史（C2-21）：最新结果在最上面 ----
+        TtsHistoryCard(st, vm) {
+            st.ttsResultFile?.let { f ->
+                Card(Modifier.fillMaxWidth().padding(Pad2).padding(bottom = 12.dp)) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(tr("合成结果"), fontSize = 13.sp, color = Dim)
+                        Text(tr("%s · %.2f 秒 · 用时 %.1f 秒").format(vm.gsvVoiceLabel(if (st.ts.gsvVoice.isNotEmpty()) com.taocrypt.micmask.GsvVoices.PREFIX + st.ts.gsvVoice else st.ttsEmotion),
+                            st.ttsResultSeconds, st.ttsElapsedMs / 1000.0), fontWeight = FontWeight.Medium)
+                        if (st.ts.firstChunkMs > 0) Text(tr("首块 %.1f 秒出声").format(st.ts.firstChunkMs / 1000.0), fontSize = 12.sp, color = Dim)
+                        // C2-22：波形进度条，已播部分高亮，点击 / 拖动跳转（没在播就从那里开始播）
+                        WaveSeekBar(clip, ClipKeys.ttsResult(f), android.net.Uri.fromFile(f), (st.ttsResultSeconds * 1000).roundToInt(),
+                            rememberWavPeaks(f), Modifier.fillMaxWidth().padding(top = 10.dp), onBeforePlay = { vm.stopTtsStream() })
+                        Text(tr("已加入常用语音"), fontSize = 12.sp, color = Dim)
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(if (clip.isPlaying(ClipKeys.ttsResult(f))) tr("停止") else tr("试听"), onClick = { vm.stopTtsStream(); clip.toggle(ctx, ClipKeys.ttsResult(f), f) }, modifier = Modifier.weight(1f))
+                            TextButton(tr("送麦"), onClick = { clip.stop(); vm.sendFileToMic(f, st.ttsText) }, modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.textButtonColorsPrimary())
+                        }
+                    }
+                }
+                BeaconSlotCard("file_result", st.liveOn, Modifier.fillMaxWidth().padding(Pad2).padding(bottom = 12.dp))
+            }
+        }
 
         // ---- 常用语音 ----
         SmallTitle(tr("常用语音  {0}/{1}", st.library.size, TtsLibrary.MAX))
@@ -399,84 +444,12 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                 }
             }
         }
-
-        // ---- 生成历史（C2-21） ----
-        TtsHistoryCard(st, vm)
-
-        // ---- M5 离线模型（实验） ----
-        SmallTitle(tr("M5 离线模型（实验）"))
-        Card(Modifier.fillMaxWidth().padding(Pad2)) {
-            Column(Modifier.padding(16.dp)) {
-                val mdl = st.dlId == "m5"
-                Text(tr("M5-TTS 50M Lite 是另一套更轻的合成模型：中英文，24 kHz，边合成边出声（首块不到 1 秒）。音色还原不如 GPT-SoVITS，实验功能，建议旗舰机。也可以「导入模型」导入 {0}。", com.taocrypt.micmask.M5AssetStore.PACK), fontSize = 13.sp, color = Dim)
-                Text(when {
-                    st.ts.m5Ready -> tr("已下载（{0} MB）", "%.0f".format(st.ts.m5Bytes / 1048576.0))
-                    st.ts.m5Bytes > 0 -> tr("下载了一部分（{0} MB），继续下载只补缺的", "%.0f".format(st.ts.m5Bytes / 1048576.0))
-                    else -> tr("未下载，共约 {0} MB", "%.0f".format(com.taocrypt.micmask.M5AssetStore.TOTAL_BYTES / 1048576.0))
-                }, Modifier.padding(top = 6.dp), fontSize = 13.sp)
-                if (mdl) {
-                    Spacer(Modifier.height(10.dp))
-                    LinearProgressIndicator(progress = st.dlProgress)
-                    Text("%.0f%%  %s".format(st.dlProgress * 100, st.dlName), fontSize = 12.sp, color = Dim)
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!st.ts.m5Ready) TextButton(if (mdl) tr("下载中…") else tr("下载（自动测速选镜像）"), onClick = { vm.downloadM5() },
-                        enabled = st.dlId == null, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
-                    if (st.ts.m5Bytes > 0 && !mdl) TextButton(tr("删除"), onClick = { vm.deleteM5() }, modifier = Modifier.weight(1f))
-                }
-                Text(tr("模型 Apache-2.0 许可：ASLP-lab/M5-TTS-50M-ONNX，INT8 版 watertang/M5-TTS-50M-ONNX-iOS-Lite；codec 来自 Qwen3-TTS（Apache-2.0）"),
-                    Modifier.padding(top = 8.dp), fontSize = 11.sp, color = Dim)
-                if (st.ts.legacyMingBytes > 0) {
-                    Text(tr("旧版 Ming 离线模型已不再使用，还占 {0} MB。", "%.0f".format(st.ts.legacyMingBytes / 1048576.0)), Modifier.padding(top = 10.dp), fontSize = 13.sp)
-                    TextButton(tr("删除旧版 Ming 模型"), onClick = { vm.deleteLegacyMing() }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-                }
-            }
-        }
-
-        // ---- 外部接口 ----
-        ExternalApiCard(st, vm)
-
-        // ---- 模型管理 ----
-        val delBytes = remember(st.ttsModelItems, st.ttsReady) { vm.ttsModelBytes() }
-        if (delBytes > 0 && !dl) {
-            SmallTitle(tr("模型管理"))
-            Card(Modifier.fillMaxWidth().padding(Pad2)) {
-                // 模型装好后也能导入：替换 / 更新模型文件，或补上建音色模型（同名文件覆盖，先释放引擎）
-                ArrowPreference(title = if (st.importing) tr("导入 {0}…", st.importDone) else tr("导入模型"),
-                    summary = tr("选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型、多音字模型、英文前端包和 INT8 声码器（包里带 SHA256SUMS 时自动校验）"),
-                    enabled = !st.importing && st.dlId == null && !st.ttsBusy, onClick = { picker.launch(arrayOf("*/*")) })
-                val g2pwOk = remember(st.ttsModelItems, st.importing) { vm.ttsG2pwReady() }
-                Text(if (g2pwOk) tr("多音字模型（G2PW）：已装，中文多音字按整句上下文判读（如「银行 / 行走」「长大 / 很长」）")
-                     else tr("多音字模型（G2PW，可选，约 {0} MB）：未装，多音字按词典读。导入「GPT-SoVITS 多音字模型」包（g2pw.onnx + g2pw_meta.txt）后自动启用", TtsAssetStore.G2PW_MB),
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
-                val q8Ok = remember(st.ttsModelItems, st.importing) { vm.ttsVitsInt8Ready() }
-                Text(if (q8Ok) tr("INT8 声码器（vits_int8.onnx）：已装，合成更快（可在「生成方式」里关掉）")
-                     else tr("INT8 声码器（可选，约 {0} MB）：未装。手机合成跟不上播放（段与段之间卡顿）时，导入「GPT-SoVITS INT8 声码器」包（{1}）可快约一倍", TtsAssetStore.VITS_INT8_MB, TtsAssetStore.VITS_INT8_PACK),
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
-                val enOk = remember(st.ttsModelItems, st.importing) { vm.ttsEnReady() }
-                Text(if (enOk) tr("英文前端包：已装，可读英文和中英混合文本")
-                     else tr("英文前端包（可选，约 {0} MB）：未装，英文单词会略过、只读中文。要读英文或中英混合，导入「GPT-SoVITS 英文前端」包（{1}）", TtsAssetStore.EN_MB, TtsAssetStore.EN_PACK),
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
-                ArrowPreference(title = tr("删除合成模型"),
-                    summary = tr("约 {0} MB，常用语音保留", "%.0f".format(delBytes / 1048576.0)), onClick = { delOpen = true })
-            }
-        }
-    }
-    if (delOpen) {
-        top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("删除合成模型"), summary = tr("删除后文字转语音不可用，需要时可重新从仓库下载或导入。"), onDismissRequest = { delOpen = false }) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(tr("取消"), onClick = { delOpen = false }, modifier = Modifier.weight(1f))
-                TextButton(tr("删除"), onClick = { clip.stop(); vm.deleteTtsModels(); delOpen = false }, modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary())
-            }
-        }
     }
 }
 
-/** 生成历史（C2-21）：点一条展开参数和操作；试听 / 复用种子与参数 / 复制文案 / 填入 / 分享 / 导出 / 删除 */
+/** 合成结果 + 生成历史（C2-21）：[latest] 是最新一次的结果卡片，放在历史列表上面；历史点一条展开参数和操作；试听 / 复用种子与参数 / 复制文案 / 填入 / 分享 / 导出 / 删除 */
 @Composable
-private fun TtsHistoryCard(st: UiState, vm: MainViewModel) {
+private fun TtsHistoryCard(st: UiState, vm: MainViewModel, latest: @Composable () -> Unit = {}) {
     val ctx = LocalContext.current
     val clip = ClipPlayer.app
     val hist = st.ts.history
@@ -489,6 +462,7 @@ private fun TtsHistoryCard(st: UiState, vm: MainViewModel) {
     }
     val fmt = remember { java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US) }
     SmallTitle(tr("生成历史  {0}/{1}", hist.size, com.taocrypt.micmask.TtsHistory.MAX))
+    latest()
     var query by remember { mutableStateOf("") }
     val shown = rememberTtsFilter(hist, query) { it.text + " " + backendLabel(it.backend) + " " + voiceLabel(it, vm) }
     Card(Modifier.fillMaxWidth().padding(Pad2)) {
@@ -580,69 +554,6 @@ private fun cutHint(id: String): String = when (com.taocrypt.micmask.TtsText.Cut
     com.taocrypt.micmask.TtsText.Cut.ZH_PERIOD -> tr("只在「。」处切")
     com.taocrypt.micmask.TtsText.Cut.EN_PERIOD -> tr("只在英文句号处切（小数点不算）")
     com.taocrypt.micmask.TtsText.Cut.PUNCT -> tr("在句号、问号、感叹号等句末标点处切，太长再按逗号切")
-}
-
-@Composable
-private fun RemoteConfigCard(st: UiState, vm: MainViewModel) {
-    val c = st.ts.remote
-    var url by remember(c.baseUrl) { mutableStateOf(c.baseUrl) }
-    var key by remember(c.apiKey) { mutableStateOf(c.apiKey) }
-    var ref by remember(c.refAudioPath) { mutableStateOf(c.refAudioPath) }
-    var prompt by remember(c.promptText) { mutableStateOf(c.promptText) }
-    var model by remember(c.model) { mutableStateOf(c.model) }
-    var voice by remember(c.voice) { mutableStateOf(c.voice) }
-    fun save(k: String = c.kind) = vm.setTtsRemote(c.copy(kind = k, baseUrl = url.trim(), apiKey = key.trim(), refAudioPath = ref.trim(),
-        promptText = prompt.trim(), model = model.trim(), voice = voice.trim()))
-    SmallTitle(tr("远程服务"))
-    Card(Modifier.fillMaxWidth().padding(Pad2)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(tr("GPT-SoVITS api_v2"), onClick = { save("gsv") }, modifier = Modifier.weight(1f),
-                    colors = if (c.kind == "gsv") ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors())
-                TextButton(tr("OpenAI 兼容"), onClick = { save("openai") }, modifier = Modifier.weight(1f),
-                    colors = if (c.kind == "openai") ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors())
-            }
-            top.yukonga.miuix.kmp.basic.TextField(value = url, onValueChange = { url = it }, label = tr("服务地址，如 http://192.168.1.5:9880"), singleLine = true)
-            top.yukonga.miuix.kmp.basic.TextField(value = key, onValueChange = { key = it }, label = tr("API Key（可空）"), singleLine = true)
-            if (c.kind == "gsv") {
-                top.yukonga.miuix.kmp.basic.TextField(value = ref, onValueChange = { ref = it }, label = tr("参考音频路径（服务器上的）"), singleLine = true)
-                top.yukonga.miuix.kmp.basic.TextField(value = prompt, onValueChange = { prompt = it }, label = tr("参考音频的文字"), singleLine = true)
-            } else {
-                top.yukonga.miuix.kmp.basic.TextField(value = model, onValueChange = { model = it }, label = tr("模型"), singleLine = true)
-                top.yukonga.miuix.kmp.basic.TextField(value = voice, onValueChange = { voice = it }, label = tr("音色"), singleLine = true)
-            }
-            TextButton(tr("保存"), onClick = { save() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
-        }
-    }
-}
-
-@Composable
-private fun ExternalApiCard(st: UiState, vm: MainViewModel) {
-    val ctx = LocalContext.current
-    val t = st.ts
-    SmallTitle(tr("外部接口"))
-    Card(Modifier.fillMaxWidth().padding(Pad2)) {
-        SwitchPreference(checked = t.httpOn, onCheckedChange = { vm.setTtsHttp(it) }, title = tr("本机 HTTP 接口"),
-            summary = if (t.httpOn) tr("POST /v1/audio/speech 或 GET /tts?text=…，端口 {0}", t.httpPort) else tr("让别的 App / 脚本调用这里的合成（OpenAI 兼容）"))
-        SwitchPreference(checked = t.httpLan, onCheckedChange = { vm.setTtsHttp(t.httpOn, lan = it) }, title = tr("允许局域网访问"),
-            summary = if (t.httpLan) tr("令牌：{0}（请求头 Authorization: Bearer 令牌）", t.httpToken) else tr("默认只允许本机访问"))
-        if (t.httpLan) ArrowPreference(title = tr("重新生成令牌"), onClick = { vm.resetTtsHttpToken() })
-        ArrowPreference(title = tr("设为系统文字转语音引擎"), summary = tr("在系统设置里选 MicMask，读屏和阅读 App 就会用这里的合成"),
-            onClick = {
-                runCatching { ctx.startActivity(android.content.Intent("com.android.settings.TTS_SETTINGS").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    .onFailure { Toast.makeText(ctx, tr("打不开系统设置"), Toast.LENGTH_SHORT).show() }
-            })
-    }
-    SmallTitle(tr("自测"))
-    Card(Modifier.fillMaxWidth().padding(Pad2)) {
-        Column(Modifier.padding(16.dp)) {
-            Text(tr("依次测各引擎（冷启动、长短句、缓存）、本机接口和系统引擎，结果写进报告文件。会占用几分钟。"), fontSize = 13.sp, color = Dim)
-            if (t.selfTest.isNotBlank()) Text(t.selfTest, Modifier.padding(top = 8.dp), fontSize = 12.sp)
-            Spacer(Modifier.height(8.dp))
-            TextButton(if (t.selfTestRunning) tr("自测中…") else tr("开始自测"), onClick = { vm.runTtsSelfTest() },
-                enabled = !t.selfTestRunning && !st.ttsBusy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
-        }
-    }
 }
 
 @Composable
