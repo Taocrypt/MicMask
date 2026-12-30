@@ -222,6 +222,12 @@ object ModelRepo {
     }
 
     /** 解析清单文本（fetch 与 check 共用） */
+    /** "tts" + "tts2"：tts2 的条目（带被它顶替的文件名，空 = 不顶替）加在后面，被顶替的和同名的旧条目去掉 */
+    internal fun mergeTts(tts1: List<RTts>, tts2: List<Pair<RTts, String>>): List<RTts> {
+        val drop = tts2.map { it.second }.filter { it.isNotEmpty() }.toSet() + tts2.map { it.first.path }
+        return tts1.filter { it.path !in drop } + tts2.map { it.first }
+    }
+
     internal fun parse(mu: String, text: String): Manifest {
         val root = JSONObject(text.trimStart('\uFEFF'))
         val baseDir = mu.substringBeforeLast('/') + "/"
@@ -254,12 +260,14 @@ object ModelRepo {
             RSound(o.optString("pack", "仓库"), o.optString("name", raw.substringAfterLast('/').substringBeforeLast('.')),
                 abs(raw), o.optString("sha256", ""), o.optLong("size", 0L))
         }
-        val ta = root.optJSONArray("tts")
-        val tts = if (ta == null) emptyList() else (0 until ta.length()).map { i ->
-            val o = ta.getJSONObject(i); val raw = o.getString("url")
+        fun ttsOf(a: org.json.JSONArray?) = if (a == null) emptyList() else (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i); val raw = o.getString("url")
             RTts(o.optString("path", o.optString("name")), abs(raw),
-                o.optString("sha256", ""), o.optLong("size", 0L), parts(o))
+                o.optString("sha256", ""), o.optLong("size", 0L), parts(o)) to o.optString("replaces", "")
         }
+        // "tts2"（2026-12-31）：只有新版读的 TTS 条目，可带 "replaces" 顶替 "tts" 里的旧文件（INT8 声码器 vits_int8.onnx 顶替 vits.onnx）。
+        // 旧版 App 不认这个键，照旧下 "tts" 里的全套，所以 "tts" 不动。
+        val tts = mergeTts(ttsOf(root.optJSONArray("tts")).map { it.first }, ttsOf(root.optJSONArray("tts2")))
         val pitch = files(root.optJSONArray("pitch"))
         val previewSource = root.optJSONObject("previewSource")?.let { o ->
             VoicePreview.Source(o.optString("text", ""), o.optString("license", ""), o.optString("tts", ""), clips(o))

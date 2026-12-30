@@ -7480,6 +7480,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 模型目录里有没有 INT8 SoVITS（gsv-vits-int8-model.zip） */
     fun ttsVitsInt8Ready(): Boolean = TtsAssetStore.vitsInt8Ready(ctx)
+    /** fp32 vits.onnx 也在（2026-12-31 起新装只有 INT8；两个都在才给开关） */
+    fun ttsVitsBothReady(): Boolean = ttsVitsInt8Ready() && TtsAssetStore.locate(ctx, TtsEngine.VITS) != null
 
     fun setTtsLeadChunk(v: Boolean) {
         prefs.edit().putBoolean("ttsLeadChunk", v).apply()

@@ -169,7 +169,12 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
             vitsSess = runCatching { open(VITS_INT8, ov) }.onFailure { L.w("$TAG $VITS_INT8 加载失败，改用 $VITS：${it.message}") }.getOrNull()
             if (vitsSess != null) vitsFile = VITS_INT8
         }
-        if (vitsSess == null) { vitsSess = open(VITS, ov); if (vitsSess != null) vitsFile = VITS }
+        if (vitsSess == null && File(modelDir, VITS).exists()) { vitsSess = open(VITS, ov); if (vitsSess != null) vitsFile = VITS }
+        // 2026-12-31 起基础包只带 vits_int8.onnx：没有 fp32 时即使关了 INT8 也用它
+        if (vitsSess == null && File(modelDir, VITS_INT8).let { it.exists() && it.length() > 16 }) {
+            vitsSess = open(VITS_INT8, ov); if (vitsSess != null) vitsFile = VITS_INT8
+        }
+        if (vitsSess == null) L.w("$TAG 缺少 $VITS / $VITS_INT8")
         // 多音字模型可选：加载失败（旧包、文件损坏）只记日志，前端退回词典
         g2pw = if (G2pw.present(modelDir)) runCatching {
             G2pw.open(modelDir, File(assetsDir, "bert_vocab.txt"), threads = minOf(threads, 2), opts = o)

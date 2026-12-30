@@ -17,7 +17,7 @@ import java.io.File
  *   │   t2s_shared.data           145.3 MB   （prefill/decode 共享权重）
  *   │   t2s_encoder.onnx           10.5 MB
  *   │   t2s_step_embed.onnx         8.8 MB
- *   │   vits.onnx                 161.8 MB
+ *   │   vits_int8.onnx            139.4 MB   （2026-12-31 起基础包默认；旧装的 vits.onnx 161.8 MB 也认，两个都在时默认 INT8）
  *   ├─ 文本前端（assets/，约 3.4 MB）
  *   │   symbols.txt / syl.txt / charmap.txt / poly.txt / phrases.txt
  *   │   p2s.txt / bert_vocab.txt
@@ -78,7 +78,8 @@ object TtsAssetStore {
     val VOICE_MODELS = GsvVoices.MODELS
 
     /**
-     * 可选：INT8 SoVITS（gsv-vits-int8-model.zip，约 140 MB，2026-12-30）。装了默认代替 vits.onnx（TTS 页可关），SoVITS 约快 2×（沙盒）。
+     * INT8 SoVITS（约 140 MB）。2026-12-30 起可选包 gsv-vits-int8-model.zip；2026-12-31 起（真机：长文 RTF 1.32→1.09、听感差别不大）
+     * 基础包 / 仓库清单用它**代替** vits.onnx。两个都在时默认 INT8（TTS 页可关）；只有一个时用那个。
      */
     val VITS_INT8_FILES = listOf(TtsEngine.VITS_INT8)
     const val VITS_INT8_PACK = "gsv-vits-int8-model.zip"
@@ -123,9 +124,13 @@ object TtsAssetStore {
         val totalMb: Double get() = totalBytes / 1048576.0
     }
 
+    /** 声码器：vits.onnx 或 vits_int8.onnx 任一个在就算有（[TtsEngine] 会挑能用的那个） */
+    private fun locateModel(ctx: Context, name: String): File? =
+        if (name == TtsEngine.VITS) locate(ctx, TtsEngine.VITS_INT8) ?: locate(ctx, TtsEngine.VITS) else locate(ctx, name)
+
     fun status(ctx: Context): Status {
         val items = MODELS.map { (n, note) ->
-            val f = locate(ctx, n)
+            val f = locateModel(ctx, n)
             Item(n, note, f != null, f?.length() ?: 0L)
         }
         val sd = locate(ctx, SHARED_DATA)

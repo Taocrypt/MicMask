@@ -314,9 +314,9 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
             if (st.ts.streamPlay) SwitchPreference(checked = st.ts.holdStart, onCheckedChange = { vm.setTtsHoldStart(it) },
                 title = tr("起播前多攒一点"),
                 summary = tr("估计手机算得比播得慢时，晚一点开播（最多到开始合成后约 6–10 秒，文本越长越久），换后面段与段之间少断"))
-            // INT8 SoVITS：装了 gsv-vits-int8-model.zip 才显示（段内流式 2026-12-30 起已移除）
+            // INT8 SoVITS：INT8 与原版 vits.onnx 都装了才显示开关（2026-12-31 起新装只带 INT8；段内流式 2026-12-30 起已移除）
             if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
-                val q8 = remember(st.ttsModelItems, st.importing) { vm.ttsVitsInt8Ready() }
+                val q8 = remember(st.ttsModelItems, st.importing) { vm.ttsVitsBothReady() }
                 if (q8) SwitchPreference(checked = st.ts.gsvVitsInt8, onCheckedChange = { vm.setTtsGsvVitsInt8(it) }, enabled = !st.ttsBusy,
                     title = tr("SoVITS 用 INT8 量化版"),
                     summary = tr("已装 INT8 模型包：声码器约快一倍，段与段之间更少断；音质与原版有细微差别，觉得不好可以关掉"))
