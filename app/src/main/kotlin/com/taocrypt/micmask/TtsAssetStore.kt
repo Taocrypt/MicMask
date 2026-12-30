@@ -21,6 +21,7 @@ import java.io.File
  *   ├─ 文本前端（assets/，约 3.4 MB）
  *   │   symbols.txt / syl.txt / charmap.txt / poly.txt / phrases.txt
  *   │   p2s.txt / bert_vocab.txt
+ *   ├─ 可选：英文前端包 gsv-en-frontend（en_*，约 17 MB，导入 gsv-en-frontend-model.zip；没有时英文略过、只读中文）
  *   └─ ref/
  *       ref_joy.refbin / ref_sad.refbin / ref_angry.refbin / ref_calm.refbin
  * ```
@@ -42,11 +43,21 @@ object TtsAssetStore {
     /** external data，prefill/decode 都要读它，单独列出来提示用户别漏 */
     val SHARED_DATA = "t2s_shared.data"
 
-    /** 文本前端数据表（中文 + 英文前端 [micmask.core.EnglishG2p]，随 APK 解包） */
+    /** 中文文本前端数据表（随 APK 解包） */
     val ASSETS = listOf(
         "symbols.txt", "syl.txt", "charmap.txt", "poly.txt",
         "phrases.txt", "p2s.txt", "bert_vocab.txt",
-    ) + micmask.core.EnglishG2p.FILES
+    )
+
+    /**
+     * 可选英文前端包（[micmask.core.EnglishG2p]，gsv-en-frontend-model.zip，约 17 MB）：不随 APK，从「导入模型」装到模型目录。
+     * 装了 GSV 能读英文和中英混合（上游 language=zh）；没装时英文单词略过、只读中文（与加英文前端之前相同）。
+     * 旧版 APK 解包过的 en_* 留在模型目录里照常可用。
+     */
+    val EN_FILES = micmask.core.EnglishG2p.FILES
+    const val EN_PACK = "gsv-en-frontend-model.zip"
+    const val EN_MB = 17
+    fun enReady(ctx: Context): Boolean = micmask.core.EnglishG2p.present(dir(ctx))
 
     fun externalDir(ctx: Context): File =
         File(ctx.getExternalFilesDir(null) ?: File(ctx.filesDir, "ext"), "tts")
@@ -76,7 +87,7 @@ object TtsAssetStore {
 
     /** 可删的大文件：六个模型 + 共享权重 + 建音色模型（文本前端和参考特征是小文件，自定义音色也留着） */
     private fun bigFiles(ctx: Context): List<File> =
-        candidateDirs(ctx).flatMap { d -> (MODELS.keys + SHARED_DATA + VOICE_MODELS + G2PW_FILES + STREAM_MODELS).map { File(d, it) } }.filter { it.isFile }
+        candidateDirs(ctx).flatMap { d -> (MODELS.keys + SHARED_DATA + VOICE_MODELS + G2PW_FILES + STREAM_MODELS + EN_FILES).map { File(d, it) } }.filter { it.isFile }
     fun modelBytes(ctx: Context): Long = bigFiles(ctx).sumOf { it.length() }
     /** 删除合成模型，返回释放的字节数 */
     fun deleteModels(ctx: Context): Long {
@@ -186,6 +197,8 @@ object TtsAssetStore {
         for ((name, _) in MODELS) jobs += Triple("tts/$name", File(dst, name), false)
         jobs += Triple("tts/$SHARED_DATA", File(dst, SHARED_DATA), false)
         for (name in ASSETS) jobs += Triple("tts/$name", File(dst, name), false)
+        // 英文前端包：自建全量包把 en_* 放进 model_assets/tts 时一并导入（官方包不带，下面按缺失跳过）
+        for (name in EN_FILES) jobs += Triple("tts/$name", File(dst, name), false)
         for (emo in RefFeatureStore.EMOTIONS) {
             jobs += Triple("tts/ref/ref_$emo.refbin", File(rd, "ref_$emo.refbin"), true)
         }

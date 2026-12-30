@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-生成 GSV 英文前端资源（app/src/main/assets/tts/en_*），与上游 GPT-SoVITS text/english.py 的数据完全一致：
+生成 GSV 英文前端资源（packs/gsv-en-frontend/en_*，可选包，tools/gsv_en_pack.py 打包成 gsv-en-frontend-model.zip），与上游 GPT-SoVITS text/english.py 的数据完全一致：
   en_dict.txt        get_dict()（cmudict.rep + cmudict-fast.rep + engdict-hot.rep）去掉上游删除的 6 个缩写，只留第一读音
   en_names.txt       namedict_cache.pickle（只留第一读音）
   en_homographs.txt  g2p_en homographs.en + 上游对 read / complex 的修正（词\t读音1\t读音2\t词性）

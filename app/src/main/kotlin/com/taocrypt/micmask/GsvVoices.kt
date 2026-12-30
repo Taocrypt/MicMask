@@ -176,7 +176,7 @@ object GsvVoices {
         val refText = text.replace('\n', ' ').trim()
         val enOk = EnglishG2p.present(TtsAssetStore.dir(ctx))
         require(refText.any { it in '\u4e00'..'\u9fff' } || (enOk && LangSplit.hasLatin(refText))) {
-            if (enOk) tr("请填写参考音频里说的原话（中文、英文或中英混合）") else tr("请填写参考音频里说的中文原话（端侧只支持中文）")
+            if (enOk) tr("请填写参考音频里说的原话（中文、英文或中英混合）") else tr("请填写参考音频里说的中文原话（没装英文前端包时只支持中文）")
         }
         require(modelsReady(ctx)) { tr("建音色还缺模型：{0}", MODELS.filter { TtsAssetStore.locate(ctx, it) == null }.joinToString("、")) }
         val tdir = TtsAssetStore.dir(ctx)

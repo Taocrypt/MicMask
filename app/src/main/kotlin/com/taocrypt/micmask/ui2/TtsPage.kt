@@ -228,7 +228,10 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                         }
                     })
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) tr("中英文都可以（中英混合按 GPT-SoVITS「中英混合」处理）；中文里的数字读成汉字，英文里的数字读英文") else tr("中英文都可以；中文里的数字会读成汉字"), Modifier.weight(1f), fontSize = 12.sp, color = Dim)
+                    val enPack = remember(st.ttsModelItems, st.importing) { vm.ttsEnReady() }
+                    Text(if (st.ts.backend != com.taocrypt.micmask.TtsHub.GSV) tr("中英文都可以；中文里的数字会读成汉字")
+                         else if (enPack) tr("中英文都可以（中英混合按 GPT-SoVITS「中英混合」处理）；中文里的数字读成汉字，英文里的数字读英文")
+                         else tr("仅中文：数字读成汉字，英文会略过（导入可选的英文前端包后可读英文和中英混合）"), Modifier.weight(1f), fontSize = 12.sp, color = Dim)
                     if (st.ttsText.isNotEmpty()) Text(tr("清空"), Modifier.clip(RoundedCornerShape(10.dp)).clickable { vm.setTtsText("") }
                         .padding(horizontal = 8.dp, vertical = 2.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
                     Text(tr("{0} 字", st.ttsText.count { !it.isWhitespace() }), Modifier.padding(start = 8.dp), fontSize = 12.sp, color = Dim)
@@ -435,11 +438,15 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
             Card(Modifier.fillMaxWidth().padding(Pad2)) {
                 // 模型装好后也能导入：替换 / 更新模型文件，或补上建音色模型（同名文件覆盖，先释放引擎）
                 ArrowPreference(title = if (st.importing) tr("导入 {0}…", st.importDone) else tr("导入模型"),
-                    summary = tr("选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型和多音字模型（包里带 SHA256SUMS 时自动校验）"),
+                    summary = tr("选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型、多音字模型和英文前端包（包里带 SHA256SUMS 时自动校验）"),
                     enabled = !st.importing && st.dlId == null && !st.ttsBusy, onClick = { picker.launch(arrayOf("*/*")) })
                 val g2pwOk = remember(st.ttsModelItems, st.importing) { vm.ttsG2pwReady() }
                 Text(if (g2pwOk) tr("多音字模型（G2PW）：已装，中文多音字按整句上下文判读（如「银行 / 行走」「长大 / 很长」）")
                      else tr("多音字模型（G2PW，可选，约 {0} MB）：未装，多音字按词典读。导入「GPT-SoVITS 多音字模型」包（g2pw.onnx + g2pw_meta.txt）后自动启用", TtsAssetStore.G2PW_MB),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
+                val enOk = remember(st.ttsModelItems, st.importing) { vm.ttsEnReady() }
+                Text(if (enOk) tr("英文前端包：已装，可读英文和中英混合文本")
+                     else tr("英文前端包（可选，约 {0} MB）：未装，英文单词会略过、只读中文。要读英文或中英混合，导入「GPT-SoVITS 英文前端」包（{1}）", TtsAssetStore.EN_MB, TtsAssetStore.EN_PACK),
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
                 ArrowPreference(title = tr("删除合成模型"),
                     summary = tr("约 {0} MB，常用语音保留", "%.0f".format(delBytes / 1048576.0)), onClick = { delOpen = true })

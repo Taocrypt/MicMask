@@ -14,6 +14,9 @@ import java.io.File
  */
 class TtsFrontendTest {
     private val assets = File(System.getProperty("user.dir")).resolve("../app/src/main/assets/tts").canonicalFile
+    /** 可选英文前端包（不随 APK）：仓库里的源文件，或用 GSV_EN_DIR 指到解开的 gsv-en-frontend-model.zip */
+    private val enDir = (System.getenv("GSV_EN_DIR")?.let(::File)
+        ?: File(System.getProperty("user.dir")).resolve("../packs/gsv-en-frontend")).canonicalFile
     private val res = File(System.getProperty("user.dir")).resolve("src/test/resources/tts").canonicalFile
 
     @Test fun chineseWithoutG2pwIsUnchanged() {
@@ -28,7 +31,7 @@ class TtsFrontendTest {
             assertEquals(s, p[1], r.word2ph.joinToString(" "))
             assertEquals(s, p[2], r.norm)
             // 中英混合入口：不含拉丁字母时只有一段，且与 g2p 相同
-            val m = fe.g2pMixed(s, EnglishG2p(assets))
+            val m = fe.g2pMixed(s, EnglishG2p(enDir))
             if (!LangSplit.hasLatin(s)) {
                 assertEquals(1, m.size)
                 assertEquals(s, p[0], m[0].phones.joinToString(" "))
@@ -79,7 +82,7 @@ class TtsFrontendTest {
     }
 
     @Test fun wordSegmentAndNet() {
-        val en = EnglishG2p(assets)
+        val en = EnglishG2p(enDir)
         assertEquals(listOf("HH", "AH0", "L", "OW1"), en.qryword("hello"))
         // 复合词走 wordsegment（与上游一致的切分）
         assertEquals(en.qryword("live") + en.qryword("stream"), en.qryword("livestream"))
@@ -88,7 +91,7 @@ class TtsFrontendTest {
     }
 
     @Test fun englishMatchesUpstream() {
-        val en = EnglishG2p(assets)
+        val en = EnglishG2p(enDir)
         val symbols = File(assets, "symbols.txt").readLines().map { it.trimEnd('\r') }.toSet()
         @Suppress("UNCHECKED_CAST")
         val items = MiniJson.parse(File(res, "en_golden.json").readText()) as List<Map<String, Any?>>
@@ -104,5 +107,34 @@ class TtsFrontendTest {
         println("英文前端与上游一致 $same/${items.size}；不同：$diff")
         // 差别只来自同形异音词的词性判断（上游用 nltk 词性标注），见 notes
         assertTrue("一致率太低：$same/${items.size}", same >= items.size - 4)
+    }
+
+    /** 英文前端是可选包：APK assets 里不能再有 en_*，包目录文件齐、SHA256SUMS 对得上（导入时按它校验） */
+    @Test fun englishFrontendIsOptionalPack() {
+        for (n in EnglishG2p.FILES) assertTrue("assets 里不该有 $n（改成可选包 gsv-en-frontend）", !File(assets, n).exists())
+        assertTrue("英文前端包不全：$enDir", EnglishG2p.present(enDir))
+        val sums = PackCheck.parse("SHA256SUMS", File(enDir, "SHA256SUMS").readText())
+        for (n in EnglishG2p.FILES) {
+            val got = File(enDir, n).inputStream().use { PackCheck.copyHashing(it, java.io.OutputStream.nullOutputStream()) }
+            assertEquals("SHA256SUMS: $n", sums[n], got)
+        }
+    }
+
+    /** 没装英文前端包（en = null）：含英文的文本不崩，英文略过、中文与纯中文前端逐位相同；纯英文得到空音素（编排层报「没有可读的汉字」） */
+    @Test fun withoutEnglishPackLatinIsSkipped() {
+        val fe = TextFrontend(assets)
+        for (s in listOf("我用GPT-SoVITS做TTS。", "当时ThinkPad T60刚刚发布，一同推出的还有一款名为Advanced Dock的扩展坞配件。", "今天天气不错, let's go hiking!")) {
+            val m = fe.g2pMixed(s, null)
+            assertEquals(s, 1, m.size)
+            assertEquals(s, LangSplit.ZH, m[0].lang)
+            val r = fe.g2p(s)
+            assertEquals(s, r.phones.joinToString(" "), m[0].phones.joinToString(" "))
+            assertTrue(s, m[0].phones.isNotEmpty())
+        }
+        val en = fe.g2pMixed("Hello world.", null)
+        val enIds = listOf("HH", "AH0", "L", "OW1", "W", "ER1", "D").map { fe.symbolId(it) }.toSet()
+        assertTrue(en.all { p -> p.lang == LangSplit.ZH && p.phones.none { it in enIds } })
+        // 有包时同一句会切出英文段
+        assertTrue(fe.g2pMixed("我用GPT-SoVITS做TTS。", EnglishG2p(enDir)).any { it.lang == LangSplit.EN })
     }
 }

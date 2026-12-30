@@ -90,7 +90,7 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
     /** 能做语义 token 流式解码（有 vits_stream.onnx） */
     val canStream: Boolean get() = vitsStreamSess != null
     var frontend: TextFrontend? = null; private set
-    /** 英文前端（APK 自带资源；缺了英文照旧丢弃） */
+    /** 英文前端（可选包 gsv-en-frontend，导入到模型目录；没装时英文略过、只读中文） */
     var english: EnglishG2p? = null; private set
     /** 可选多音字模型（导入「GPT-SoVITS 多音字模型」包后才有） */
     var g2pw: G2pw? = null; private set
@@ -446,7 +446,7 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
             throw IllegalStateException(
                 if (han == 0) {
                     tr("文本里没有可读的汉字或英文（共 {0} 个字符）。", text.length) +
-                        (if (english == null) tr("英文前端资源缺失，端侧只能读中文 —— 请改成中文再合成。") else tr("emoji 和特殊符号会被丢掉，请检查文本。"))
+                        (if (english == null) tr("没装英文前端包，端侧只能读中文 —— 请改成中文，或在「模型管理」导入 {0} 后再合成。", TtsAssetStore.EN_PACK) else tr("emoji 和特殊符号会被丢掉，请检查文本。"))
                 } else {
                     tr("文本 G2P 后为空（含 {0} 个汉字却没产出音素）。", han) +
                         tr("可能是生僻字或全角符号过多，试着换一种写法。")
@@ -458,7 +458,9 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         // refText 只用于日志/展示，不参与端侧计算。
         // 自定义音色（中文参考）：参考侧 phone / BERT 按参考文本现算（上游中文参考走真 BERT），各段复用缓存
         t0 = System.currentTimeMillis()
-        val zhSide = ref.refTextZh?.takeIf { it.isNotBlank() }?.let { refSideZh(it) }
+        // 用英文 / 中英混合原话建的音色、后来英文前端包没了：现算会丢掉英文 phone，改用建音色时存下的 phone（全零 BERT）
+        val refLatinNoEn = english == null && ref.phones.isNotEmpty() && ref.refTextZh?.let { LangSplit.hasLatin(it) } == true
+        val zhSide = if (refLatinNoEn) null else ref.refTextZh?.takeIf { it.isNotBlank() }?.let { refSideZh(it) }
         val refZhMs = System.currentTimeMillis() - t0
         val refPhones: IntArray = zhSide?.first ?: ref.phones
         L.i("$TAG 输入> text=\"$text\" ref_text=\"$refText\" refPhones=${refPhones.size} zh=${zhSide != null} " +

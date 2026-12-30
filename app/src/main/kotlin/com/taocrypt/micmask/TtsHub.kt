@@ -86,6 +86,8 @@ object TtsHub {
         val firstAudioMs: Long = 0,
         /** 分段计时（timing.json） */
         val segTimings: List<SegTiming> = emptyList(),
+        /** 合成成功但要提示用户的事（GSV 没装英文前端包、英文被略过）；没有为 null */
+        val notice: String? = null,
     ) {
         /**
          * 分段计时 JSON（思路同 tuxKOH/GPT-SoViTs-android 的 timing.json，字段自定）：每段文本、是否命中缓存、AR 步数、
@@ -131,8 +133,8 @@ object TtsHub {
         MING -> MingBackend(ctx, o.mingNpu)
         REMOTE -> RemoteBackend(o.remote)
         else -> {
-            // 系统 TTS / 本机接口可能在 TTS 页打开前就用到：先补齐随 APK 的文本前端（含英文前端）资源
-            runCatching { TtsAssetStore.unpackTextAssets(ctx) }
+            // 系统 TTS / 本机接口可能在 TTS 页打开前就用到：先补齐随 APK 的中文文本前端资源
+            runCatching { TtsAssetStore.unpackTextAssets(ctx) }   // 英文前端是可选包（gsv-en-frontend），不在 APK 里
             GsvBackend(TtsAssetStore.dir(ctx)) { v -> gsvRef(ctx, v) }
         }
     }
@@ -217,8 +219,12 @@ object TtsHub {
         if (segs.isEmpty()) {
             error(if (be.latinOk) tr("文本里没有可读的内容")
                   else tr("文本里没有可读的汉字。端侧 G2P 只支持中文，英文和 emoji 会被丢掉 —— 请改成中文再合成。") +
-                      (if (be.id == GSV) tr("（英文前端资源缺失：重装 App 或导入 TTS 资源后可读英文）") else ""))
+                      (if (be.id == GSV) tr("（未装英文前端包：在「模型管理 → 导入模型」导入 {0} 后可读英文）", TtsAssetStore.EN_PACK) else ""))
         }
+        // GSV 没装英文前端包：英文单词被略过、只读中文（与加英文前端之前相同），提示一次去导入
+        val notice = if (be.id == GSV && !be.latinOk && micmask.core.LangSplit.hasLatin(text))
+            tr("没装英文前端包，文本里的英文已略过、只读了中文。在「模型管理 → 导入模型」导入 {0} 后可读英文和中英混合", TtsAssetStore.EN_PACK)
+                .also { sb.append(it).append('\n'); L.i("tts> GSV 无英文前端包，英文略过") } else null
         val n = segs.size
         val baseSeed = TtsSeed.base(o.seedLocked, o.seed)
         sb.append(tr("后端 {0}，分 {1} 段，种子 {2}\n", be.id.substringBefore(':', be.id), n, baseSeed))
@@ -277,6 +283,6 @@ object TtsHub {
         val sec = audio.size.toDouble() / sr
         sb.append(tr("合计 %d ms，音频 %.2f 秒，RTF %.2f\n").format(synthMs, sec, if (sec > 0) synthMs / 1000.0 / sec else 0.0))
         return Result(audio, sr, be.id, baseSeed, n, hits, steps, stageMs, synthMs, sb.toString(), loadMs, firstSegMs,
-            if (onAudio != null && firstAudioMs > 0) firstAudioMs else firstSegMs, segTimings)
+            if (onAudio != null && firstAudioMs > 0) firstAudioMs else firstSegMs, segTimings, notice)
     }
 }

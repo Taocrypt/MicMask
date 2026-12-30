@@ -19,7 +19,7 @@ import java.text.Normalizer
  *    用前后词的启发式判断动词 / 名词（[homographIsVerb]），其余词与词性无关。
  *  - 分词：上游 nltk TweetTokenizer；这里只保留规范化之后还可能出现的几类（裸域名、带 ' - 的词、普通词、省略号、单个符号）。
  *
- * 资源（TTS 资源目录，随 APK 解包）：en_dict.txt（词\t音素，按字节序排好）、en_names.txt、en_homographs.txt、
+ * 资源（可选包 gsv-en-frontend，导入到 TTS 模型目录；源文件在仓库 packs/gsv-en-frontend/，tools/gsv_en_pack.py 打包）：en_dict.txt（词\t音素，按字节序排好）、en_names.txt、en_homographs.txt、
  * en_g2p.bin、en_ws_uni.txt、en_ws_bi.txt（wordsegment 词频，只在遇到未登录词时才加载）。
  */
 class EnglishG2p(private val dir: File) {

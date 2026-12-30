@@ -5910,7 +5910,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (uris.isEmpty() || _state.value.importing) return
         if (_state.value.ttsBusy || TtsHub.busy) { _state.value = _state.value.copy(toast = tr("正在合成，完成后再导入")); return }
         val names = (TtsAssetStore.MODELS.keys + TtsAssetStore.SHARED_DATA + TtsAssetStore.ASSETS + TtsAssetStore.VOICE_MODELS +
-            TtsAssetStore.G2PW_FILES + TtsAssetStore.STREAM_MODELS).toSet()
+            TtsAssetStore.G2PW_FILES + TtsAssetStore.STREAM_MODELS + TtsAssetStore.EN_FILES).toSet()
         fun target(n: String): String? = when {
             n in names -> n
             Regex("^ref_[\\w]+\\.(refbin|txt)$").matches(n) -> "ref/$n"
@@ -6120,6 +6120,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 可选多音字模型（G2PW）是否已导入 */
     fun ttsG2pwReady(): Boolean = TtsAssetStore.g2pwReady(ctx)
+    /** 可选英文前端包是否已导入（没有时 GSV 英文略过、只读中文） */
+    fun ttsEnReady(): Boolean = TtsAssetStore.enReady(ctx)
 
     fun ttsModelBytes() = TtsAssetStore.modelBytes(ctx)
 
@@ -7281,7 +7283,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ttsElapsedMs = info.totalMs, ttsStage = tr("完成"),
                     ttsProgress = 1f, ttsLog = info.log,
                     ttsArSteps = info.steps, ttsMsPerStep = info.msPerStep,
-                    ttsRms = info.rms, toast = tr("合成完成（%s）").format(gsvVoiceLabel(voiceKey)),
+                    ttsRms = info.rms, toast = info.notice?.takeIf { !prefs.getBoolean(EN_HINT_KEY, false) }
+                        ?.also { prefs.edit().putBoolean(EN_HINT_KEY, true).apply() }
+                        ?: tr("合成完成（%s）").format(gsvVoiceLabel(voiceKey)),
                 )
             } catch (t: Throwable) {
                 L.e("合成失败", t)
@@ -7298,7 +7302,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private class SynthInfo(
         val seconds: Float, val totalMs: Long, val steps: Int,
         val msPerStep: Double, val rms: Float, val log: String,
+        /** 合成成功但有要提示的事（目前只有：没装英文前端包、英文被略过） */
+        val notice: String? = null,
     )
+    /** 「没装英文前端包，英文已略过」只弹一次（之后只写进合成日志） */
+    private val EN_HINT_KEY = "tts_en_pack_hint_shown"
 
     /** 当前设置对应的合成选项（与系统 TTS / 本机接口读的是同一份主配置） */
     private fun ttsOpts(): TtsHub.Opts {
@@ -7532,7 +7540,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return f to SynthInfo(
             seconds = audio.size.toFloat() / sr,
             totalMs = totalMs, steps = steps, msPerStep = msPerStep,
-            rms = rms, log = sb.toString(),
+            rms = rms, log = sb.toString(), notice = r.notice,
         )
     }
 

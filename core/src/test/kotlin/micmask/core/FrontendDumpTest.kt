@@ -7,7 +7,7 @@ import java.io.File
 /**
  * 前端对拍导出（需要环境变量，没设时跳过）：把 Kotlin 前端的音素序列写成 JSON，由 Python 侧与上游 GPT-SoVITS 比较。
  *   FRONTEND_DUMP=<输出目录> FRONTEND_SENTS=<目录，含 poly_sentences.txt / en_sentences.txt / mixed_sentences.txt>
- *   [G2PW_DIR=<g2pw 模型目录>] ./gradlew :core:test --tests micmask.core.FrontendDumpTest
+ *   [G2PW_DIR=<g2pw 模型目录>] [GSV_EN_DIR=<英文前端包目录，默认 packs/gsv-en-frontend>] ./gradlew :core:test --tests micmask.core.FrontendDumpTest
  */
 class FrontendDumpTest {
     private val assets = File(System.getProperty("user.dir")).resolve("../app/src/main/assets/tts").canonicalFile
@@ -27,7 +27,7 @@ class FrontendDumpTest {
         val g2pw = System.getenv("G2PW_DIR")?.let(::File)?.takeIf { G2pw.present(it) }?.let { G2pw.open(it, File(assets, "bert_vocab.txt"), 4) }
         val plain = TextFrontend(assets)
         val withG = g2pw?.let { TextFrontend(assets, it) }
-        val en = EnglishG2p(assets)
+        val en = EnglishG2p((System.getenv("GSV_EN_DIR")?.let(::File) ?: File(assets, "../../../../../packs/gsv-en-frontend")).canonicalFile)
 
         // 1. 中文：无 / 有 G2PW
         val zh = File(sd, "poly_sentences.txt").readLines().filter { it.isNotBlank() }
