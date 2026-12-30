@@ -289,7 +289,7 @@ object TtsHub {
             o.temperature, o.topK, o.topP, o.repetition, opening = k == 0)
         fun keyOfReq(req: TtsRequest) = req.cacheKey(be.cacheTag)
         val tAr = System.currentTimeMillis()
-        // 真流式后端（M5）的自适应预缓冲：按测到的出块速度估计会不会断粮，晚一点开播（上限开始出声后 0.8–3 s）
+        // 真流式后端（M5）的自适应预缓冲：按测到的出块速度估计会不会断粮，晚一点开播（上限开始出声后 0.8–5 s）
         val chunkHold = if (onAudio != null && o.holdCapMs > 0 && be.chunkStreaming)
             TtsChunkHold(segs.sumOf { TtsText.units(it.text).coerceAtLeast(1) }) else null
         var chunkHoldLogged = 0L
@@ -578,12 +578,13 @@ object GsvThreads {
  * 从第一块到现在的时间 ÷ 之后出的音频）× [MARGIN] 要多久，开播时刻 S 要满足 S + 已出音频 + R ≥ 出完时刻；另外至少攒 [minBufferMs] 音频吸收抖动。
  * 上限：开始出声后再等 预计总音频 × [capFrac]，夹在 [capMinMs]–[capMaxMs]。返回从现在起还要等多少毫秒；过了上限返回 null。纯函数，可单测。
  * 估算（gsvq8/m5_hold_sim.py，线性出块）：zh-long 约 4.4 s 开播、基本不断；zh-short 多等约 0.3 s；en-short 多等约 0.4 s、可能还剩约 0.3 s 断。
+ * 2026-12-31 bec8a30 真机（发热档 3）：zh-long 卡在旧上限（10%、≤3 s）4.4 s 开播，仍有 20 次小断共 0.9 s → 上限放到 15%、0.8–5 s（31 s 音频约 4.8 s）。
  */
 class TtsChunkHold(
     private val totalUnits: Int,
-    private val capMaxMs: Long = 3000,
+    private val capMaxMs: Long = 5000,
     private val capMinMs: Long = 800,
-    private val capFrac: Double = 0.10,
+    private val capFrac: Double = 0.15,
     private val priorMsPerUnit: Double = 200.0,
     private val minBufferMs: Long = 600,
 ) {

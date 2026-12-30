@@ -102,14 +102,14 @@ class TtsPipelineTest {
     }
 
     @Test fun m5ChunkHoldSlowStream() {
-        // 按 f966502 基准 M5 zh-long：159 字，第一块 1381 ms，之后每 ≈363 ms 出 320 ms 音频（RTF ≈1.13）→ 卡在上限：开始出声后 3 s
+        // 按 f966502 基准 M5 zh-long：159 字，第一块 1381 ms，之后每 ≈363 ms 出 320 ms 音频（RTF ≈1.13）→ 卡在上限：开始出声后 15% × 31.8 s = 4.77 s
         val h = TtsChunkHold(159)
         assertEquals(2198L, h.chunk(1381, 320))          // 还估不出速度：按 RTF 1 × 余量 1.08 先估（第 3 块起改用实测）
         h.chunk(1744, 320)
-        val ms = h.chunk(2107, 320)!!                    // 第 3 块：RTF (2107−1381)/640 ≈1.13，剩约 30.8 s → 要等约 6 s，被上限截到 1381+3000−2107
-        assertEquals(2274L, ms)
+        val ms = h.chunk(2107, 320)!!                    // 第 3 块：RTF (2107−1381)/640 ≈1.13，剩约 30.8 s → 要等约 6 s，被上限截到 1381+4770−2107
+        assertEquals(4044L, ms)
         assertEquals(1.134, h.rtf, 1e-3)
-        assertNull(h.chunk(4400, 320))                    // 过了上限
+        assertNull(h.chunk(6200, 320))                    // 过了上限
     }
 
     @Test fun m5ChunkHoldFastStreamOnlyMinBuffer() {
