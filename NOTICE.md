@@ -360,14 +360,25 @@ Apache-2.0 全文见 notices/Apache-2.0.txt。
 
 ## 第三方组件 · 文字转语音
 
-### Ming-3.0-tts-0.5B（MIT，按需下载，不随 APK 分发）
+### M5-TTS-50M（Apache-2.0，按需下载，不随 APK 分发）
 
-文字转语音的实验后端「Ming 离线模型」使用 inclusionAI 的 Ming-3.0-tts-0.5B（Qwen2.5-0.5B 主干 + 流匹配头 + 波形 VAE），
-ONNX 导出与量化由 KuroiSenko 完成（`KuroiSenko/ming-3.0-tts-0.5b-onnx`，revision `761bd0dc9eebcb08c3bde162bf242e248d805013`，MIT）。
-App 只在用户点「下载」后从 HF 镜像（hf-mirror.com、hf-mirror.net、aifasthub.com、hf-cdn.sufy.com）或 huggingface.co 测速后下载其中 6 个文件（约 1.04 GB，大小与 sha256 钉在 `MingAssetStore.kt`），不包含在本仓库与 APK 中。
-推理流程（`core/MingEngine.kt`）按导出仓库的接口说明与上游 `prompt_contract.py` 的提示词布局用 Kotlin 重写，未复制上游代码。
-debug 包里的基准输入（`app/src/debug/assets/ming_bench/`）由 `tools/ming_bench_prep.py` 从上游参考音频 `lingguang.wav`（MIT）算出。
-数字规范化（`TtsText.kt`）的规则思路参考上游 TalkerTN（MIT），代码为重写。
+文字转语音的实验后端「M5 离线模型」使用 ASLP-lab 的 M5-TTS-50M（`ASLP-lab/M5-TTS-50M-ONNX`，revision `6a009494173b36257c1dc8611625956de08b27f3`，Apache-2.0）
+的 Weight-Only INT8 衍生版 `watertang/M5-TTS-50M-ONNX-iOS-Lite`（revision `0718f4d85d0ea81d87400e8c31d091ecaaa67b2e`，Apache-2.0，随模型附 LICENSE 与 NOTICE）。
+其中的 codec 来自 Qwen3-TTS 12Hz tokenizer：
+
+> Copyright 2026 The Qwen team, Alibaba Group and the HuggingFace Inc. team.
+> Licensed under the Apache License, Version 2.0.
+
+App 只在用户点「下载」后从 HF 镜像（hf-mirror.com、hf-mirror.net、aifasthub.com、hf-cdn.sufy.com）或 huggingface.co 测速后下载 Lite 仓库的 7 个模型文件与 LICENSE / NOTICE（约 353 MiB），
+建音色时另下官方仓库的 `codec_encoder.onnx`（约 182 MiB）；大小与 sha256 钉在 `M5AssetStore.kt`，不包含在本仓库与 APK 中。也可从「导入模型」导入发版 zip（内含同样的文件、LICENSE、NOTICE 与 SHA256SUMS）。
+推理流程（`core/M5Engine.kt`、`core/M5Tokenizer.kt`）按模型文件的输入输出、manifest / codec_cached.json 与 tokenizer.json 的规格用 Kotlin 独立实现；
+上游代码仓库 ASLP-lab/M5-TTS 没有 LICENSE，未复制其代码。内置音色 `app/src/main/assets/m5/voice_lingguang.m5vc` 是用官方编码器从参考音频 `lingguang.wav` 算出的码（约 1.3 KB）。
+
+### 参考音频 lingguang.wav（MIT）
+
+M5 内置音色与 debug 包基准用的参考音频 `app/src/debug/assets/tts_bench/lingguang.wav` 来自 Ming-3.0-tts 上游仓库（MIT）。
+数字规范化（`TtsText.kt`）的规则思路参考 Ming-3.0-tts 的 TalkerTN（MIT），代码为重写。
+（Ming-3.0-tts 离线后端已于 2026-12-30 从主线移除，评估结果见 `docs/tts/ming-eval-results.md`。）
 
 > Ming-3.0-tts — https://github.com/inclusionAI/Ming-3.0-tts
 > MIT License

@@ -37,6 +37,6 @@ class TtsBackendTest {
         val a = TtsRequest("你好", "calm", 1, 1f, 15, 1f, 1.35f)
         assertEquals(a.cacheKey("gsv"), a.copy().cacheKey("gsv"))
         assertNotEquals(a.cacheKey("gsv"), a.copy(seed = 2).cacheKey("gsv"))
-        assertNotEquals(a.cacheKey("gsv"), a.cacheKey("ming"))
+        assertNotEquals(a.cacheKey("gsv"), a.cacheKey("m5"))
     }
 }

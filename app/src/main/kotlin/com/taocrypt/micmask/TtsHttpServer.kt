@@ -25,11 +25,11 @@ import java.util.concurrent.Executors
 /**
  * 本机 TTS HTTP 接口（默认关）。开启后前台服务常驻，监听 127.0.0.1（打开「允许局域网」时为 0.0.0.0）。
  *
- *  - POST /v1/audio/speech  OpenAI 兼容：{"input": "...", "voice": "gsv|ming|remote" 或 GSV 语气 key, "response_format": "wav"}
+ *  - POST /v1/audio/speech  OpenAI 兼容：{"input": "...", "voice": "gsv|m5|remote" 或 GSV 语气 key（后端为 m5 时也可写 M5 音色名）, "response_format": "wav"}
  *    "voice" 是后端 id 时用该后端，是语气 key（calm/joy…）时用 GSV 内置音色并取该语气，是 GSV 自定义音色名（或 id）时用该音色，留空用 TTS 页当前设置。
  *    可带请求级临时参考（GSV）："ref_audio"（WAV 的 base64）+ "prompt_text"（参考里说的原话，中文 / 英文 / 中英混合），
  *    端侧现建一个临时音色（按音频 + 原话缓存，同一参考再次请求直接复用），需要已导入建音色模型。
- *  - GET  /tts?text=...&backend=gsv|ming|remote&voice=calm&seed=123  同上，参数走查询串。
+ *  - GET  /tts?text=...&backend=gsv|m5|remote&voice=calm&seed=123  同上，参数走查询串。
  *  - GET  /v1/models、/health  简单状态。
  *  返回 16 位单声道 WAV。令牌：设置了就要求 `Authorization: Bearer <令牌>`；允许局域网时必须设置令牌（界面强制）。
  *  同一时间只合成一个（[TtsHub] 加锁），排队的请求等前一个完成。
@@ -148,7 +148,7 @@ class TtsHttpServer : Service() {
             when (r.path) {
                 "/health" -> json(o, 200, JSONObject().put("ok", true).put("busy", TtsHub.busy))
                 "/v1/models" -> json(o, 200, JSONObject().put("object", "list").put("data", JSONArray().apply {
-                    for (id in listOf(TtsHub.GSV, TtsHub.MING, TtsHub.REMOTE)) put(JSONObject().put("id", id).put("object", "model")
+                    for (id in TtsHub.BACKENDS) put(JSONObject().put("id", id).put("object", "model")
                         .put("available", TtsHub.unavailable(this@TtsHttpServer, TtsHub.Opts.fromPrefs(this@TtsHttpServer).copy(backend = id)) == null))
                 }))
                 "/v1/audio/speech", "/tts" -> {
@@ -184,14 +184,18 @@ class TtsHttpServer : Service() {
     /** voice/model 里写后端 id 就用那个后端；写 GSV 语气 key 就用 GSV 的该语气；都没有用 TTS 页当前设置 */
     private fun optsFor(voice: String, model: String, seed: Long): TtsHub.Opts {
         var o = TtsHub.Opts.fromPrefs(this)
-        val backends = setOf(TtsHub.GSV, TtsHub.MING, TtsHub.REMOTE)
+        val backends = TtsHub.BACKENDS.toSet()
         when {
             model in backends -> o = o.copy(backend = model)
             voice in backends -> o = o.copy(backend = voice)
         }
         if (voice in RefFeatureStore.EMOTIONS) o = o.copy(backend = if (model in backends) o.backend else TtsHub.GSV, voice = voice, gsvVoice = "")
+        // M5 音色：后端是 m5（model 指定或当前设置）时 voice 写 M5 音色名
+        val m5Named = voice.isNotEmpty() && o.backend == TtsHub.M5 && voice !in backends &&
+            runCatching { M5Voices.list(this).any { it.name == voice } }.getOrDefault(false)
+        if (m5Named) o = o.copy(m5Voice = voice)
         // GSV 自定义音色：voice 写音色名或 id（也可写 u:<id>）
-        if (voice.isNotEmpty() && voice !in backends && voice !in RefFeatureStore.EMOTIONS) {
+        if (!m5Named && voice.isNotEmpty() && voice !in backends && voice !in RefFeatureStore.EMOTIONS) {
             val id = GsvVoices.idOf(voice)
             GsvVoices.list(this).firstOrNull { it.id == id || it.name == voice }?.let { e ->
                 o = o.copy(backend = if (model in backends) o.backend else TtsHub.GSV, gsvVoice = e.id)

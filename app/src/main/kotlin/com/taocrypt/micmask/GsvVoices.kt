@@ -146,7 +146,7 @@ object GsvVoices {
         return Clip(f, t.size.toFloat() / d.sampleRate, d.samples.size.toFloat() / d.sampleRate, GsvRefDsp.peakDb(d.samples), recorded)
     }
 
-    /** 选的文件 → 单声道 wav（原采样率，最多 30 秒）放进 tts_ref，供试听和建音色（GSV / Ming 共用） */
+    /** 选的文件 → 单声道 wav（原采样率，最多 30 秒）放进 tts_ref，供试听和建音色（GSV / M5 共用） */
     fun importClip(ctx: Context, uri: Uri): Clip {
         val tmp = File(ctx.cacheDir, "refclip_${System.currentTimeMillis()}.f32")
         try {

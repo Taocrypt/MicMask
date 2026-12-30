@@ -5,7 +5,7 @@ import micmask.core.GsvStreamConfig
 
 /**
  * 文字转语音后端。界面编排（规范化、切句、停顿、种子、缓存、落盘）只认这个接口，
- * 现在只有 [GsvBackend]；路线上的 Ming-3.0-tts 离线后端以后按同一接口接入。
+ * 实现：[GsvBackend]、[M5Backend]（M5-TTS Lite，实验）、[RemoteBackend]。
  *
  * 约定：[synthesize] 每次只合成一段（[TtsText.split] 切好的），返回 [sampleRate] 的单声道 PCM。
  */
@@ -18,13 +18,13 @@ interface TtsBackend {
     /** 引擎能接受的一段最长可读字符数：用户选了别的切句方式（不切、凑四句…）时的上限，默认同 [maxSegmentUnits] */
     val hardMaxUnits: Int get() = maxSegmentUnits
     val loaded: Boolean
-    /** 能读英文 / 原样数字（Ming、远程、带英文前端的 GSV）；false 时编排层先做中文数字规范化并只保留含汉字的段 */
+    /** 能读英文 / 原样数字（M5、远程、带英文前端的 GSV）；false 时编排层先做中文数字规范化并只保留含汉字的段 */
     val latinOk: Boolean get() = false
     /** 中英混合文本只把中文段的数字读成汉字、英文段留给后端自己读（GSV 英文前端会按上游规则读英文数字） */
     val mixedNormalize: Boolean get() = false
     /** 段内按语义 token 流式出声（GSV 有拆分 vits 且开了流式）：编排层不必再切首段短块 */
     val tokenStreaming: Boolean get() = false
-    /** 一段之内就分块送出音频（Ming、GSV 段内流式）；false = 整段合成完一次送出（编排层可在送出前决定起播等待） */
+    /** 一段之内就分块送出音频（M5、GSV 段内流式）；false = 整段合成完一次送出（编排层可在送出前决定起播等待） */
     val chunkStreaming: Boolean get() = tokenStreaming
 
     /** 加载模型，返回给日志看的说明；失败时 [loaded] 仍为 false */
@@ -32,7 +32,7 @@ interface TtsBackend {
     fun synthesize(req: TtsRequest, onStep: ((Int) -> Unit)?): TtsSegmentResult
     /**
      * 流式合成：边合成边用 [onAudio] 送出本段的 PCM 块（[sampleRate]），返回的 audio 是这些块的拼接。
-     * 默认整段合成完一次送出；能流式的后端（Ming）覆盖它。
+     * 默认整段合成完一次送出；能流式的后端（M5、GSV 段内流式）覆盖它。
      */
     fun synthesizeStream(req: TtsRequest, onStep: ((Int) -> Unit)?, onAudio: (FloatArray) -> Unit): TtsSegmentResult =
         synthesize(req, onStep).also { onAudio(it.audio) }

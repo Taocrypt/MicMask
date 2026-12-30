@@ -26,7 +26,7 @@ object TtsHistory {
         val time: Long,
         val text: String,
         val backend: String,
-        /** GSV 语气 key / Ming 音色名 / 远程为 "-" */
+        /** GSV 语气 key / M5 音色名 / 远程为 "-" */
         val voice: String,
         val seed: Long,
         val temperature: Float,

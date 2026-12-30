@@ -10,7 +10,7 @@ import java.net.URL
 
 /**
  * TTS 一键自测（真机一轮测全流程用）。依次：
- *  1. 每个可用后端（GSV / Ming / 远程）：固定种子 1895、清缓存，冷启动合成短中文（Ming、远程再加短英文和一段长中文），
+ *  1. 每个可用后端（GSV / M5 / 远程）：固定种子 1895、清缓存，冷启动合成短中文（M5、远程再加短英文和一段长中文），
  *     记加载耗时、分阶段耗时、RTF、峰值内存；再跑一次同样文本确认缓存命中。
  *  2. 本机 HTTP 接口：开着就请求 /health 与 /tts。
  *  3. 系统 TTS：查 MicMask 是否已注册为引擎、是否是默认引擎。
@@ -30,8 +30,8 @@ object TtsSelfTest {
             .put("sdk", android.os.Build.VERSION.SDK_INT)
         val sum = StringBuilder()
         val backends = JSONArray()
-        for (id in listOf(TtsHub.GSV, TtsHub.MING, TtsHub.REMOTE)) {
-            val o = base.copy(backend = id, seedLocked = true, seed = SEED, mingNpu = false)
+        for (id in TtsHub.BACKENDS) {
+            val o = base.copy(backend = id, seedLocked = true, seed = SEED)
             val j = JSONObject().put("backend", id)
             val why = TtsHub.unavailable(ctx, o)
             if (why != null) { j.put("skipped", why); backends.put(j); sum.append("$id：跳过（$why）\n"); continue }
@@ -52,7 +52,7 @@ object TtsSelfTest {
                     val sec = r.audio.size.toDouble() / r.sampleRate
                     c.put("ok", true).put("audio_s", sec).put("wall_ms", wall).put("synth_ms", r.synthMs)
                         .put("rtf", if (sec > 0) r.synthMs / 1000.0 / sec else 0.0).put("segments", r.segments).put("steps", r.steps)
-                        .put("stage_ms", JSONObject(r.stageMs as Map<*, *>)).put("peak_rss_mib", micmask.core.MingEngine.peakRssMiB())
+                        .put("stage_ms", JSONObject(r.stageMs as Map<*, *>)).put("peak_rss_mib", micmask.core.M5Engine.peakRssMiB())
                         .put("log", r.log)
                     File(outDir, "${id}_$name.wav").writeBytes(WavBytes.encode16(peakNorm(r.audio), r.sampleRate))
                     if (k == 0) {
@@ -60,7 +60,7 @@ object TtsSelfTest {
                         val r2 = TtsHub.synthesize(ctx, text, o)
                         c.put("cache_hits_rerun", r2.cacheHits).put("cache_rerun_ms", r2.synthMs)
                     }
-                    sum.append("%s %s：%.2f s 音频，RTF %.2f，峰值 %d MiB\n".format(id, name, sec, if (sec > 0) r.synthMs / 1000.0 / sec else 0.0, micmask.core.MingEngine.peakRssMiB()))
+                    sum.append("%s %s：%.2f s 音频，RTF %.2f，峰值 %d MiB\n".format(id, name, sec, if (sec > 0) r.synthMs / 1000.0 / sec else 0.0, micmask.core.M5Engine.peakRssMiB()))
                 }.onFailure { e ->
                     c.put("ok", false).put("error", e.message ?: e.toString())
                     sum.append("$id $name：失败 ${e.message}\n")
@@ -72,45 +72,28 @@ object TtsSelfTest {
         TtsHub.release()
         root.put("backends", backends)
 
-        // Ming + 骁龙 NPU：开 / 关各跑一次短中文对比
-        if (MingAssetStore.ready(ctx) && MingNpu.unavailable(ctx) == null) {
-            onLine(tr("自测：Ming NPU…"))
-            val c = JSONObject()
-            runCatching {
-                TtsHub.release(); TtsHub.cache.clear()
-                val t0 = System.currentTimeMillis()
-                val r = TtsHub.synthesize(ctx, ZH_SHORT, base.copy(backend = TtsHub.MING, mingNpu = true, seedLocked = true, seed = SEED))
-                val sec = r.audio.size.toDouble() / r.sampleRate
-                c.put("wall_ms", System.currentTimeMillis() - t0).put("rtf", r.synthMs / 1000.0 / sec).put("stage_ms", JSONObject(r.stageMs as Map<*, *>))
-                    .put("log", r.log).put("on_npu", r.log.contains("骁龙 NPU"))
-                File(outDir, "ming_npu_zh_short.wav").writeBytes(WavBytes.encode16(peakNorm(r.audio), r.sampleRate))
-                sum.append("Ming NPU zh_short：RTF %.2f%s\n".format(r.synthMs / 1000.0 / sec, if (r.log.contains("骁龙 NPU")) "" else tr("（NPU 未生效）")))
-                TtsHub.release()
-            }.onFailure { c.put("error", it.message); sum.append(tr("Ming NPU：失败 {0}\n", it.message)) }
-            root.put("ming_npu", c)
-        }
-
-        // Ming 建音色：用 debug 包里的上游参考音频 lingguang.wav 建一个，和 Python 预算的内置音色比说话人向量，再用它合成一句
-        if (MingAssetStore.ready(ctx) && MingAssetStore.cloneReady(ctx) && runCatching { ctx.assets.open("ming_bench/lingguang.wav").close() }.isSuccess) {
-            onLine(tr("自测：Ming 建音色…"))
+        // M5 建音色：用 debug 包里的参考音频 lingguang.wav 在端上建一个，和 Python 预算的内置音色码比，再用它合成一句
+        if (M5AssetStore.ready(ctx) && M5AssetStore.cloneReady(ctx) && runCatching { ctx.assets.open("tts_bench/lingguang.wav").close() }.isSuccess) {
+            onLine(tr("自测：M5 建音色…"))
             val c = JSONObject()
             runCatching {
                 val wav = File(ctx.cacheDir, "selftest_lingguang.wav")
-                ctx.assets.open("ming_bench/lingguang.wav").use { i -> wav.outputStream().use { i.copyTo(it) } }
+                ctx.assets.open("tts_bench/lingguang.wav").use { i -> wav.outputStream().use { i.copyTo(it) } }
                 val t0 = System.currentTimeMillis()
-                val name = MingVoices.create(ctx, android.net.Uri.fromFile(wav), "selftest_clone", MingBackend.REF_TEXT_DEFAULT) {}
-                c.put("create_ms", System.currentTimeMillis() - t0)
-                val (mine, _) = MingVoices.load(ctx, name); val (ref, _) = MingVoices.load(ctx, MingVoices.BUILTIN)
-                fun cos(a: FloatArray, b: FloatArray): Double { var d = 0.0; var x = 0.0; var y = 0.0; for (i in a.indices) { d += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i] }; return d / Math.sqrt(x * y) }
-                c.put("frames", mine.frames).put("frames_python", ref.frames).put("spk_cos_vs_python", cos(mine.spk, ref.spk))
-                if (mine.frames == ref.frames) c.put("lat_cos_vs_python", cos(mine.lat, ref.lat))
-                val r = TtsHub.synthesize(ctx, ZH_SHORT, base.copy(backend = TtsHub.MING, mingVoice = name, seedLocked = true, seed = SEED))
-                File(outDir, "ming_clone_zh_short.wav").writeBytes(WavBytes.encode16(peakNorm(r.audio), r.sampleRate))
+                val name = M5Voices.create(ctx, android.net.Uri.fromFile(wav), "selftest_clone", M5Voices.REF_TEXT_DEFAULT) {}
+                c.put("create_ms", System.currentTimeMillis() - t0).put("peak_rss_mib", micmask.core.M5Engine.peakRssMiB())
+                val mine = M5Voices.load(ctx, name); val ref = M5Voices.load(ctx, M5Voices.BUILTIN)
+                val n = minOf(mine.frames, ref.frames)
+                c.put("frames", mine.frames).put("frames_python", ref.frames)
+                    .put("codebook0_match", (0 until n).count { mine.codes[it * 16] == ref.codes[it * 16] }.toDouble() / maxOf(1, n))
+                val r = TtsHub.synthesize(ctx, ZH_SHORT, base.copy(backend = TtsHub.M5, m5Voice = name, seedLocked = true, seed = SEED))
+                File(outDir, "m5_clone_zh_short.wav").writeBytes(WavBytes.encode16(peakNorm(r.audio), r.sampleRate))
                 c.put("synth_rtf", r.synthMs / 1000.0 / (r.audio.size.toDouble() / r.sampleRate))
-                sum.append(tr("Ming 建音色：{0} ms，说话人向量与 Python 相似度 %.4f\n", c.optLong("create_ms")).format(c.optDouble("spk_cos_vs_python")))
+                sum.append(tr("M5 建音色：{0} ms，第 1 码本与 Python 相同 %.0f%%\n", c.optLong("create_ms")).format(100 * c.optDouble("codebook0_match")))
+                M5Voices.delete(ctx, name)
                 TtsHub.release()
-            }.onFailure { c.put("error", it.message); sum.append(tr("Ming 建音色：失败 {0}\n", it.message)) }
-            root.put("ming_clone", c)
+            }.onFailure { c.put("error", it.message); sum.append(tr("M5 建音色：失败 {0}\n", it.message)) }
+            root.put("m5_clone", c)
         }
 
         // 本机 HTTP 接口

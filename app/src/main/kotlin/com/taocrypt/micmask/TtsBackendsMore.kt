@@ -1,10 +1,5 @@
 package com.taocrypt.micmask
 
-import android.content.Context
-import micmask.core.MingEngine
-import micmask.core.MingBenchFiles
-import micmask.core.MingPrompt
-import micmask.core.QwenTokenizer
 import micmask.core.Resampler
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -14,84 +9,6 @@ import java.net.URL
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-
-/**
- * Ming-3.0-tts-0.5B 端侧后端（实验）。模型来自 [MingAssetStore]，文字端上分词（[QwenTokenizer]）。
- * 音色：内置一个（上游参考音频 lingguang.wav 算出的 voice_lingguang.bin，MIT），建音色（路线第 7 步）以后加。
- * 每段 ≤140 帧（约 11 s），中文按约 4 字/秒留余量取 40 字一段。
- */
-class MingBackend(private val ctx: Context, private val npu: Boolean = false) : TtsBackend {
-    companion object {
-        const val VOICE_DEFAULT = "lingguang"
-        const val REF_TEXT_DEFAULT = "诶，你今天有空吗？我们能不能聊聊这件事啊？"
-    }
-    override val id = "ming"
-    override val sampleRate = MingEngine.SAMPLE_RATE
-    override val maxSegmentUnits = 40
-    override val latinOk = true
-    /** 边合成边分块送出（先 6 帧再倍增） */
-    override val chunkStreaming = true
-
-    private var engine: MingEngine? = null
-    private var tok: QwenTokenizer? = null
-    /** 当前音色（按名字缓存一个） */
-    private var voiceName = ""
-    private var voice: MingEngine.Voice? = null
-    private var refText = REF_TEXT_DEFAULT
-    override val loaded: Boolean get() = engine?.loaded == true && tok != null
-
-    override fun load(threads: Int): String {
-        close()
-        val dir = MingAssetStore.dir(ctx)
-        val miss = MingAssetStore.missing(ctx)
-        if (miss.isNotEmpty()) return tr("Ming 模型缺 {0} 个文件，请先在 TTS 页下载", miss.size)
-        val t0 = System.currentTimeMillis()
-        tok = QwenTokenizer.load(dir)
-        val tTok = System.currentTimeMillis() - t0
-        val e = MingEngine(dir)
-        val info = runCatching { e.load(threads) }.getOrElse { e.close(); return "Ming 加载失败：${it.message}" }
-        engine = e
-        var npuInfo = ""
-        if (npu) {
-            val o = runCatching { MingNpu.open(ctx, e.flowCpu!!) }.onFailure { L.e("Ming NPU 打开失败", it) }.getOrNull()
-            if (o != null) { e.flowNpu = o.session; npuSession = o.session; npuInfo = "; " + o.desc } else npuInfo = "; NPU 不可用，flow 用 CPU"
-        }
-        return "tokenizer ${tTok}ms; $info$npuInfo"
-    }
-
-    override fun synthesize(req: TtsRequest, onStep: ((Int) -> Unit)?): TtsSegmentResult = run(req, onStep, null)
-
-    /** 流式：首块 6 帧（0.48 s），之后每块翻倍，vocoder 因果所以拼接与整段一致（见 [MingEngine]） */
-    override fun synthesizeStream(req: TtsRequest, onStep: ((Int) -> Unit)?, onAudio: (FloatArray) -> Unit): TtsSegmentResult =
-        run(req, onStep, onAudio)
-
-    private fun run(req: TtsRequest, onStep: ((Int) -> Unit)?, onAudio: ((FloatArray) -> Unit)?): TtsSegmentResult {
-        val e = engine ?: error(tr("未加载")); val t = tok!!
-        val want = req.voice.ifBlank { VOICE_DEFAULT }
-        if (voice == null || voiceName != want) {
-            val (v, rt) = MingVoices.load(ctx, want); voice = v; refText = rt; voiceName = want
-        }
-        val v = voice!!
-        val t0 = System.currentTimeMillis()
-        val p = MingPrompt.build(t, refText, req.text, v.frames)
-        val tokMs = System.currentTimeMillis() - t0
-        val (wav, tm) = e.synthesize(p, v, req.seed, onFrame = onStep, onAudio = onAudio)
-        val st = linkedMapOf("tokenize" to tokMs, "embed" to tm.embedMs, "prefill" to tm.prefillMs,
-            "AR" to (tm.flowMs + tm.aggMs + tm.decodeMs), "flow" to tm.flowMs, "aggregator" to tm.aggMs, "decode" to tm.decodeMs,
-            "vocoder" to tm.vocoderMs)
-        return TtsSegmentResult(wav, tm.frames, st, System.currentTimeMillis() - t0)
-    }
-
-    private var npuSession: ai.onnxruntime.OrtSession? = null
-    /** flow 实际在 NPU 上 */
-    val onNpu get() = npuSession != null
-
-    override fun close() {
-        engine?.flowNpu = null
-        runCatching { npuSession?.close() }; npuSession = null
-        engine?.close(); engine = null; tok = null; voice = null
-    }
-}
 
 /** 远程合成服务的配置（存主配置，App 私有）。 */
 data class TtsRemoteConfig(

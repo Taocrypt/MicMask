@@ -9,7 +9,7 @@ import java.nio.channels.FileChannel
 /**
  * 在 .onnx 文件里找某个初始值（initializer）的 raw_data 字节位置，不把整个模型读进内存。
  * 只扫 protobuf 的字段头（ModelProto.graph=7 → GraphProto.initializer=5 → TensorProto），遇到大字段直接跳过，
- * 所以 260 MB 的模型也只读几 KB。用来把 token_embedding.onnx 的嵌入表直接 mmap（见 [MingEngine]）。
+ * 所以几百 MB 的模型也只读几 KB。用来把模型里的嵌入表直接 mmap（见 [QInt8Rows]、[M5Engine]）。
  *
  * 只用 RandomAccessFile / FileChannel.map，Android 与桌面 JVM 都支持。
  */
@@ -17,7 +17,19 @@ object OnnxRawTensor {
     class Loc(val name: String, val dataType: Int, val dims: LongArray, val offset: Long, val length: Long)
 
     const val FLOAT = 1
+    const val INT8 = 3
     const val FLOAT16 = 10
+
+    /** IEEE 半精度 → float（与 ORT 的 Cast 逐位一致） */
+    fun f16ToF32(h0: Short): Float {
+        val h = h0.toInt() and 0xFFFF; val sign = (h and 0x8000) shl 16; val e = (h ushr 10) and 0x1F; val m = h and 0x3FF
+        val bits = when {
+            e == 0 -> if (m == 0) sign else { var mm = m; var ee = -14; while (mm and 0x400 == 0) { mm = mm shl 1; ee-- }; sign or ((ee + 127) shl 23) or ((mm and 0x3FF) shl 13) }
+            e == 0x1F -> sign or 0x7F800000 or (m shl 13)
+            else -> sign or ((e - 15 + 127) shl 23) or (m shl 13)
+        }
+        return java.lang.Float.intBitsToFloat(bits)
+    }
 
     private class Reader(private val f: RandomAccessFile) {
         val size = f.length()
@@ -105,30 +117,35 @@ object OnnxRawTensor {
 }
 
 /**
- * fp16 嵌入表 [rows, dim] 的 mmap 视图，按 token id 取行并转成 float32（与 ONNX 图里 Gather→Cast 逐位一致）。
- * 取代每段临时打开 token_embedding 会话（那样每段约 0.9 s，且瞬时多占约 520 MiB：模型字节 + 张量副本）。
+ * 逐行 int8 量化的嵌入表 [rows, dim] 的 mmap 视图：行 i = q[i, :] · scale[i]。
+ * M5 Lite 的音频嵌入（depth_frame.onnx 里的 `audio_embeddings.weight__qint8` + fp16 `__scale16`）用它，
+ * 不开 ORT 会话也不把整张表读进内存，只有用到的行才进常驻内存。
  */
-class MmapEmbedding(file: File, tensorName: String? = null) {
+class QInt8Rows(file: File, qName: String, scaleName: String) {
     val rows: Int
     val dim: Int
-    private val buf: MappedByteBuffer
+    private val q: MappedByteBuffer
+    private val sc: MappedByteBuffer
+    private val scaleF16: Boolean
 
     init {
-        val loc = OnnxRawTensor.find(file, tensorName)
-        require(loc.dataType == OnnxRawTensor.FLOAT16 && loc.dims.size == 2) { "嵌入表应为 fp16 二维，实为 type=${loc.dataType} dims=${loc.dims.toList()}" }
-        rows = loc.dims[0].toInt(); dim = loc.dims[1].toInt()
-        require(loc.length == rows.toLong() * dim * 2) { "嵌入表长度 ${loc.length} 与形状不符" }
-        buf = OnnxRawTensor.map(file, loc)
+        val lq = OnnxRawTensor.find(file, qName)
+        val ls = OnnxRawTensor.find(file, scaleName)
+        require(lq.dataType == OnnxRawTensor.INT8 && lq.dims.size == 2) { "$qName 应为 int8 二维，实为 type=${lq.dataType} dims=${lq.dims.toList()}" }
+        rows = lq.dims[0].toInt(); dim = lq.dims[1].toInt()
+        require(lq.length == rows.toLong() * dim) { "$qName 长度 ${lq.length} 与形状不符" }
+        scaleF16 = ls.dataType == OnnxRawTensor.FLOAT16
+        require(scaleF16 || ls.dataType == OnnxRawTensor.FLOAT) { "$scaleName 应为 fp16 / fp32，实为 type=${ls.dataType}" }
+        require(ls.length == rows.toLong() * (if (scaleF16) 2 else 4)) { "$scaleName 长度 ${ls.length} 与行数 $rows 不符" }
+        q = OnnxRawTensor.map(file, lq); sc = OnnxRawTensor.map(file, ls)
     }
 
-    /** ids → [ids.size * dim]（行优先） */
-    fun lookup(ids: IntArray): FloatArray {
-        val out = FloatArray(ids.size * dim)
-        for ((i, id) in ids.withIndex()) {
-            require(id in 0 until rows) { "token id 越界：$id" }
-            val base = id.toLong() * dim * 2
-            for (k in 0 until dim) out[i * dim + k] = OnnxDequant.f16ToF32(buf.getShort((base + 2L * k).toInt()))
-        }
-        return out
+    fun scale(row: Int): Float = if (scaleF16) OnnxRawTensor.f16ToF32(sc.getShort(row * 2)) else sc.getFloat(row * 4)
+
+    /** out[off until off+dim] += 行 [row] */
+    fun addRow(row: Int, out: FloatArray, off: Int) {
+        require(row in 0 until rows) { "行号越界：$row" }
+        val s = scale(row); val base = row * dim
+        for (k in 0 until dim) out[off + k] += q.get(base + k) * s
     }
 }

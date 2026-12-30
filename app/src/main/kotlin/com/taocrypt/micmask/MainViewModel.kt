@@ -30,10 +30,11 @@ data class TtsUi(
     val lastSeed: Long = -1L,
     /** 上一次合成里直接复用缓存的段数 */
     val lastCacheHits: Int = 0,
-    /** Ming-3.0-tts 离线模型（实验）是否下齐、占用字节 */
-    val mingReady: Boolean = false,
-    val mingBytes: Long = 0L,
-    /** 合成后端：gsv / ming / remote（[TtsHub]） */
+    /** M5-TTS Lite 离线模型（实验）是否下齐、占用字节；旧版 Ming 模型残留的字节（>0 时显示删除入口） */
+    val m5Ready: Boolean = false,
+    val m5Bytes: Long = 0L,
+    val legacyMingBytes: Long = 0L,
+    /** 合成后端：gsv / m5 / remote（[TtsHub]） */
     val backend: String = "gsv",
     val remote: TtsRemoteConfig = TtsRemoteConfig(),
     /** 本机 HTTP 接口：开关、端口、是否允许局域网、令牌 */
@@ -44,12 +45,12 @@ data class TtsUi(
     /** 最近一次自测报告（给人看） */
     val selfTest: String = "",
     val selfTestRunning: Boolean = false,
-    /** Ming 音色：列表、当前、建音色模型是否就绪、建音色进行中的提示 */
-    val mingVoices: List<String> = listOf("lingguang"),
-    val mingVoice: String = "lingguang",
-    val mingCloneReady: Boolean = false,
-    val mingCloneBusy: String = "",
-    val mingNpu: Boolean = false,
+    /** M5 音色：列表、当前、建音色模型（编码器）是否就绪、建音色进行中的提示；codec 并行 */
+    val m5Voices: List<String> = listOf(M5Voices.BUILTIN),
+    val m5Voice: String = M5Voices.BUILTIN,
+    val m5CloneReady: Boolean = false,
+    val m5CloneBusy: String = "",
+    val m5Parallel: Boolean = true,
     /** 基准模式（debug / bench 包）：线程数、进行中、摘要 */
     val benchThreads: Int = 4,
     val benchRunning: Boolean = false,
@@ -73,7 +74,7 @@ data class TtsUi(
     val gsvVoices: List<GsvVoices.Entry> = emptyList(),
     val gsvVoiceModels: Boolean = false,
     val gsvVoiceBusy: String = "",
-    /** 新建音色对话框里的参考片段（GSV / Ming 共用）；录音中 [refRecMs] ≥ 0，电平 0..1 */
+    /** 新建音色对话框里的参考片段（GSV / M5 共用）；录音中 [refRecMs] ≥ 0，电平 0..1 */
     val refClip: GsvVoices.Clip? = null,
     val refRecMs: Long = -1L,
     val refRecLevel: Float = 0f,
@@ -761,6 +762,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             repos = loadRepos(ctx), repoUrl = loadRepos(ctx).firstOrNull { it.on }?.url ?: DEFAULT_REPO)
         refreshVoices()
         migrateRoutingOnce()
+        // Ming 后端已移除（2026-12-30）：存的 ttsBackend=ming 改回 gsv，删 Ming 专用键
+        runCatching { TtsHub.migratePrefs(ctx) }
         runCatching { restoreLiveFloat() }
         runCatching { restoreKxMixer() }
         // 旧的独立悬浮球（FloatingPlayService）已并入变声悬浮窗：升级后若还开着就关掉
@@ -778,13 +781,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ttsTopP = prefs.getFloat("ttsTopP", 1.0f),
             ttsRepetition = prefs.getFloat("ttsRepetition", 1.35f),
             ts = TtsUi(seedLocked = prefs.getBoolean("ttsSeedLocked", false), seed = prefs.getLong("ttsSeed", -1L),
-                backend = prefs.getString("ttsBackend", TtsHub.GSV) ?: TtsHub.GSV,
+                backend = TtsHub.normalizeBackend(prefs.getString("ttsBackend", TtsHub.GSV)),
                 remote = TtsRemoteConfig.fromJson(prefs.getString("ttsRemote", null)),
                 httpOn = prefs.getBoolean("ttsHttpOn", false), httpPort = prefs.getInt("ttsHttpPort", TtsHttpServer.DEFAULT_PORT),
                 httpLan = prefs.getBoolean("ttsHttpLan", false), httpToken = prefs.getString("ttsHttpToken", "") ?: "",
-                mingVoice = prefs.getString("ttsMingVoice", MingVoices.BUILTIN) ?: MingVoices.BUILTIN,
+                m5Voice = prefs.getString("ttsM5Voice", M5Voices.BUILTIN) ?: M5Voices.BUILTIN,
                 gsvVoice = prefs.getString("ttsGsvVoice", "") ?: "",
-                mingNpu = prefs.getBoolean("ttsMingNpu", false),
+                m5Parallel = prefs.getBoolean("ttsM5Parallel", true),
                 leadChunk = prefs.getBoolean("ttsLeadChunk", true), streamPlay = prefs.getBoolean("ttsStreamPlay", true),
                 gsvStream = prefs.getBoolean("ttsGsvStream", false), holdStart = prefs.getBoolean("ttsHoldStart", true),
                 cut = TtsText.Cut.of(prefs.getString("ttsCut", null)).id, pauseMs = prefs.getInt("ttsPauseMs", TtsText.PAUSE_MS)),
@@ -841,7 +844,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { runCatching { ModelStore.cleanupSentenceOnce(ctx) }.onFailure { L.e("升级清理句级模型", it) } }
         loopTestIfRequested()
         ttsAutoRunIfRequested()
-        if (MingBench.requested(ctx)) viewModelScope.launch(Dispatchers.Default) { MingBench.run(ctx) }
         viewModelScope.launch {
             recorder.state.collect { r ->
                 _state.value = _state.value.copy(
@@ -5918,6 +5920,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Regex("^ref_[\\w]+\\.(refbin|txt)$").matches(n) -> "ref/$n"
             else -> null
         }
+        // M5 Lite 包（micmask-m5-lite-model.zip / micmask-m5-encoder-model.zip，文件在 m5/ 下）或平铺的 M5 专有文件 → M5 模型目录
+        val m5Dir = M5AssetStore.dir(ctx)
+        fun m5Target(path: String): String? {
+            val n = path.substringAfterLast('/')
+            val inM5 = path.split('/').dropLast(1).any { it.equals("m5", true) }
+            return if ((inM5 && n in M5AssetStore.IMPORT_NAMES) || n in M5AssetStore.UNIQUE_NAMES) n else null
+        }
         class Pending(val rel: String, val tmp: File, val dst: File, val sha: String)
         viewModelScope.launch {
             _state.value = _state.value.copy(importing = true, importDone = 0, importTotal = names.size + 5, importName = tr("正在读取…"))
@@ -5928,12 +5937,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val dir = TtsAssetStore.dir(ctx)
                     val pending = ArrayList<Pending>()
                     val sums = HashMap<String, String>()
-                    fun save(rel: String, input: java.io.InputStream) {
+                    fun save(rel: String, input: java.io.InputStream, base: File = dir) {
                         _state.value = _state.value.copy(importName = rel)
-                        val dst = File(dir, rel).also { it.parentFile?.mkdirs() }
+                        val dst = File(base, rel).also { it.parentFile?.mkdirs() }
                         val tmp = File(dst.path + ".part")
                         val sha = tmp.outputStream().use { micmask.core.PackCheck.copyHashing(input, it) }
-                        pending.removeAll { p -> (p.rel == rel).also { if (it) p.tmp.delete() } }
+                        pending.removeAll { p -> (p.dst == dst).also { if (it) p.tmp.delete() } }
                         pending += Pending(rel, tmp, dst, sha)
                         _state.value = _state.value.copy(importDone = pending.size)
                     }
@@ -5945,13 +5954,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                     while (true) { val e = z.nextEntry ?: break
                                         if (e.isDirectory) continue
                                         val n = e.name.substringAfterLast('/')
-                                        if (micmask.core.PackCheck.isManifest(n)) {
+                                        val m5 = m5Target(e.name)
+                                        if (m5 != null) save(m5, z, m5Dir)
+                                        else if (micmask.core.PackCheck.isManifest(n)) {
                                             sums.putAll(micmask.core.PackCheck.parse(n, String(z.readBytes().let { if (it.size > 1 shl 20) it.copyOf(1 shl 20) else it }, Charsets.UTF_8)))
                                         } else target(n)?.let { save(it, z) } }
                                 }
                             }
                         } else if (micmask.core.PackCheck.isManifest(base)) {
                             ctx.contentResolver.openInputStream(u)!!.use { sums.putAll(micmask.core.PackCheck.parse(base, String(it.readBytes(), Charsets.UTF_8))) }
+                        } else if (m5Target(base) != null) {
+                            ctx.contentResolver.openInputStream(u)!!.use { save(base, it, m5Dir) }
                         } else target(base)?.let { rel -> ctx.contentResolver.openInputStream(u)!!.use { save(rel, it) } }
                             ?: L.w("TTS 导入跳过：$base")
                     }
@@ -6866,23 +6879,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (e in refs) e else (refs.firstOrNull() ?: "calm")
             },
         )
-        refreshMing()
+        refreshM5()
         refreshGsvVoices()
         val assetsOk = TtsAssetStore.assetsReady(ctx)
         L.i("refreshTtsModels ready=${st.ready} assets=$assetsOk refs=$refs " +
             "missing=${st.missing} 总模型 ${"%.1f".format(st.totalMb)} MB")
     }
 
-    fun refreshMing() {
-        val voices = runCatching { MingVoices.list(ctx).map { it.name } }.getOrDefault(listOf(MingVoices.BUILTIN))
-        _state.value = _state.value.copy(ts = _state.value.ts.copy(mingReady = MingAssetStore.ready(ctx), mingBytes = MingAssetStore.bytes(ctx),
-            mingVoices = voices, mingCloneReady = MingAssetStore.cloneReady(ctx),
-            mingVoice = _state.value.ts.mingVoice.takeIf { it in voices } ?: MingVoices.BUILTIN))
+    fun refreshM5() {
+        val voices = runCatching { M5Voices.list(ctx).map { it.name } }.getOrDefault(listOf(M5Voices.BUILTIN))
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(m5Ready = M5AssetStore.ready(ctx), m5Bytes = M5AssetStore.bytes(ctx),
+            m5Voices = voices, m5CloneReady = M5AssetStore.cloneReady(ctx), legacyMingBytes = M5AssetStore.legacyMingBytes(ctx),
+            m5Voice = _state.value.ts.m5Voice.takeIf { it in voices } ?: M5Voices.BUILTIN))
     }
 
     fun setBenchThreads(n: Int) { _state.value = _state.value.copy(ts = _state.value.ts.copy(benchThreads = n.coerceIn(1, 8))) }
 
-    /** 基准模式：GSV / Ming（建音色后）/ Ming+NPU，各语料 1 次预热 + 3 次取中位数 */
+    /** 基准模式：GSV（整段 / 段内流式）与 M5（建音色后，并行 / 串行 codec），各语料 1 次预热 + 3 次取中位数 */
     fun runTtsBench() {
         val t = _state.value.ts
         if (t.benchRunning || t.selfTestRunning || _state.value.ttsBusy) return
@@ -6892,7 +6905,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 TtsBench.run(ctx, ttsOpts(), t.benchThreads) { line -> _state.value = _state.value.copy(ts = _state.value.ts.copy(bench = line)) }
             }.getOrElse { L.e("TTS 基准失败", it); tr("基准失败：{0}", it.message) }
             _state.value = _state.value.copy(ts = _state.value.ts.copy(benchRunning = false, bench = rep))
-            withContext(Dispatchers.Main) { refreshMing() }
+            withContext(Dispatchers.Main) { refreshM5() }
         }
     }
 
@@ -6904,47 +6917,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }.start()
     }
 
-    fun setMingNpu(v: Boolean) {
-        prefs.edit().putBoolean("ttsMingNpu", v).apply()
-        _state.value = _state.value.copy(ts = _state.value.ts.copy(mingNpu = v))
-        if (v) MingNpu.unavailable(ctx)?.let { _state.value = _state.value.copy(toast = it) }
+    fun setM5Parallel(v: Boolean) {
+        prefs.edit().putBoolean("ttsM5Parallel", v).apply()
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(m5Parallel = v))
     }
 
-    fun setMingVoice(name: String) {
-        prefs.edit().putString("ttsMingVoice", name).apply()
-        _state.value = _state.value.copy(ts = _state.value.ts.copy(mingVoice = name))
+    fun setM5Voice(name: String) {
+        prefs.edit().putString("ttsM5Voice", name).apply()
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(m5Voice = name))
     }
 
-    /** 下载建音色要的模型（audio_encoder 约 494 MB + speaker_projection + 声纹模型） */
-    fun downloadMingClone() {
+    /** 下载建音色要的模型（官方 codec_encoder 约 182 MiB） */
+    fun downloadM5Clone() {
         if (_state.value.dlId != null) return
-        _state.value = _state.value.copy(dlId = "ming_clone", dlProgress = 0f, dlName = tr("测速选镜像…"))
-        com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("Ming 建音色模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS)
+        _state.value = _state.value.copy(dlId = "m5_clone", dlProgress = 0f, dlName = tr("测速选镜像…"))
+        com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("M5 建音色模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS)
         viewModelScope.launch {
             val r = try { withContext(Dispatchers.IO) {
-                runCatching { MingAssetStore.downloadClone(ctx) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
+                runCatching { M5AssetStore.downloadClone(ctx) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
             } } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
             _state.value = _state.value.copy(dlId = null, dlName = "",
-                toast = r.fold({ tr("建音色模型已就绪") }, { L.e("Ming 建音色模型下载失败", it); tr("下载失败：{0}", it.message) }))
-            refreshMing()
+                toast = r.fold({ tr("建音色模型已就绪") }, { L.e("M5 建音色模型下载失败", it); tr("下载失败：{0}", it.message) }))
+            refreshM5()
         }
     }
 
-    fun createMingVoice(uri: Uri, name: String, refText: String) {
-        if (_state.value.ts.mingCloneBusy.isNotEmpty() || _state.value.ttsBusy) return
-        _state.value = _state.value.copy(ts = _state.value.ts.copy(mingCloneBusy = tr("准备…")))
+    fun createM5Voice(uri: Uri, name: String, refText: String) {
+        if (_state.value.ts.m5CloneBusy.isNotEmpty() || _state.value.ttsBusy) return
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(m5CloneBusy = tr("准备…")))
         viewModelScope.launch(Dispatchers.Default) {
-            val r = runCatching { MingVoices.create(ctx, uri, name, refText) { msg -> _state.value = _state.value.copy(ts = _state.value.ts.copy(mingCloneBusy = msg)) } }
+            val r = runCatching { M5Voices.create(ctx, uri, name, refText) { msg -> _state.value = _state.value.copy(ts = _state.value.ts.copy(m5CloneBusy = msg)) } }
             TtsHub.cache.clear()
-            _state.value = _state.value.copy(ts = _state.value.ts.copy(mingCloneBusy = ""),
-                toast = r.fold({ tr("音色「{0}」已建好", it) }, { L.e("Ming 建音色失败", it); tr("建音色失败：{0}", it.message) }))
-            r.getOrNull()?.let { withContext(Dispatchers.Main) { refreshMing(); setMingVoice(it) } }
+            _state.value = _state.value.copy(ts = _state.value.ts.copy(m5CloneBusy = ""),
+                toast = r.fold({ tr("音色「{0}」已建好", it) }, { L.e("M5 建音色失败", it); tr("建音色失败：{0}", it.message) }))
+            r.getOrNull()?.let { withContext(Dispatchers.Main) { refreshM5(); setM5Voice(it) } }
             // 参考片段来自新建音色对话框（tts_ref 里的临时文件）：用完删掉
             if (uri.scheme == "file") withContext(Dispatchers.Main) { if (_state.value.ts.refClip?.file?.path == uri.path) discardRefClip() else GsvVoices.dropClip(uri.path?.let { File(it) }) }
         }
     }
 
-    fun createMingVoice(clip: File, name: String, refText: String) = createMingVoice(Uri.fromFile(clip), name, refText)
+    fun createM5Voice(clip: File, name: String, refText: String) = createM5Voice(Uri.fromFile(clip), name, refText)
 
     // ---------------------------------------------------------------- GSV 自定义音色（路线 11 / 24）
 
@@ -6962,7 +6974,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         L.i("TTS GSV 音色 -> ${id.ifEmpty { "内置" }}")
     }
 
-    /** 音色显示名：内置语气 → 「高兴」等；u:<id> → 自定义音色名；Ming / 其它原样 */
+    /** 音色显示名：内置语气 → 「高兴」等；u:<id> → 自定义音色名；M5 / 其它原样 */
     fun gsvVoiceLabel(key: String): String = when {
         GsvVoices.isKey(key) -> _state.value.ts.gsvVoices.firstOrNull { it.key == key }?.name ?: tr("已删除的音色")
         else -> RefFeatureStore.LABELS[key]?.let { tr(it) } ?: key
@@ -6997,7 +7009,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshGsvVoices(); refreshTtsModels()
     }
 
-    // ---- 新建音色的参考片段：选文件或在 App 里录（GSV / Ming 共用） ----
+    // ---- 新建音色的参考片段：选文件或在 App 里录（GSV / M5 共用） ----
     private val refRecorder by lazy { Recorder(ctx) }
     private var refRecJob: kotlinx.coroutines.Job? = null
 
@@ -7052,36 +7064,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = null, refRecMs = -1L, refRecLevel = 0f))
     }
 
-    fun deleteMingVoice(name: String) {
-        MingVoices.delete(ctx, name); TtsHub.cache.clear()
-        if (_state.value.ts.mingVoice == name) setMingVoice(MingVoices.BUILTIN)
-        refreshMing()
+    fun deleteM5Voice(name: String) {
+        M5Voices.delete(ctx, name); TtsHub.cache.clear()
+        if (_state.value.ts.m5Voice == name) setM5Voice(M5Voices.BUILTIN)
+        refreshM5()
     }
 
-    /** 下载 Ming-3.0-tts-0.5B 离线模型（约 1.04 GB）：先测速给镜像排序，只下缺的，sha256 校验 */
-    fun downloadMing() {
+    /** 下载 M5-TTS Lite 离线模型（约 353 MiB）：先测速给镜像排序，只下缺的，sha256 校验 */
+    fun downloadM5() {
         if (_state.value.dlId != null) return
-        _state.value = _state.value.copy(dlId = "ming", dlProgress = 0f, dlName = tr("测速选镜像…"))
-        com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("Ming 离线模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS)
+        _state.value = _state.value.copy(dlId = "m5", dlProgress = 0f, dlName = tr("测速选镜像…"))
+        com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("M5 离线模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS)
         viewModelScope.launch {
             val r = try { withContext(Dispatchers.IO) {
-                runCatching { MingAssetStore.download(ctx) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
+                runCatching { M5AssetStore.download(ctx) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
             } } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
             _state.value = _state.value.copy(dlId = null, dlName = "",
-                toast = r.fold({ tr("Ming 离线模型已就绪") }, { L.e("Ming 下载失败", it); tr("Ming 下载失败：{0}", it.message) + dlFailNote(it, com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS) }))
-            refreshMing()
+                toast = r.fold({ tr("M5 离线模型已就绪") }, { L.e("M5 下载失败", it); tr("M5 下载失败：{0}", it.message) + dlFailNote(it, com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS) }))
+            refreshM5()
         }
     }
 
-    fun deleteMing() {
-        if (_state.value.dlId == "ming") return
+    fun deleteM5() {
+        if (_state.value.dlId == "m5" || _state.value.dlId == "m5_clone") return
         viewModelScope.launch(Dispatchers.IO) {
             TtsHub.release()
-            val b = MingAssetStore.delete(ctx)
-            L.i("UI 删除 Ming 模型 ${b / 1048576}MB")
+            val b = M5AssetStore.delete(ctx)
+            L.i("UI 删除 M5 模型 ${b / 1048576}MB")
             withContext(Dispatchers.Main) {
-                refreshMing()
-                _state.value = _state.value.copy(toast = tr("已删除 Ming 离线模型，释放 {0} MB", "%.0f".format(b / 1048576.0)))
+                refreshM5()
+                _state.value = _state.value.copy(toast = tr("已删除 M5 离线模型，释放 {0} MB", "%.0f".format(b / 1048576.0)))
+            }
+        }
+    }
+
+    /** 删除旧版 Ming 离线模型残留（Ming 后端已移除） */
+    fun deleteLegacyMing() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val b = M5AssetStore.deleteLegacyMing(ctx)
+            L.i("UI 删除旧版 Ming 模型 ${b / 1048576}MB")
+            withContext(Dispatchers.Main) {
+                refreshM5()
+                _state.value = _state.value.copy(toast = tr("已删除旧版 Ming 模型，释放 {0} MB", "%.0f".format(b / 1048576.0)))
             }
         }
     }
@@ -7095,7 +7119,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- TTS 后端 / 外部接口
     fun setTtsBackend(id: String) {
-        if (id !in listOf(TtsHub.GSV, TtsHub.MING, TtsHub.REMOTE) || _state.value.ttsBusy) return
+        if (id !in TtsHub.BACKENDS || _state.value.ttsBusy) return
         prefs.edit().putString("ttsBackend", id).apply()
         _state.value = _state.value.copy(ts = _state.value.ts.copy(backend = id))
         L.i("TTS 后端 -> $id")
@@ -7316,7 +7340,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return TtsHub.Opts(
             backend = s.ts.backend, voice = s.ttsEmotion, gsvVoice = s.ts.gsvVoice, seedLocked = s.ts.seedLocked, seed = s.ts.seed,
             temperature = s.ttsTemperature, topK = s.ttsTopK, topP = s.ttsTopP, repetition = s.ttsRepetition,
-            remote = s.ts.remote, mingVoice = s.ts.mingVoice, mingNpu = s.ts.mingNpu,
+            remote = s.ts.remote, m5Voice = s.ts.m5Voice, m5Parallel = s.ts.m5Parallel,
             leadChunk = s.ts.leadChunk, cut = TtsText.Cut.of(s.ts.cut), pauseMs = s.ts.pauseMs,
             gsvStream = BuildConfig.DEBUG && s.ts.gsvStream, gsvStreamParallel = prefs.getBoolean("ttsGsvStreamPar", true),
             gsvStreamFirst = prefs.getInt("ttsGsvStreamFirst", TtsHub.GSV_STREAM_FIRST),
@@ -7338,7 +7362,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun reuseTtsHistory(e: TtsHistory.Entry) {
         val s = _state.value
         if (s.ttsBusy) return
-        if (e.backend in listOf(TtsHub.GSV, TtsHub.MING, TtsHub.REMOTE) && e.backend != s.ts.backend) setTtsBackend(e.backend)
+        if (e.backend in TtsHub.BACKENDS && e.backend != s.ts.backend) setTtsBackend(e.backend)
         var note = ""
         when (e.backend) {
             TtsHub.GSV -> when {
@@ -7347,7 +7371,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 e.voice in _state.value.ttsRefsReady -> { setGsvVoice(""); setTtsEmotion(e.voice) }
                 else -> note = tr("（语气 {0} 不可用，保持当前）", e.voice)
             }
-            TtsHub.MING -> if (e.voice in _state.value.ts.mingVoices) setMingVoice(e.voice) else note = tr("（音色 {0} 已不在，保持当前）", e.voice)
+            TtsHub.M5 -> if (e.voice in _state.value.ts.m5Voices) setM5Voice(e.voice) else note = tr("（音色 {0} 已不在，保持当前）", e.voice)
         }
         val cut = TtsText.Cut.of(e.cut).id
         val ed = prefs.edit().putFloat("ttsTemperature", e.temperature).putInt("ttsTopK", e.topK).putFloat("ttsTopP", e.topP)
@@ -7538,7 +7562,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // C2-21：收进生成历史（失败不影响合成结果）
         runCatching {
             val o = ttsOpts().copy(voice = emo)
-            val voice = when (r.backend.substringBefore(':')) { TtsHub.GSV -> TtsHub.gsvKey(ctx, o); TtsHub.MING -> o.mingVoice; else -> "-" }
+            val voice = when (r.backend.substringBefore(':')) { TtsHub.GSV -> TtsHub.gsvKey(ctx, o); TtsHub.M5 -> o.m5Voice; else -> "-" }
             TtsHistory.add(ctx, f, TtsHistory.Entry(
                 id = f.nameWithoutExtension + "_" + (System.nanoTime() % 100000), time = System.currentTimeMillis(), text = text,
                 backend = r.backend.substringBefore(':'), voice = voice, seed = r.baseSeed,

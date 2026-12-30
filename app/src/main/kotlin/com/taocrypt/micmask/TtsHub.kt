@@ -6,12 +6,35 @@ import android.content.Context
  * 进程内唯一的 TTS 编排：后端选择与按需加载、规范化、切句、停顿、种子、短句缓存。
  * TTS 页（MainViewModel）、系统 TTS 引擎（MicMaskTtsService）和本机 HTTP 接口（TtsHttpServer）共用，同一时间只跑一个合成。
  *
- * 后端 id：gsv（端侧 GPT-SoVITS）、ming（端侧 Ming-3.0-tts，实验）、remote（用户自己的服务）。
+ * 后端 id：gsv（端侧 GPT-SoVITS，默认）、m5（端侧 M5-TTS Lite，实验）、remote（用户自己的服务）。
+ * 2026-12-30 起不再有 ming：旧配置里存的 "ming" 读出来按 gsv（[normalizeBackend]），Ming 代码留在 archive/tts-ming 分支。
  * 选项从主配置读（[Opts.fromPrefs]），与 TTS 页的设置是同一份。
  */
 object TtsHub {
     const val GSV = "gsv"
-    const val MING = "ming"
+    const val M5 = "m5"
+    /** 已移除的后端（旧配置迁移用） */
+    private const val LEGACY_MING = "ming"
+    val BACKENDS = listOf(GSV, M5, REMOTE)
+
+    /** 不认识的后端 id（含已移除的 ming）→ gsv */
+    fun normalizeBackend(id: String?): String = if (id != null && id in BACKENDS) id else GSV
+
+    /**
+     * 旧配置迁移（MainViewModel 启动、系统 TTS / 本机接口读配置时都会调）：存的是 ming 时改回 gsv，并删掉 Ming 专用的键。
+     * 返回 true = 改过。
+     */
+    fun migratePrefs(ctx: Context): Boolean {
+        val p = Prefs.main(ctx)
+        val b = p.getString("ttsBackend", null)
+        val stale = p.contains("ttsMingVoice") || p.contains("ttsMingNpu")
+        if (b == LEGACY_MING || (b != null && b !in BACKENDS) || stale) {
+            p.edit().apply { if (b != null && b !in BACKENDS) putString("ttsBackend", GSV) }.remove("ttsMingVoice").remove("ttsMingNpu").apply()
+            if (b == LEGACY_MING) L.i("TTS 后端 ming 已移除，改用 gsv")
+            return b != null && b !in BACKENDS
+        }
+        return false
+    }
     const val REMOTE = "remote"
     /**
      * GSV 段内流式的首块 token 数（15 × 40 ms = 0.6 s 音频）。沙盒拼接质量：15 / 25 token 块的接缝在种子间自然差异以内，
@@ -34,10 +57,10 @@ object TtsHub {
         val topP: Float = 1.0f,
         val repetition: Float = 1.35f,
         val remote: TtsRemoteConfig = TtsRemoteConfig(),
-        /** Ming 音色名（[MingVoices]） */
-        val mingVoice: String = MingVoices.BUILTIN,
-        /** Ming 的 flow_head 走骁龙 NPU（实验） */
-        val mingNpu: Boolean = false,
+        /** M5 音色名（[M5Voices]） */
+        val m5Voice: String = M5Voices.BUILTIN,
+        /** M5 的 codec 在单独线程解码、与自回归并行（多核真机应更快；输出相同） */
+        val m5Parallel: Boolean = true,
         /** GSV 首段切短先出（[TtsText.leadSplit]），首块更快 */
         val leadChunk: Boolean = true,
         /** 切句方式（C2-20）与段间停顿 */
@@ -65,17 +88,18 @@ object TtsHub {
 
         companion object {
             fun fromPrefs(ctx: Context): Opts {
+                migratePrefs(ctx)
                 val p = Prefs.main(ctx)
                 return Opts(
-                    backend = p.getString("ttsBackend", GSV) ?: GSV,
+                    backend = normalizeBackend(p.getString("ttsBackend", GSV)),
                     voice = p.getString("ttsEmotion", "calm") ?: "calm",
                     gsvVoice = p.getString("ttsGsvVoice", "") ?: "",
                     seedLocked = p.getBoolean("ttsSeedLocked", false), seed = p.getLong("ttsSeed", -1L),
                     temperature = p.getFloat("ttsTemperature", 1.0f), topK = p.getInt("ttsTopK", 15),
                     topP = p.getFloat("ttsTopP", 1.0f), repetition = p.getFloat("ttsRepetition", 1.35f),
                     remote = TtsRemoteConfig.fromJson(p.getString("ttsRemote", null)),
-                    mingVoice = p.getString("ttsMingVoice", MingVoices.BUILTIN) ?: MingVoices.BUILTIN,
-                    mingNpu = p.getBoolean("ttsMingNpu", false),
+                    m5Voice = p.getString("ttsM5Voice", M5Voices.BUILTIN) ?: M5Voices.BUILTIN,
+                    m5Parallel = p.getBoolean("ttsM5Parallel", true),
                     leadChunk = p.getBoolean("ttsLeadChunk", true),
                     cut = TtsText.Cut.of(p.getString("ttsCut", null)), pauseMs = p.getInt("ttsPauseMs", TtsText.PAUSE_MS),
                     gsvStream = BuildConfig.DEBUG && p.getBoolean("ttsGsvStream", false), gsvStreamParallel = p.getBoolean("ttsGsvStreamPar", true),
@@ -148,12 +172,12 @@ object TtsHub {
     @Volatile var busy = false; private set
 
     private fun keyOf(o: Opts) = when (o.backend) {
-        REMOTE -> REMOTE + o.remote.toJson(); MING -> MING + (if (o.mingNpu) ":npu" else "")
+        REMOTE -> REMOTE + o.remote.toJson(); M5 -> M5 + (if (o.m5Parallel) ":par" else "")
         GSV -> GSV + ":ar" + o.gsvArThreads; else -> o.backend
     }
 
     private fun create(ctx: Context, o: Opts): TtsBackend = when (o.backend) {
-        MING -> MingBackend(ctx, o.mingNpu)
+        M5 -> M5Backend(ctx, o.m5Parallel)
         REMOTE -> RemoteBackend(o.remote)
         else -> {
             // 系统 TTS / 本机接口可能在 TTS 页打开前就用到：先补齐随 APK 的中文文本前端资源
@@ -179,7 +203,7 @@ object TtsHub {
 
     /** 后端能不能用（不加载），不能用时返回给人看的原因 */
     fun unavailable(ctx: Context, o: Opts): String? = when (o.backend) {
-        MING -> if (MingAssetStore.ready(ctx)) null else tr("Ming 离线模型还没下载")
+        M5 -> if (M5AssetStore.ready(ctx)) null else tr("M5 离线模型还没下载")
         REMOTE -> if (o.remote.usable) null else tr("远程合成还没填服务地址")
         else -> when {
             !TtsAssetStore.status(ctx).ready -> tr("合成模型未就绪")
@@ -223,7 +247,7 @@ object TtsHub {
             progress?.on(tr("读取参考特征…"), 0.1f, 0)
             gsvRef(ctx, gKey) ?: error(if (GsvVoices.isKey(gKey)) tr("读取音色失败：{0}", GsvVoices.idOf(gKey)) else tr("读取参考特征失败：ref_{0}.refbin", gKey))
         }
-        // 含汉字就做数字规范化（只改数字、单位、日期，英文原样）：Ming 直接读阿拉伯数字会念错（沙盒实测「2026年12月27日」读成乱码）
+        // 含汉字就做数字规范化（只改数字、单位、日期，英文原样）：端侧模型直接读阿拉伯数字容易念错
         val norm = when {
             be.mixedNormalize -> TtsText.normalizeMixed(text)
             be.latinOk && text.none { it in '\u4e00'..'\u9fff' } -> text
@@ -294,7 +318,7 @@ object TtsHub {
             if (step % 10 == 0) L.i("tts> 段 %d/%d 第 %d 步，已用 %.1f 秒".format(k + 1, n, step, (System.currentTimeMillis() - tAr) / 1000f))
             progress?.on(tr("推理中（{0}第 %d 步，%.0f 秒）…", segTag).format(step, (System.currentTimeMillis() - tAr) / 1000f), p, steps + step)
         }
-        fun reqOf(k: Int, seg: TtsText.Segment) = TtsRequest(seg.text, when (o.backend) { GSV -> gKey; MING -> o.mingVoice; else -> "-" }, TtsSeed.forSegment(baseSeed, k),
+        fun reqOf(k: Int, seg: TtsText.Segment) = TtsRequest(seg.text, when (o.backend) { GSV -> gKey; M5 -> o.m5Voice; else -> "-" }, TtsSeed.forSegment(baseSeed, k),
             o.temperature, o.topK, o.topP, o.repetition, opening = k == 0)
         fun keyOfReq(req: TtsRequest) = req.cacheKey(if (tokenStream) be.id + ":stream" else be.id)
         fun done(k: Int, seg: TtsText.Segment, r: TtsSegmentResult, ck: String) {
@@ -360,7 +384,7 @@ object TtsHub {
             else {
                 progress?.on(tr("推理中（{0}…）", segTag.trimEnd('，')), p0, steps)
                 val onStep = stepFn(k, p0, span, segTag)
-                // 起播等待要在送出第一块之前算好：整段出的后端先合成再送；真流式（Ming、GSV 段内流式）边合成边送，不做等待
+                // 起播等待要在送出第一块之前算好：整段出的后端先合成再送；真流式（M5、GSV 段内流式）边合成边送，不做等待
                 val r = if (onAudio != null && be.chunkStreaming) be.synthesizeStream(req, onStep) { out(it) } else be.synthesize(req, onStep)
                 done(k, seg, r, ck)
                 if (onAudio != null && !be.chunkStreaming) {

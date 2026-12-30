@@ -20,13 +20,14 @@ import java.util.zip.ZipOutputStream
  *
  * 口径与 #40 里 Qwen3-TTS 那组对齐：每个后端 × 每条语料 1 次 warmup（丢弃）+ 3 次测量取中位数，固定种子，
  * ORT CPU、intra-op 线程默认 4（可调）、ALL_OPT。语料同那组的 zh-short（23 字）/ zh-long（159 字）/ en-short；
- * GSV 只测中文，Ming 加英文短句。
+ * GSV 只测中文，M5 加英文短句。
  *
  * 指标：冷加载耗时、总合成时间、RTF、首个可播块（第一段出声的时间；整段生成的后端等于总时间）、各阶段耗时、ms/帧、
  * 每后端单独的峰值 VmHWM（每个后端开始前写 /proc/self/clear_refs 清零，清不掉时如实记为累计值），
  * 每次测量前后的 thermal status 与电量，机型 / SoC / SDK / ORT 版本。
- * Ming 先用内置参考音频 lingguang.wav 在端上建音色（单独记编码耗时与峰值，一次性开销），再用这个音色跑基准；
- * 骁龙且装了 NPU 组件时多跑一组 Ming + NPU，其他机器（天玑等）记跳过原因。
+ * M5 用内置音色（Python 从 lingguang.wav 预算的码，各机器可比）跑「codec 并行」与「串行」两组；装了建音色模型时
+ * 另用 lingguang.wav 在端上建一次音色，单独记编码耗时、峰值和与内置码的一致率（一次性开销，不影响合成组）。
+ * Ming 后端已于 2026-12-30 移出主线（数据见 docs/tts/ming-eval-results.md，代码在 archive/tts-ming 分支）。
  *
  * 结果：<外部目录>/bench/<时间>/bench.json + 每条 WAV（中位那次）；[zip] 再加日志打成一个 zip 供分享。
  */
@@ -68,7 +69,7 @@ object TtsBench {
         .joinToString(" <- ") { t -> t.message?.takeIf { it.isNotBlank() }?.let { "${t.javaClass.simpleName}: $it" } ?: t.javaClass.simpleName }
 
     private fun resetPeak(): Boolean = runCatching { File("/proc/self/clear_refs").writeText("5"); true }.getOrDefault(false)
-    private fun peak() = micmask.core.MingEngine.peakRssMiB()
+    private fun peak() = micmask.core.M5Engine.peakRssMiB()
 
     private fun device(ctx: Context, threads: Int): JSONObject {
         val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
@@ -84,7 +85,7 @@ object TtsBench {
             .put("app", "${ctx.packageName} $ver").put("git", BuildConfig.GIT_HEAD).put("build", BuildConfig.BUILD_STAMP).put("build_type", BuildConfig.BUILD_TYPE)
             .put("threads", threads).put("ep", "CPU").put("opt", "ALL_OPT").put("seed", SEED)
             .put("protocol", "1 warmup + $RUNS measured, median")
-            .put("streaming", "2026-12-30: gsv = serial whole-segment decode (reference, same as adb71eb); gsv_pipe = default: AR of segment n+1 runs while SoVITS decodes segment n (bit-identical output), segments after the lead chunk are re-cut at commas to <= ${TtsText.PIPE_SEG_UNITS} units, start hold <= ${TtsHub.HOLD_CAP_MS} ms; gsv_pipe_ar2 = same with 2 AR threads; hold_start_ms / hold_stall_* = simulated playback that waits for TtsHub's hold hint; stage vits_wait = time the SoVITS thread waited for AR. first_chunk_ms = first streamed PCM chunk (Ming streams, first 6 frames then doubling; GSV synthesizes whole segments, the first segment is split at its first comma into a 6-14 unit lead chunk, so first_chunk_ms = lead chunk done; gsv_stream* = semantic-token streaming with vits_stream.onnx (experimental, off by default in the app; default first block 15 tokens, two threads; gpt-sovits-onnx-rs scheme: first block N tokens + 6 lookahead, adaptive later blocks, 2-token crossfade, 11-frame generator halo, render thread), first_chunk_ms = first PCM chunk handed to the sink); every GSV mode records first_playable_ms (first chunk handed to the player) and stall_count/stall_ms/gapless_start_ms from simulated playback that starts the moment the first chunk arrives; rtf includes streaming overhead")
+            .put("streaming", "2026-12-30: gsv = serial whole-segment decode (reference, same as adb71eb); gsv_pipe = default: AR of segment n+1 runs while SoVITS decodes segment n (bit-identical output), segments after the lead chunk are re-cut at commas to <= ${TtsText.PIPE_SEG_UNITS} units, start hold <= ${TtsHub.HOLD_CAP_MS} ms; gsv_pipe_ar2 = same with 2 AR threads; hold_start_ms / hold_stall_* = simulated playback that waits for TtsHub's hold hint; stage vits_wait = time the SoVITS thread waited for AR. first_chunk_ms = first streamed PCM chunk (M5 streams: first 4 frames then every 4 frames through codec_decoder_cached, 100 ms hold-back; m5 = codec on its own thread in parallel with AR, m5_serial = same thread; GSV synthesizes whole segments, the first segment is split at its first comma into a 6-14 unit lead chunk, so first_chunk_ms = lead chunk done; gsv_stream* = semantic-token streaming with vits_stream.onnx (experimental, off by default in the app; default first block 15 tokens, two threads; gpt-sovits-onnx-rs scheme: first block N tokens + 6 lookahead, adaptive later blocks, 2-token crossfade, 11-frame generator halo, render thread), first_chunk_ms = first PCM chunk handed to the sink); every GSV and M5 mode records first_playable_ms (first chunk handed to the player) and stall_count/stall_ms/gapless_start_ms from simulated playback that starts the moment the first chunk arrives; rtf includes streaming overhead")
     }
 
     // ------------------------------------------------------------------ 统计
@@ -138,7 +139,7 @@ object TtsBench {
     private class Run(val r: TtsHub.Result, val before: JSONObject, val after: JSONObject, val play: Playback? = null) {
         val audioS = r.audio.size.toDouble() / r.sampleRate
         val rtf = if (audioS > 0) r.synthMs / 1000.0 / audioS else 0.0
-        /** 真实首块：流式回调第一次送出音频的时间（Ming 流式；GSV/远程整段出，等于第一段完成）；都没有时用总时间 */
+        /** 真实首块：流式回调第一次送出音频的时间（M5 / GSV 段内流式；GSV 整段 / 远程等于第一段完成）；都没有时用总时间 */
         val first = when { r.firstAudioMs > 0 -> r.firstAudioMs; r.firstSegMs > 0 -> r.firstSegMs; else -> r.synthMs }
     }
 
@@ -181,7 +182,7 @@ object TtsBench {
                 onLine(tr("基准：{0} {1} {2}…", label, c.id, tag))
                 TtsHub.cache.clear()
                 val b = state(ctx)
-                // 走流式回调（Ming 边合成边出块），首块按真实送出时间算；RTF 含流式的 vocoder 额外开销
+                // 走流式回调（M5 / GSV 流式边合成边出块），首块按真实送出时间算；RTF 含流式的额外开销
                 val arrivals = ArrayList<Pair<Long, Int>>()
                 val holds = ArrayList<Pair<Long, Long>>()
                 val tStart = System.currentTimeMillis()
@@ -217,12 +218,12 @@ object TtsBench {
         val ext = ctx.getExternalFilesDir(null) ?: ctx.filesDir
         val outDir = File(ext, "bench/$ts").apply { mkdirs() }
         lastDir = outDir
-        val root = JSONObject().put("kind", "micmask-tts-bench").put("version", 1).put("started", ts).put("device", device(ctx, threads))
+        val root = JSONObject().put("kind", "micmask-tts-bench").put("version", 2).put("started", ts).put("device", device(ctx, threads))
             .put("state_start", state(ctx))
         L.i("===== TTS 基准开始 $ts 线程 $threads =====")
         val sum = StringBuilder()
         val backends = JSONArray()
-        val common = base.copy(seedLocked = true, seed = SEED, mingNpu = false, leadChunk = true, gsvVoice = "")   // GSV 固定用内置音色，结果可比
+        val common = base.copy(seedLocked = true, seed = SEED, leadChunk = true, gsvVoice = "", m5Voice = M5Voices.BUILTIN)   // GSV 固定用内置音色，结果可比
 
         // 1. GSV（只测中文）：两种模式都跑。基线 = 整段解码 + 首句短段（当前默认）；
         //    流式 = 语义 token 流式（实验，有 vits_stream.onnx 才跑），默认配置首块 15 token、两线程；再扫串行与首块 8 / 25（只测短句）
@@ -246,38 +247,37 @@ object TtsBench {
             if (!splitOk) JSONObject().put("backend", label).put("mode", "token_stream").put("skipped", "no ${TtsEngine.STREAM_MODELS.joinToString(" + ")}")
             else runBackend(ctx, label, o, cs, threads, outDir, onLine).put("mode", "token_stream").put("stream", o.gsvStreamConfig()?.describe() ?: ""))
 
-        // 2. Ming：先建音色（一次性开销），再用它跑基准
-        var mingVoice = MingVoices.BUILTIN
+        // 2. M5 Lite：内置音色，codec 并行 / 串行两组
+        backends.put(runBackend(ctx, "m5", common.copy(backend = TtsHub.M5, m5Parallel = true), listOf(ZH_SHORT, ZH_LONG, EN_SHORT), threads, outDir, onLine)
+            .put("voice", M5Voices.BUILTIN).put("codec", "parallel"))
+        backends.put(runBackend(ctx, "m5_serial", common.copy(backend = TtsHub.M5, m5Parallel = false), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine)
+            .put("voice", M5Voices.BUILTIN).put("codec", "serial"))
+
+        // 3. M5 端上建音色（装了编码器才测）：编码耗时、峰值、与 Python 预算码的一致率
         val clone = JSONObject()
         when {
-            !MingAssetStore.ready(ctx) -> clone.put("skipped", tr("Ming 离线模型还没下载"))
-            !MingAssetStore.cloneReady(ctx) -> clone.put("skipped", tr("建音色的模型还没下载"))
-            runCatching { ctx.assets.open("ming_bench/lingguang.wav").close() }.isFailure -> clone.put("skipped", "no lingguang.wav asset")
+            !M5AssetStore.ready(ctx) -> clone.put("skipped", tr("M5 离线模型还没下载"))
+            !M5AssetStore.cloneReady(ctx) -> clone.put("skipped", tr("建音色的模型还没下载"))
+            runCatching { ctx.assets.open("tts_bench/lingguang.wav").close() }.isFailure -> clone.put("skipped", "no lingguang.wav asset")
             else -> runCatching {
-                onLine(tr("基准：Ming 建音色…"))
+                onLine(tr("基准：M5 建音色…"))
                 TtsHub.release(); System.gc()
                 clone.put("peak_reset", resetPeak())
                 val wav = File(ctx.cacheDir, "bench_lingguang.wav")
-                ctx.assets.open("ming_bench/lingguang.wav").use { i -> wav.outputStream().use { i.copyTo(it) } }
+                ctx.assets.open("tts_bench/lingguang.wav").use { i -> wav.outputStream().use { i.copyTo(it) } }
                 val b = state(ctx); val t0 = System.currentTimeMillis()
-                val name = MingVoices.create(ctx, android.net.Uri.fromFile(wav), "bench_lingguang", MingBackend.REF_TEXT_DEFAULT) {}
+                val name = M5Voices.create(ctx, android.net.Uri.fromFile(wav), "bench_lingguang", M5Voices.REF_TEXT_DEFAULT) {}
                 clone.put("encode_ms", System.currentTimeMillis() - t0).put("peak_vmhwm_mib", peak()).put("before", b).put("after", state(ctx))
-                val (mine, _) = MingVoices.load(ctx, name); val (ref, _) = MingVoices.load(ctx, MingVoices.BUILTIN)
-                var d = 0.0; var x = 0.0; var y = 0.0
-                for (i in mine.spk.indices) { d += mine.spk[i] * ref.spk[i]; x += mine.spk[i] * mine.spk[i]; y += ref.spk[i] * ref.spk[i] }
-                clone.put("ref_audio_s", 3.29).put("frames", mine.frames).put("spk_cos_vs_python", (d / Math.sqrt(x * y)).takeIf { it.isFinite() } ?: -1.0)
-                mingVoice = name
-            }.onFailure { L.e("基准 Ming 建音色失败", it); clone.put("error", errText(it)) }
+                val mine = M5Voices.load(ctx, name); val ref = M5Voices.load(ctx, M5Voices.BUILTIN)
+                val n = minOf(mine.frames, ref.frames)
+                clone.put("ref_audio_s", 3.29).put("frames", mine.frames).put("frames_python", ref.frames)
+                    .put("code_match", (0 until n * 16).count { mine.codes[it] == ref.codes[it] }.toDouble() / maxOf(1, n * 16))
+                    .put("codebook0_match", (0 until n).count { mine.codes[it * 16] == ref.codes[it * 16] }.toDouble() / maxOf(1, n))
+                M5Voices.delete(ctx, name)
+            }.onFailure { L.e("基准 M5 建音色失败", it); clone.put("error", errText(it)) }
         }
-        root.put("ming_clone", clone)
-        if (clone.has("encode_ms")) sum.append(tr("Ming 建音色：{0} ms，峰值 {1} MiB\n", clone.optLong("encode_ms"), clone.optLong("peak_vmhwm_mib")))
-        val ming = common.copy(backend = TtsHub.MING, mingVoice = mingVoice)
-        backends.put(runBackend(ctx, "ming", ming, listOf(ZH_SHORT, ZH_LONG, EN_SHORT), threads, outDir, onLine).put("voice", mingVoice))
-
-        // 3. Ming + 骁龙 NPU（其他机器记跳过原因）
-        val npuWhy = MingNpu.unavailable(ctx)
-        backends.put(if (npuWhy != null) JSONObject().put("backend", "ming_npu").put("skipped", npuWhy)
-            else runBackend(ctx, "ming_npu", ming.copy(mingNpu = true), listOf(ZH_SHORT, ZH_LONG), threads, outDir, onLine))
+        root.put("m5_clone", clone)
+        if (clone.has("encode_ms")) sum.append(tr("M5 建音色：{0} ms，峰值 {1} MiB\n", clone.optLong("encode_ms"), clone.optLong("peak_vmhwm_mib")))
 
         root.put("backends", backends).put("state_end", state(ctx)).put("finished", SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()))
         // 全程最高温控等级

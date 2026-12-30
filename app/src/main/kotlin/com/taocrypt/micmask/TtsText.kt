@@ -3,7 +3,7 @@ package com.taocrypt.micmask
 import micmask.core.LangSplit
 
 /**
- * 文字转语音的文本层：数字规范化 + 长文本切句。不依赖 Android，GSV 与以后的 Ming 后端共用。
+ * 文字转语音的文本层：数字规范化 + 长文本切句。不依赖 Android，GSV 与 M5 后端共用。
  *
  * ## 规范化（[normalize]）
  *
@@ -26,7 +26,7 @@ import micmask.core.LangSplit
  *
  * 切句方式见 [Cut]（默认按标点）。按标点时先按句末标点（。！？；…和换行）切，太短的句子并到后一句，超过上限的再按逗号切，
  * 仍超的硬切。长度按「可读字符」数（汉字、字母、数字），标点不计。
- * GSV 每段建议 ≤ 50 字；Ming 每次调用上限 140 帧（约 11 秒，约 45 个汉字）。
+ * GSV 每段建议 ≤ 50 字；M5 每段上限 500 帧（40 秒），按 60 字一段。
  */
 object TtsText {
 

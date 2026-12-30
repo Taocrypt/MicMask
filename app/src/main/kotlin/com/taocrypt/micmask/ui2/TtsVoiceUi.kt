@@ -129,8 +129,8 @@ private fun VoiceRow(sel: Boolean, title: String, sub: String, enabled: Boolean,
 }
 
 /**
- * 新建音色对话框（GSV / Ming 共用）：参考片段（选文件或录音，可试听、重录）+ 名称 + 原话。
- * [gsv] 时按 GSV 上游的 3–10 秒检查时长；Ming 只要求 ≥ 2 秒（超过 10 秒截断）。
+ * 新建音色对话框（GSV / M5 共用）：参考片段（选文件或录音，可试听、重录）+ 名称 + 原话。
+ * [gsv] 时按 GSV 上游的 3–10 秒检查时长；M5 只要求 ≥ 2 秒（去静音后超过 10 秒截断）。
  */
 @Composable
 internal fun NewVoiceDialog(st: UiState, vm: MainViewModel, title: String, defaultName: String, gsv: Boolean,
@@ -139,7 +139,7 @@ internal fun NewVoiceDialog(st: UiState, vm: MainViewModel, title: String, defau
     var text by remember { mutableStateOf("") }
     val c = st.ts.refClip
     val recording = st.ts.refRecMs >= 0
-    val minSec = if (gsv) GsvVoices.MIN_SEC else com.taocrypt.micmask.MingVoices.MIN_SEC.toFloat()
+    val minSec = if (gsv) GsvVoices.MIN_SEC else com.taocrypt.micmask.M5Voices.MIN_SEC.toFloat()
     val okLen = c != null && c.seconds >= minSec
     WindowDialog(show = true, title = title, summary = tr("录一段或选一段 3–10 秒的清晰人声，再填它说的原话，越准越像"),
         onDismissRequest = { if (!recording) onDismiss() }) {
@@ -187,7 +187,7 @@ private fun RefClipBox(st: UiState, vm: MainViewModel, gsv: Boolean) {
             TextButton(tr("停止录音"), onClick = { vm.stopRefRec() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
         } else if (c != null) {
             val key = ClipKeys.ttsRef(c.file)
-            val min = if (gsv) GsvVoices.MIN_SEC else com.taocrypt.micmask.MingVoices.MIN_SEC.toFloat()
+            val min = if (gsv) GsvVoices.MIN_SEC else com.taocrypt.micmask.M5Voices.MIN_SEC.toFloat()
             val warn = when {
                 c.seconds < min -> tr("有效语音只有 %.1f 秒，至少要 %d 秒，请重录或换一段").format(c.seconds, min.toInt())
                 c.seconds > GsvVoices.MAX_SEC -> tr("有效语音 %.1f 秒，超过 10 秒，只会用前 10 秒；原话也只填前 10 秒说的").format(c.seconds)

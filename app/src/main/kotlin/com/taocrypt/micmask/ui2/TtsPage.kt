@@ -158,7 +158,7 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
         Card(Modifier.fillMaxWidth().padding(Pad2)) {
             Column(Modifier.padding(vertical = 12.dp)) {
                 val primary = MiuixTheme.colorScheme.primary
-                val opts = listOf(com.taocrypt.micmask.TtsHub.GSV to tr("GPT-SoVITS"), com.taocrypt.micmask.TtsHub.MING to tr("Ming（实验）"), com.taocrypt.micmask.TtsHub.REMOTE to tr("远程服务"))
+                val opts = listOf(com.taocrypt.micmask.TtsHub.GSV to tr("GPT-SoVITS"), com.taocrypt.micmask.TtsHub.M5 to tr("M5（实验）"), com.taocrypt.micmask.TtsHub.REMOTE to tr("远程服务"))
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(14.dp))
                     .background(MiuixTheme.colorScheme.secondaryContainer).padding(3.dp)) {
                     opts.forEach { (id, label) ->
@@ -172,14 +172,14 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                     }
                 }
                 Text(when (st.ts.backend) {
-                    com.taocrypt.micmask.TtsHub.MING -> if (st.ts.mingReady) tr("端侧 Ming-3.0-tts-0.5B，中英文，44.1 kHz；内置一个音色，首次加载需要十几秒") else tr("先在下方「Ming 离线模型」下载模型（约 1.04 GB）")
+                    com.taocrypt.micmask.TtsHub.M5 -> if (st.ts.m5Ready) tr("端侧 M5-TTS 50M Lite，中英文，24 kHz，边合成边出声；实验功能，建议旗舰机。内置一个音色，也能用自己的录音建音色") else tr("先在下方「M5 离线模型」下载模型（约 {0} MB），建议旗舰机", "%.0f".format(com.taocrypt.micmask.M5AssetStore.TOTAL_BYTES / 1048576.0))
                     com.taocrypt.micmask.TtsHub.REMOTE -> tr("调用你自己的合成服务（电脑上的 GPT-SoVITS api_v2，或 OpenAI 兼容接口），需要网络")
                     else -> tr("端侧 GPT-SoVITS v2ProPlus，只读中文；内置音色有四种语气，也能用自己的录音建音色")
                 }, Modifier.padding(horizontal = 16.dp).padding(top = 8.dp), fontSize = 12.sp, color = Dim)
             }
         }
         if (st.ts.backend == com.taocrypt.micmask.TtsHub.REMOTE) RemoteConfigCard(st, vm)
-        if (st.ts.backend == com.taocrypt.micmask.TtsHub.MING && st.ts.mingReady) MingVoiceCard(st, vm)
+        if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5 && st.ts.m5Ready) M5VoiceCard(st, vm)
         if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) GsvVoiceCard(st, vm) { picker.launch(arrayOf("*/*")) }
 
         // ---- 模型状态 ----
@@ -404,16 +404,16 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
         // ---- 生成历史（C2-21） ----
         TtsHistoryCard(st, vm)
 
-        // ---- Ming 离线模型（实验） ----
-        SmallTitle(tr("Ming 离线模型（实验）"))
+        // ---- M5 离线模型（实验） ----
+        SmallTitle(tr("M5 离线模型（实验）"))
         Card(Modifier.fillMaxWidth().padding(Pad2)) {
             Column(Modifier.padding(16.dp)) {
-                val mdl = st.dlId == "ming"
-                Text(tr("Ming-3.0-tts-0.5B 是另一套合成模型，支持中英文，输出 44.1 kHz。目前只下载模型、做真机测速，合成界面还没接入。"), fontSize = 13.sp, color = Dim)
+                val mdl = st.dlId == "m5"
+                Text(tr("M5-TTS 50M Lite 是另一套更轻的合成模型：中英文，24 kHz，边合成边出声（首块不到 1 秒）。音色还原不如 GPT-SoVITS，实验功能，建议旗舰机。也可以「导入模型」导入 {0}。", com.taocrypt.micmask.M5AssetStore.PACK), fontSize = 13.sp, color = Dim)
                 Text(when {
-                    st.ts.mingReady -> tr("已下载（{0} MB）", "%.0f".format(st.ts.mingBytes / 1048576.0))
-                    st.ts.mingBytes > 0 -> tr("下载了一部分（{0} MB），继续下载只补缺的", "%.0f".format(st.ts.mingBytes / 1048576.0))
-                    else -> tr("未下载，共约 {0} MB", "%.0f".format(com.taocrypt.micmask.MingAssetStore.TOTAL_BYTES / 1048576.0))
+                    st.ts.m5Ready -> tr("已下载（{0} MB）", "%.0f".format(st.ts.m5Bytes / 1048576.0))
+                    st.ts.m5Bytes > 0 -> tr("下载了一部分（{0} MB），继续下载只补缺的", "%.0f".format(st.ts.m5Bytes / 1048576.0))
+                    else -> tr("未下载，共约 {0} MB", "%.0f".format(com.taocrypt.micmask.M5AssetStore.TOTAL_BYTES / 1048576.0))
                 }, Modifier.padding(top = 6.dp), fontSize = 13.sp)
                 if (mdl) {
                     Spacer(Modifier.height(10.dp))
@@ -422,12 +422,16 @@ internal fun TtsPage(vm: MainViewModel, st: UiState) {
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!st.ts.mingReady) TextButton(if (mdl) tr("下载中…") else tr("下载（自动测速选镜像）"), onClick = { vm.downloadMing() },
+                    if (!st.ts.m5Ready) TextButton(if (mdl) tr("下载中…") else tr("下载（自动测速选镜像）"), onClick = { vm.downloadM5() },
                         enabled = st.dlId == null, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
-                    if (st.ts.mingBytes > 0 && !mdl) TextButton(tr("删除"), onClick = { vm.deleteMing() }, modifier = Modifier.weight(1f))
+                    if (st.ts.m5Bytes > 0 && !mdl) TextButton(tr("删除"), onClick = { vm.deleteM5() }, modifier = Modifier.weight(1f))
                 }
-                Text(tr("模型 MIT 许可：inclusionAI/Ming-3.0-tts-0.5B，ONNX 导出 KuroiSenko/ming-3.0-tts-0.5b-onnx"),
+                Text(tr("模型 Apache-2.0 许可：ASLP-lab/M5-TTS-50M-ONNX，INT8 版 watertang/M5-TTS-50M-ONNX-iOS-Lite；codec 来自 Qwen3-TTS（Apache-2.0）"),
                     Modifier.padding(top = 8.dp), fontSize = 11.sp, color = Dim)
+                if (st.ts.legacyMingBytes > 0) {
+                    Text(tr("旧版 Ming 离线模型已不再使用，还占 {0} MB。", "%.0f".format(st.ts.legacyMingBytes / 1048576.0)), Modifier.padding(top = 10.dp), fontSize = 13.sp)
+                    TextButton(tr("删除旧版 Ming 模型"), onClick = { vm.deleteLegacyMing() }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                }
             }
         }
 
@@ -545,14 +549,14 @@ private fun TtsHistoryCard(st: UiState, vm: MainViewModel) {
 }
 
 private fun backendLabel(id: String): String = when (id) {
-    com.taocrypt.micmask.TtsHub.MING -> "Ming"
+    com.taocrypt.micmask.TtsHub.M5 -> "M5 Lite"
     com.taocrypt.micmask.TtsHub.REMOTE -> tr("远程服务")
     else -> "GPT-SoVITS"
 }
 
 private fun voiceLabel(e: com.taocrypt.micmask.TtsHistory.Entry, vm: MainViewModel): String = when (e.backend) {
     com.taocrypt.micmask.TtsHub.GSV -> vm.gsvVoiceLabel(e.voice)
-    com.taocrypt.micmask.TtsHub.MING -> if (e.voice == com.taocrypt.micmask.MingVoices.BUILTIN) tr("内置（灵光）") else e.voice
+    com.taocrypt.micmask.TtsHub.M5 -> if (e.voice == com.taocrypt.micmask.M5Voices.BUILTIN) tr("内置（灵光）") else e.voice
     else -> "-"
 }
 
@@ -639,54 +643,54 @@ private fun ExternalApiCard(st: UiState, vm: MainViewModel) {
 }
 
 @Composable
-private fun MingVoiceCard(st: UiState, vm: MainViewModel) {
+private fun M5VoiceCard(st: UiState, vm: MainViewModel) {
     val t = st.ts
     var newOpen by remember { mutableStateOf(false) }
     var delName by remember { mutableStateOf<String?>(null) }
-    SmallTitle(tr("Ming 音色"))
+    SmallTitle(tr("M5 音色"))
     Card(Modifier.fillMaxWidth().padding(Pad2)) {
         Column(Modifier.padding(vertical = 8.dp)) {
-            if (com.taocrypt.micmask.MingNpu.supported()) SwitchPreference(checked = t.mingNpu, onCheckedChange = { vm.setMingNpu(it) },
-                title = tr("用骁龙 NPU 加速（实验）"), summary = tr("每帧最耗时的 flow 部分放到 NPU；首次要准备约半分钟，校验不过自动用 CPU"))
+            SwitchPreference(checked = t.m5Parallel, onCheckedChange = { vm.setM5Parallel(it) },
+                title = tr("解码与生成并行"), summary = tr("声码器单独开一个线程，和生成同时跑；多核手机更快，声音不变。卡顿或发热时可关"))
             var mq by remember { mutableStateOf("") }
-            TtsSearchField(t.mingVoices.size, mq) { mq = it }
-            rememberTtsFilter(t.mingVoices, mq) { if (it == com.taocrypt.micmask.MingVoices.BUILTIN) tr("内置（灵光）") else it }.forEach { v ->
-                val sel = v == t.mingVoice
-                Row(Modifier.fillMaxWidth().clickable(enabled = !sel && !st.ttsBusy) { vm.setMingVoice(v) }.padding(horizontal = 16.dp, vertical = 10.dp),
+            TtsSearchField(t.m5Voices.size, mq) { mq = it }
+            rememberTtsFilter(t.m5Voices, mq) { if (it == com.taocrypt.micmask.M5Voices.BUILTIN) tr("内置（灵光）") else it }.forEach { v ->
+                val sel = v == t.m5Voice
+                Row(Modifier.fillMaxWidth().clickable(enabled = !sel && !st.ttsBusy) { vm.setM5Voice(v) }.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text((if (sel) "● " else "○ ") + if (v == com.taocrypt.micmask.MingVoices.BUILTIN) tr("内置（灵光）") else v,
+                    Text((if (sel) "● " else "○ ") + if (v == com.taocrypt.micmask.M5Voices.BUILTIN) tr("内置（灵光）") else v,
                         Modifier.weight(1f), fontSize = 15.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
-                    if (v != com.taocrypt.micmask.MingVoices.BUILTIN) IconButton(onClick = { delName = v }) { Icon(MiuixIcons.Delete, tr("删除"), tint = Color(0xFFE5484D)) }
+                    if (v != com.taocrypt.micmask.M5Voices.BUILTIN) IconButton(onClick = { delName = v }) { Icon(MiuixIcons.Delete, tr("删除"), tint = Color(0xFFE5484D)) }
                 }
             }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                if (t.mingCloneBusy.isNotEmpty()) Text(t.mingCloneBusy, fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
-                if (st.dlId == "ming_clone") {
+                if (t.m5CloneBusy.isNotEmpty()) Text(t.m5CloneBusy, fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
+                if (st.dlId == "m5_clone") {
                     LinearProgressIndicator(progress = st.dlProgress)
                     Text("%.0f%%  %s".format(st.dlProgress * 100, st.dlName), fontSize = 12.sp, color = Dim)
                 }
-                Text(if (t.mingCloneReady) tr("用一段 3–10 秒的清晰人声建音色，需要填它说的原话。")
-                     else tr("建音色另需下载约 {0} MB 模型。", "%.0f".format(com.taocrypt.micmask.MingAssetStore.CLONE_BYTES / 1048576.0)),
+                Text(if (t.m5CloneReady) tr("用一段 3–10 秒的清晰人声建音色，需要填它说的原话。")
+                     else tr("建音色另需下载约 {0} MB 模型。", "%.0f".format(com.taocrypt.micmask.M5AssetStore.CLONE_BYTES / 1048576.0)),
                     Modifier.padding(top = 4.dp), fontSize = 12.sp, color = Dim)
                 Spacer(Modifier.height(8.dp))
-                if (t.mingCloneReady) TextButton(tr("新建音色"), onClick = { vm.discardRefClip(); newOpen = true }, enabled = t.mingCloneBusy.isEmpty() && !st.ttsBusy,
+                if (t.m5CloneReady) TextButton(tr("新建音色"), onClick = { vm.discardRefClip(); newOpen = true }, enabled = t.m5CloneBusy.isEmpty() && !st.ttsBusy,
                     modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
-                else TextButton(if (st.dlId == "ming_clone") tr("下载中…") else tr("下载建音色模型"), onClick = { vm.downloadMingClone() }, enabled = st.dlId == null,
+                else TextButton(if (st.dlId == "m5_clone") tr("下载中…") else tr("下载建音色模型"), onClick = { vm.downloadM5Clone() }, enabled = st.dlId == null,
                     modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
     }
     // 新建音色：与 GSV 共用对话框（录音或选文件、试听、重录），建好后删掉临时片段
-    if (newOpen) NewVoiceDialog(st, vm, tr("新建 Ming 音色"), defaultName = "voice", gsv = false,
+    if (newOpen) NewVoiceDialog(st, vm, tr("新建 M5 音色"), defaultName = "voice", gsv = false,
         onDismiss = { newOpen = false; vm.discardRefClip() }) { name, text ->
-        st.ts.refClip?.let { c -> vm.createMingVoice(c.file, name.ifBlank { "voice" }, text) }
+        st.ts.refClip?.let { c -> vm.createM5Voice(c.file, name.ifBlank { "voice" }, text) }
         newOpen = false
     }
     delName?.let { n ->
         top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("删除音色「{0}」", n), onDismissRequest = { delName = null }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(tr("取消"), onClick = { delName = null }, modifier = Modifier.weight(1f))
-                TextButton(tr("删除"), onClick = { vm.deleteMingVoice(n); delName = null }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+                TextButton(tr("删除"), onClick = { vm.deleteM5Voice(n); delName = null }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
     }
@@ -701,7 +705,7 @@ private fun BenchCard(st: UiState, vm: MainViewModel) {
     SmallTitle(tr("基准模式"))
     Card(Modifier.fillMaxWidth().padding(Pad2)) {
         Column(Modifier.padding(16.dp)) {
-            Text(tr("依次测 GPT-SoVITS、Ming（先建音色）、Ming+骁龙 NPU：每条语料预热 1 次 + 测 3 次取中位数。先把两个模型和 Ming 建音色模型下好。全程约 20–40 分钟，屏幕保持常亮，别切后台。"),
+            Text(tr("依次测 GPT-SoVITS（整段 / 段内流式）和 M5 Lite（并行 / 串行解码；装了建音色模型时先在端上建音色）：每条语料预热 1 次 + 测 3 次取中位数。先把两个模型下好。全程约 20–40 分钟，屏幕保持常亮，别切后台。"),
                 fontSize = 13.sp, color = Dim)
             LabeledSlider(tr("线程数"), "${t.benchThreads}", null, t.benchThreads.toFloat(), 1f..8f, 6) { vm.setBenchThreads(it.roundToInt()) }
             if (t.bench.isNotBlank()) Text(t.bench, Modifier.padding(top = 8.dp), fontSize = 12.sp)

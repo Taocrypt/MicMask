@@ -9,8 +9,8 @@ import android.speech.tts.TextToSpeechService
 /**
  * 系统 TTS 引擎：在「设置 → 无障碍 / 语言 → 文字转语音输出」里选 MicMask 后，任何 App（读屏、阅读器）调系统 TTS 都走这里。
  * 后端与参数用 TTS 页的当前设置（[TtsHub.Opts.fromPrefs]）。端侧模型首次加载要几秒。
- * 正常语速时流式交给系统（[TtsHub.AudioSink]，Ming 边合成边出块；GSV/远程按段出）；改语速时整段合成后重采样再交。
- * 语言：GSV 只读中文；Ming / 远程中英文都报支持。
+ * 正常语速时流式交给系统（[TtsHub.AudioSink]，M5 段内每 4 帧出一块；GSV/远程按段出）；改语速时整段合成后重采样再交。
+ * 语言：GSV 只读中文（装了英文前端包也报中文）；M5 / 远程中英文都报支持。
  */
 class MicMaskTtsService : TextToSpeechService() {
     @Volatile private var stopped = false
@@ -39,7 +39,7 @@ class MicMaskTtsService : TextToSpeechService() {
         TtsHub.unavailable(this, opts)?.let { L.w("系统 TTS：$it"); callback.error(TextToSpeech.ERROR_NOT_INSTALLED_YET); return }
         if (text.isBlank()) { callback.done(); return }
         val rate = (request.speechRate.coerceIn(50, 200)) / 100f
-        // 正常语速时流式：后端出一块就交给系统（Ming 首块约 0.5 s 音频，不必等整句）；改语速要整段重采样，仍整段出
+        // 正常语速时流式：后端出一块就交给系统（M5 首块约 0.2 s 音频，不必等整句）；改语速要整段重采样，仍整段出
         if (kotlin.math.abs(rate - 1f) <= 0.05f) { streamed(text, opts, callback); return }
         val r = runCatching { TtsHub.synthesize(this, text, opts) }.getOrElse {
             L.w("系统 TTS 合成失败：${it.message}"); callback.error(TextToSpeech.ERROR_SYNTHESIS); return
@@ -64,7 +64,7 @@ class MicMaskTtsService : TextToSpeechService() {
         L.i("系统 TTS：${r.backend} ${text.length} 字，${r.synthMs} ms")
     }
 
-    /** 流式：每块削顶后转 16 位交给系统（整段 peakNorm 做不了；Ming 实测峰值约 0.25–0.5，削顶基本不触发） */
+    /** 流式：每块削顶后转 16 位交给系统（整段 peakNorm 做不了；M5 / GSV 输出一般不满幅，削顶基本不触发） */
     private fun streamed(text: String, opts: TtsHub.Opts, callback: SynthesisCallback) {
         var started = false; var failed = false
         val max = callback.maxBufferSize

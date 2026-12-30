@@ -12,7 +12,7 @@ import micmask.core.PinyinSearch
 import top.yukonga.miuix.kmp.basic.TextField
 
 /**
- * TTS 页列表（常用语音、生成历史、GSV / Ming 音色）的搜索：原文或拼音（全拼 / 首字母，多音字各读音都算）。
+ * TTS 页列表（常用语音、生成历史、GSV / M5 音色）的搜索：原文或拼音（全拼 / 首字母，多音字各读音都算）。
  * 读音表用 TTS 前端的 charmap.txt（APK assets），第一次搜索时才加载。
  */
 internal object TtsSearch {
