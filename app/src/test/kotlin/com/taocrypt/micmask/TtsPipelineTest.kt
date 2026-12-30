@@ -101,6 +101,27 @@ class TtsPipelineTest {
         assertEquals(3 to 3, GsvThreads.split(8, 4, pipelined = true, userAr = 3))
     }
 
+    @Test fun m5ChunkHoldSlowStream() {
+        // 按 f966502 基准 M5 zh-long：159 字，第一块 1381 ms，之后每 ≈363 ms 出 320 ms 音频（RTF ≈1.13）→ 卡在上限：开始出声后 3 s
+        val h = TtsChunkHold(159)
+        assertEquals(2198L, h.chunk(1381, 320))          // 还估不出速度：按 RTF 1 × 余量 1.08 先估（第 3 块起改用实测）
+        h.chunk(1744, 320)
+        val ms = h.chunk(2107, 320)!!                    // 第 3 块：RTF (2107−1381)/640 ≈1.13，剩约 30.8 s → 要等约 6 s，被上限截到 1381+3000−2107
+        assertEquals(2274L, ms)
+        assertEquals(1.134, h.rtf, 1e-3)
+        assertNull(h.chunk(4400, 320))                    // 过了上限
+    }
+
+    @Test fun m5ChunkHoldFastStreamOnlyMinBuffer() {
+        // 出块比播放快（RTF 0.6）：只攒 0.6 s 吸收抖动
+        val h = TtsChunkHold(40)
+        h.chunk(1000, 320); h.chunk(1192, 320)
+        assertEquals(0L, h.chunk(1384, 320))              // 已有 960 ms ≥ 600 ms，且出得比播得快
+        // 段间静音不算出块速度
+        val g = TtsChunkHold(40); g.chunk(1000, 320); g.chunk(1010, 300, isPause = true)
+        assertEquals(1.0, g.rtf, 1e-9)
+    }
+
     @Test fun streamPlayerUnderrunEstimate() {
         // 开始等下一块时音轨里还剩 300 ms，等了 1000 ms → 断粮约 700 ms；来得及就是 0
         assertEquals(700L, TtsStreamPlayer.underrunMs(300, 1000))

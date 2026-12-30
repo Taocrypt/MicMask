@@ -289,8 +289,22 @@ object TtsHub {
             o.temperature, o.topK, o.topP, o.repetition, opening = k == 0)
         fun keyOfReq(req: TtsRequest) = req.cacheKey(be.cacheTag)
         val tAr = System.currentTimeMillis()
-        fun out(pcm: FloatArray) {
+        // 真流式后端（M5）的自适应预缓冲：按测到的出块速度估计会不会断粮，晚一点开播（上限开始出声后 0.8–3 s）
+        val chunkHold = if (onAudio != null && o.holdCapMs > 0 && be.chunkStreaming)
+            TtsChunkHold(segs.sumOf { TtsText.units(it.text).coerceAtLeast(1) }) else null
+        var chunkHoldLogged = 0L
+        fun out(pcm: FloatArray, isPause: Boolean = false) {
             if (onAudio == null || pcm.isEmpty()) return
+            chunkHold?.let { h ->
+                val now = System.currentTimeMillis()
+                val ms = h.chunk(now - tAr, pcm.size * 1000L / sr, isPause)
+                if (ms != null) {
+                    onAudio.holdUntil(now + ms)
+                    if (ms > 0 && (chunkHoldLogged == 0L || now - chunkHoldLogged > 1000)) {
+                        chunkHoldLogged = now; L.i("tts> 预缓冲等待 $ms ms（${h.describe()}）")
+                    }
+                }
+            }
             if (firstAudioMs == 0L) {
                 firstAudioMs = (System.currentTimeMillis() - tAr).coerceAtLeast(1)
                 L.i("tts> ${be.id} 首块 $firstAudioMs ms（${pcm.size * 1000L / sr} ms 音频）")
@@ -322,6 +336,7 @@ object TtsHub {
         }
         fun done(k: Int, seg: TtsText.Segment, r: TtsSegmentResult, ck: String) {
             cache.put(ck, r.audio); pieces.add(r.audio)
+            chunkHold?.segDone(segUnits[k], r.audio.size * 1000L / sr)
             segTimings += SegTiming(k, seg.text, false, r.steps, r.totalMs, r.audio.size.toDouble() / sr, seg.pauseAfterMs, LinkedHashMap(r.stageMs))
             if (k == 0) firstSegMs = System.currentTimeMillis() - tAr
             for ((name, ms) in r.stageMs) stageMs[name] = (stageMs[name] ?: 0L) + ms
@@ -330,6 +345,7 @@ object TtsHub {
         }
         fun hit(k: Int, seg: TtsText.Segment, cached: FloatArray) {
             hits++; maybeHold(k, cached.size, null, 0, 0); pieces.add(cached); out(cached)
+            chunkHold?.segDone(segUnits[k], cached.size * 1000L / sr)
             segTimings += SegTiming(k, seg.text, true, 0, 0, cached.size.toDouble() / sr, seg.pauseAfterMs, emptyMap())
             if (n > 1) sb.append(tr("段 {0}：复用缓存\n", k + 1))
         }
@@ -341,7 +357,7 @@ object TtsHub {
                 if (two != null) "，SoVITS 等 AR $waitArMs ms" else "", System.currentTimeMillis() - tAr))
         }
         fun pause(k: Int, seg: TtsText.Segment) {
-            if (seg.pauseAfterMs > 0 && k < n - 1) FloatArray(sr * seg.pauseAfterMs / 1000).let { pieces.add(it); out(it) }
+            if (seg.pauseAfterMs > 0 && k < n - 1) FloatArray(sr * seg.pauseAfterMs / 1000).let { pieces.add(it); out(it, isPause = true) }
         }
         if (two != null && n > 1) {
             // 段间并行：AR 在后台线程按顺序一段段跑（可以领先），本线程按顺序等每段的语义 token → SoVITS → 送出。
@@ -552,4 +568,54 @@ object GsvThreads {
         val v = if (userVits > 0) userVits else minOf(t, maxOf(1, budget - a))
         return a to v
     }
+}
+
+/**
+ * 真流式后端（M5，一段之内每 4 帧出一块）的自适应预缓冲（2026-12-30，vivo V2329A f966502 基准：M5 codec 并行 zh-long RTF 1.13，
+ * 第一块 1.38 s 一到就播，后面 48 次各约 60 ms 的小断，共 2.9 s；想一次不断要 4.39 s 才开播）。
+ *
+ * 每送出一块前估计：剩下的音频 R（总字数 × 每字音频，第一段完成前按 [priorMsPerUnit] 估）按测到的出块速度（第 3 块起：
+ * 从第一块到现在的时间 ÷ 之后出的音频）× [MARGIN] 要多久，开播时刻 S 要满足 S + 已出音频 + R ≥ 出完时刻；另外至少攒 [minBufferMs] 音频吸收抖动。
+ * 上限：开始出声后再等 预计总音频 × [capFrac]，夹在 [capMinMs]–[capMaxMs]。返回从现在起还要等多少毫秒；过了上限返回 null。纯函数，可单测。
+ * 估算（gsvq8/m5_hold_sim.py，线性出块）：zh-long 约 4.4 s 开播、基本不断；zh-short 多等约 0.3 s；en-short 多等约 0.4 s、可能还剩约 0.3 s 断。
+ */
+class TtsChunkHold(
+    private val totalUnits: Int,
+    private val capMaxMs: Long = 3000,
+    private val capMinMs: Long = 800,
+    private val capFrac: Double = 0.10,
+    private val priorMsPerUnit: Double = 200.0,
+    private val minBufferMs: Long = 600,
+) {
+    companion object { const val MARGIN = 1.08 }
+
+    private var firstAt = -1L
+    private var firstProduced = 0L
+    private var produced = 0L
+    private var chunks = 0
+    private var unitsDone = 0
+    private var audioDone = 0L
+    var rtf = 0.0; private set
+    var lastRemAudioMs = 0L; private set
+
+    /** 一段合成完（或命中缓存）：用来算每字音频 */
+    fun segDone(units: Int, audioMs: Long) { unitsDone += units.coerceAtLeast(1); audioDone += audioMs.coerceAtLeast(0) }
+
+    /** 一块即将送出：[elapsedMs] 距开始合成，[ms] 这块的时长，[isPause] = 段间静音（不算出块速度） */
+    fun chunk(elapsedMs: Long, ms: Long, isPause: Boolean = false): Long? {
+        produced += ms.coerceAtLeast(0)
+        if (!isPause) chunks++
+        if (firstAt < 0) { firstAt = elapsedMs; firstProduced = produced }
+        val apu = if (unitsDone > 0) audioDone.toDouble() / unitsDone else priorMsPerUnit
+        val total = maxOf(produced.toDouble(), totalUnits * apu)
+        val rem = (total - produced).coerceAtLeast(0.0)
+        lastRemAudioMs = rem.toLong()
+        val deadline = firstAt + minOf(capMaxMs, maxOf(capMinMs, (capFrac * total).toLong()))
+        if (elapsedMs >= deadline) return null
+        rtf = if (chunks >= 3 && produced > firstProduced) (elapsedMs - firstAt).toDouble() / (produced - firstProduced) else 1.0
+        val need = maxOf(rem * rtf * MARGIN - rem - produced, (minBufferMs - produced) * rtf)
+        return minOf(need.coerceAtLeast(0.0).toLong(), deadline - elapsedMs)
+    }
+
+    fun describe(): String = "出块速度 RTF %.2f，已出 %d ms，剩余音频约 %d ms".format(rtf, produced, lastRemAudioMs)
 }

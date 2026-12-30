@@ -44,7 +44,7 @@
 ## 5. 指标口径
 - 总合成时间：从开始合成到整段音频出来，不含模型加载（加载单独记在 load_ms，是冷启动那次）。
 - 首块 / first_playable_ms：第一块 PCM 交给播放器的时间。M5 段内流式（先攒 4 帧 = 0.32 s 音频，之后每 4 帧一块）；GSV 整段模式是首句短段完成的时间。
-- stall_count / stall_ms：按「第一块一到就开始播」模拟，播放中断粮的次数与总时长（RTF > 1 时会有）；hold_start_ms / hold_stall_count / hold_stall_ms 是按 App 的起播等待提示开播时的开播时刻和断粮（GSV）。
+- stall_count / stall_ms：按「第一块一到就开始播」模拟，播放中断粮的次数与总时长（RTF > 1 时会有）；hold_start_ms / hold_stall_count / hold_stall_ms 是按 App 的起播等待提示开播时的开播时刻和断粮（GSV 起播等待；M5 自适应预缓冲）。
 - 各阶段：GSV 为 G2P / BERT / encoder / prefill / AR / vits（日志里每段还有一行「段 k/n：… AR … ms/帧、SoVITS … ms/帧」；段间并行时 AR 和 vits 重叠，加起来会超过总时间；vits_wait = SoVITS 那边等 AR 的时间）；M5 为 tokenize / embed / prefill / AR（= backbone + depth）/ backbone / depth / codec / drain（并行时 AR 结束后等 codec 的时间）。
 - ms/帧：AR 总耗时 ÷ 帧数。GSV 一帧约 40 ms 音频（25 Hz 语义 token），M5 一帧 80 ms 音频。
 - 峰值 VmHWM：每个后端开始前清零一次（写 /proc/self/clear_refs），所以是各后端自己的峰值。
