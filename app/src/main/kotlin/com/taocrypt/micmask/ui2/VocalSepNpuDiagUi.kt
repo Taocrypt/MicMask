@@ -33,7 +33,7 @@ import top.yukonga.miuix.kmp.window.WindowDialog
  * 弹窗开着、诊断在跑时保持屏幕常亮（熄屏后系统可能把 App 放到后台限速）。
  */
 @Composable
-internal fun VocalSepNpuDiagDialog(vm: MainViewModel, busy: Boolean, forced: Boolean = false, onDismiss: () -> Unit) {
+internal fun VocalSepNpuDiagDialog(vm: MainViewModel, busy: Boolean, onDismiss: () -> Unit) {
     val prog by VocalSepNpuDiag.progress.collectAsState()
     val sum by VocalSepNpuDiag.summary.collectAsState()
     val view = LocalView.current
@@ -63,8 +63,7 @@ internal fun VocalSepNpuDiagDialog(vm: MainViewModel, busy: Boolean, forced: Boo
                     colors = ButtonDefaults.textButtonColorsPrimary())
             }
             else -> {
-                Text(if (forced) tr("测试入口（长按「分离用 NPU」打开）：这台手机的校验已经通过，诊断只是比较几种写法的精度和速度，不影响正常使用，也不改变校验结论。")
-                    else tr("这台手机上「分离用 NPU」的校验没通过，现在用 CPU 分离。诊断给开发者定位原因用，不影响正常使用，也不改变校验结论。"), fontSize = 14.sp)
+                Text(tr("这台手机上「分离用 NPU」的校验没通过，现在用 CPU 分离。诊断给开发者定位原因用，不影响正常使用，也不改变校验结论。"), fontSize = 14.sp)
                 Text(if (mtk) tr("把模型里的 GELU 换成几种写法（原生、只改掩码部分、全部改写、tanh 近似）各编译运行一次；默认写法再试 NPU 不回 CPU、CPU、GPU，比较精度和速度。")
                     else tr("把模型里的 GELU 换成几种写法（原生、只改掩码部分、全部改写、tanh 近似）各编译运行一次，再试四种编译时加图配置的写法（五次多项式 + 高精度 Sigmoid、只改掩码部分的五次多项式 + 高精度 Sigmoid、只改掩码部分 + 高精度 Sigmoid、原生 + 关激活融合），比较精度和速度。"),
                     fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))

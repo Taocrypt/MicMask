@@ -49,11 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -461,14 +456,8 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
                     var prepFail by remember { mutableStateOf<String?>(null) }
                     androidx.compose.runtime.LaunchedEffect(st.busy) { if (!st.busy) prepFail = vm.sepNpuPrepFail() }
                     val prepNote = if (sepOk && st.fileSepNpu) prepFail?.let { k -> com.taocrypt.micmask.VocalSepPrepText.note(k) } else null
-                    // feat/qnn-shim：长按开关切换「强制显示诊断入口」（真机测试用临时入口，校验通过的手机也能跑诊断）
-                    val longCtx = LocalContext.current
-                    var diagForce by remember { mutableStateOf(vm.sepNpuDiagForce()) }
+                    // 12-31 用户要求：去掉 alpha.4 的长按（显示 / 隐藏诊断测试入口，滑动时会误触）；诊断入口只在校验没通过时出现
                     GreyTap(sepOk && !st.busy, com.taocrypt.micmask.GreyTip.sepNpu(sepWhy, st.busy, sepHq)) {
-                        Box(Modifier.longPressNoClick {
-                            diagForce = vm.toggleSepNpuDiagForce()
-                            Toast.makeText(longCtx, if (diagForce) tr("已显示 NPU 分离精度诊断入口（测试用，再长按隐藏）") else tr("已隐藏 NPU 分离精度诊断入口"), Toast.LENGTH_SHORT).show()
-                        }) {
                         SwitchPreference(checked = st.fileSepNpu && sepOk, onCheckedChange = { vm.setFileSepNpu(it) }, enabled = sepOk && !st.busy, title = tr("分离用 NPU"),
                             summary = if (sepHq) tr("高质量档暂不支持 NPU") else if (prepNote != null) prepNote else when (sepWhy) {
                                 com.taocrypt.micmask.GreyTip.Why.NPU_NO_PACK -> tr("先下载 NPU 组件")
@@ -476,23 +465,21 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
                                 else -> if (com.taocrypt.micmask.MtkVocoder.supported) tr("人声分离放到 NPU 上算；首次要准备，校验不过自动用 CPU。这类手机还没有真机实测过")
                                     else tr("人声分离放到 NPU 上算；首次要准备，校验不过自动用 CPU")
                             })
-                        }
                     }
                     if (prepNote != null) Text(tr("重试 NPU 准备"), Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp).clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = !st.busy) { vm.sepNpuPrepRetry(); prepFail = vm.sepNpuPrepFail() }.padding(vertical = 6.dp, horizontal = 4.dp),
                         fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
                     // test9：「NPU 分离精度诊断」平时隐藏，只在本机 NPU 分离校验没通过后出现（骁龙、天玑；标准档模型就绪时；诊断不改正常路径结论）
                     var diagShow by remember { mutableStateOf(false) }
-                    androidx.compose.runtime.LaunchedEffect(st.busy, st.vsepReady, diagForce) { if (!st.busy) diagShow = vm.sepNpuDiagAvailable() }
+                    androidx.compose.runtime.LaunchedEffect(st.busy, st.vsepReady) { if (!st.busy) diagShow = vm.sepNpuDiagAvailable() }
                     if (sepWhy == null && !sepHq && st.vsepReady && diagShow) {
                         var diagOpen by remember { mutableStateOf(false) }
                         val diagProg by com.taocrypt.micmask.VocalSepNpuDiag.progress.collectAsState()
-                        val forcedOnly = remember(diagForce, diagShow, st.busy) { diagForce && !vm.sepNpuCheckFailed() }
-                        Text(if (diagProg != null) tr("NPU 分离精度诊断进行中…（点开查看）") else if (forcedOnly) tr("NPU 分离精度诊断（测试入口）") else tr("NPU 校验没通过：精度诊断（开发者）"),
+                        Text(if (diagProg != null) tr("NPU 分离精度诊断进行中…（点开查看）") else tr("NPU 校验没通过：精度诊断（开发者）"),
                             Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp).clip(RoundedCornerShape(10.dp))
                                 .clickable { diagOpen = true }.padding(vertical = 6.dp, horizontal = 4.dp),
                             fontSize = 13.sp, color = MiuixTheme.colorScheme.primary)
-                        if (diagOpen) VocalSepNpuDiagDialog(vm, st.busy, forcedOnly) { diagOpen = false }
+                        if (diagOpen) VocalSepNpuDiagDialog(vm, st.busy) { diagOpen = false }
                     }
                 }
                 // 骁龙没下载组件：NPU 开关下面放下载按钮（下载中也留着显示进度，下载完 qnnHave 变 true 后收起）
@@ -1053,20 +1040,3 @@ private fun OneLineChoice(items: List<String>, selected: Int, enabled: Boolean, 
     }
 }
 
-/**
- * feat/qnn-shim：长按触发 [onLong]，不吃掉普通点击（子组件照常收到点按）；长按后把这次手势剩下的事件消费掉，松手不再触发子组件的点击。
- */
-private fun Modifier.longPressNoClick(onLong: () -> Unit): Modifier = this.pointerInput(Unit) {
-    awaitEachGesture {
-        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation(PointerEventPass.Initial) }
-        if (up == null) {
-            onLong()
-            while (true) {
-                val ev = awaitPointerEvent(PointerEventPass.Initial)
-                ev.changes.forEach { it.consume() }
-                if (ev.changes.all { !it.pressed }) break
-            }
-        }
-    }
-}

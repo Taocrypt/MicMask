@@ -1402,16 +1402,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { VocalSepNpuDiag.run(ctx, maskCpu) }
     }
     /** test9：诊断入口要不要出现（读结论文件，界面在转换结束后重算） */
-    fun sepNpuDiagAvailable(): Boolean = VocalSepNpuDiag.available(ctx, sepNpuDiagForce())
-    /** feat/qnn-shim（真机测试用临时入口）：长按「分离用 NPU」开关切换，校验通过的手机也显示诊断入口（pref vsep_diag_force，默认关） */
-    fun sepNpuCheckFailed(): Boolean = VocalSepNpu.checkFailed(ctx)
-    fun sepNpuDiagForce(): Boolean = prefs.getBoolean("vsep_diag_force", false)
-    fun toggleSepNpuDiagForce(): Boolean {
-        val on = !sepNpuDiagForce()
-        prefs.edit().putBoolean("vsep_diag_force", on).apply()
-        L.i("UI 文件变声：长按「分离用 NPU」→ 强制显示 NPU 分离精度诊断入口 ${if (on) "开" else "关"}（临时测试入口）")
-        return on
-    }
+    fun sepNpuDiagAvailable(): Boolean = VocalSepNpuDiag.available(ctx)
     fun sepNpuDiagCancel() = VocalSepNpuDiag.cancel()
     fun setFileSepNpu(v: Boolean) {
         prefs.edit().putBoolean(FileVcModels.PREF_NPU_SEP, v).apply()

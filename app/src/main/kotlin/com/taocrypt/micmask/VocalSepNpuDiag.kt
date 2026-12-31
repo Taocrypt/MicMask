@@ -31,8 +31,8 @@ import java.nio.FloatBuffer
  *
  * feat/qnn-shim（真机测试用）：骁龙再加 [SHIM] 四项——经 QNN 垫片（[QnnShim]）在首次编译时加 HTP 图配置：s5+高精度 Sigmoid（16=1）、
  * 仅 mask 头 s5+高精度 Sigmoid、as-mask+高精度 Sigmoid、原生 Gelu+关高级激活融合（15=0）。垫片不可用时这几项记「失败（垫片不可用）」，
- * 不会悄悄按不带配置的跑。每项日志多记 RTF（单窗 ÷ 窗步长 [WIN_SEC] 秒）。临时入口：长按「分离用 NPU」开关显示 / 隐藏诊断入口（[MainViewModel.sepNpuDiagForce]），
- * 校验通过的手机也能跑。诊断不影响正常路径的结论。
+ * 不会悄悄按不带配置的跑。每项日志多记 RTF（单窗 ÷ 窗步长 [WIN_SEC] 秒）。诊断不影响正常路径的结论。
+ * 12-31：alpha.4 的长按「分离用 NPU」临时测试入口已删，入口只在校验没通过时出现。
  * 3.0.2-alpha.3：正常路径骁龙首选改为 s5-mask + 16=1（[VocalSepQnn.PRIMARY]），回退 as-mask（[VocalSepQnn.FALLBACK]）；
  * 汇总里这两行分别标「正常路径」「垫片不可用时的回退」。汇总由 [Row] 表按计划生成：每个计划项恰好一行（成功、失败或「未跑」），开始日志列出全部计划项。
  */
@@ -51,8 +51,8 @@ internal object VocalSepNpuDiag {
     /** 本机能不能跑（骁龙在 QNN 架构表里，或天玑 + Android 12） */
     fun supported(): Boolean = VocalSepNpu.supported()
 
-    /** 入口出现的条件：本机支持，且正常路径的 NPU 校验没通过（或诊断正在跑 / 刚跑完，让人能回去看结果）；[force] = 临时测试入口（长按开关打开） */
-    fun available(ctx: Context, force: Boolean = false): Boolean = supported() && (force || progress.value != null || summary.value != null || VocalSepNpu.checkFailed(ctx))
+    /** 入口出现的条件：本机支持，且正常路径的 NPU 校验没通过（或诊断正在跑 / 刚跑完，让人能回去看结果） */
+    fun available(ctx: Context): Boolean = supported() && (progress.value != null || summary.value != null || VocalSepNpu.checkFailed(ctx))
 
     /** 一窗的步长（秒）：RTF = 单窗耗时 ÷ 它（相邻窗重叠 6%，每窗前进 [VocalSep.step] 个 44.1 kHz 样本，约 5.57 s） */
     val WIN_SEC: Double = micmask.core.VocalSep.step().toDouble() / micmask.core.VocalSep.SR

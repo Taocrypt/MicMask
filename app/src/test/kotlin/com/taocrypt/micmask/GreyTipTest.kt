@@ -63,6 +63,8 @@ class GreyTipTest {
         assertTrue(page.contains("GreyTip.Why.NPU_NO_PACK -> tr(\"先下载 NPU 组件\")"))
         assertTrue("文件页应复用 AI 变声页的 NpuPack", page.contains("NpuPack(vm, qnnArch, qnnHave)"))
         assertTrue(!page.contains("F0_VOICEPRINT"))
+        // 12-31：「分离用 NPU」开关不再挂长按（诊断测试入口已删，滑动误触）
+        assertTrue(!page.contains("longPressNoClick") && !page.contains("DiagForce"))
     }
 
     /** 阶段 B15（用户 12-23 17:54）：「开始变声」没选到可用音色 / 模型时置灰的原因 */
