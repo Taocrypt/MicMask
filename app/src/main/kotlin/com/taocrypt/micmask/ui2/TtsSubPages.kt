@@ -41,7 +41,7 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 
 /**
- * 文字转语音的二级页「模型管理」：GPT-SoVITS 模型（状态 / 从仓库下载 / 导入 / 删除）、可选模型包状态、M5 离线模型。
+ * 文字转语音的二级页「模型管理」：GPT-SoVITS 模型（状态 / 从仓库下载 / 导入 / 删除）、可选模型包（状态 / 从模型仓库下载，2026-12-31）、M5 离线模型。
  * 原来都在 TtsPage 长页面底部，2026-12-31 拆出来；逻辑全在 MainViewModel，没改。
  */
 @Composable
@@ -97,6 +97,7 @@ internal fun TtsModelsPage(vm: MainViewModel, st: UiState) {
                 Text(if (g2pwOk) tr("多音字模型（G2PW）：已装，中文多音字按整句上下文判读（如「银行 / 行走」「长大 / 很长」）")
                      else tr("多音字模型（G2PW，可选，约 {0} MB）：未装，多音字按词典读。导入「GPT-SoVITS 多音字模型」包（g2pw.onnx + g2pw_meta.txt）后自动启用", TtsAssetStore.G2PW_MB),
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
+                if (!g2pwOk) TtsPackDownload(vm, st, com.taocrypt.micmask.repo.ModelRepo.PACK_G2PW, tr("多音字模型"))
                 val q8Ok = remember(st.ttsModelItems, st.importing) { vm.ttsVitsInt8Ready() }
                 Text(if (q8Ok) tr("INT8 声码器（vits_int8.onnx）：已装，合成更快（可在「高级参数」里关掉）")
                      else tr("INT8 声码器（可选，约 {0} MB）：未装。手机合成跟不上播放（段与段之间卡顿）时，导入「GPT-SoVITS INT8 声码器」包（{1}）可快约一倍", TtsAssetStore.VITS_INT8_MB, TtsAssetStore.VITS_INT8_PACK),
@@ -105,10 +106,12 @@ internal fun TtsModelsPage(vm: MainViewModel, st: UiState) {
                 Text(if (enOk) tr("英文前端包：已装，可读英文和中英混合文本")
                      else tr("英文前端包（可选，约 {0} MB）：未装，英文单词会略过、只读中文。要读英文或中英混合，导入「GPT-SoVITS 英文前端」包（{1}）", TtsAssetStore.EN_MB, TtsAssetStore.EN_PACK),
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
+                if (!enOk) TtsPackDownload(vm, st, com.taocrypt.micmask.repo.ModelRepo.PACK_EN, tr("英文前端包"))
                 Text(if (st.ts.gsvVoiceModels) tr("建音色模型：已装，可以用自己的录音建 GSV 音色")
                      else tr("建音色还需要两个模型（{0}、{1}，约 {2} MB），在模型仓库或「GPT-SoVITS 基础模型」包里，用「导入模型」导入。",
                         GsvVoices.SSL_MODEL, GsvVoices.SV_MODEL, GsvVoices.MODELS_MB),
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
+                if (!st.ts.gsvVoiceModels) TtsPackDownload(vm, st, com.taocrypt.micmask.repo.ModelRepo.PACK_VOICE, tr("建音色模型"))
             }
         }
 
@@ -151,6 +154,29 @@ internal fun TtsModelsPage(vm: MainViewModel, st: UiState) {
                     colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
+    }
+}
+
+/**
+ * 可选模型包的「从模型仓库下载」：启用的仓库里有这个包（清单 "ttsPacks"）才显示按钮，下载中显示进度；
+ * 没有仓库提供时只给一行提示（用「导入模型」导入）。[label] 同时用作通知标题和完成 / 失败提示。
+ */
+@Composable
+private fun TtsPackDownload(vm: MainViewModel, st: UiState, id: String, label: String) {
+    val size = st.repoTtsPacks[id]
+    val dl = st.dlId == "ttspack:$id"
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 6.dp)) {
+        if (size == null) {
+            Text(if (st.repoLoading) tr("读取仓库…") else tr("启用的模型仓库里没有这个包，请用上面的「导入模型」导入"), fontSize = 11.sp, color = Dim)
+            return@Column
+        }
+        if (dl) {
+            LinearProgressIndicator(progress = st.dlProgress)
+            Text("%.0f%%  %s".format(st.dlProgress * 100, st.dlName), fontSize = 12.sp, color = Dim)
+        }
+        TextButton(if (dl) tr("下载中…") else tr("从模型仓库下载（{0} MB）", "%.0f".format(size / 1048576.0)),
+            onClick = { vm.downloadTtsPack(id, label) }, enabled = st.dlId == null && !st.importing && !st.repoLoading,
+            modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColorsPrimary())
     }
 }
 

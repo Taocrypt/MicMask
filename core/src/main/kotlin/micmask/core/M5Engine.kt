@@ -35,8 +35,19 @@ import java.util.concurrent.Future
  * Python 参照实现（tools/m5_fixture.py）用同一算法，同种子同输入时码逐帧可对拍。
  *
  * [parallelCodec]：codec 在单独线程解码，与自回归并行（真机多核时应更快；沙盒 2 核无收益）。输出与串行逐样本相同。
+ *
+ * [npuOpen]（实验，2026-12-31，未真机验证）：非空时 [load] 先试骁龙 NPU 静态 codec（[M5CodecNpu]，宿主建 QNN 会话），
+ * 成功就不再加载 CPU codec（省约 +428 MiB）；建会话失败、或合成中 NPU 出错，都回退 CPU codec 并经 [log] 写原因，不抛到调用方。
+ * NPU 图每块固定 4 帧：左上下文取 4 的倍数帧（参考码 ≥8 帧时就是 8，与 CPU 相同），只有最后一块可能不足 4 帧。
+ * 合成中途出错：按同样的块回放已送过的码给 CPU codec 重建状态，再接着解（之后这个引擎都用 CPU）。
  */
-class M5Engine(private val dir: File, var parallelCodec: Boolean = false) {
+class M5Engine(
+    private val dir: File, var parallelCodec: Boolean = false,
+    /** 建 NPU codec 会话（失败抛异常）；null = 只用 CPU */
+    var npuOpen: ((OrtEnvironment) -> OrtSession)? = null,
+    /** 日志：warn=true 为警告 */
+    var log: (warn: Boolean, msg: String) -> Unit = { _, _ -> },
+) {
     companion object {
         const val SAMPLE_RATE = 24000
         const val HOP = 1920
@@ -111,8 +122,12 @@ class M5Engine(private val dir: File, var parallelCodec: Boolean = false) {
         var frames = 0; var promptTokens = 0; var firstAudioMs = 0L; var totalMs = 0L
         /** 并行时 AR 结束后还要等 codec 的时间 */
         var drainMs = 0L
+        /** 这次用的 codec："npu" / "cpu"（NPU 中途出错回退时为 "npu→cpu"） */
+        var codecKind = "cpu"
+        /** 每块 codec 耗时（毫秒） */
+        val chunkMs = ArrayList<Long>()
         override fun toString() = "tok=$tokenizeMs embed=$embedMs prefill=$prefillMs($promptTokens) backbone=$backboneMs depth=$depthMs " +
-            "codec=$codecMs drain=$drainMs frames=$frames first=$firstAudioMs total=$totalMs"
+            "codec=$codecMs($codecKind) drain=$drainMs frames=$frames first=$firstAudioMs total=$totalMs"
     }
 
     private var env: OrtEnvironment? = null
@@ -120,13 +135,20 @@ class M5Engine(private val dir: File, var parallelCodec: Boolean = false) {
     private var backbone: OrtSession? = null
     private var depth: OrtSession? = null
     private var codec: OrtSession? = null
+    private var npu: M5CodecNpu? = null
+    /** NPU codec 合成中出过错（之后用 CPU）的原因 */
+    @Volatile var npuFailed: String? = null; private set
+    /** 当前合成会用的 codec：NPU 会话在且没出过错 */
+    val codecKind: String get() = if (npu != null && npuFailed == null) "npu" else "cpu"
+    /** 加载时 NPU 的说明（成功：加载耗时；失败：原因），没试为空 */
+    var npuInfo: String = ""; private set
     private var codecMeta: CodecMeta? = null
     var tokenizer: M5Tokenizer? = null; private set
     private var textEmb: M5Q8Embedding? = null
     private var audioEmb: QInt8Rows? = null
     private var worker: ExecutorService? = null
 
-    val loaded get() = backbone != null && depth != null && codec != null && tokenizer != null && textEmb != null && audioEmb != null
+    val loaded get() = backbone != null && depth != null && (codec != null || npu != null) && tokenizer != null && textEmb != null && audioEmb != null
 
     fun missing(): List<String> = FILES.filter { !File(dir, it).isFile }
 
@@ -150,13 +172,23 @@ class M5Engine(private val dir: File, var parallelCodec: Boolean = false) {
         require(textEmb!!.dim == HIDDEN && audioEmb!!.dim == HIDDEN && audioEmb!!.rows == CODEBOOKS * AUDIO_VOCAB) { "嵌入表形状不符" }
         val tTok = System.currentTimeMillis() - t0
         fun open(n: String) = e.createSession(File(dir, n).absolutePath, o)
-        backbone = open(BACKBONE); depth = open(DEPTH); codec = open(CODEC)
+        backbone = open(BACKBONE); depth = open(DEPTH)
         codecMeta = CodecMeta.parse(File(dir, CODEC_META).readText())
-        return "m5 loaded ${System.currentTimeMillis() - t0} ms (tokenizer+emb $tTok ms) rss=${peakRssMiB()}MiB"
+        npuOpen?.let { op ->
+            val tn = System.currentTimeMillis()
+            npu = try { M5CodecNpu(e, op(e)) } catch (t: Throwable) {
+                npuInfo = "NPU 不可用：${t.message ?: t.javaClass.simpleName}"
+                log(true, "M5 codec=cpu（NPU 不可用，回退 CPU）：${t.message ?: t}"); null
+            }
+            if (npu != null) { npuInfo = "NPU 就绪 ${System.currentTimeMillis() - tn} ms"; log(false, "M5 codec=npu 会话就绪 ${System.currentTimeMillis() - tn} ms") }
+        }
+        if (npu == null) codec = open(CODEC)
+        return "m5 loaded ${System.currentTimeMillis() - t0} ms (tokenizer+emb $tTok ms) codec=$codecKind rss=${peakRssMiB()}MiB"
     }
 
     fun close() {
         listOf(backbone, depth, codec).forEach { runCatching { it?.close() } }
+        runCatching { npu?.close() }; npu = null; npuFailed = null; npuInfo = ""
         backbone = null; depth = null; codec = null; tokenizer = null; textEmb = null; audioEmb = null; codecMeta = null
         runCatching { opts?.close() }; opts = null
         worker?.shutdownNow(); worker = null
@@ -216,10 +248,12 @@ class M5Engine(private val dir: File, var parallelCodec: Boolean = false) {
 
         // ---- 解码侧：与上游流式口径相同 ----
         val prompt = voice.codes; val pf = voice.frames
-        val cstart = maxOf(0, pf - LEFT_CONTEXT)
+        val useNpu = codecKind == "npu"
+        // NPU 图固定 4 帧一块：左上下文取 4 的倍数（参考 ≥8 帧时仍是 8，与 CPU 相同）
+        val cstart = maxOf(0, pf - if (useNpu) minOf(pf, LEFT_CONTEXT).let { it - it % CHUNK } else LEFT_CONTEXT)
         val gen = ArrayList<IntArray>()
         val out = ArrayList<FloatArray>()
-        val dec = CodecRun()
+        val dec = Codec(if (useNpu) npu else null, tm)
         var fed = 0          // 已送进 codec 的帧数（= codec 内部 offset，AR 线程按确定性推算）
         var decoded = 0      // 已解码的生成帧数
         var pending = FloatArray(0)
@@ -234,7 +268,7 @@ class M5Engine(private val dir: File, var parallelCodec: Boolean = false) {
             val tc = System.currentTimeMillis()
             val parts = ArrayList<FloatArray>()
             var i = 0
-            while (i < n) { val m = minOf(CHUNK, n - i); parts.add(dec.run(newc, i, m)); i += m }
+            while (i < n) { val m = minOf(CHUNK, n - i); parts.add(dec.run(newc, i, m, final && i + m == n)); i += m }
             val pcm = FloatArray(parts.sumOf { it.size }).also { a -> var o = 0; for (p in parts) { System.arraycopy(p, 0, a, o, p.size); o += p.size } }
             val r = if (drop >= pcm.size) FloatArray(0) else pcm.copyOfRange(drop, pcm.size)
             var buf = FloatArray(pending.size + r.size).also { System.arraycopy(pending, 0, it, 0, pending.size); System.arraycopy(r, 0, it, pending.size, r.size) }
@@ -308,11 +342,56 @@ class M5Engine(private val dir: File, var parallelCodec: Boolean = false) {
         else if (pool != null) futures.add(pool.submit { dec.close() }) else dec.close()
         try { for (f in futures) f.get() } catch (e: java.util.concurrent.ExecutionException) { throw e.cause ?: e }
         tm.drainMs = System.currentTimeMillis() - tDrain
+        if (tm.chunkMs.isNotEmpty()) {
+            val sorted = tm.chunkMs.sorted()
+            log(false, "M5 codec=${tm.codecKind} 块数=${sorted.size} 中位=${sorted[sorted.size / 2]}ms 最大=${sorted.last()}ms 合计=${tm.codecMs}ms 每块=${tm.chunkMs.joinToString(",")}")
+        }
         // 结尾的 HOLD_BACK 丢掉（与上游一致）
         val audio = FloatArray(out.sumOf { it.size }).also { a -> var o = 0; for (p in out) { System.arraycopy(p, 0, a, o, p.size); o += p.size } }
         tm.totalMs = System.currentTimeMillis() - t0
         if (tm.firstAudioMs == 0L) tm.firstAudioMs = tm.totalMs
         return audio to tm
+    }
+
+    /** NPU 出错回退时按需加载 CPU codec */
+    @Synchronized private fun cpuCodec(): OrtSession = codec ?: env!!.createSession(File(dir, CODEC).absolutePath, opts!!).also {
+        codec = it; log(false, "M5：已加载 CPU codec（NPU 回退）rss=${peakRssMiB()}MiB")
+    }
+
+    /**
+     * 一次合成的 codec：NPU（[npuIn] 非空）或 CPU。NPU 出错时记下原因（[npuFailed]），按原来的块把已送过的码回放给 CPU codec 重建状态，
+     * 再用 CPU 解当前块和之后的块。每块耗时记进 [Timings.chunkMs]。
+     */
+    private inner class Codec(npuIn: M5CodecNpu?, private val tm: Timings) {
+        private var nr: M5CodecNpu.Run? = npuIn?.newRun()
+        private var cpu: CodecRun? = if (nr == null) { cpuCodec(); CodecRun() } else null
+        private val history = ArrayList<IntArray>()
+        init { tm.codecKind = if (nr != null) "npu" else "cpu" }
+
+        fun run(codes: IntArray, from: Int, n: Int, last: Boolean): FloatArray {
+            val t0 = System.nanoTime()
+            val r = nr?.let { run ->
+                try { run.run(codes, from, n, last).also { if (!last) history += codes.copyOfRange(from * CODEBOOKS, (from + n) * CODEBOOKS) } }
+                catch (t: Throwable) { fallback(t); null }
+            } ?: cpu!!.run(codes, from, n)
+            tm.chunkMs += (System.nanoTime() - t0) / 1_000_000
+            return r
+        }
+
+        private fun fallback(t: Throwable) {
+            val why = t.message ?: t.javaClass.simpleName
+            npuFailed = why
+            log(true, "M5 codec NPU 第 ${history.size + 1} 块出错，回退 CPU（回放 ${history.size} 块重建状态）：$why")
+            runCatching { nr?.close() }; nr = null
+            cpuCodec()
+            val c = CodecRun()
+            for (h in history) c.run(h, 0, h.size / CODEBOOKS)
+            history.clear()
+            cpu = c
+            tm.codecKind = "npu→cpu"
+        }
+
+        fun close() { runCatching { nr?.close() }; nr = null; cpu?.close(); cpu = null }
     }
 
     /** codec_decoder_cached 的一次合成的状态（KV + 卷积状态），上一轮的输出张量直接当下一轮输入 */

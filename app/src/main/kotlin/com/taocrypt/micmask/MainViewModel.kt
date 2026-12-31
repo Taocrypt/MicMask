@@ -376,6 +376,8 @@ data class UiState(
     val clipSeconds: Float = 0f,
     /** 仓库里 TTS 文件总大小（0=仓库没有 TTS） */
     val repoTtsSize: Long = 0L,
+    /** 仓库里有的 TTS 可选包（"ttsPacks"）：id → 总大小；空 = 没有仓库提供（只能导入） */
+    val repoTtsPacks: Map<String, Long> = emptyMap(),
     /** 合成参数页面的高级参数展开 */
     val ttsAdvanced: Boolean = false,
     /** 耳返 / 实时试听 */
@@ -5792,14 +5794,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (urls.isEmpty()) {
             repoManifest = null
             stopVoicePreview()
-            _state.value = _state.value.copy(repoModels = emptyList(), repoPreviewSource = null, repoSounds = emptyList(), repoTtsSize = 0L, repoOk = false, repoDoneCount = 0, repoMsg = if (_state.value.repos.isEmpty()) tr("还没填模型仓库地址（设置页）") else tr("模型仓库都已关闭（设置页）"))
+            _state.value = _state.value.copy(repoModels = emptyList(), repoPreviewSource = null, repoSounds = emptyList(), repoTtsSize = 0L, repoTtsPacks = emptyMap(), repoOk = false, repoDoneCount = 0, repoMsg = if (_state.value.repos.isEmpty()) tr("还没填模型仓库地址（设置页）") else tr("模型仓库都已关闭（设置页）"))
             if (repoGate.running) refreshRepoDone()
             return
         }
         _state.value = _state.value.copy(repoLoading = true, repoOk = false, repoDoneCount = 0, repoMsg = tr("正在获取模型列表…"))
         viewModelScope.launch {
             val r = kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { com.taocrypt.micmask.repo.ModelRepo.fetchAll(urls) } }
-            r.onSuccess { repoManifest = it; _state.value = _state.value.copy(repoSounds = it.sounds, repoTtsSize = it.ttsSize, repoPreviewSource = it.previewSource) }
+            r.onSuccess { repoManifest = it; _state.value = _state.value.copy(repoSounds = it.sounds, repoTtsSize = it.ttsSize,
+                repoTtsPacks = it.ttsPacks.filter { p -> p.files.isNotEmpty() && p.id in com.taocrypt.micmask.repo.ModelRepo.TTS_PACK_FILES }.associate { p -> p.id to p.size },
+                repoPreviewSource = it.previewSource) }
             _state.value = _state.value.copy(repoLoading = false,
                 repoOk = r.getOrNull()?.let { m -> !(m.errors.isNotEmpty() && m.models.isEmpty()) } ?: false,
                 repoModels = r.getOrNull()?.models ?: _state.value.repoModels,
@@ -5911,6 +5915,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * 从模型仓库下载一个 TTS 可选包（[com.taocrypt.micmask.repo.ModelRepo.PACK_VOICE] 建音色模型 / PACK_G2PW 多音字模型 / PACK_EN 英文前端），
+     * 只下缺的或校验不符的；dlId = "ttspack:<id>"。失败提示走 TOPIC_TTS（资源页 #gptsovits-base）。
+     */
+    fun downloadTtsPack(id: String, label: String) {
+        if (_state.value.dlId != null || _state.value.importing) return
+        val man = repoManifest
+        if (man == null || man.ttsPacks.none { it.id == id }) { refreshRepo(); _state.value = _state.value.copy(toast = tr("正在获取仓库清单，稍后再点一次")); return }
+        _state.value = _state.value.copy(dlId = "ttspack:$id", dlProgress = 0f, dlName = "")
+        com.taocrypt.micmask.repo.DownloadService.start(ctx, label, com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS)
+        viewModelScope.launch {
+            val r = try { kotlinx.coroutines.withContext(Dispatchers.IO) {
+                runCatching { com.taocrypt.micmask.repo.ModelRepo.downloadTtsPack(man, id, TtsAssetStore.dir(ctx)) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
+            } } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
+            // 多音字模型 / 英文前端在引擎加载时读：没在合成就放掉引擎，下次合成按新文件重新加载
+            if (r.isSuccess && !_state.value.ttsBusy && !TtsHub.busy) { TtsHub.release(); TtsHub.cache.clear() }
+            _state.value = _state.value.copy(dlId = null, dlName = "",
+                toast = r.fold({ tr("{0}已就绪", label) }, { L.e("TTS 可选包 $id 下载失败", it); tr("{0}下载失败：{1}", label, it.message) + dlFailNote(it, com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS) }))
+            refreshTtsModels()
+        }
+    }
+
+    /**
      * 从手机导入 TTS 文件：zip（内含 tts/ 或平铺）或直接多选文件；refbin 放进 ref/。
      * 包里带 SHA256SUMS / *.sha256 / manifest.json 时逐个校验（[micmask.core.PackCheck]），对不上的文件不替换旧文件并提示；
      * 所有文件先写到 .part，读完整个包、校验通过后才改名生效。
@@ -5928,6 +5954,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // M5 Lite 包（micmask-m5-lite-model.zip / micmask-m5-encoder-model.zip，文件在 m5/ 下）或平铺的 M5 专有文件 → M5 模型目录
         val m5Dir = M5AssetStore.dir(ctx)
         fun m5Target(path: String): String? {
+            M5NpuStore.importTarget(path)?.let { return it }
             val n = path.substringAfterLast('/')
             val inM5 = path.split('/').dropLast(1).any { it.equals("m5", true) }
             return if ((inM5 && n in M5AssetStore.IMPORT_NAMES) || n in M5AssetStore.UNIQUE_NAMES) n else null
@@ -5975,7 +6002,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             if (m5Sha != null && micmask.core.PackCheck.sha256Hex(bytes) == m5Sha) save(base, bytes.inputStream(), m5Dir)
                             else sums.putAll(micmask.core.PackCheck.parse(base, String(bytes, Charsets.UTF_8)))
                         } else if (m5Target(base) != null) {
-                            ctx.contentResolver.openInputStream(u)!!.use { save(base, it, m5Dir) }
+                            val rel = m5Target(base)!!
+                            ctx.contentResolver.openInputStream(u)!!.use { save(rel, it, m5Dir) }
                         } else target(base)?.let { rel -> ctx.contentResolver.openInputStream(u)!!.use { save(rel, it) } }
                             ?: L.w("TTS 导入跳过：$base")
                     }
@@ -5984,7 +6012,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     var checked = 0; var n = 0
                     for (p in pending) {
                         // M5 文件一律按 M5AssetStore 钉住的 sha256 校验（单个文件导入、包里没有 SHA256SUMS 时也校验）
-                        val want = (if (p.dst.parentFile?.absolutePath == m5Dir.absolutePath) M5AssetStore.PINNED_SHA[p.dst.name] else null) ?: sums[p.dst.name]
+                        val want = (if (p.dst.parentFile?.absolutePath == m5Dir.absolutePath) M5AssetStore.PINNED_SHA[p.dst.name] else null)
+                            ?: M5NpuStore.pinnedSha(p.dst, m5Dir) ?: sums[p.dst.name]
                         if (want != null && want != p.sha) { bad += p.dst.name; p.tmp.delete(); L.w("TTS 导入校验失败：${p.dst.name} 应为 $want 实为 ${p.sha}"); continue }
                         if (want != null) checked++
                         OrtLoad.dropCache(p.dst)
@@ -6132,7 +6161,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 删除文字转语音模型；先释放引擎 */
     fun deleteTtsModels() {
         val s = _state.value
-        if (s.ttsBusy || s.dlId == "tts" || s.importing) { _state.value = s.copy(toast = tr("正在合成或下载，完成后再删")); return }
+        if (s.ttsBusy || s.dlId == "tts" || s.dlId?.startsWith("ttspack:") == true || s.importing) { _state.value = s.copy(toast = tr("正在合成或下载，完成后再删")); return }
         TtsHub.cache.clear()
         viewModelScope.launch(Dispatchers.IO) {
             TtsHub.release()
@@ -7108,7 +7137,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.dlId == "m5" || _state.value.dlId == "m5_clone") return
         viewModelScope.launch(Dispatchers.IO) {
             TtsHub.release()
-            val b = M5AssetStore.delete(ctx)
+            val b = M5AssetStore.delete(ctx) + M5NpuStore.delete(ctx)
             L.i("UI 删除 M5 模型 ${b / 1048576}MB")
             withContext(Dispatchers.Main) {
                 refreshM5()
@@ -7366,6 +7395,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             backend = s.ts.backend, voice = s.ttsEmotion, gsvVoice = s.ts.gsvVoice, seedLocked = s.ts.seedLocked, seed = s.ts.seed,
             temperature = s.ttsTemperature, topK = s.ttsTopK, topP = s.ttsTopP, repetition = s.ttsRepetition,
             remote = s.ts.remote, m5Voice = s.ts.m5Voice, m5Parallel = s.ts.m5Parallel,
+            m5Npu = prefs.getBoolean(M5NpuStore.PREF, false),
             leadChunk = s.ts.leadChunk, cut = TtsText.Cut.of(s.ts.cut), pauseMs = s.ts.pauseMs,
             gsvPipeline = prefs.getBoolean("ttsGsvPipeline", true), gsvArThreads = prefs.getInt("ttsGsvArThreads", 0),
             gsvVitsInt8 = s.ts.gsvVitsInt8,

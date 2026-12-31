@@ -80,8 +80,8 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
     }
 
     private var env: OrtEnvironment? = null
-    private var opts: OrtSession.SessionOptions? = null
-    private var vitsOpts: OrtSession.SessionOptions? = null
+    /** 本引擎建的全部 SessionOptions（会话关掉后统一 close；ORT 要求 options 活得比会话久） */
+    private val allOpts = ArrayList<OrtSession.SessionOptions>()
 
     var bertSess: OrtSession? = null; private set
     var prefillSess: OrtSession? = null; private set
@@ -142,15 +142,25 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         val e = OrtEnvironment.getEnvironment()
         env = e
         val arT = if (arThreads > 0) arThreads else threads
-        fun so(n: Int) = OrtSession.SessionOptions().also {
+        /*
+         * 峰值内存（2026-12-31，notes/gsv-peak-memory.md；bec8a30 真机 gsv_pipe_int8 峰值 1942 MiB）：
+         * ORT 默认每个会话一个 CPU arena，只涨不还，峰值 = 各会话各自历史最大激活之和（SoVITS 一段 250 帧就留 ~370 MiB，
+         * decode 随 KV 变长留 ~240 MiB），段间并行时还叠在一起。所以只有逐帧热路径 decode / step_embed 留 arena
+         * （关了每步多 ~1–2 ms 缺页），每段只跑一次的 BERT / encoder / prefill / SoVITS / G2PW 关 arena，跑完内存还给系统。
+         * 沙盒 ORT 1.29 同口径（t2s+SoVITS 段间并行、150 帧）：峰值 1546–1559 → 1372–1414 MiB，速度无可见差别。
+         * G2PW 另关预打包（MatMulInteger 不再复制一份打包权重，−40~70 MiB，单次慢 ~5%）；BERT 关预打包每次慢 ~50 ms，暂不关。
+         */
+        fun so(n: Int, arena: Boolean = true, prepack: Boolean = true) = OrtSession.SessionOptions().also {
+            allOpts.add(it)
             it.setIntraOpNumThreads(n)
             it.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             if (!spin) runCatching { it.addConfigEntry("session.intra_op.allow_spinning", "0") }
+            if (!arena) it.setCPUArenaAllocator(false)
+            if (!prepack) runCatching { it.addConfigEntry("session.disable_prepacking", "1") }
         }
-        val o = so(arT)
-        opts = o
-        val ov = if (arT == threads) o else so(threads)
-        vitsOpts = ov
+        val o = so(arT)                       // decode / step_embed：逐帧热路径，留 arena
+        val oSeg = so(arT, arena = false)     // BERT / encoder / prefill：每段一次
+        val ov = so(threads, arena = false)   // SoVITS：每段一次、激活最大
 
         fun open(name: String, so: OrtSession.SessionOptions = o): OrtSession? {
             val f = File(modelDir, name)
@@ -159,10 +169,10 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
             L.i("$TAG 已加载 $name (${f.length() / 1048576} MB)")
             return sess
         }
-        bertSess = open("bert.onnx")
-        prefillSess = open("t2s_prefill.onnx")
+        bertSess = open("bert.onnx", oSeg)
+        prefillSess = open("t2s_prefill.onnx", oSeg)
         decodeSess = open("t2s_decode.onnx")
-        encoderSess = open("t2s_encoder.onnx")
+        encoderSess = open("t2s_encoder.onnx", oSeg)
         stepSess = open("t2s_step_embed.onnx")
         // 普通模式只认 vits_int8.onnx / vits.onnx；旧的 vits_stream.onnx 即使在也不加载（段内流式已移除）
         if (useInt8 && File(modelDir, VITS_INT8).let { it.exists() && it.length() > 16 }) {
@@ -177,7 +187,7 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         if (vitsSess == null) L.w("$TAG 缺少 $VITS / $VITS_INT8")
         // 多音字模型可选：加载失败（旧包、文件损坏）只记日志，前端退回词典
         g2pw = if (G2pw.present(modelDir)) runCatching {
-            G2pw.open(modelDir, File(assetsDir, "bert_vocab.txt"), threads = minOf(threads, 2), opts = o)
+            G2pw.open(modelDir, File(assetsDir, "bert_vocab.txt"), threads = minOf(threads, 2), opts = so(arT, arena = false, prepack = false))
         }.onFailure { L.w("$TAG G2PW 加载失败：${it.message}") }.getOrNull() else null
         english = if (EnglishG2p.present(assetsDir)) runCatching { EnglishG2p(assetsDir) }
             .onFailure { L.w("$TAG 英文前端加载失败：${it.message}") }.getOrNull() else null
@@ -186,7 +196,7 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         return "loaded=${loaded} bert=${bertSess != null} prefill=${prefillSess != null} " +
             "decode=${decodeSess != null} encoder=${encoderSess != null} " +
             "step=${stepSess != null} vits=${if (vitsSess != null) vitsFile else "false"} g2p=${frontend?.loaded} g2pw=${g2pw != null} en=${english != null}" +
-            " threads=ar$arT/vits$threads" + (if (!spin) " nospin" else "")
+            " threads=ar$arT/vits$threads arena=ar-only" + (if (!spin) " nospin" else "")
     }
 
     fun close() {
@@ -196,9 +206,8 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         encoderSess = null; stepSess = null; vitsSess = null; vitsFile = ""
         runCatching { g2pw?.close() }
         g2pw = null; english = null
-        runCatching { if (vitsOpts !== opts) vitsOpts?.close() }
-        runCatching { opts?.close() }
-        opts = null; vitsOpts = null; frontend = null
+        allOpts.forEach { runCatching { it.close() } }
+        allOpts.clear(); frontend = null
         refSideKey = null; refSide = null
     }
 

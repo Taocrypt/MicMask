@@ -61,6 +61,8 @@ object TtsHub {
         val m5Voice: String = M5Voices.BUILTIN,
         /** M5 的 codec 在单独线程解码、与自回归并行（多核真机应更快；输出相同） */
         val m5Parallel: Boolean = true,
+        /** M5 codec 用骁龙 NPU（实验，pref ttsM5Npu，默认关；要 NPU 包 [M5NpuStore]，不可用时自动回退 CPU） */
+        val m5Npu: Boolean = false,
         /** GSV 首段切短先出（[TtsText.leadSplit]），首块更快 */
         val leadChunk: Boolean = true,
         /** 切句方式（C2-20）与段间停顿 */
@@ -96,6 +98,7 @@ object TtsHub {
                     remote = TtsRemoteConfig.fromJson(p.getString("ttsRemote", null)),
                     m5Voice = p.getString("ttsM5Voice", M5Voices.BUILTIN) ?: M5Voices.BUILTIN,
                     m5Parallel = p.getBoolean("ttsM5Parallel", true),
+                    m5Npu = p.getBoolean(M5NpuStore.PREF, false),
                     leadChunk = p.getBoolean("ttsLeadChunk", true),
                     cut = TtsText.Cut.of(p.getString("ttsCut", null)), pauseMs = p.getInt("ttsPauseMs", TtsText.PAUSE_MS),
                     // 段内流式（ttsGsvStream）2026-12-30 起已移除：旧配置里存的开关不再读
@@ -173,13 +176,13 @@ object TtsHub {
         GsvThreads.split(Runtime.getRuntime().availableProcessors(), threads, o.gsvPipeline, o.gsvArThreads, o.gsvVitsThreads, o.gsvVitsInt8)
 
     private fun keyOf(o: Opts, threads: Int) = when (o.backend) {
-        REMOTE -> REMOTE + o.remote.toJson(); M5 -> M5 + (if (o.m5Parallel) ":par" else "")
+        REMOTE -> REMOTE + o.remote.toJson(); M5 -> M5 + (if (o.m5Parallel) ":par" else "") + (if (o.m5Npu) ":npu" else "")
         GSV -> gsvThreads(o, threads).let { (a, v) -> "$GSV:ar$a:v$v:${if (o.gsvVitsInt8) "q8" else "f32"}:${if (o.gsvSpin) "spin" else "nospin"}" }
         else -> o.backend
     }
 
     private fun create(ctx: Context, o: Opts, arThreads: Int): TtsBackend = when (o.backend) {
-        M5 -> M5Backend(ctx, o.m5Parallel)
+        M5 -> M5Backend(ctx, o.m5Parallel, o.m5Npu)
         REMOTE -> RemoteBackend(o.remote)
         else -> {
             // 系统 TTS / 本机接口可能在 TTS 页打开前就用到：先补齐随 APK 的中文文本前端资源

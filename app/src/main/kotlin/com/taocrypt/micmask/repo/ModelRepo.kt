@@ -52,14 +52,29 @@ object ModelRepo {
         val id: String get() = "$pack/$name"
     }
     /** TTS（GPT-SoVITS）文件：清单 "tts":[{"name":"bert.onnx","path":"bert.onnx"|"ref/ref_joy.refbin","url":"tts/…","sha256":"…","size":1}] */
-    data class RTts(val path: String, val url: String, val sha256: String, val size: Long, val parts: List<String> = emptyList())
+    data class RTts(val path: String, val url: String, val sha256: String, val size: Long, val parts: List<String> = emptyList(),
+                    /** 其它仓库里同路径、同 sha256 / size 的来源（每项 = 单个地址或按顺序拼接的分片），下载时按仓库顺序回退；只有 ttsPacks 合并时填 */
+                    val mirrors: List<List<String>> = emptyList()) {
+        /** 本条目自己的来源（有 parts 用 parts，否则单个 url）+ [mirrors] */
+        val sources: List<List<String>> get() = (listOf(parts.ifEmpty { listOf(url) }) + mirrors).distinct()
+    }
+    /**
+     * TTS 可选包（清单顶层 "ttsPacks"，2026-12-31 起）：建音色模型 gsv-voice / 多音字模型 gsv-g2pw / 英文前端 gsv-en-frontend。
+     * 不放进 "tts" / "tts2"：那两段是基础下载必下的全套。旧版 App 不认这个键。files 的格式同 "tts"（name / path、url、sha256、size、parts）。
+     */
+    data class RTtsPack(val id: String, val name: String, val desc: String = "", val license: String = "", val pack: String = "",
+                        val files: List<RTts> = emptyList()) {
+        val size: Long get() = files.sumOf { it.size }
+    }
     data class Manifest(val base: List<RFile>, val models: List<RModel>, val sounds: List<RSound> = emptyList(), val tts: List<RTts> = emptyList(),
                         /** 可选音高模型（FCPE），清单 "pitch":[…]；fetchAll 不去重，按仓库顺序保留各仓库的条目，下载时依次回退 */
                         val pitch: List<RFile> = emptyList(),
                         /** fetchAll：拿不到的仓库及原因 */
                         val errors: List<String> = emptyList(),
                         /** 可选：顶层 "previewSource"（试听用的原声），没有为 null */
-                        val previewSource: VoicePreview.Source? = null) {
+                        val previewSource: VoicePreview.Source? = null,
+                        /** TTS 可选包（"ttsPacks"），fetchAll 按 id 合并（[mergeTtsPacks]） */
+                        val ttsPacks: List<RTtsPack> = emptyList()) {
         val ttsSize: Long get() = tts.sumOf { it.size }
     }
 
@@ -175,7 +190,40 @@ object ModelRepo {
         val previewSource = srcs.firstOrNull()?.let { s -> s.copy(clips = s.clips.mapValues { (k, c) -> VoicePreview.withMirrors(c, srcs.mapNotNull { it.clips[k] }) }) }
         return Manifest(base = merge({ it.base }, { it.name }), models = models,
             sounds = merge({ it.sounds }, { it.id }), tts = merge({ it.tts }, { it.path }),
-            pitch = ok.flatMap { it.pitch }, errors = err, previewSource = previewSource)
+            pitch = ok.flatMap { it.pitch }, errors = err, previewSource = previewSource,
+            ttsPacks = mergeTtsPacks(ok.map { it.ttsPacks }))
+    }
+
+    /** TTS 可选包 id（与模型仓库 models.json 的 "ttsPacks" 一致） */
+    const val PACK_VOICE = "gsv-voice"
+    const val PACK_G2PW = "gsv-g2pw"
+    const val PACK_EN = "gsv-en-frontend"
+
+    /** 每个可选包允许下载的文件名（落在 TTS 目录顶层）；不在表里的包 id 不认 */
+    val TTS_PACK_FILES: Map<String, Set<String>> by lazy {
+        mapOf(PACK_VOICE to setOf(com.taocrypt.micmask.GsvVoices.SSL_MODEL, com.taocrypt.micmask.GsvVoices.SV_MODEL),
+            PACK_G2PW to micmask.core.G2pw.FILES.toSet(),
+            PACK_EN to micmask.core.EnglishG2p.FILES.toSet())
+    }
+
+    /** 包 [id] 是否允许文件路径 [path]：只认表里的文件名、不带目录 */
+    internal fun ttsPackPathOk(id: String, path: String): Boolean = TTS_PACK_FILES[id]?.contains(path) == true
+
+    /**
+     * 多仓库合并 ttsPacks（[perRepo] 按仓库优先级排列）：同 id 以第一个仓库为准；其它仓库里同 id、同路径且 sha256 与 size 相同的文件
+     * 当镜像追加到 [RTts.mirrors]（按仓库顺序）。sha256 或 size 不同的不当镜像（版本不同，不能混拼）。
+     */
+    internal fun mergeTtsPacks(perRepo: List<List<RTtsPack>>): List<RTtsPack> {
+        val all = perRepo.flatten()
+        return all.distinctBy { it.id }.map { p ->
+            val others = all.filter { it.id == p.id && it !== p }
+            p.copy(files = p.files.map { f ->
+                val own = f.parts.ifEmpty { listOf(f.url) }
+                val m = others.flatMap { o -> o.files.filter { it.path == f.path && it.size == f.size && it.sha256.isNotEmpty() && it.sha256.equals(f.sha256, true) } }
+                    .flatMap { it.sources }
+                f.copy(mirrors = (f.mirrors + m).distinct().filter { it != own })
+            })
+        }
     }
 
     fun fetch(repoInput: String): Manifest {
@@ -208,7 +256,7 @@ object ModelRepo {
         if (t.startsWith("version https://git-lfs")) return Check(mu, tr("models.json 是 LFS 指针，请不要用 LFS 存清单"))
         val root = try { JSONObject(t) } catch (e: Exception) { return Check(mu, tr("models.json 不是合法的 JSON：{0}", e.message ?: "")) }
         val m = try { parse(mu, t) } catch (e: Exception) { return Check(mu, tr("清单字段缺失或类型不对：{0}", e.message ?: "")) }
-        val total = m.models.size + m.sounds.size + m.base.size + m.tts.size + m.pitch.size
+        val total = m.models.size + m.sounds.size + m.base.size + m.tts.size + m.pitch.size + m.ttsPacks.size
         if (total == 0) return Check(mu, tr("清单里没有任何内容（models、sounds、base 等都为空或缺失）"))
         val w = ArrayList<String>()
         val ids = m.models.groupBy { it.id }.filter { it.value.size > 1 }.keys
@@ -272,8 +320,15 @@ object ModelRepo {
         val previewSource = root.optJSONObject("previewSource")?.let { o ->
             VoicePreview.Source(o.optString("text", ""), o.optString("license", ""), o.optString("tts", ""), clips(o))
         }?.takeIf { it.clips.isNotEmpty() }
-        L.i("模型仓库 $mu：${models.size} 个音色，基础文件 ${root.optJSONArray("base")?.length() ?: 0} 个，素材 ${sounds.size} 个，TTS ${tts.size} 个，音高模型 ${pitch.size} 个，试听 ${models.count { it.preview.isNotEmpty() }} 个")
-        return Manifest(files(root.optJSONArray("base")), models, sounds, tts, pitch = pitch, previewSource = previewSource)
+        val tp = root.optJSONArray("ttsPacks")
+        val ttsPacks = if (tp == null) emptyList() else (0 until tp.length()).mapNotNull { i ->
+            val o = tp.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id", ""); if (id.isEmpty()) return@mapNotNull null
+            RTtsPack(id, o.optString("name", id), o.optString("desc", ""), o.optString("license", ""), o.optString("pack", ""),
+                ttsOf(o.optJSONArray("files")).map { it.first })
+        }
+        L.i("模型仓库 $mu：可选 TTS 包 ${ttsPacks.size} 个（${ttsPacks.joinToString { it.id }}）；${models.size} 个音色，基础文件 ${root.optJSONArray("base")?.length() ?: 0} 个，素材 ${sounds.size} 个，TTS ${tts.size} 个，音高模型 ${pitch.size} 个，试听 ${models.count { it.preview.isNotEmpty() }} 个")
+        return Manifest(files(root.optJSONArray("base")), models, sounds, tts, pitch = pitch, previewSource = previewSource, ttsPacks = ttsPacks)
     }
 
     /** 本地是否已装该音色（至少一个合成器文件在） */
@@ -340,6 +395,32 @@ object ModelRepo {
             }
             done += out.length()
             L.i("TTS 下载完成 ${f.path} ${out.length() / 1048576}MB")
+        }
+        progress(1f, "")
+    }
+
+    /**
+     * 下载一个 TTS 可选包（[Manifest.ttsPacks] 里 id 为 [id] 的条目）到 [dst]（TTS 目录），缺的、大小或校验不符的才下。
+     * 文件名只认 [TTS_PACK_FILES] 里该包的白名单；每个文件按 [RTts.sources]（本仓库 + 其它仓库同 sha 镜像）依次试，
+     * 分片拼接、size / sha256 校验同 [downloadTts]。仓库里没有这个包抛异常。
+     */
+    fun downloadTtsPack(man: Manifest, id: String, dst: File, progress: (Float, String) -> Unit) {
+        val p = man.ttsPacks.firstOrNull { it.id == id } ?: throw java.io.IOException(tr("仓库里没有这个模型包：{0}", id))
+        require(p.files.isNotEmpty()) { tr("仓库里没有这个模型包：{0}", id) }
+        p.files.forEach { require(ttsPackPathOk(id, it.path)) { tr("清单里的 TTS 路径不合法：{0}", it.path) } }
+        val total = p.size.coerceAtLeast(1L)
+        var done = 0L
+        for (f in p.files) {
+            val out = File(dst, f.path).also { it.parentFile?.mkdirs() }
+            if (out.exists() && f.size > 0 && out.length() == f.size && (f.sha256.isEmpty() || sha256(out) == f.sha256.lowercase())) {
+                done += f.size; progress(done.toFloat() / total, f.path); continue
+            }
+            val base = done
+            downloadMirrors(f.sources, out, f.sha256, f.size) { q ->
+                progress(((base + q * f.size) / total).coerceAtMost(1f), f.path)
+            }
+            done += out.length()
+            L.i("TTS 可选包 $id 下载完成 ${f.path} ${out.length() / 1048576}MB")
         }
         progress(1f, "")
     }
@@ -433,6 +514,13 @@ object ModelRepo {
      */
     fun downloadPreview(c: VoicePreview.Clip, dst: File) =
         downloadMirrors(c.sources.map { listOf(it) }, dst, c.sha256, c.size, hint = false) { }
+
+    /**
+     * 公开版的多来源下载（M5AssetStore 用）：[sources] 每项是同一文件的一个来源（单个地址或按顺序拼接的分片），按顺序试，
+     * 第一个大小与 sha256 都对的为准；已存在且校验一致直接返回。全部失败抛异常（各来源的原因）。
+     */
+    fun downloadSources(sources: List<List<String>>, dst: File, sha256: String, size: Long, progress: (Float) -> Unit) =
+        downloadMirrors(sources.filter { it.isNotEmpty() }, dst, sha256, size, progress = progress)
 
     /** [sources] 每项是同一文件的一个来源（单个地址或按顺序拼接的分片），按顺序试，第一个成功的为准 */
     private fun downloadMirrors(sources: List<List<String>>, dst: File, sha256: String, size: Long, hint: Boolean = true, progress: (Float) -> Unit) {

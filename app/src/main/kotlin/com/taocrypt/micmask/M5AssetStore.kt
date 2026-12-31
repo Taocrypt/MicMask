@@ -12,7 +12,7 @@ import java.io.File
  *    7 个模型文件约 353 MiB + LICENSE / NOTICE。sha256 与仓库 checksums.json、HF 的 LFS oid 一致。
  *  - 建音色另需官方 codec_encoder.onnx（FP32，约 182 MiB，ASLP-lab/M5-TTS-50M-ONNX @6a009494）；Lite 没带编码器，
  *    两者 codec 相同（codec_identity.json 的 encoder_sha256 就是这个文件），所以官方编码器出的码直接能用。
- *  - 来源：先试「设置 → 模型仓库」里启用的仓库的 m5/hashes.json（同 meanvc2 / vocalsep 约定），再试五个 HF 镜像（下载前测速排序（[com.taocrypt.micmask.repo.ModelRepo.rankMirrors]）），都校验大小 + sha256。
+ *  - 来源：先试「设置 → 模型仓库」里启用的仓库的 m5/hashes.json（同 meanvc2 / vocalsep 约定；有 parts 的按分片拼接），再试五个 HF 镜像（下载前测速排序（[com.taocrypt.micmask.repo.ModelRepo.rankMirrors]）），都校验大小 + sha256。
  *  - 目录：<外部私有目录>/m5（外部建不出用内部）；用户音色在 m5/voices/。
  */
 object M5AssetStore {
@@ -86,25 +86,56 @@ object M5AssetStore {
         return mu.substringBeforeLast('/') + "/m5/hashes.json"
     }
 
+    /** m5/hashes.json 里的一条（纯数据，[repoSources] 用）：url 可相对 hashes.json 所在目录，"/…" 按站点解析；parts 非空时按顺序拼接 */
+    class RepoEntry(val path: String, val url: String, val sha256: String, val size: Long, val parts: List<String> = emptyList())
+
     /**
-     * 已启用的模型仓库里 m5/hashes.json 给的地址（`{"files":[{"path":"backbone.onnx","url":"…","sha256":"…","size":…}]}`，url 可相对清单目录）。
-     * 只认大小、sha256 与 [Spec] 完全一致的条目；仓库没有这个清单就跳过（之后照常走 HF 镜像）。
+     * 一个仓库的 m5/hashes.json 条目 → 每个文件的来源列表（每个来源 = 要按顺序拼接的分片地址，没有 parts 就是单个 url）。
+     * 只认文件名在 [want] 里、大小与 sha256 和钉值完全一致的条目；地址用 [com.taocrypt.micmask.repo.VoicePreview.resolve] 相对 [hashesUrl] 解析。
      */
-    private fun repoUrls(ctx: Context): Map<String, List<String>> {
-        val out = HashMap<String, MutableList<String>>()
+    internal fun repoSources(hashesUrl: String, entries: List<RepoEntry>, want: Map<String, Spec>): Map<String, List<List<String>>> {
+        val out = LinkedHashMap<String, MutableList<List<String>>>()
+        for (f in entries) {
+            val s = want[f.path.substringAfterLast('/')] ?: continue
+            if (f.size != s.size || !f.sha256.equals(s.sha256, true)) continue   // 版本不符（调用方记日志）
+            val raw = f.parts.filter { it.isNotEmpty() }.ifEmpty { listOf(f.url) }.filter { it.isNotEmpty() }
+            if (raw.isEmpty()) continue
+            val src = runCatching { raw.map { com.taocrypt.micmask.repo.VoicePreview.resolve(hashesUrl, it) } }.getOrNull() ?: continue
+            val l = out.getOrPut(s.file) { ArrayList() }
+            if (src !in l) l += src
+        }
+        return out
+    }
+
+    /** 合并多个仓库的来源（按仓库顺序，去重） */
+    internal fun mergeSources(perRepo: List<Map<String, List<List<String>>>>): Map<String, List<List<String>>> {
+        val out = LinkedHashMap<String, MutableList<List<String>>>()
+        for (m in perRepo) for ((k, v) in m) { val l = out.getOrPut(k) { ArrayList() }; v.forEach { if (it !in l) l += it } }
+        return out
+    }
+
+    /**
+     * 已启用的模型仓库里 m5/hashes.json 给的来源（`{"files":[{"path":"backbone.onnx","url":"…","sha256":"…","size":…,"parts":["…"]}]}`）。
+     * 有 parts 的按分片拼接（CNB 4 MiB 分片）；只认大小、sha256 与 [Spec] 完全一致的条目；仓库没有这个清单就跳过（之后照常走 HF 镜像）。
+     */
+    private fun repoUrls(ctx: Context): Map<String, List<List<String>>> {
+        val per = ArrayList<Map<String, List<List<String>>>>()
         val want = (MODELS + LEGAL + CLONE).associateBy { it.file }
         for (r in MainViewModel.loadRepos(ctx).filter { it.on }) runCatching {
             val hu = hashesUrl(r.url)
             val c = (java.net.URL(hu).openConnection() as java.net.HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 15000; setRequestProperty("User-Agent", "MicMask") }
             val txt = try { if (c.responseCode != 200) null else c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) } } finally { c.disconnect() }
             val files = org.json.JSONObject(txt ?: return@runCatching).optJSONArray("files") ?: return@runCatching
-            for (i in 0 until files.length()) {
-                val f = files.getJSONObject(i); val s = want[f.optString("path").substringAfterLast('/')] ?: continue
-                if (f.optLong("size") != s.size || !f.optString("sha256").equals(s.sha256, true)) { L.w("M5：仓库清单里 ${s.file} 的大小或 sha256 与本版本不符，不用"); continue }
-                out.getOrPut(s.file) { ArrayList() } += com.taocrypt.micmask.repo.VoicePreview.resolve(hu, f.getString("url"))
+            val entries = (0 until files.length()).mapNotNull { i ->
+                val f = files.optJSONObject(i) ?: return@mapNotNull null
+                val parts = f.optJSONArray("parts")?.let { a -> (0 until a.length()).map { a.optString(it, "") } } ?: emptyList()
+                RepoEntry(f.optString("path", f.optString("name", "")), f.optString("url", ""), f.optString("sha256", ""), f.optLong("size", -1L), parts)
             }
+            entries.filter { e -> want[e.path.substringAfterLast('/')]?.let { e.size != it.size || !e.sha256.equals(it.sha256, true) } == true }
+                .forEach { L.w("M5：仓库清单里 ${it.path} 的大小或 sha256 与本版本不符，不用") }
+            per += repoSources(hu, entries, want)
         }.onFailure { L.w("M5：读仓库 ${r.url} 的 m5/hashes.json 失败：${it.message}") }
-        return out
+        return mergeSources(per)
     }
 
     private fun fetch(ctx: Context, specs: List<Spec>, progress: (Float, String) -> Unit) {
@@ -113,11 +144,12 @@ object M5AssetStore {
         val order = com.taocrypt.micmask.repo.ModelRepo.rankMirrors(MIRRORS.map { url(it, probe) })
             .map { u -> MIRRORS.first { u.startsWith(it) } }
         val repo = runCatching { repoUrls(ctx) }.getOrDefault(emptyMap())
-        L.i("M5 下载：仓库提供 ${repo.size} 个文件，镜像顺序 ${order.joinToString()}")
+        L.i("M5 下载：仓库提供 ${repo.size} 个文件（分片来源 ${repo.values.sumOf { l -> l.count { it.size > 1 } }} 个），镜像顺序 ${order.joinToString()}")
         val total = specs.sumOf { it.size }.toFloat()
         var before = 0L
         for (s in specs) {
-            if (!ok(d, s)) com.taocrypt.micmask.repo.ModelRepo.downloadDirect(repo[s.file].orEmpty() + order.map { url(it, s) }, File(d, s.file), s.sha256, s.size) { p ->
+            // 先试仓库来源（可能是分片），再试 HF 镜像（单个地址）；都校验钉住的大小 + sha256
+            if (!ok(d, s)) com.taocrypt.micmask.repo.ModelRepo.downloadSources(repo[s.file].orEmpty() + order.map { listOf(url(it, s)) }, File(d, s.file), s.sha256, s.size) { p ->
                 progress((before + p * s.size) / total, s.file)
             }
             before += s.size

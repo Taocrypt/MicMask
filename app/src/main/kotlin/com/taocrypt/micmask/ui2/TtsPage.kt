@@ -361,6 +361,29 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
                     // M5：声码器与生成并行（2026-12-31 用户：从「M5 音色」卡片收进高级参数）
                     if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5) SwitchPreference(checked = st.ts.m5Parallel, onCheckedChange = { vm.setM5Parallel(it) },
                         title = tr("解码与生成并行"), summary = tr("声码器单独开一个线程，和生成同时跑；多核手机更快，声音不变。卡顿或发热时可关"))
+                    // M5：codec 用骁龙 NPU（实验，2026-12-31）。开关状态直接读写 pref ttsM5Npu（TtsHub.Opts.m5Npu）；
+                    // 只有骁龙 8 Gen 2+ 且装了 NPU 包（M5NpuStore）时可开，不可用时引擎自动回退 CPU
+                    if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5) {
+                        val npuPf = remember { com.taocrypt.micmask.Prefs.main(ctx) }
+                        var npuOn by remember { mutableStateOf(npuPf.getBoolean(com.taocrypt.micmask.M5NpuStore.PREF, false)) }
+                        val npuSoc = remember { com.taocrypt.micmask.M5NpuStore.socSupported() }
+                        val npuReady = remember(st.ts.m5Bytes, st.ttsModelItems, st.importing) { com.taocrypt.micmask.M5NpuStore.ready(ctx) }
+                        val npuQnn = remember(st.ts.m5Bytes, st.importing) { com.taocrypt.micmask.M5NpuStore.qnnReady(ctx) }
+                        SwitchPreference(checked = npuOn && npuSoc && npuReady,
+                            onCheckedChange = { v ->
+                                npuOn = v
+                                npuPf.edit().putBoolean(com.taocrypt.micmask.M5NpuStore.PREF, v).apply()
+                                if (v) com.taocrypt.micmask.M5NpuStore.clearFail(ctx)
+                            },
+                            enabled = npuSoc && npuReady && !st.ttsBusy,
+                            title = tr("M5 解码用 NPU（实验）"),
+                            summary = when {
+                                !npuSoc -> tr("本机不支持：需要骁龙 8 Gen 2 或更新的芯片")
+                                !npuReady -> tr("需要另外导入约 228 MB 的 NPU 包（{0}）：模型管理 → 导入模型", com.taocrypt.micmask.M5NpuStore.PACK)
+                                !npuQnn -> tr("实验功能：声码器放到骁龙 NPU 上跑。还需要先在 AI 变声页「高级」里下载 NPU 组件，否则仍用 CPU")
+                                else -> tr("实验功能：声码器放到骁龙 NPU 上跑，可能更快。第一次要为本机编译几分钟；出错会自动改用 CPU；声音和 CPU 有细微差别")
+                            })
+                    }
                     val cuts = cutLabels()
                     val ci = cuts.indexOfFirst { it.first == st.ts.cut }.coerceAtLeast(0)
                     com.taocrypt.micmask.ui2.chrome.GlassDropdownPreference(items = cuts.map { it.second }, selectedIndex = ci, title = tr("切句方式"),

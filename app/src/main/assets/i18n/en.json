@@ -4161,5 +4161,18 @@
   "去官网资源下载页按需要下载：RVC 基础模型 / 音色模型（AI 变声、文件变声）、MeanVC2 基础模型 / 音色模型、GPT-SoVITS 基础模型 / M5 Lite 基础模型（文字转语音）、音效包，下好后回 App 导入。": "Download what you need from the resources page on the website: RVC base / voice models (AI voice changer, file conversion), MeanVC2 base / voice models, GPT-SoVITS base models / M5 Lite base model (text-to-speech), sound packs; then come back and import them.",
   "语速 %.2fx（变速不变调）\n": "Speed %.2fx (time-stretched, pitch kept)\n",
   "M5 的语气跟着所选音色的参考录音走；想要别的语气，用那种语气的录音建一个音色。": "M5's tone follows the reference recording of the chosen voice; for another tone, create a voice from a recording in that tone.",
-  "合成后变速，音高不变": "Changes speed after synthesis; pitch stays the same"
+  "合成后变速，音高不变": "Changes speed after synthesis; pitch stays the same",
+  "{0}已就绪": "{0} is ready",
+  "{0}下载失败：{1}": "{0} download failed: {1}",
+  "仓库里没有这个模型包：{0}": "No model repository provides this pack: {0}",
+  "多音字模型": "Polyphone model",
+  "英文前端包": "English frontend pack",
+  "建音色模型": "Voice creation models",
+  "启用的模型仓库里没有这个包，请用上面的「导入模型」导入": "None of the enabled model repositories has this pack; use \"Import model\" above instead",
+  "从模型仓库下载（{0} MB）": "Download from model repository ({0} MB)",
+  "M5 解码用 NPU（实验）": "M5 decoding on NPU (experimental)",
+  "本机不支持：需要骁龙 8 Gen 2 或更新的芯片": "Not supported on this device: needs Snapdragon 8 Gen 2 or newer",
+  "需要另外导入约 228 MB 的 NPU 包（{0}）：模型管理 → 导入模型": "Needs the extra ~228 MB NPU pack ({0}): Model management → Import model",
+  "实验功能：声码器放到骁龙 NPU 上跑。还需要先在 AI 变声页「高级」里下载 NPU 组件，否则仍用 CPU": "Experimental: runs the vocoder on the Snapdragon NPU. You also need to download the NPU components under \"Advanced\" on the AI voice changer page first; otherwise the CPU is still used",
+  "实验功能：声码器放到骁龙 NPU 上跑，可能更快。第一次要为本机编译几分钟；出错会自动改用 CPU；声音和 CPU 有细微差别": "Experimental: runs the vocoder on the Snapdragon NPU, which may be faster. The first run compiles for this device and can take a few minutes; on any error it switches back to the CPU automatically; the sound differs very slightly from the CPU"
 }
