@@ -52,7 +52,13 @@ class GreyTipTest {
     @Test fun filePageHidesInsteadOfGrey() {
         val page = listOf(java.io.File("src/main/kotlin/com/taocrypt/micmask/ui2/FilePage.kt"), java.io.File("app/src/main/kotlin/com/taocrypt/micmask/ui2/FilePage.kt"))
             .first { it.isFile }.readText()
-        assertTrue(page.contains("if (st.fileEngine != micmask.core.FileVcPick.VOICEPRINT) {"))
+        // 12-31：「音高算法」挪到 SVC「NPU 加速」上面，显示条件提成 f0Shown（声纹音色不显示，同原来）
+        assertTrue(page.contains("val f0Shown = st.fileEngine != micmask.core.FileVcPick.VOICEPRINT"))
+        val algo = page.indexOf("title = tr(\"音高算法\")")
+        val svcNpu = page.indexOf("title = com.taocrypt.micmask.SvcNpuMtk.title()")
+        val f0Npu = page.indexOf("title = tr(\"音高用 NPU\")")
+        val sepNpu = page.indexOf("title = tr(\"分离用 NPU\")")
+        assertTrue("顺序应为 音高算法 → NPU 加速（SVC）→ 音高用 NPU → 分离用 NPU", algo in 0 until svcNpu && svcNpu < f0Npu && f0Npu < sepNpu)
         assertTrue(page.contains("if (st.fileEngine == micmask.core.FileVcPick.RVC)\n                SwitchPreference(checked = st.fileFp32"))
         assertTrue(page.contains("GreyTip.Why.NPU_NO_PACK -> tr(\"先下载 NPU 组件\")"))
         assertTrue("文件页应复用 AI 变声页的 NpuPack", page.contains("NpuPack(vm, qnnArch, qnnHave)"))

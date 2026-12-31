@@ -399,25 +399,15 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
                     onDispose { qnnLife.lifecycle.removeObserver(obs) }
                 }
                 androidx.compose.runtime.LaunchedEffect(qnnHave) { vm.syncNpuNoPack(qnnHave) }
-                // 阶段 B13（用户 12-23 16:02）：SVC 的「NPU 加速」挪到「音高用 NPU」上面
-                if (st.fileSvc) {
-                    // 阶段 B6 / S3：合成器 dec 上骁龙 NPU（默认关，失败自动回 CPU）
-                    val (npuOk, npuPack) = remember(st.fileSvcNpu, st.busy, qnnHave) { vm.svcNpuState(qnnHave) }
-                    val npuUse = npuOk && npuPack
-                    GreyTap(npuUse && !st.busy, com.taocrypt.micmask.GreyTip.svcNpu(npuOk, npuPack, st.busy)) {
-                    SwitchPreference(checked = st.fileSvcNpu && npuUse, onCheckedChange = { vm.setSvcNpu(it) }, enabled = npuUse && !st.busy,
-                        // 阶段 B10-MTK：天玑机型也显示（阶段 B12 起标题不分芯片，见 SvcNpuMtk）
-                        title = com.taocrypt.micmask.SvcNpuMtk.title(),
-                        summary = com.taocrypt.micmask.SvcNpuMtk.summary(npuOk, npuPack))
-                    }
-                }
-                // 阶段 B12：本机或当前设置用不了就置灰（不再写芯片）。阶段 B14（用户 12-23 17:14）：声纹音色自带音高，开关直接不显示（值照存）
-                if (st.fileEngine != micmask.core.FileVcPick.VOICEPRINT) {
+                // 12-31 用户要求：「音高算法」挪到 SVC「NPU 加速」上面（显示条件、置灰不变）；状态提到外面，下面「音高用 NPU」照用 astraSel。
+                // 以「是否声纹音色」为键，切回 RVC 音色 / SVC 模型时现查 AstraF0 在不在（同原来进入组合时现查）
+                val f0Shown = st.fileEngine != micmask.core.FileVcPick.VOICEPRINT
+                var astraHave by remember(f0Shown) { mutableStateOf(vm.astraReady()) }
+                var astraAsk by remember(f0Shown) { mutableStateOf(false) }
+                val astraProg by vm.astraProgress.collectAsState()
+                val astraSel = st.fileF0 == "astraf0" && astraHave
+                if (f0Shown) {
                     // 音高算法（RVC 音色、SVC 模型）：RMVPE（默认）/ AstraF0（模型从模型仓库按需下载，没下载时选它先弹下载框）
-                    var astraHave by remember { mutableStateOf(vm.astraReady()) }
-                    var astraAsk by remember { mutableStateOf(false) }
-                    val astraProg by vm.astraProgress.collectAsState()
-                    val astraSel = st.fileF0 == "astraf0" && astraHave
                     GlassDropdownPreference(items = listOf("RMVPE", "AstraF0"), selectedIndex = if (astraSel) 1 else 0,
                         title = tr("音高算法"),
                         summary = astraProg ?: when {
@@ -434,6 +424,21 @@ internal fun FilePage(vm: MainViewModel, st: UiState) {
                     PitchImportHelpDialog(vm)
                     if (astraAsk) AstraF0DownloadDialog(vm, onDismiss = { astraAsk = false }, onImport = astraPick) { ok -> astraHave = ok; if (ok) vm.setFileF0("astraf0") }
                     AstraF0MissDialog(vm)
+                }
+                // 阶段 B13（用户 12-23 16:02）：SVC 的「NPU 加速」挪到「音高用 NPU」上面
+                if (st.fileSvc) {
+                    // 阶段 B6 / S3：合成器 dec 上骁龙 NPU（默认关，失败自动回 CPU）
+                    val (npuOk, npuPack) = remember(st.fileSvcNpu, st.busy, qnnHave) { vm.svcNpuState(qnnHave) }
+                    val npuUse = npuOk && npuPack
+                    GreyTap(npuUse && !st.busy, com.taocrypt.micmask.GreyTip.svcNpu(npuOk, npuPack, st.busy)) {
+                    SwitchPreference(checked = st.fileSvcNpu && npuUse, onCheckedChange = { vm.setSvcNpu(it) }, enabled = npuUse && !st.busy,
+                        // 阶段 B10-MTK：天玑机型也显示（阶段 B12 起标题不分芯片，见 SvcNpuMtk）
+                        title = com.taocrypt.micmask.SvcNpuMtk.title(),
+                        summary = com.taocrypt.micmask.SvcNpuMtk.summary(npuOk, npuPack))
+                    }
+                }
+                // 阶段 B12：本机或当前设置用不了就置灰（不再写芯片）。阶段 B14（用户 12-23 17:14）：声纹音色自带音高，开关直接不显示（值照存）
+                if (f0Shown) {
                     val f0Why = remember(st.fileEngine, qnnHave) { vm.fileNpuF0Why(st, qnnHave) }
                     val f0Ok = f0Why == null && !astraSel
                     GreyTap(f0Ok && !st.busy, com.taocrypt.micmask.GreyTip.f0(f0Why, st.busy, astraSel)) {
