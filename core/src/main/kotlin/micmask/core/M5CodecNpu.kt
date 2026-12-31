@@ -60,8 +60,11 @@ object M5NpuRope {
  * 输入：codes int64 [1,16,4]、past [16,16,71,64]、conv_0..20、rope_cos / rope_sin [1,1,4,64]、attn_mask [4,75]；
  * 输出：audio [1,1,7680]、present、next_conv_0..20（形状同输入）。卷积状态形状从会话的输入信息读。
  */
-class M5CodecNpu(private val env: OrtEnvironment, val session: OrtSession) : AutoCloseable {
+class M5CodecNpu(private val env: OrtEnvironment, val session: OrtSession) : M5NpuCodec {
+    override val kind: String get() = KIND
+
     companion object {
+        const val KIND = "npu-qnn"
         const val CODES = "codes"
         const val PAST = "past"
         const val COS = "rope_cos"
@@ -89,10 +92,10 @@ class M5CodecNpu(private val env: OrtEnvironment, val session: OrtSession) : Aut
             .map { n -> outs.indexOf(n).also { require(it >= 0) { "NPU codec 缺输出 $n" } } }.toIntArray()
     }
 
-    fun newRun() = Run()
+    override fun newRun(): Run = Run()
 
     /** 一次合成的状态。不是线程安全的，一次合成内按顺序调用（与 CPU codec 一样在 codec 线程上） */
-    inner class Run : AutoCloseable {
+    inner class Run : M5NpuCodec.Run {
         private var off = 0L
         private var prev: OrtSession.Result? = null
         private val init: List<OnnxTensor> = ArrayList<OnnxTensor>().also { l ->
@@ -107,7 +110,7 @@ class M5CodecNpu(private val env: OrtEnvironment, val session: OrtSession) : Aut
          * 解码 codes[from, from+n) 帧（帧优先，每帧 16 码）→ n·1920 样本。n < 4 只允许在最后一块（尾部补 0 码，只取前 n 帧的样本；
          * codec 因果，前 n 帧输出不受补的码影响（推断：CPU 图按任意块长流式与整段逐样本相同），之后状态作废）。
          */
-        fun run(codes: IntArray, from: Int, n: Int, last: Boolean): FloatArray {
+        override fun run(codes: IntArray, from: Int, n: Int, last: Boolean): FloatArray {
             require(n in 1..M5NpuRope.FRAMES) { "NPU codec 每块 1–4 帧，实为 $n" }
             require(n == M5NpuRope.FRAMES || last) { "NPU codec 只有最后一块可以不足 4 帧（$n）" }
             val fr = M5NpuRope.FRAMES

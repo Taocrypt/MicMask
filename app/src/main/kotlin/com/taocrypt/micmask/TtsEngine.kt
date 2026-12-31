@@ -89,6 +89,23 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
     var encoderSess: OrtSession? = null; private set
     var stepSess: OrtSession? = null; private set
     var vitsSess: OrtSession? = null; private set
+
+    /**
+     * SoVITS 声码器上 NPU（实验，2026-12-31，未真机验证，[GsvNpuStore]）：非空时 [load] 另加载 vits_head.onnx（CPU）并建 NPU dec；
+     * 之后 F ≥ 96 帧的段走 head（CPU）+ dec 按窗口上 NPU（[micmask.core.GsvDecWindows]），短句仍用 [vitsSess] 整图。
+     * 建失败 / 校验不通过 / 合成中出错都回退 CPU 整图（原因写日志，dec=npu-qnn / npu-mtk）。
+     */
+    var npuDecOpen: ((OrtEnvironment) -> GsvNpuDec)? = null
+    /** vits_head.onnx 的路径（[npuDecOpen] 非空时用） */
+    var npuHeadFile: File? = null
+    private var headSess: OrtSession? = null
+    private var npuDec: GsvNpuDec? = null
+    /** NPU dec 合成中出过错（之后用 CPU 整图）的原因 */
+    @Volatile var npuDecFailed: String? = null; private set
+    /** 当前声码器 dec 走哪里："npu-qnn" / "npu-mtk" / "cpu" */
+    val decKind: String get() = npuDec?.takeIf { npuDecFailed == null && headSess != null }?.kind ?: "cpu"
+    /** 加载时 NPU dec 的说明（成功 / 失败原因），没试为空 */
+    var npuDecInfo: String = ""; private set
     /** 实际加载的 SoVITS 文件（[VITS] 或 [VITS_INT8]） */
     var vitsFile: String = ""; private set
     val vitsInt8: Boolean get() = vitsFile == VITS_INT8
@@ -185,6 +202,20 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
             vitsSess = open(VITS_INT8, ov); if (vitsSess != null) vitsFile = VITS_INT8
         }
         if (vitsSess == null) L.w("$TAG 缺少 $VITS / $VITS_INT8")
+        npuDecOpen?.let { op ->
+            val tn = System.currentTimeMillis()
+            runCatching {
+                val hf = npuHeadFile ?: error("没给 vits_head.onnx 路径")
+                val d = op(e)
+                try { headSess = e.createSession(hf.absolutePath, ov) } catch (t: Throwable) { runCatching { d.close() }; throw t }
+                npuDec = d
+                npuDecInfo = "dec=${d.kind}（${d.desc}）"
+                L.i("$TAG SoVITS dec=${d.kind} 就绪 ${System.currentTimeMillis() - tn}ms：${d.desc}；head ${hf.name} ${hf.length() shr 20} MB（CPU）rss=${micmask.core.M5Engine.peakRssMiB()}MiB")
+            }.onFailure {
+                npuDecInfo = "NPU 不可用：${it.message ?: it.javaClass.simpleName}"
+                L.w("$TAG SoVITS dec=cpu（NPU 不可用，整段走 CPU）：${it.message ?: it}")
+            }
+        }
         // 多音字模型可选：加载失败（旧包、文件损坏）只记日志，前端退回词典
         g2pw = if (G2pw.present(modelDir)) runCatching {
             G2pw.open(modelDir, File(assetsDir, "bert_vocab.txt"), threads = minOf(threads, 2), opts = so(arT, arena = false, prepack = false))
@@ -200,8 +231,9 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
     }
 
     fun close() {
-        listOf(bertSess, prefillSess, decodeSess, encoderSess, stepSess, vitsSess)
+        listOf(bertSess, prefillSess, decodeSess, encoderSess, stepSess, vitsSess, headSess)
             .forEach { runCatching { it?.close() } }
+        runCatching { npuDec?.close() }; npuDec = null; headSess = null; npuDecFailed = null; npuDecInfo = ""
         bertSess = null; prefillSess = null; decodeSess = null
         encoderSess = null; stepSess = null; vitsSess = null; vitsFile = ""
         runCatching { g2pw?.close() }
@@ -708,6 +740,15 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
     /** SoVITS 整段解码；噪声 = randn(1,192,2·steps)·0.5，按 [noiseSeed] 生成（与原来 synthesize 内联的代码相同） */
     private fun vits(sem: IntArray, textSeqArr: IntArray, ref: RefFeatures, noiseSeed: Long?): FloatArray {
         val steps = sem.size
+        val f = steps * 2
+        val dec = npuDec
+        val head = headSess
+        if (dec != null && head != null && npuDecFailed == null && f >= GsvNpuStore.W) {
+            try { return vitsNpu(sem, textSeqArr, ref, noiseSeed, head, dec) } catch (t: Throwable) {
+                npuDecFailed = t.message ?: t.javaClass.simpleName
+                L.w("$TAG SoVITS dec=${dec.kind} 出错，之后改用 CPU 整图：${LiteRtDiag.chain(t, max = 2)}")
+            }
+        } else if (dec != null && npuDecFailed == null) L.i("$TAG SoVITS dec=cpu（短句 F=$f < ${GsvNpuStore.W} 帧，用 CPU 整图）")
         val tmp = ArrayList<OnnxTensor>()
         fun <T : OnnxTensor> keep(x: T): T { tmp.add(x); return x }
         try {
@@ -725,6 +766,39 @@ class TtsEngine(private val assetsDir: File, private val modelDir: File) {
         } finally {
             tmp.forEach { runCatching { it.close() } }
         }
+    }
+
+    /** head（CPU，与整图同一组输入、同一噪声）→ z、g；dec 按 W=96 / K=16 贴边窗口上 NPU 拼接。日志：dec=<kind> 每窗耗时 */
+    private fun vitsNpu(sem: IntArray, textSeqArr: IntArray, ref: RefFeatures, noiseSeed: Long?, head: OrtSession, dec: GsvNpuDec): FloatArray {
+        val steps = sem.size
+        val tmp = ArrayList<OnnxTensor>()
+        fun <T : OnnxTensor> keep(x: T): T { tmp.add(x); return x }
+        val t0 = System.currentTimeMillis()
+        val (z, g, f) = try {
+            val noiseRng = if (noiseSeed != null) Random(noiseSeed) else Random()
+            val noise = FloatArray(192 * steps * 2)
+            for (i in noise.indices) noise[i] = (gauss(noiseRng) * 0.5).toFloat()
+            val ins = mapOf(
+                "codes" to keep(i64(sem.map { it.toLong() }.toLongArray(), longArrayOf(1, 1, steps.toLong()))),
+                "text_seq" to keep(i64(textSeqArr.map { it.toLong() }.toLongArray(), longArrayOf(1, textSeqArr.size.toLong()))),
+                "refer" to keep(f32(ref.refer, longArrayOf(1, 1025, (ref.refer.size / 1025).toLong()))),
+                "sv_emb" to keep(f32(ref.sv, longArrayOf(1, ref.sv.size.toLong()))),
+                "noise" to keep(f32(noise, longArrayOf(1, 192, (steps * 2).toLong()))),
+            )
+            head.run(ins).use { r ->
+                val zt = out(r, 0); val shape = zt.info.shape
+                require(shape.size == 3 && shape[1] == GsvNpuStore.CH.toLong()) { "head z 形状 ${shape.toList()}" }
+                Triple(flattenF(zt), flattenF(out(r, 1)), shape[2].toInt())
+            }
+        } finally { tmp.forEach { runCatching { it.close() } } }
+        require(g.size == GsvNpuStore.GDIM) { "head g 长度 ${g.size}" }
+        val headMs = System.currentTimeMillis() - t0
+        val ms = ArrayList<Long>()
+        val y = micmask.core.GsvDecWindows.decode(z, GsvNpuStore.CH, f, GsvNpuStore.W, GsvNpuStore.K, onWin = { _, _, m -> ms += m }) { zw -> dec.run(zw, g) }
+        for (v in y) require(v.isFinite()) { "NPU dec 输出含非有限值" }
+        val sorted = ms.sorted()
+        L.i("$TAG SoVITS dec=${dec.kind} F=$f 窗数=${ms.size} head=${headMs}ms 每窗=${ms.joinToString(",")}ms 中位=${sorted[sorted.size / 2]}ms 合计=${System.currentTimeMillis() - t0}ms")
+        return y
     }
 
     // ------------------------------------------------------------------ BERT

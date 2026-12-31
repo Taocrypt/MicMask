@@ -198,15 +198,18 @@ object ModelRepo {
     const val PACK_VOICE = "gsv-voice"
     const val PACK_G2PW = "gsv-g2pw"
     const val PACK_EN = "gsv-en-frontend"
+    /** SoVITS 声码器上 NPU（实验，2026-12-31）：文件落在 TTS 目录 npu/ 下（[com.taocrypt.micmask.GsvNpuStore]） */
+    const val PACK_NPU = "gsv-npu"
 
-    /** 每个可选包允许下载的文件名（落在 TTS 目录顶层）；不在表里的包 id 不认 */
+    /** 每个可选包允许下载的文件路径（相对 TTS 目录；gsv-npu 在 npu/ 子目录，其余在顶层）；不在表里的包 id 不认 */
     val TTS_PACK_FILES: Map<String, Set<String>> by lazy {
         mapOf(PACK_VOICE to setOf(com.taocrypt.micmask.GsvVoices.SSL_MODEL, com.taocrypt.micmask.GsvVoices.SV_MODEL),
             PACK_G2PW to micmask.core.G2pw.FILES.toSet(),
-            PACK_EN to micmask.core.EnglishG2p.FILES.toSet())
+            PACK_EN to micmask.core.EnglishG2p.FILES.toSet(),
+            PACK_NPU to com.taocrypt.micmask.GsvNpuStore.REPO_PATHS)
     }
 
-    /** 包 [id] 是否允许文件路径 [path]：只认表里的文件名、不带目录 */
+    /** 包 [id] 是否允许文件路径 [path]：只认表里的路径（gsv-npu 是 npu/<文件名>，其余不带目录） */
     internal fun ttsPackPathOk(id: String, path: String): Boolean = TTS_PACK_FILES[id]?.contains(path) == true
 
     /**

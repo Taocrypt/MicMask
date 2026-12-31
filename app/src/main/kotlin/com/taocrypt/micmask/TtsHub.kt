@@ -63,6 +63,8 @@ object TtsHub {
         val m5Parallel: Boolean = true,
         /** M5 codec 用骁龙 NPU（实验，pref ttsM5Npu，默认关；要 NPU 包 [M5NpuStore]，不可用时自动回退 CPU） */
         val m5Npu: Boolean = false,
+        /** GSV SoVITS 声码器 dec 用 NPU（实验，pref ttsGsvNpu，默认关；要 GSV NPU 包 [GsvNpuStore]，不可用时自动回退 CPU） */
+        val gsvNpu: Boolean = false,
         /** GSV 首段切短先出（[TtsText.leadSplit]），首块更快 */
         val leadChunk: Boolean = true,
         /** 切句方式（C2-20）与段间停顿 */
@@ -99,6 +101,7 @@ object TtsHub {
                     m5Voice = p.getString("ttsM5Voice", M5Voices.BUILTIN) ?: M5Voices.BUILTIN,
                     m5Parallel = p.getBoolean("ttsM5Parallel", true),
                     m5Npu = p.getBoolean(M5NpuStore.PREF, false),
+                    gsvNpu = p.getBoolean(GsvNpuStore.PREF, false),
                     leadChunk = p.getBoolean("ttsLeadChunk", true),
                     cut = TtsText.Cut.of(p.getString("ttsCut", null)), pauseMs = p.getInt("ttsPauseMs", TtsText.PAUSE_MS),
                     // 段内流式（ttsGsvStream）2026-12-30 起已移除：旧配置里存的开关不再读
@@ -177,7 +180,7 @@ object TtsHub {
 
     private fun keyOf(o: Opts, threads: Int) = when (o.backend) {
         REMOTE -> REMOTE + o.remote.toJson(); M5 -> M5 + (if (o.m5Parallel) ":par" else "") + (if (o.m5Npu) ":npu" else "")
-        GSV -> gsvThreads(o, threads).let { (a, v) -> "$GSV:ar$a:v$v:${if (o.gsvVitsInt8) "q8" else "f32"}:${if (o.gsvSpin) "spin" else "nospin"}" }
+        GSV -> gsvThreads(o, threads).let { (a, v) -> "$GSV:ar$a:v$v:${if (o.gsvVitsInt8) "q8" else "f32"}:${if (o.gsvSpin) "spin" else "nospin"}" + (if (o.gsvNpu) ":npu" else "") }
         else -> o.backend
     }
 
@@ -187,7 +190,7 @@ object TtsHub {
         else -> {
             // 系统 TTS / 本机接口可能在 TTS 页打开前就用到：先补齐随 APK 的中文文本前端资源
             runCatching { TtsAssetStore.unpackTextAssets(ctx) }   // 英文前端是可选包（gsv-en-frontend），不在 APK 里
-            GsvBackend(TtsAssetStore.dir(ctx), arThreads, o.gsvVitsInt8, o.gsvSpin) { v -> gsvRef(ctx, v) }
+            GsvBackend(TtsAssetStore.dir(ctx), arThreads, o.gsvVitsInt8, o.gsvSpin, if (o.gsvNpu) ctx else null) { v -> gsvRef(ctx, v) }
         }
     }
 

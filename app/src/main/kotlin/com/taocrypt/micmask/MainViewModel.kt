@@ -5954,6 +5954,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // M5 Lite 包（micmask-m5-lite-model.zip / micmask-m5-encoder-model.zip，文件在 m5/ 下）或平铺的 M5 专有文件 → M5 模型目录
         val m5Dir = M5AssetStore.dir(ctx)
         fun m5Target(path: String): String? {
+            if (GsvNpuStore.importTarget(path) != null) return null   // gsv/npu/ 下的 LICENSE / NOTICE 不能当成 M5 NPU 包的
             M5NpuStore.importTarget(path)?.let { return it }
             val n = path.substringAfterLast('/')
             val inM5 = path.split('/').dropLast(1).any { it.equals("m5", true) }
@@ -5989,7 +5990,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                         if (e.isDirectory) continue
                                         val n = e.name.substringAfterLast('/')
                                         val m5 = m5Target(e.name)
-                                        if (m5 != null) save(m5, z, m5Dir)
+                                        val gnpu = GsvNpuStore.importTarget(e.name)
+                                        if (gnpu != null) save(gnpu, z)
+                                        else if (m5 != null) save(m5, z, m5Dir)
                                         else if (micmask.core.PackCheck.isManifest(n)) {
                                             sums.putAll(micmask.core.PackCheck.parse(n, String(z.readBytes().let { if (it.size > 1 shl 20) it.copyOf(1 shl 20) else it }, Charsets.UTF_8)))
                                         } else target(n)?.let { save(it, z) } }
@@ -6001,6 +6004,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             val m5Sha = M5AssetStore.PINNED_SHA[base]
                             if (m5Sha != null && micmask.core.PackCheck.sha256Hex(bytes) == m5Sha) save(base, bytes.inputStream(), m5Dir)
                             else sums.putAll(micmask.core.PackCheck.parse(base, String(bytes, Charsets.UTF_8)))
+                        } else if (GsvNpuStore.importTarget(base) != null) {
+                            val rel = GsvNpuStore.importTarget(base)!!
+                            ctx.contentResolver.openInputStream(u)!!.use { save(rel, it) }
                         } else if (m5Target(base) != null) {
                             val rel = m5Target(base)!!
                             ctx.contentResolver.openInputStream(u)!!.use { save(rel, it, m5Dir) }
@@ -6013,7 +6019,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     for (p in pending) {
                         // M5 文件一律按 M5AssetStore 钉住的 sha256 校验（单个文件导入、包里没有 SHA256SUMS 时也校验）
                         val want = (if (p.dst.parentFile?.absolutePath == m5Dir.absolutePath) M5AssetStore.PINNED_SHA[p.dst.name] else null)
-                            ?: M5NpuStore.pinnedSha(p.dst, m5Dir) ?: sums[p.dst.name]
+                            ?: M5NpuStore.pinnedSha(p.dst, m5Dir) ?: GsvNpuStore.pinnedSha(p.dst, dir) ?: sums[p.dst.name]
                         if (want != null && want != p.sha) { bad += p.dst.name; p.tmp.delete(); L.w("TTS 导入校验失败：${p.dst.name} 应为 $want 实为 ${p.sha}"); continue }
                         if (want != null) checked++
                         OrtLoad.dropCache(p.dst)
@@ -6165,7 +6171,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         TtsHub.cache.clear()
         viewModelScope.launch(Dispatchers.IO) {
             TtsHub.release()
-            val b = TtsAssetStore.deleteModels(ctx)
+            val b = TtsAssetStore.deleteModels(ctx) + GsvNpuStore.delete(ctx)
             L.i("UI 删除 TTS 模型 ${b / 1048576}MB")
             withContext(Dispatchers.Main) {
                 refreshTtsModels()
@@ -7396,6 +7402,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             temperature = s.ttsTemperature, topK = s.ttsTopK, topP = s.ttsTopP, repetition = s.ttsRepetition,
             remote = s.ts.remote, m5Voice = s.ts.m5Voice, m5Parallel = s.ts.m5Parallel,
             m5Npu = prefs.getBoolean(M5NpuStore.PREF, false),
+            gsvNpu = prefs.getBoolean(GsvNpuStore.PREF, false),
             leadChunk = s.ts.leadChunk, cut = TtsText.Cut.of(s.ts.cut), pauseMs = s.ts.pauseMs,
             gsvPipeline = prefs.getBoolean("ttsGsvPipeline", true), gsvArThreads = prefs.getInt("ttsGsvArThreads", 0),
             gsvVitsInt8 = s.ts.gsvVitsInt8,

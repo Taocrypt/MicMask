@@ -358,15 +358,40 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
                             title = tr("SoVITS 用 INT8 量化版"),
                             summary = tr("已装 INT8 模型包：声码器约快一倍，段与段之间更少断；音质与原版有细微差别，觉得不好可以关掉"))
                     }
+                    // GSV：SoVITS 声码器 dec 上 NPU（实验，2026-12-31，骁龙 QNN / 天玑 LiteRT）。开关直接读写 pref ttsGsvNpu（TtsHub.Opts.gsvNpu）；
+                    // 只有骁龙 8 Gen 2+ 或支持 NPU 的天玑、且装了 GSV NPU 包（GsvNpuStore）时可开，不可用时引擎整段走 CPU
+                    if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
+                        val gPf = remember { com.taocrypt.micmask.Prefs.main(ctx) }
+                        var gOn by remember { mutableStateOf(gPf.getBoolean(com.taocrypt.micmask.GsvNpuStore.PREF, false)) }
+                        val gSoc = remember { com.taocrypt.micmask.M5NpuStore.socSupported() }
+                        val gVendor = remember { com.taocrypt.micmask.M5NpuStore.uiVendor() }
+                        val gReady = remember(st.ttsModelItems, st.importing, st.dlId) { com.taocrypt.micmask.GsvNpuStore.ready(ctx) }
+                        val gQnn = remember(st.importing) { com.taocrypt.micmask.M5NpuStore.qnnReady(ctx) }
+                        SwitchPreference(checked = gOn && gSoc && gReady,
+                            onCheckedChange = { v ->
+                                gOn = v
+                                gPf.edit().putBoolean(com.taocrypt.micmask.GsvNpuStore.PREF, v).apply()
+                                if (v) com.taocrypt.micmask.GsvNpuStore.clearFail(ctx)
+                            },
+                            enabled = gSoc && gReady && !st.ttsBusy,
+                            title = tr("SoVITS 声码器用 NPU（实验）"),
+                            summary = when {
+                                !gSoc -> tr("本机不支持：需要骁龙 8 Gen 2 或更新的芯片，或支持 NPU 的天玑芯片")
+                                !gReady -> tr("需要另外导入约 {0} MB 的 NPU 声码器包（{1}）：模型管理 → 导入模型", com.taocrypt.micmask.GsvNpuStore.packMb(gVendor), com.taocrypt.micmask.GsvNpuStore.PACK)
+                                !gQnn -> tr("实验功能：声码器放到骁龙 NPU 上跑。还需要先在 AI 变声页「高级」里下载 NPU 组件，否则仍用 CPU")
+                                else -> tr("实验功能：声码器（约九成的 SoVITS 耗时）放到 NPU 上跑，可能更快、腾出 CPU。第一次要为本机编译并比对一次；很短的句子仍用 CPU；出错自动改用 CPU")
+                            })
+                    }
                     // M5：声码器与生成并行（2026-12-31 用户：从「M5 音色」卡片收进高级参数）
                     if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5) SwitchPreference(checked = st.ts.m5Parallel, onCheckedChange = { vm.setM5Parallel(it) },
                         title = tr("解码与生成并行"), summary = tr("声码器单独开一个线程，和生成同时跑；多核手机更快，声音不变。卡顿或发热时可关"))
-                    // M5：codec 用骁龙 NPU（实验，2026-12-31）。开关状态直接读写 pref ttsM5Npu（TtsHub.Opts.m5Npu）；
-                    // 只有骁龙 8 Gen 2+ 且装了 NPU 包（M5NpuStore）时可开，不可用时引擎自动回退 CPU
+                    // M5：codec 用 NPU（实验，2026-12-31；骁龙 QNN / 天玑 LiteRT）。开关状态直接读写 pref ttsM5Npu（TtsHub.Opts.m5Npu）；
+                    // 只有骁龙 8 Gen 2+ 或支持 NPU 的天玑、且装了本机那家的 NPU 包（M5NpuStore）时可开，不可用时引擎自动回退 CPU
                     if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5) {
                         val npuPf = remember { com.taocrypt.micmask.Prefs.main(ctx) }
                         var npuOn by remember { mutableStateOf(npuPf.getBoolean(com.taocrypt.micmask.M5NpuStore.PREF, false)) }
                         val npuSoc = remember { com.taocrypt.micmask.M5NpuStore.socSupported() }
+                        val npuVendor = remember { com.taocrypt.micmask.M5NpuStore.uiVendor() }
                         val npuReady = remember(st.ts.m5Bytes, st.ttsModelItems, st.importing) { com.taocrypt.micmask.M5NpuStore.ready(ctx) }
                         val npuQnn = remember(st.ts.m5Bytes, st.importing) { com.taocrypt.micmask.M5NpuStore.qnnReady(ctx) }
                         SwitchPreference(checked = npuOn && npuSoc && npuReady,
@@ -378,9 +403,11 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
                             enabled = npuSoc && npuReady && !st.ttsBusy,
                             title = tr("M5 解码用 NPU（实验）"),
                             summary = when {
-                                !npuSoc -> tr("本机不支持：需要骁龙 8 Gen 2 或更新的芯片")
-                                !npuReady -> tr("需要另外导入约 228 MB 的 NPU 包（{0}）：模型管理 → 导入模型", com.taocrypt.micmask.M5NpuStore.PACK)
+                                !npuSoc -> tr("本机不支持：需要骁龙 8 Gen 2 或更新的芯片，或支持 NPU 的天玑芯片")
+                                !npuReady -> tr("需要另外导入约 {0} MB 的 NPU 包（{1}）：模型管理 → 导入模型", npuVendor.let { com.taocrypt.micmask.M5NpuStore.packMb(it) },
+                                    com.taocrypt.micmask.M5NpuStore.packName(npuVendor))
                                 !npuQnn -> tr("实验功能：声码器放到骁龙 NPU 上跑。还需要先在 AI 变声页「高级」里下载 NPU 组件，否则仍用 CPU")
+                                npuVendor == com.taocrypt.micmask.M5NpuStore.Vendor.MTK -> tr("实验功能：声码器放到天玑 NPU 上跑，可能更快。第一次要为本机编译几分钟，并和 CPU 比对一次；出错会自动改用 CPU；声音和 CPU 有细微差别")
                                 else -> tr("实验功能：声码器放到骁龙 NPU 上跑，可能更快。第一次要为本机编译几分钟；出错会自动改用 CPU；声音和 CPU 有细微差别")
                             })
                     }

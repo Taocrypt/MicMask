@@ -12,7 +12,8 @@ import java.nio.ByteOrder
  * M5-TTS-50M Lite 端侧后端（实验，建议旗舰机）。模型来自 [M5AssetStore]，引擎 [M5Engine]（core）。
  * 24 kHz，中英文；段内 4 帧（0.32 s）一块流式出声。每段 ≤500 帧（40 s），中文按约 4 字/秒取 60 字一段、最长 120 字。
  * 音色：内置一个（上游参考音频 lingguang.wav 预算的码，assets/m5/voice_lingguang.m5vc），用户可用 3–10 秒人声 + 原话自建（[M5Voices]）。
- * [npu]（实验，「M5 解码用 NPU」）：装了 NPU 包（[M5NpuStore]）且是骁龙 8 Gen 2+ 时 codec 走 QNN HTP，建会话失败或合成中出错自动回退 CPU（原因写日志）。
+ * [npu]（实验，「M5 解码用 NPU」）：装了本机那家的 NPU 包（[M5NpuStore]：骁龙 8 Gen 2+ 走 QNN HTP，天玑走 LiteRT NeuroPilot）时 codec 上 NPU，
+ * 建会话失败、首次校验不通过或合成中出错自动回退 CPU（原因写日志，codec=npu-qnn / npu-mtk）。
  */
 class M5Backend(private val ctx: Context, private val parallelCodec: Boolean = true, private val npu: Boolean = false) : TtsBackend {
     override val id = TtsHub.M5
@@ -28,7 +29,7 @@ class M5Backend(private val ctx: Context, private val parallelCodec: Boolean = t
     private var voice: M5Engine.Voice? = null
     override val loaded: Boolean get() = engine?.loaded == true
     /** NPU codec 输出与 CPU 有细微差别：缓存分开 */
-    override val cacheTag: String get() = if (engine?.codecKind == "npu") "$id:npu" else id
+    override val cacheTag: String get() = engine?.codecKind?.takeIf { it.startsWith("npu") }?.let { "$id:$it" } ?: id
 
     override fun load(threads: Int): String {
         close()
@@ -38,7 +39,7 @@ class M5Backend(private val ctx: Context, private val parallelCodec: Boolean = t
         if (npu) {
             val why = when {
                 !M5NpuStore.socSupported() -> "本机芯片不支持（${QnnPack.deviceSoc() ?: "?"}）"
-                !M5NpuStore.ready(ctx) -> "没装 NPU 包（${M5NpuStore.PACK}）"
+                !M5NpuStore.ready(ctx) -> "没装 NPU 包（${M5NpuStore.packName(M5NpuStore.uiVendor())}）"
                 else -> null
             }
             if (why != null) L.w("M5 codec=cpu（解码用 NPU 已打开，但$why）")

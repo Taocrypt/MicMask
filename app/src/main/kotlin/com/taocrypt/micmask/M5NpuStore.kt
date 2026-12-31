@@ -1,23 +1,31 @@
 package com.taocrypt.micmask
 
 import ai.onnxruntime.OrtEnvironment
-import ai.onnxruntime.OrtSession
 import android.content.Context
+import micmask.core.M5CodecNpu
+import micmask.core.M5NpuCodec
 import java.io.File
 
 /**
- * M5「解码用 NPU（实验）」的模型文件与 QNN 会话（2026-12-31，未经真机验证）。
+ * M5「解码用 NPU（实验）」的模型文件与会话（2026-12-31，未经真机验证）。两家芯片各一个包，同一个开关（pref ttsM5Npu）：
  *
- *  - 文件：M5 Lite 的 codec 改成的静态 fp16 图 codec_npu4_fp16.onnx + .onnx.data（约 228 MB，Apache-2.0 衍生，修改见 NOTICE.txt），
- *    放在 M5 模型目录的 npu/ 子目录（[dir]）。发版包 micmask-m5-npu-model.zip（m5/npu/ 下 + SHA256SUMS），「导入模型」导入；
- *    也可从启用的模型仓库的 m5/hashes.json（role m5-npu，CNB 4 MiB 分片）下载（[download]，HF 镜像上没有）。
- *  - 设备：骁龙 8 Gen 2 及更新（HTP v73+，[socSupported]），另需 AI 变声页下载的 NPU 组件（QNN 2.42.0，[VocalSepNpu.qnnLoad]）。
- *  - 会话（[open]）：QNN EP（htp_performance_mode=burst、enable_htp_fp16_precision=1、整图禁 CPU 回退），第一次编译后把 EP 上下文
- *    写进 App 内部目录 files/m5npu/（文件名带模型 sha 前缀、HTP 架构、QNN 版本），之后直接从上下文加载。
- *    编译失败或上次编译中途进程没了（崩溃 / 被杀）记下结论（.fail.json），同一 App 版本不再自动编译；用户重新打开开关时清掉（[clearFail]）。
+ *  - 骁龙（[Vendor.QNN]）：Lite codec 改成的静态 fp16 图 codec_npu4_fp16.onnx + .onnx.data（约 228 MB），M5 目录 npu/；
+ *    发版包 micmask-m5-npu-model.zip，或模型仓库 m5/hashes.json（role m5-npu）。骁龙 8 Gen 2 及更新（HTP v73+），另需 AI 变声页的 NPU 组件（QNN 2.42.0）。
+ *    会话：[TtsNpuSessions.QnnCtx]（上下文缓存 files/m5npu/codec_npu4_fp16.<sha8>_<arch>_<QNN 版本>.ctx.onnx，失败 / 中断记 .fail.json）。
+ *  - 天玑（[Vendor.MTK]）：同一静态图写成的 m5_codec_mtk_f16w.tflite（约 227 MB）+ 码本表 m5_codebooks_16x2048x256.f16（16 MB），M5 目录 npu-mtk/；
+ *    发版包 micmask-m5-npu-mtk-model.zip，或仓库 m5/hashes.json（role m5-npu-mtk）。App 认为能用天玑 NPU 的机器（[MtkVocoder.supported]：天玑 + Android 12+），
+ *    不用另下组件（LiteRT 联发科插件随 App）。会话 [M5CodecMtk]（编译缓存 files/m5npu/codec.mtk_<sha8>_<LiteRT 版本>.cache/，首次与 CPU codec 比 SNR）。
+ *    沙箱只在 MT6989（天玑 9300）离线编译通过；其他天玑型号能不能编译、要多久只能真机看。
+ * 两个包都可以导入（各进各的目录）；用哪个按本机芯片（[vendor]）。
  */
 object M5NpuStore {
+    enum class Vendor { QNN, MTK }
+
     const val SUBDIR = "npu"
+    const val SUBDIR_MTK = "npu-mtk"
+    const val MTK_TFL = "m5_codec_mtk_f16w.tflite"
+    const val MTK_BOOKS = "m5_codebooks_16x2048x256.f16"
+    const val PACK_MTK = "micmask-m5-npu-mtk-model.zip"
     const val ONNX = "codec_npu4_fp16.onnx"
     const val DATA = "codec_npu4_fp16.onnx.data"
     const val PACK = "micmask-m5-npu-model.zip"
@@ -36,46 +44,88 @@ object M5NpuStore {
     val ALL get() = MODELS + LEGAL
     val TOTAL_BYTES: Long get() = ALL.sumOf { it.size }
     val PINNED_SHA: Map<String, String> get() = ALL.associate { it.file to it.sha256 }
+
+    /** 天玑包（钉值来自沙箱产物 /workspace/work/mtknpu/results/sha256.txt 与发版包 SHA256SUMS） */
+    val MTK_MODELS = listOf(
+        M5AssetStore.Spec(MTK_TFL, 227_365_148L, "450c41f5d923c8f8513bc716feed9a1ddcba916083e98173323babdf2a474e69", "", ""),
+        M5AssetStore.Spec(MTK_BOOKS, 16_777_216L, "bef3ab89eca6d05e27e37328ae0e67f16c12fdb7eb39f123e2e47fc5715c259e", "", ""),
+    )
+    val MTK_LEGAL = listOf(
+        M5AssetStore.Spec("LICENSE.txt", 11_343L, "a44a6081c73ad75f0255bb2bb5cab74ef1829565a895a24e53a4f11290ab7655", "", ""),
+        M5AssetStore.Spec("NOTICE.txt", 1_587L, "e724bd09d245dbcb9ab16f8e6613474d373f9a90a9e6a9ac395fe33a1e307b9c", "", ""),
+    )
+    val MTK_PINNED_SHA: Map<String, String> get() = (MTK_MODELS + MTK_LEGAL).associate { it.file to it.sha256 }
+
     /** 支持的 HTP 架构：v73（8 Gen 2）及更新 */
     val ARCHS = setOf("V73", "V75", "V79", "V81")
 
+    /** 本机用哪家的 NPU 包：天玑（App 认为能用天玑 NPU）/ 骁龙 8 Gen 2+；都不是为 null */
+    fun vendor(): Vendor? = vendorOf(CpuPin.mediaTek, runCatching { MtkVocoder.supported }.getOrDefault(false), QnnPack.deviceArch())
+    /** [vendor] 的纯逻辑（单测用） */
+    internal fun vendorOf(mediaTek: Boolean, mtkSupported: Boolean, qnnArch: String?): Vendor? = when {
+        mediaTek -> if (mtkSupported) Vendor.MTK else null
+        qnnArch in ARCHS -> Vendor.QNN
+        else -> null
+    }
+    /** 界面用：本机的包（不支持的机器按骁龙包显示） */
+    fun uiVendor(): Vendor = vendor() ?: if (CpuPin.mediaTek) Vendor.MTK else Vendor.QNN
+
+    fun models(v: Vendor) = if (v == Vendor.MTK) MTK_MODELS else MODELS
+    fun legal(v: Vendor) = if (v == Vendor.MTK) MTK_LEGAL else LEGAL
+    fun all(v: Vendor) = models(v) + legal(v)
+    fun packName(v: Vendor) = if (v == Vendor.MTK) PACK_MTK else PACK
+    /** 界面用：包大小（MB） */
+    fun packMb(v: Vendor): Long = all(v).sumOf { it.size } shr 20
+
     fun dir(ctx: Context) = File(M5AssetStore.dir(ctx), SUBDIR)
+    fun dir(ctx: Context, v: Vendor) = File(M5AssetStore.dir(ctx), if (v == Vendor.MTK) SUBDIR_MTK else SUBDIR)
     fun modelFile(ctx: Context) = File(dir(ctx), ONNX)
     private fun ok(d: File, s: M5AssetStore.Spec) = File(d, s.file).length() == s.size
-    fun missing(ctx: Context): List<M5AssetStore.Spec> = dir(ctx).let { d -> MODELS.filter { !ok(d, it) } }
-    /** NPU 模型文件齐了（按钉住的大小；sha256 在导入 / 下载时已校验） */
-    fun ready(ctx: Context) = missing(ctx).isEmpty()
-    fun bytes(ctx: Context): Long = ALL.sumOf { File(dir(ctx), it.file).takeIf { f -> f.isFile }?.length() ?: 0L }
-    /** 本机芯片是不是骁龙 8 Gen 2+（HTP v73+） */
-    fun socSupported(): Boolean = QnnPack.deviceArch() in ARCHS
-    /** NPU 组件（QNN 库）已下载 */
-    fun qnnReady(ctx: Context): Boolean = runCatching { SvcNpu.qnnDir(ctx) != null }.getOrDefault(false)
+    fun missing(ctx: Context, v: Vendor): List<M5AssetStore.Spec> = dir(ctx, v).let { d -> models(v).filter { !ok(d, it) } }
+    fun missing(ctx: Context): List<M5AssetStore.Spec> = missing(ctx, uiVendor())
+    /** 本机那家的 NPU 模型文件齐了（按钉住的大小；sha256 在导入 / 下载时已校验） */
+    fun ready(ctx: Context, v: Vendor) = missing(ctx, v).isEmpty()
+    fun ready(ctx: Context) = ready(ctx, uiVendor())
+    fun bytes(ctx: Context): Long = Vendor.values().sumOf { v -> all(v).sumOf { File(dir(ctx, v), it.file).takeIf { f -> f.isFile }?.length() ?: 0L } }
+    /** 本机芯片能用 NPU 包：骁龙 8 Gen 2+（HTP v73+）或 App 认为能用 NPU 的天玑 */
+    fun socSupported(): Boolean = vendor() != null
+    /** NPU 组件（QNN 库）已下载；天玑不需要组件，恒为 true */
+    fun qnnReady(ctx: Context): Boolean = vendor() == Vendor.MTK || runCatching { SvcNpu.qnnDir(ctx) != null }.getOrDefault(false)
 
     // ---------------------------------------------------------------- 导入（MainViewModel.importTtsFiles 调用）
 
     /**
-     * zip 条目 / 单选文件的路径 → 相对 M5 模型目录的目标（"npu/<文件名>"），不是 NPU 包的文件返回 null。
-     * 模型文件名独一无二，平铺也认；LICENSE.txt / NOTICE.txt 只在路径里有 npu/ 目录时认。
+     * zip 条目 / 单选文件的路径 → 相对 M5 模型目录的目标（"npu/<文件名>" 或 "npu-mtk/<文件名>"），不是 NPU 包的文件返回 null。
+     * 模型文件名独一无二，平铺也认；LICENSE.txt / NOTICE.txt 只在路径里有 npu/（或 npu-mtk/）目录时认。
      */
     fun importTarget(path: String): String? {
         val n = path.substringAfterLast('/')
-        val inNpu = path.split('/').dropLast(1).any { it.equals(SUBDIR, true) }
+        val dirs = path.split('/').dropLast(1)
+        val inNpu = dirs.any { it.equals(SUBDIR, true) }
+        val inMtk = dirs.any { it.equals(SUBDIR_MTK, true) }
         return when {
             MODELS.any { it.file == n } -> "$SUBDIR/$n"
+            MTK_MODELS.any { it.file == n } -> "$SUBDIR_MTK/$n"
+            inMtk && MTK_LEGAL.any { it.file == n } -> "$SUBDIR_MTK/$n"
             inNpu && LEGAL.any { it.file == n } -> "$SUBDIR/$n"
             else -> null
         }
     }
 
-    /** 导入校验用的钉值：[dst] 在 <M5 目录>/npu/ 下且是已知文件时返回 sha256，否则 null */
-    fun pinnedSha(dst: File, m5Dir: File): String? =
-        if (dst.parentFile?.absolutePath == File(m5Dir, SUBDIR).absolutePath) PINNED_SHA[dst.name] else null
+    /** 导入校验用的钉值：[dst] 在 <M5 目录>/npu/（或 npu-mtk/）下且是已知文件时返回 sha256，否则 null */
+    fun pinnedSha(dst: File, m5Dir: File): String? = when (dst.parentFile?.absolutePath) {
+        File(m5Dir, SUBDIR).absolutePath -> PINNED_SHA[dst.name]
+        File(m5Dir, SUBDIR_MTK).absolutePath -> MTK_PINNED_SHA[dst.name]
+        else -> null
+    }
 
     // ---------------------------------------------------------------- 下载（只从模型仓库，HF 上没有）
 
-    /** 从启用的模型仓库的 m5/hashes.json 下载（只认大小 + sha256 与钉值一致的条目）。仓库里都没有时抛异常，提示改用导入 */
+    /** 从启用的模型仓库的 m5/hashes.json 下载本机那家的包（只认大小 + sha256 与钉值一致的条目）。仓库里都没有时抛异常，提示改用导入 */
     fun download(ctx: Context, progress: (Float, String) -> Unit) {
-        val want = ALL.associateBy { it.file }
+        val v = uiVendor()
+        val all = all(v); val models = models(v)
+        val want = all.associateBy { it.file }
         val per = ArrayList<Map<String, List<List<String>>>>()
         for (r in MainViewModel.loadRepos(ctx).filter { it.on }) runCatching {
             val hu = M5AssetStore.hashesUrl(r.url)
@@ -90,16 +140,16 @@ object M5NpuStore {
             per += M5AssetStore.repoSources(hu, entries, want)
         }.onFailure { L.w("M5 NPU：读仓库 ${r.url} 的 m5/hashes.json 失败：${it.message}") }
         val src = M5AssetStore.mergeSources(per)
-        val miss = MODELS.filter { src[it.file].isNullOrEmpty() }
+        val miss = models.filter { src[it.file].isNullOrEmpty() }
         if (miss.isNotEmpty()) throw IllegalStateException(tr("启用的模型仓库里没有这个包，请用上面的「导入模型」导入"))
-        val d = dir(ctx).apply { mkdirs() }
-        val total = ALL.sumOf { it.size }.toFloat()
+        val d = dir(ctx, v).apply { mkdirs() }
+        val total = all.sumOf { it.size }.toFloat()
         var before = 0L
-        for (s in ALL) {
+        for (s in all) {
             val l = src[s.file].orEmpty()
             if (l.isNotEmpty() && !(ok(d, s))) runCatching {
                 com.taocrypt.micmask.repo.ModelRepo.downloadSources(l, File(d, s.file), s.sha256, s.size) { p -> progress((before + p * s.size) / total, s.file) }
-            }.onFailure { if (s in MODELS) throw it else L.w("M5 NPU：${s.file} 下载失败（不影响运行）：${it.message}") }
+            }.onFailure { if (s in models) throw it else L.w("M5 NPU：${s.file} 下载失败（不影响运行）：${it.message}") }
             before += s.size
         }
         progress(1f, "")
@@ -108,7 +158,8 @@ object M5NpuStore {
     /** 删模型文件和编译缓存，返回释放的字节数 */
     fun delete(ctx: Context): Long {
         var b = 0L
-        for (d in listOf(File(M5AssetStore.externalDir(ctx), SUBDIR), File(M5AssetStore.internalDir(ctx), SUBDIR), cacheDir(ctx))) {
+        for (d in listOf(File(M5AssetStore.externalDir(ctx), SUBDIR), File(M5AssetStore.internalDir(ctx), SUBDIR),
+                File(M5AssetStore.externalDir(ctx), SUBDIR_MTK), File(M5AssetStore.internalDir(ctx), SUBDIR_MTK), cacheDir(ctx))) {
             if (!d.isDirectory) continue
             b += d.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
             d.deleteRecursively()
@@ -116,84 +167,38 @@ object M5NpuStore {
         return b
     }
 
-    // ---------------------------------------------------------------- QNN 会话
+    // ---------------------------------------------------------------- 会话
 
     fun cacheDir(ctx: Context) = File(ctx.filesDir, "m5npu")
     private fun base(ctx: Context, arch: String) = File(cacheDir(ctx), "codec_npu4_fp16.${MODELS[1].sha256.take(8)}_${arch}_${QnnPack.VERSION}")
 
-    /** 清掉「编译失败 / 中断」的结论（用户重新打开开关时） */
+    /** 清掉「编译失败 / 中断 / 校验不通过 / 天玑崩溃判定」的结论（用户重新打开开关时） */
     fun clearFail(ctx: Context) {
         val d = cacheDir(ctx)
         d.listFiles()?.filter { it.name.endsWith(".fail.json") || it.name.endsWith(".compiling") }?.forEach { it.delete() }
+        TtsNpuSessions.Mtk.clear(d)
     }
 
     /** 编译缓存在不在（日志 / 界面用） */
-    fun ctxReady(ctx: Context): Boolean = QnnPack.deviceArch()?.let { a -> File(base(ctx, a).path + ".ctx.onnx").length() > 0 } == true
-
-    private fun qnnOpts(qdir: File, gen: File?): OrtSession.SessionOptions = OrtSession.SessionOptions().apply {
-        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        setIntraOpNumThreads(1); setInterOpNumThreads(1)
-        addQnn(mapOf(
-            "backend_path" to File(qdir, "libQnnHtp.so").absolutePath,
-            "htp_performance_mode" to "burst",
-            "enable_htp_fp16_precision" to "1",
-        ))
-        addConfigEntry("session.disable_cpu_ep_fallback", "1")
-        if (gen != null) {
-            addConfigEntry("ep.context_enable", "1")
-            addConfigEntry("ep.context_file_path", gen.absolutePath)
-            addConfigEntry("ep.context_embed_mode", "1")
-        }
+    fun ctxReady(ctx: Context): Boolean = when (vendor()) {
+        Vendor.QNN -> QnnPack.deviceArch()?.let { a -> TtsNpuSessions.QnnCtx.ctxFile(base(ctx, a)).length() > 0 } == true
+        Vendor.MTK -> !TtsNpuSessions.Mtk.cache(M5CodecMtk.base(ctx)).listFiles().isNullOrEmpty()
+        null -> false
     }
 
     /**
-     * 建 NPU codec 会话（[micmask.core.M5Engine.npuOpen] 调用，在加载线程上，可能要编译几分钟）。不能用时抛异常（消息进日志），引擎回退 CPU。
+     * 建 NPU codec（[micmask.core.M5Engine.npuOpen] 调用，在加载线程上，可能要编译几分钟）。按本机芯片选骁龙 / 天玑；
+     * 不能用时抛异常（消息进日志），引擎回退 CPU。
      */
-    fun open(ctx: Context, env: OrtEnvironment): OrtSession {
-        val arch = QnnPack.deviceArch()
-        check(arch != null && arch in ARCHS) { "本机芯片不支持（${QnnPack.deviceSoc() ?: "?"} → ${arch ?: "未知"}，需要骁龙 8 Gen 2+ / HTP v73+）" }
-        check(ready(ctx)) { "NPU 模型文件不全（缺 ${missing(ctx).joinToString { it.file }}）" }
-        val qdir = VocalSepNpu.qnnLoad(ctx)
-        val b = base(ctx, arch).also { it.parentFile?.mkdirs() }
-        val ctxF = File(b.path + ".ctx.onnx"); val fail = File(b.path + ".fail.json"); val mark = File(b.path + ".compiling")
-        if (fail.isFile) {
-            val j = runCatching { org.json.JSONObject(fail.readText()) }.getOrNull()
-            if (j != null && j.optLong("ver", -1) == BuildConfig.VERSION_CODE.toLong()) throw IllegalStateException("之前判定不可用：${j.optString("why")}（重新打开开关可重试）")
-            fail.delete()
+    fun open(ctx: Context, env: OrtEnvironment): M5NpuCodec = when (vendor()) {
+        Vendor.MTK -> M5CodecMtk.open(ctx)
+        Vendor.QNN -> {
+            val arch = QnnPack.deviceArch()!!
+            check(ready(ctx, Vendor.QNN)) { "NPU 模型文件不全（缺 ${missing(ctx, Vendor.QNN).joinToString { it.file }}）" }
+            val (s, desc) = TtsNpuSessions.QnnCtx.open(ctx, env, modelFile(ctx), base(ctx, arch), "M5 codec NPU")
+            L.i("M5 codec=${M5CodecNpu.KIND}：$desc")
+            try { M5CodecNpu(env, s) } catch (t: Throwable) { runCatching { s.close() }; throw t }
         }
-        fun markFail(why: String) = runCatching {
-            fail.writeText(org.json.JSONObject().put("ok", false).put("why", why).put("ver", BuildConfig.VERSION_CODE.toLong())
-                .put("arch", arch).put("qnn", QnnPack.VERSION).toString())
-        }
-        var genMs = 0L
-        if (ctxF.length() == 0L) {
-            if (mark.isFile) {
-                mark.delete(); ctxF.delete()
-                markFail("上次编译 NPU 图时进程中断（崩溃或被系统杀掉）")
-                throw IllegalStateException("上次编译 NPU 图时进程中断，不再自动重试（重新打开开关可重试）")
-            }
-            ctxF.delete()
-            mark.writeText(System.currentTimeMillis().toString())
-            val t0 = System.nanoTime()
-            L.i("M5 codec NPU：开始编译 QNN 上下文（$arch，QNN ${QnnPack.VERSION}，模型 ${modelFile(ctx).length() shr 10} KB + 权重 ${File(dir(ctx), DATA).length() shr 20} MB）rss=${micmask.core.M5Engine.peakRssMiB()}MiB")
-            try {
-                QnnShim.locked(null, "M5 codec NPU 编译") { env.createSession(modelFile(ctx).absolutePath, qnnOpts(qdir, ctxF)).close() }
-            } catch (t: Throwable) {
-                ctxF.delete(); mark.delete()
-                markFail("编译失败：${t.message?.take(200)}")
-                throw IllegalStateException("编译 NPU 图失败：${t.message?.take(200)}", t)
-            }
-            mark.delete()
-            genMs = (System.nanoTime() - t0) / 1_000_000
-            if (ctxF.length() == 0L) { markFail("编译后没有生成上下文文件"); throw IllegalStateException("编译后没有生成上下文文件") }
-            L.i("M5 codec NPU：首次编译 ${genMs}ms，上下文 ${ctxF.name} ${ctxF.length() shr 20} MB rss=${micmask.core.M5Engine.peakRssMiB()}MiB")
-        }
-        val t1 = System.nanoTime()
-        val s = try { QnnShim.locked(null, "M5 codec NPU 加载") { env.createSession(ctxF.absolutePath, qnnOpts(qdir, null)) } } catch (t: Throwable) {
-            ctxF.delete()
-            throw IllegalStateException("从上下文加载 NPU 图失败（已删缓存，下次重新编译）：${t.message?.take(200)}", t)
-        }
-        L.i("M5 codec NPU：上下文加载 ${(System.nanoTime() - t1) / 1_000_000}ms${if (genMs > 0) "（本次先编译 ${genMs}ms）" else ""}（$arch，QNN ${QnnPack.VERSION}）rss=${micmask.core.M5Engine.peakRssMiB()}MiB")
-        return s
+        null -> throw IllegalStateException("本机芯片不支持（${QnnPack.deviceSoc() ?: "?"} → ${QnnPack.deviceArch() ?: "未知"}，需要骁龙 8 Gen 2+ / HTP v73+ 或支持 NPU 的天玑）")
     }
 }

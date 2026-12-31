@@ -4174,5 +4174,14 @@
   "本机不支持：需要骁龙 8 Gen 2 或更新的芯片": "Not supported on this device: needs Snapdragon 8 Gen 2 or newer",
   "需要另外导入约 228 MB 的 NPU 包（{0}）：模型管理 → 导入模型": "Needs the extra ~228 MB NPU pack ({0}): Model management → Import model",
   "实验功能：声码器放到骁龙 NPU 上跑。还需要先在 AI 变声页「高级」里下载 NPU 组件，否则仍用 CPU": "Experimental: runs the vocoder on the Snapdragon NPU. You also need to download the NPU components under \"Advanced\" on the AI voice changer page first; otherwise the CPU is still used",
-  "实验功能：声码器放到骁龙 NPU 上跑，可能更快。第一次要为本机编译几分钟；出错会自动改用 CPU；声音和 CPU 有细微差别": "Experimental: runs the vocoder on the Snapdragon NPU, which may be faster. The first run compiles for this device and can take a few minutes; on any error it switches back to the CPU automatically; the sound differs very slightly from the CPU"
+  "实验功能：声码器放到骁龙 NPU 上跑，可能更快。第一次要为本机编译几分钟；出错会自动改用 CPU；声音和 CPU 有细微差别": "Experimental: runs the vocoder on the Snapdragon NPU, which may be faster. The first run compiles for this device and can take a few minutes; on any error it switches back to the CPU automatically; the sound differs very slightly from the CPU",
+  "SoVITS 声码器用 NPU（实验）": "SoVITS vocoder on NPU (experimental)",
+  "本机不支持：需要骁龙 8 Gen 2 或更新的芯片，或支持 NPU 的天玑芯片": "Not supported on this device: needs Snapdragon 8 Gen 2 or newer, or an NPU-capable Dimensity chip",
+  "需要另外导入约 {0} MB 的 NPU 声码器包（{1}）：模型管理 → 导入模型": "Needs the extra ~{0} MB NPU vocoder pack ({1}): Model management → Import model",
+  "实验功能：声码器（约九成的 SoVITS 耗时）放到 NPU 上跑，可能更快、腾出 CPU。第一次要为本机编译并比对一次；很短的句子仍用 CPU；出错自动改用 CPU": "Experimental: runs the vocoder (about nine tenths of SoVITS time) on the NPU, which may be faster and frees the CPU. The first use compiles for this device and runs one accuracy check; very short sentences still use the CPU; falls back to the CPU on errors",
+  "需要另外导入约 {0} MB 的 NPU 包（{1}）：模型管理 → 导入模型": "Needs the extra ~{0} MB NPU pack ({1}): Model management → Import model",
+  "实验功能：声码器放到天玑 NPU 上跑，可能更快。第一次要为本机编译几分钟，并和 CPU 比对一次；出错会自动改用 CPU；声音和 CPU 有细微差别": "Experimental: runs the vocoder on the Dimensity NPU, which may be faster. The first use compiles for this device for a few minutes and compares once with the CPU; falls back to the CPU on errors; sounds very slightly different from the CPU",
+  "NPU 声码器包：已装，可在「高级参数」里打开「SoVITS 声码器用 NPU（实验）」": "NPU vocoder pack: installed — turn on “SoVITS vocoder on NPU (experimental)” in Advanced settings",
+  "NPU 声码器包（实验，约 {0} MB）：未装。装了以后 SoVITS 声码器可以放到 NPU 上跑（未经真机验证），导入「{1}」或从仓库下载": "NPU vocoder pack (experimental, ~{0} MB): not installed. With it the SoVITS vocoder can run on the NPU (not yet tested on devices). Import “{1}” or download it from the repository",
+  "NPU 声码器包": "NPU vocoder pack"
 }

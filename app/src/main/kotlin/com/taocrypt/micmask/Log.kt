@@ -111,7 +111,8 @@ object L {
             runCatching {
                 val crash = setOf(android.app.ApplicationExitInfo.REASON_CRASH, android.app.ApplicationExitInfo.REASON_CRASH_NATIVE, android.app.ApplicationExitInfo.REASON_ANR)
                 val pids = exits.filter { it.reason !in crash }.map { it.pid }.toSet()
-                MtkVocoder.clearStaleMarks(listOfNotNull(java.io.File(ctx.filesDir, "models"), ctx.getExternalFilesDir(null)?.let { java.io.File(it, "models") }, java.io.File(ctx.filesDir, "svcnpu"), java.io.File(ctx.filesDir, "vocalsep")), pids, "正常结束（用户结束 / 系统回收）")
+                MtkVocoder.clearStaleMarks(listOfNotNull(java.io.File(ctx.filesDir, "models"), ctx.getExternalFilesDir(null)?.let { java.io.File(it, "models") }, java.io.File(ctx.filesDir, "svcnpu"), java.io.File(ctx.filesDir, "vocalsep"),
+                    java.io.File(ctx.filesDir, "m5npu"), java.io.File(ctx.filesDir, "gsvnpu")), pids, "正常结束（用户结束 / 系统回收）")
             }
             exits.forEach { r ->
                 if (r.timestamp > System.currentTimeMillis() - 3 * 86400_000L)

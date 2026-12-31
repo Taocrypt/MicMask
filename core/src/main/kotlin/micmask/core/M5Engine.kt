@@ -36,15 +36,16 @@ import java.util.concurrent.Future
  *
  * [parallelCodec]：codec 在单独线程解码，与自回归并行（真机多核时应更快；沙盒 2 核无收益）。输出与串行逐样本相同。
  *
- * [npuOpen]（实验，2026-12-31，未真机验证）：非空时 [load] 先试骁龙 NPU 静态 codec（[M5CodecNpu]，宿主建 QNN 会话），
- * 成功就不再加载 CPU codec（省约 +428 MiB）；建会话失败、或合成中 NPU 出错，都回退 CPU codec 并经 [log] 写原因，不抛到调用方。
+ * [npuOpen]（实验，2026-12-31，未真机验证）：非空时 [load] 先试 NPU 静态 codec（[M5NpuCodec]：骁龙 [M5CodecNpu] /
+ * 天玑 App 的 M5CodecMtk，宿主建好），成功就不再加载 CPU codec（省约 +428 MiB）；实现给出首次校验（[M5NpuCodec.firstUseCheck]）时
+ * 先与 CPU codec 跑同一组固定码比 SNR，不通过就关掉 NPU 用 CPU（校验时临时加载的 CPU codec 通过后放掉）；建会话失败、或合成中 NPU 出错，都回退 CPU codec 并经 [log] 写原因，不抛到调用方。
  * NPU 图每块固定 4 帧：左上下文取 4 的倍数帧（参考码 ≥8 帧时就是 8，与 CPU 相同），只有最后一块可能不足 4 帧。
  * 合成中途出错：按同样的块回放已送过的码给 CPU codec 重建状态，再接着解（之后这个引擎都用 CPU）。
  */
 class M5Engine(
     private val dir: File, var parallelCodec: Boolean = false,
-    /** 建 NPU codec 会话（失败抛异常）；null = 只用 CPU */
-    var npuOpen: ((OrtEnvironment) -> OrtSession)? = null,
+    /** 建 NPU codec（失败抛异常）；null = 只用 CPU */
+    var npuOpen: ((OrtEnvironment) -> M5NpuCodec)? = null,
     /** 日志：warn=true 为警告 */
     var log: (warn: Boolean, msg: String) -> Unit = { _, _ -> },
 ) {
@@ -122,7 +123,7 @@ class M5Engine(
         var frames = 0; var promptTokens = 0; var firstAudioMs = 0L; var totalMs = 0L
         /** 并行时 AR 结束后还要等 codec 的时间 */
         var drainMs = 0L
-        /** 这次用的 codec："npu" / "cpu"（NPU 中途出错回退时为 "npu→cpu"） */
+        /** 这次用的 codec："npu-qnn" / "npu-mtk" / "cpu"（NPU 中途出错回退时为 "npu-…→cpu"） */
         var codecKind = "cpu"
         /** 每块 codec 耗时（毫秒） */
         val chunkMs = ArrayList<Long>()
@@ -135,11 +136,11 @@ class M5Engine(
     private var backbone: OrtSession? = null
     private var depth: OrtSession? = null
     private var codec: OrtSession? = null
-    private var npu: M5CodecNpu? = null
+    private var npu: M5NpuCodec? = null
     /** NPU codec 合成中出过错（之后用 CPU）的原因 */
     @Volatile var npuFailed: String? = null; private set
     /** 当前合成会用的 codec：NPU 会话在且没出过错 */
-    val codecKind: String get() = if (npu != null && npuFailed == null) "npu" else "cpu"
+    val codecKind: String get() = npu?.takeIf { npuFailed == null }?.kind ?: "cpu"
     /** 加载时 NPU 的说明（成功：加载耗时；失败：原因），没试为空 */
     var npuInfo: String = ""; private set
     private var codecMeta: CodecMeta? = null
@@ -176,13 +177,21 @@ class M5Engine(
         codecMeta = CodecMeta.parse(File(dir, CODEC_META).readText())
         npuOpen?.let { op ->
             val tn = System.currentTimeMillis()
-            npu = try { M5CodecNpu(e, op(e)) } catch (t: Throwable) {
+            npu = try { op(e) } catch (t: Throwable) {
                 npuInfo = "NPU 不可用：${t.message ?: t.javaClass.simpleName}"
                 log(true, "M5 codec=cpu（NPU 不可用，回退 CPU）：${t.message ?: t}"); null
             }
-            if (npu != null) { npuInfo = "NPU 就绪 ${System.currentTimeMillis() - tn} ms"; log(false, "M5 codec=npu 会话就绪 ${System.currentTimeMillis() - tn} ms") }
+            npu?.let { n ->
+                val ready = System.currentTimeMillis() - tn
+                log(false, "M5 codec=${n.kind} 就绪 $ready ms")
+                val c = runCatching { n.firstUseCheck() }.onFailure { log(true, "M5 codec=${n.kind} 取首次校验失败：${it.message}") }.getOrNull()
+                val ok = c == null || checkNpu(n, c)
+                if (ok) npuInfo = "NPU（${n.kind}）就绪 $ready ms"
+                else { runCatching { n.close() }; npu = null; npuInfo = "NPU（${n.kind}）校验不通过，用 CPU" }
+                if (ok && codec != null) { runCatching { codec?.close() }; codec = null; log(false, "M5：校验用的 CPU codec 已放掉 rss=${peakRssMiB()}MiB") }
+            }
         }
-        if (npu == null) codec = open(CODEC)
+        if (npu == null && codec == null) codec = open(CODEC)
         return "m5 loaded ${System.currentTimeMillis() - t0} ms (tokenizer+emb $tTok ms) codec=$codecKind rss=${peakRssMiB()}MiB"
     }
 
@@ -248,7 +257,7 @@ class M5Engine(
 
         // ---- 解码侧：与上游流式口径相同 ----
         val prompt = voice.codes; val pf = voice.frames
-        val useNpu = codecKind == "npu"
+        val useNpu = codecKind != "cpu"
         // NPU 图固定 4 帧一块：左上下文取 4 的倍数（参考 ≥8 帧时仍是 8，与 CPU 相同）
         val cstart = maxOf(0, pf - if (useNpu) minOf(pf, LEFT_CONTEXT).let { it - it % CHUNK } else LEFT_CONTEXT)
         val gen = ArrayList<IntArray>()
@@ -353,6 +362,40 @@ class M5Engine(
         return audio to tm
     }
 
+    /**
+     * 首次校验：固定样本码按 4 帧一块同时过 CPU codec 与 NPU（各自从零状态），整段波形 SNR 交给 [M5NpuFirstUseCheck.decide]。
+     * NPU 出错算不通过（decide(null, 原因)）。日志：codec=<kind> 校验 每块 NPU 耗时、SNR、结论。
+     */
+    private fun checkNpu(n: M5NpuCodec, c: M5NpuFirstUseCheck): Boolean {
+        val frames = (c.codes.size / CODEBOOKS) / CHUNK * CHUNK
+        if (frames == 0) { log(true, "M5 codec=${n.kind} 校验样本不足 4 帧，跳过校验"); return true }
+        val t0 = System.currentTimeMillis()
+        var sig = 0.0; var err = 0.0
+        val ms = ArrayList<Long>()
+        val res = runCatching {
+            cpuCodec()
+            val cr = CodecRun(); val nr = n.newRun()
+            try {
+                var i = 0
+                while (i < frames) {
+                    val a = cr.run(c.codes, i, CHUNK)
+                    val tn = System.nanoTime(); val b = nr.run(c.codes, i, CHUNK, false); ms += (System.nanoTime() - tn) / 1_000_000
+                    require(a.size == b.size) { "NPU 输出 ${b.size} 样本，CPU ${a.size}" }
+                    for (j in a.indices) { val r = a[j].toDouble(); val d = r - b[j]; sig += r * r; err += d * d
+                        require(b[j].isFinite()) { "NPU 输出含非有限值" } }
+                    i += CHUNK
+                }
+            } finally { runCatching { nr.close() }; runCatching { cr.close() } }
+            10 * Math.log10(sig / maxOf(err, 1e-30))
+        }
+        val snr = res.getOrNull()
+        val detail = if (snr != null) "与 CPU codec 同码 ${frames / CHUNK} 块 SNR ${"%.1f".format(snr)} dB，NPU 每块 ${ms.joinToString(",")} ms"
+            else "校验时 NPU 出错：${res.exceptionOrNull()?.message ?: res.exceptionOrNull()}"
+        val ok = runCatching { c.decide(snr, detail) }.getOrDefault(false)
+        log(!ok, "M5 codec=${n.kind} 首次校验：$detail（${System.currentTimeMillis() - t0} ms）→ ${if (ok) "通过" else "不通过，改用 CPU"}")
+        return ok
+    }
+
     /** NPU 出错回退时按需加载 CPU codec */
     @Synchronized private fun cpuCodec(): OrtSession = codec ?: env!!.createSession(File(dir, CODEC).absolutePath, opts!!).also {
         codec = it; log(false, "M5：已加载 CPU codec（NPU 回退）rss=${peakRssMiB()}MiB")
@@ -362,11 +405,12 @@ class M5Engine(
      * 一次合成的 codec：NPU（[npuIn] 非空）或 CPU。NPU 出错时记下原因（[npuFailed]），按原来的块把已送过的码回放给 CPU codec 重建状态，
      * 再用 CPU 解当前块和之后的块。每块耗时记进 [Timings.chunkMs]。
      */
-    private inner class Codec(npuIn: M5CodecNpu?, private val tm: Timings) {
-        private var nr: M5CodecNpu.Run? = npuIn?.newRun()
+    private inner class Codec(npuIn: M5NpuCodec?, private val tm: Timings) {
+        private val kind = npuIn?.kind ?: "cpu"
+        private var nr: M5NpuCodec.Run? = npuIn?.newRun()
         private var cpu: CodecRun? = if (nr == null) { cpuCodec(); CodecRun() } else null
         private val history = ArrayList<IntArray>()
-        init { tm.codecKind = if (nr != null) "npu" else "cpu" }
+        init { tm.codecKind = if (nr != null) kind else "cpu" }
 
         fun run(codes: IntArray, from: Int, n: Int, last: Boolean): FloatArray {
             val t0 = System.nanoTime()
@@ -381,14 +425,14 @@ class M5Engine(
         private fun fallback(t: Throwable) {
             val why = t.message ?: t.javaClass.simpleName
             npuFailed = why
-            log(true, "M5 codec NPU 第 ${history.size + 1} 块出错，回退 CPU（回放 ${history.size} 块重建状态）：$why")
+            log(true, "M5 codec=$kind 第 ${history.size + 1} 块出错，回退 CPU（回放 ${history.size} 块重建状态）：$why")
             runCatching { nr?.close() }; nr = null
             cpuCodec()
             val c = CodecRun()
             for (h in history) c.run(h, 0, h.size / CODEBOOKS)
             history.clear()
             cpu = c
-            tm.codecKind = "npu→cpu"
+            tm.codecKind = "$kind→cpu"
         }
 
         fun close() { runCatching { nr?.close() }; nr = null; cpu?.close(); cpu = null }

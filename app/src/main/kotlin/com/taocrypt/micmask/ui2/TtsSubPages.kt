@@ -112,6 +112,17 @@ internal fun TtsModelsPage(vm: MainViewModel, st: UiState) {
                         GsvVoices.SSL_MODEL, GsvVoices.SV_MODEL, GsvVoices.MODELS_MB),
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
                 if (!st.ts.gsvVoiceModels) TtsPackDownload(vm, st, com.taocrypt.micmask.repo.ModelRepo.PACK_VOICE, tr("建音色模型"))
+                // SoVITS 声码器上 NPU（实验，2026-12-31）：只在骁龙 8 Gen 2+ / 支持 NPU 的天玑上显示
+                val npuSoc = remember { com.taocrypt.micmask.M5NpuStore.socSupported() }
+                if (npuSoc) {
+                    val npuCtx = LocalContext.current
+                    val npuOk = remember(st.ttsModelItems, st.importing, st.dlId) { com.taocrypt.micmask.GsvNpuStore.ready(npuCtx) }
+                    Text(if (npuOk) tr("NPU 声码器包：已装，可在「高级参数」里打开「SoVITS 声码器用 NPU（实验）」")
+                         else tr("NPU 声码器包（实验，约 {0} MB）：未装。装了以后 SoVITS 声码器可以放到 NPU 上跑（未经真机验证），导入「{1}」或从仓库下载",
+                            com.taocrypt.micmask.GsvNpuStore.packMb(), com.taocrypt.micmask.GsvNpuStore.PACK),
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
+                    if (!npuOk) TtsPackDownload(vm, st, com.taocrypt.micmask.repo.ModelRepo.PACK_NPU, tr("NPU 声码器包"))
+                }
             }
         }
 

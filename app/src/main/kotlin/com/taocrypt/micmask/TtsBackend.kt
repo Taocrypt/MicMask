@@ -90,6 +90,8 @@ class GsvBackend(
     private val useInt8: Boolean = true,
     /** ORT 线程池自旋（[TtsEngine.load]） */
     private val spin: Boolean = true,
+    /** 非空 = SoVITS 声码器用 NPU（实验，pref ttsGsvNpu，[GsvNpuStore]；不可用时自动整段走 CPU） */
+    private val npuCtx: android.content.Context? = null,
     private val refs: (String) -> Pair<TtsEngine.RefFeatures, String>?,
 ) : TtsBackend, TtsTwoStage {
     override val id = "gsv"
@@ -105,14 +107,23 @@ class GsvBackend(
     override val mixedNormalize: Boolean get() = latinOk
     /** 用的是 INT8 SoVITS（输出与 fp32 不逐位相同，缓存分开） */
     val vitsInt8: Boolean get() = engine?.vitsInt8 == true
-    override val cacheTag: String get() = if (vitsInt8) "$id:int8" else id
+    override val cacheTag: String get() = (if (vitsInt8) "$id:int8" else id) + (engine?.decKind?.takeIf { it != "cpu" }?.let { ":$it" } ?: "")
 
     override fun load(threads: Int): String {
         engine?.close()
         val e = TtsEngine(dir, dir)
+        npuCtx?.let { c ->
+            val why = when {
+                !M5NpuStore.socSupported() -> "本机芯片不支持（${QnnPack.deviceSoc() ?: "?"}）"
+                !GsvNpuStore.ready(c) -> "没装 GSV NPU 包（${GsvNpuStore.PACK}）"
+                else -> null
+            }
+            if (why != null) L.w("GSV SoVITS dec=cpu（声码器用 NPU 已打开，但$why）")
+            else { e.npuDecOpen = { env -> GsvNpuStore.open(c, env) }; e.npuHeadFile = java.io.File(GsvNpuStore.dir(c), GsvNpuStore.HEAD) }
+        }
         val info = e.load(threads, arThreads, useInt8, spin)
         if (!e.loaded) { e.close(); engine = null } else engine = e
-        return info
+        return info + (if (e.npuDecInfo.isNotEmpty()) " npu=${e.npuDecInfo}" else "")
     }
 
     override fun synthesize(req: TtsRequest, onStep: ((Int) -> Unit)?): TtsSegmentResult {
