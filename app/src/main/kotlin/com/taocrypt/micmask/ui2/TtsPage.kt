@@ -385,6 +385,9 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
                     // M5：声码器与生成并行（2026-12-31 用户：从「M5 音色」卡片收进高级参数）
                     if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5) SwitchPreference(checked = st.ts.m5Parallel, onCheckedChange = { vm.setM5Parallel(it) },
                         title = tr("解码与生成并行"), summary = tr("声码器单独开一个线程，和生成同时跑；多核手机更快，声音不变。卡顿或发热时可关"))
+                    // M5：跨段续写（2026-12-31，真机反馈长文分段后段间音色偶尔不一样）：第 2 段起都接着第 1 段的声音说
+                    if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5) SwitchPreference(checked = st.ts.m5Continue, onCheckedChange = { vm.setM5Continue(it) },
+                        title = tr("分段之间统一音色"), summary = tr("长文分成几段合成时，第 2 段起都以第 1 段的声音为准接着说，段与段之间音色更一致；这些段开头各多算约零点几秒"))
                     // M5：codec 用 NPU（实验，2026-12-31；骁龙 QNN / 天玑 LiteRT）。开关状态直接读写 pref ttsM5Npu（TtsHub.Opts.m5Npu）；
                     // 只有骁龙 8 Gen 2+ 或支持 NPU 的天玑、且装了本机那家的 NPU 包（M5NpuStore）时可开，不可用时引擎自动回退 CPU
                     if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5) {

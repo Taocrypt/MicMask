@@ -51,6 +51,8 @@ data class TtsUi(
     val m5CloneReady: Boolean = false,
     val m5CloneBusy: String = "",
     val m5Parallel: Boolean = true,
+    /** M5 跨段续写（pref ttsM5Continue，默认开） */
+    val m5Continue: Boolean = true,
     /** 基准模式（debug / bench 包）：线程数、进行中、摘要 */
     val benchThreads: Int = 4,
     val benchRunning: Boolean = false,
@@ -795,6 +797,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 m5Voice = prefs.getString("ttsM5Voice", M5Voices.BUILTIN) ?: M5Voices.BUILTIN,
                 gsvVoice = prefs.getString("ttsGsvVoice", "") ?: "",
                 m5Parallel = prefs.getBoolean("ttsM5Parallel", true),
+                m5Continue = prefs.getBoolean(M5Backend.PREF_CONTINUE, true),
                 leadChunk = prefs.getBoolean("ttsLeadChunk", true), streamPlay = prefs.getBoolean("ttsStreamPlay", true),
                 gsvVitsInt8 = prefs.getBoolean("ttsGsvVitsInt8", true), holdStart = prefs.getBoolean("ttsHoldStart", true),
                 cut = TtsText.Cut.of(prefs.getString("ttsCut", null)).id, pauseMs = prefs.getInt("ttsPauseMs", TtsText.PAUSE_MS)),
@@ -6969,6 +6972,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(ts = _state.value.ts.copy(m5Parallel = v))
     }
 
+    fun setM5Continue(v: Boolean) {
+        prefs.edit().putBoolean(M5Backend.PREF_CONTINUE, v).apply()
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(m5Continue = v))
+    }
+
     fun setM5Voice(name: String) {
         prefs.edit().putString("ttsM5Voice", name).apply()
         _state.value = _state.value.copy(ts = _state.value.ts.copy(m5Voice = name))
@@ -7400,7 +7408,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return TtsHub.Opts(
             backend = s.ts.backend, voice = s.ttsEmotion, gsvVoice = s.ts.gsvVoice, seedLocked = s.ts.seedLocked, seed = s.ts.seed,
             temperature = s.ttsTemperature, topK = s.ttsTopK, topP = s.ttsTopP, repetition = s.ttsRepetition,
-            remote = s.ts.remote, m5Voice = s.ts.m5Voice, m5Parallel = s.ts.m5Parallel,
+            remote = s.ts.remote, m5Voice = s.ts.m5Voice, m5Parallel = s.ts.m5Parallel, m5Continue = s.ts.m5Continue,
             m5Npu = prefs.getBoolean(M5NpuStore.PREF, false),
             gsvNpu = prefs.getBoolean(GsvNpuStore.PREF, false),
             leadChunk = s.ts.leadChunk, cut = TtsText.Cut.of(s.ts.cut), pauseMs = s.ts.pauseMs,

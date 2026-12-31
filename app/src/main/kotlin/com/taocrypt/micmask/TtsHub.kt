@@ -61,6 +61,8 @@ object TtsHub {
         val m5Voice: String = M5Voices.BUILTIN,
         /** M5 的 codec 在单独线程解码、与自回归并行（多核真机应更快；输出相同） */
         val m5Parallel: Boolean = true,
+        /** M5 跨段续写（pref ttsM5Continue，默认开）：第 n>0 段把第 1 段的文字和生成的码接在音色提示后面，段间音色更一致 */
+        val m5Continue: Boolean = true,
         /** M5 codec 用骁龙 NPU（实验，pref ttsM5Npu，默认关；要 NPU 包 [M5NpuStore]，不可用时自动回退 CPU） */
         val m5Npu: Boolean = false,
         /** GSV SoVITS 声码器 dec 用 NPU（实验，pref ttsGsvNpu，默认关；要 GSV NPU 包 [GsvNpuStore]，不可用时自动回退 CPU） */
@@ -100,6 +102,7 @@ object TtsHub {
                     remote = TtsRemoteConfig.fromJson(p.getString("ttsRemote", null)),
                     m5Voice = p.getString("ttsM5Voice", M5Voices.BUILTIN) ?: M5Voices.BUILTIN,
                     m5Parallel = p.getBoolean("ttsM5Parallel", true),
+                    m5Continue = p.getBoolean(M5Backend.PREF_CONTINUE, true),
                     m5Npu = p.getBoolean(M5NpuStore.PREF, false),
                     gsvNpu = p.getBoolean(GsvNpuStore.PREF, false),
                     leadChunk = p.getBoolean("ttsLeadChunk", true),
@@ -298,8 +301,8 @@ object TtsHub {
         val stageMs = LinkedHashMap<String, Long>()
         var steps = 0; var hits = 0; var firstSegMs = 0L; var firstAudioMs = 0L
         val segTimings = ArrayList<SegTiming>(n)
-        fun reqOf(k: Int, seg: TtsText.Segment) = TtsRequest(seg.text, when (o.backend) { GSV -> gKey; M5 -> o.m5Voice; else -> "-" }, TtsSeed.forSegment(baseSeed, k),
-            o.temperature, o.topK, o.topP, o.repetition, opening = k == 0)
+        fun reqOf(k: Int, seg: TtsText.Segment, prev: String = "") = TtsRequest(seg.text, when (o.backend) { GSV -> gKey; M5 -> o.m5Voice; else -> "-" }, TtsSeed.forSegment(baseSeed, k),
+            o.temperature, o.topK, o.topP, o.repetition, opening = k == 0, prev = prev)
         fun keyOfReq(req: TtsRequest) = req.cacheKey(be.cacheTag)
         val tAr = System.currentTimeMillis()
         // 真流式后端（M5）的自适应预缓冲：按测到的出块速度估计会不会断粮，晚一点开播（上限开始出声后 0.8–5 s）
@@ -327,7 +330,15 @@ object TtsHub {
         }
         // 起播等待（边生成边播）：按测到的速度把后面各段推一遍，估计「现在开播会不会在后面断粮」，会就提示播放器晚点开播，最多到上限
         val segUnits = segs.map { TtsText.units(it.text).coerceAtLeast(1) }
-        val reqsAll = segs.mapIndexed { k, seg -> reqOf(k, seg) }
+        // 跨段续写（M5）：第 n>0 段都接第 1 段（请求里带第 1 段的 chainId，缓存 key 因此含第 1 段）。
+        // 不接「上一段」：沙盒实测逐段接会累积漂移（音高一段比一段低、与参考越来越远），接固定的第 1 段不累积（2026-12-31，/workspace/work/m5cont）。
+        // chainId 用后端 id 算（不用 cacheTag）：NPU 只管 codec，生成的码与 codec 无关，中途 NPU 回退 CPU 也接得上
+        (be as? M5Backend)?.continueSegments = o.m5Continue
+        val chain = be.continuation
+        val reqsAll = ArrayList<TtsRequest>(n).also { l ->
+            for ((k, seg) in segs.withIndex()) l += reqOf(k, seg, if (chain && k > 0) l[0].chainId(be.id) else "")
+        }
+        if (chain && n > 1) sb.append(tr("跨段续写：第 2 段起都接着第 1 段的声音合成\n"))
         val cachedAll = reqsAll.map { cache.get(keyOfReq(it)) }
         val hold = if (onAudio != null && o.holdCapMs > 0 && n > 1)
             TtsStartHold(segUnits, segs.map { it.pauseAfterMs.toLong() }, pipelined = two != null, capMaxMs = o.holdCapMs, cached = cachedAll.map { it != null })

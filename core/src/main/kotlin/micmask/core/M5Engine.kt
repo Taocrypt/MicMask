@@ -219,6 +219,9 @@ class M5Engine(
         return t.encode(s)
     }
 
+    /** 提示长度（token + 参考帧），即 prefill 的位置数 */
+    fun promptLength(text: String, voice: Voice, language: String = lang(text)): Int = promptIds(voice.refText, text, language).size + voice.frames
+
     /** 提示词嵌入 [tokens + 参考帧, 512] */
     fun promptEmbedding(ids: IntArray, voice: Voice): FloatArray {
         val te = textEmb!!; val ae = audioEmb!!

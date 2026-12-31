@@ -29,6 +29,22 @@ class TtsBackendTest {
         assertArrayEquals(floatArrayOf(1f, 2f), c.get("k"), 0f)
     }
 
+    /** 跨段续写：prev 进缓存 key；chainId 稳定、32 位 hex，随前缀链变化 */
+    @Test fun continuationChainKeys() {
+        val a = TtsRequest("第一段。", "lingguang", 7, 1f, 15, 1f, 1.35f)
+        val b = TtsRequest("第二段。", "lingguang", 8, 1f, 15, 1f, 1.35f, opening = false, prev = a.chainId("m5"))
+        assertEquals(a.cacheKey("m5"), TtsRequest("第一段。", "lingguang", 7, 1f, 15, 1f, 1.35f).cacheKey("m5"))
+        assertTrue(a.chainId("m5").matches(Regex("[0-9a-f]{32}")))
+        assertEquals(a.chainId("m5"), a.copy().chainId("m5"))
+        assertNotEquals(b.cacheKey("m5"), b.copy(prev = "").cacheKey("m5"))
+        assertTrue(b.cacheKey("m5").endsWith("|prev=" + a.chainId("m5")))
+        // 上一段内容不同 → 下一段 key 不同（整条前缀在 key 里）
+        val a2 = a.copy(text = "第一段！")
+        assertNotEquals(b.cacheKey("m5"), b.copy(prev = a2.chainId("m5")).cacheKey("m5"))
+        // 不续写时 key 与以前相同（旧缓存口径不变）
+        assertEquals("m5|lingguang|7|1.0|15|1.0|1.35|第一段。", a.cacheKey("m5"))
+    }
+
     @Test fun seedAndKey() {
         assertEquals(42L, TtsSeed.base(true, 42L))
         val r = TtsSeed.base(false, 42L, java.util.Random(1))

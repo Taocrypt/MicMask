@@ -2,6 +2,7 @@ package com.taocrypt.micmask
 
 import android.content.Context
 import android.net.Uri
+import micmask.core.M5Continuation
 import micmask.core.M5Engine
 import micmask.core.M5RefAudio
 import micmask.core.M5VoiceFile
@@ -14,12 +15,22 @@ import java.nio.ByteOrder
  * 音色：内置一个（上游参考音频 lingguang.wav 预算的码，assets/m5/voice_lingguang.m5vc），用户可用 3–10 秒人声 + 原话自建（[M5Voices]）。
  * [npu]（实验，「M5 解码用 NPU」）：装了本机那家的 NPU 包（[M5NpuStore]：骁龙 8 Gen 2+ 走 QNN HTP，天玑走 LiteRT NeuroPilot）时 codec 上 NPU，
  * 建会话失败、首次校验不通过或合成中出错自动回退 CPU（原因写日志，codec=npu-qnn / npu-mtk）。
+ * [continueSegments]（「分段之间统一音色」，pref [PREF_CONTINUE]，默认开，2026-12-31）：第 n>0 段的提示 = 音色 + 第 1 段的文字和生成的码
+ * （[M5Continuation]），各段都以第 1 段的声音为准，段间音色更一致；第 1 段的码按 [TtsRequest.prev] 从 [PrevStore] 取，
+ * 取不到（进程重启后只剩音频缓存）就这段只用音色并写日志。不逐段接上一段：会累积漂移（见 TtsHub）。
  */
 class M5Backend(private val ctx: Context, private val parallelCodec: Boolean = true, private val npu: Boolean = false) : TtsBackend {
     override val id = TtsHub.M5
     override val sampleRate = M5Engine.SAMPLE_RATE
+    companion object {
+        const val PREF_CONTINUE = "ttsM5Continue"
+    }
+
     override val maxSegmentUnits = 60
     override val hardMaxUnits = 120
+    /** 跨段续写开关（编排层每次合成前按设置写） */
+    @Volatile var continueSegments = true
+    override val continuation: Boolean get() = continueSegments
     override val latinOk = true
     /** 段内每 4 帧送出一块 */
     override val chunkStreaming = true
@@ -61,13 +72,48 @@ class M5Backend(private val ctx: Context, private val parallelCodec: Boolean = t
         val e = engine ?: error(tr("未加载"))
         val want = req.voice.ifBlank { M5Voices.BUILTIN }
         if (voice == null || voiceName != want) { voice = M5Voices.load(ctx, want); voiceName = want }
-        val (wav, tm) = e.synthesize(req.text, voice!!, req.seed, onFrame = onStep, onAudio = onAudio)
+        val base = voice!!
+        var v = base
+        var cont = 0   // 接上的前缀段帧数
+        if (continueSegments && req.prev.isNotEmpty()) {
+            val p = PrevStore.get(req.prev)
+            val cv = p?.let { M5Continuation.voice(base, it.text, it.codes) }
+            val len = cv?.let { e.promptLength(req.text, it) } ?: 0
+            when {
+                p == null -> L.w("M5 续写：第 1 段的码不在（可能只剩音频缓存），这段只用音色")
+                cv == null -> L.w("M5 续写：第 1 段 ${p.codes.size / M5Engine.CODEBOOKS} 帧切不出合适的尾巴，这段只用音色")
+                !M5Continuation.fits(len) -> L.w("M5 续写：提示 $len 个位置放不下（上限 ${M5Engine.MAX_SEQUENCE - M5Engine.MAX_FRAMES}），这段只用音色")
+                else -> { v = cv; cont = cv.frames - base.frames }
+            }
+        }
+        val codes = if (continueSegments) ArrayList<IntArray>() else null
+        val (wav, tm) = e.synthesize(req.text, v, req.seed, onFrame = onStep, onAudio = onAudio, codesOut = codes)
+        if (codes != null && codes.isNotEmpty()) {
+            val flat = IntArray(codes.size * M5Engine.CODEBOOKS).also { a -> for ((i, f) in codes.withIndex()) System.arraycopy(f, 0, a, i * M5Engine.CODEBOOKS, M5Engine.CODEBOOKS) }
+            PrevStore.put(req.chainId(id), req.text, flat)
+        }
+        if (cont > 0) L.i("M5 续写：接第 1 段 $cont 帧，提示 ${tm.promptTokens} 个位置，prefill ${tm.prefillMs} ms，首块 ${tm.firstAudioMs} ms")
         val st = linkedMapOf("tokenize" to tm.tokenizeMs, "embed" to tm.embedMs, "prefill" to tm.prefillMs,
             "AR" to (tm.backboneMs + tm.depthMs), "backbone" to tm.backboneMs, "depth" to tm.depthMs, "codec" to tm.codecMs, "drain" to tm.drainMs)
         return TtsSegmentResult(wav, tm.frames, st, tm.totalMs)
     }
 
     override fun close() { engine?.close(); engine = null; voice = null; voiceName = "" }
+
+    /**
+     * 最近合成的段：[TtsRequest.chainId]（按后端 id 算）→ 文字 + 生成的码（帧优先），给后面各段续写用。进程内、LRU [MAX] 条
+     * （每条约 200 帧 × 16 码 × 4 B ≈ 13 KB），比音频缓存（[TtsPcmCache]，约 4 分钟音频）能装的段多，后端重载也还在。
+     */
+    object PrevStore {
+        const val MAX = 96
+        class Entry(val text: String, val codes: IntArray)
+        private val map = object : LinkedHashMap<String, Entry>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?) = size > MAX
+        }
+        @Synchronized fun get(key: String): Entry? = map[key]
+        @Synchronized fun put(key: String, text: String, codes: IntArray) { map[key] = Entry(text, codes) }
+        @Synchronized fun clear() = map.clear()
+    }
 }
 
 /**

@@ -25,6 +25,11 @@ interface TtsBackend {
     val chunkStreaming: Boolean get() = false
     /** 进短句缓存 key 的后端标识：同一后端换了会改变输出的模型变体（GSV INT8 SoVITS）时要不同，默认 = [id] */
     val cacheTag: String get() = id
+    /**
+     * 跨段续写（M5，2026-12-31）：true 时编排层给第 n>0 段的请求填 [TtsRequest.prev]（第 1 段请求的 [TtsRequest.chainId]，按 [id] 算），
+     * 后端拿那一段的文字和生成结果当前缀接着合成。缓存 key 因此含前缀那段。
+     */
+    val continuation: Boolean get() = false
 
     /** 加载模型，返回给日志看的说明；失败时 [loaded] 仍为 false */
     fun load(threads: Int): String
@@ -64,10 +69,17 @@ data class TtsRequest(
     val repetition: Float,
     /** 一次合成的第一段 */
     val opening: Boolean = true,
+    /** 跨段续写（[TtsBackend.continuation]）：当前缀的那一段（M5 是第 1 段）请求的 [chainId]；空 = 不接 */
+    val prev: String = "",
 ) {
-    /** 同一后端下决定输出的全部输入 */
+    /** 同一后端下决定输出的全部输入（续写时含前缀那段的 [chainId]） */
     fun cacheKey(backend: String): String =
-        "$backend|$voice|$seed|$temperature|$topK|$topP|$repetition|$text"
+        "$backend|$voice|$seed|$temperature|$topK|$topP|$repetition|$text" + (if (prev.isNotEmpty()) "|prev=$prev" else "")
+
+    /** [cacheKey] 的短摘要（SHA-256 前 16 字节 hex），给后面各段的 [prev] 用 */
+    fun chainId(backend: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(cacheKey(backend).toByteArray(Charsets.UTF_8))
+            .take(16).joinToString("") { "%02x".format(it) }
 }
 
 class TtsSegmentResult(
