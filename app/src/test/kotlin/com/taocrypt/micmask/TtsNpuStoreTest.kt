@@ -30,6 +30,15 @@ class TtsNpuStoreTest {
         assertNull(M5NpuStore.pinnedSha(File(m5, "backbone.onnx"), m5))
     }
 
+    /** 第 2 版图（QNN 2.42 修复）权重 .data 没变：缓存 / 失败记录必须按图 .onnx 的 sha + 版本号，旧图的 .fail.json 名字对不上 */
+    @Test fun m5CacheKeyFollowsGraph() {
+        val n = M5NpuStore.baseName("V75")
+        assertEquals("codec_npu4_fp16.r${M5NpuStore.GRAPH_REV}_${M5NpuStore.MODELS[0].sha256.take(8)}_V75_${QnnPack.VERSION}", n)
+        assertTrue(M5NpuStore.GRAPH_REV >= 2)
+        val old = "codec_npu4_fp16.${M5NpuStore.MODELS[1].sha256.take(8)}_V75_${QnnPack.VERSION}"
+        assertTrue(!"$old.fail.json".startsWith("$n."))
+    }
+
     @Test fun vendorChoice() {
         assertEquals(M5NpuStore.Vendor.MTK, M5NpuStore.vendorOf(true, true, null))
         assertNull(M5NpuStore.vendorOf(true, false, null))

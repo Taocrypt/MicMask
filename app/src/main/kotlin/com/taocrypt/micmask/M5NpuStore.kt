@@ -11,7 +11,9 @@ import java.io.File
  *
  *  - 骁龙（[Vendor.QNN]）：Lite codec 改成的静态 fp16 图 codec_npu4_fp16.onnx + .onnx.data（约 228 MB），M5 目录 npu/；
  *    发版包 micmask-m5-npu-model.zip，或模型仓库 m5/hashes.json（role m5-npu）。骁龙 8 Gen 2 及更新（HTP v73+），另需 AI 变声页的 NPU 组件（QNN 2.42.0）。
- *    会话：[TtsNpuSessions.QnnCtx]（上下文缓存 files/m5npu/codec_npu4_fp16.<sha8>_<arch>_<QNN 版本>.ctx.onnx，失败 / 中断记 .fail.json）。
+ *    会话：[TtsNpuSessions.QnnCtx]（上下文缓存 files/m5npu/codec_npu4_fp16.r<GRAPH_REV>_<图 sha8>_<arch>_<QNN 版本>.ctx.onnx，失败 / 中断记 .fail.json）。
+ *    图第 2 版（2026-12-31）：QNN 2.42 + ORT 1.29 QNN EP 真机拒收 Split（3110）和 Erf（EP 没有 Erf 的 builder），整图禁 CPU 回退下建会话失败；
+ *    改成 Split → Slice、Erf 式 GELU → ONNX Gelu（opset 20）。权重 .data 逐字节没变，所以缓存 / 失败记录按图 .onnx 的 sha 加版本号区分。
  *  - 天玑（[Vendor.MTK]）：同一静态图写成的 m5_codec_mtk_f16w.tflite（约 227 MB）+ 码本表 m5_codebooks_16x2048x256.f16（16 MB），M5 目录 npu-mtk/；
  *    发版包 micmask-m5-npu-mtk-model.zip，或仓库 m5/hashes.json（role m5-npu-mtk）。App 认为能用天玑 NPU 的机器（[MtkVocoder.supported]：天玑 + Android 12+），
  *    不用另下组件（LiteRT 联发科插件随 App）。会话 [M5CodecMtk]（编译缓存 files/m5npu/codec.mtk_<sha8>_<LiteRT 版本>.cache/，首次与 CPU codec 比 SNR）。
@@ -33,13 +35,13 @@ object M5NpuStore {
     const val PREF = "ttsM5Npu"
 
     val MODELS = listOf(
-        M5AssetStore.Spec(ONNX, 164_304L, "a5eb5f51d191e5c84a8ed7ed38629c843e06765385546cd2a0c264b7dbcef9d0", "", ""),
+        M5AssetStore.Spec(ONNX, 167_276L, "6105b29257780f492b10acfc2e8f7f590950391ca11def6897744d50572d612a", "", ""),
         M5AssetStore.Spec(DATA, 228_029_760L, "4ba2a63c0a0f7108147708790d1b7fff6aa2470ede7bc3b9f8677ee8a1e782a9", "", ""),
     )
     /** 许可与修改声明（随包、随仓库；缺了不影响运行） */
     val LEGAL = listOf(
         M5AssetStore.Spec("LICENSE.txt", 11_343L, "a44a6081c73ad75f0255bb2bb5cab74ef1829565a895a24e53a4f11290ab7655", "", ""),
-        M5AssetStore.Spec("NOTICE.txt", 1_328L, "bfdef22c66e3156915da797823207901518a2d9ef84eabbd27f974a1cd9b4183", "", ""),
+        M5AssetStore.Spec("NOTICE.txt", 1_578L, "659a84a6f74c610362f56a771d9417e73300858c5e113ceb0453cf3ceb99b114", "", ""),
     )
     val ALL get() = MODELS + LEGAL
     val TOTAL_BYTES: Long get() = ALL.sumOf { it.size }
@@ -170,7 +172,18 @@ object M5NpuStore {
     // ---------------------------------------------------------------- 会话
 
     fun cacheDir(ctx: Context) = File(ctx.filesDir, "m5npu")
-    private fun base(ctx: Context, arch: String) = File(cacheDir(ctx), "codec_npu4_fp16.${MODELS[1].sha256.take(8)}_${arch}_${QnnPack.VERSION}")
+    /** 图的版本：改图（哪怕权重不变）就加 1，旧图的上下文缓存、失败 / 中断 / 校验记录随之作废 */
+    const val GRAPH_REV = 2
+    private const val BASE_PREFIX = "codec_npu4_fp16."
+    /** 缓存 / 结论文件的前缀名。按图 .onnx 的 sha（权重 .data 没变过）+ [GRAPH_REV]：第 1 版图在 QNN 2.42 上失败记下的 .fail.json 不会挡住新图 */
+    internal fun baseName(arch: String) = "${BASE_PREFIX}r${GRAPH_REV}_${MODELS[0].sha256.take(8)}_${arch}_${QnnPack.VERSION}"
+    private fun base(ctx: Context, arch: String) = File(cacheDir(ctx), baseName(arch)).also { dropStale(it) }
+    /** 删掉旧图 / 旧 QNN 版本留下的上下文缓存和结论文件（同前缀、不是当前 [base] 的） */
+    private fun dropStale(cur: File) = runCatching {
+        cur.parentFile?.listFiles()?.filter { it.isFile && it.name.startsWith(BASE_PREFIX) && !it.name.startsWith(cur.name + ".") }?.forEach {
+            L.i("M5 codec NPU：删旧缓存 / 结论 ${it.name}"); it.delete()
+        }
+    }
 
     /** 清掉「编译失败 / 中断 / 校验不通过 / 天玑崩溃判定」的结论（用户重新打开开关时） */
     fun clearFail(ctx: Context) {
