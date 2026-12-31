@@ -4189,5 +4189,11 @@
   "还没有历史音源": "No saved clips yet",
   "（还没有原话）": "(no transcript yet)",
   "%s · %.1f 秒 · %s": "%s · %.1f s · %s",
-  "读取历史音源失败：{0}": "Failed to read the saved clip: {0}"
+  "读取历史音源失败：{0}": "Failed to read the saved clip: {0}",
+  "内置参考音：中文 / 日语": "Built-in reference voice: Chinese / Japanese",
+  "现在用日语原版参考（语调偏高）。打开改用中文参考，语调更自然": "Using the original Japanese references (higher-pitched intonation). Turn on to use the Chinese references for more natural intonation",
+  "现在用中文参考（同一位女声的四种语气）。关掉改回日语原版参考": "Using the Chinese references (one female voice in four moods). Turn off to go back to the original Japanese references",
+  "中文参考音还没装，暂时用日语：在模型管理里下载 TTS 模型，或导入 {0}": "Chinese references are not installed yet, so Japanese is used for now: download the TTS models in Model management, or import {0}",
+  "下载中文内置参考音（约 {0} MB）": "Download Chinese built-in references (about {0} MB)",
+  "中文内置参考音已就绪": "Chinese built-in references are ready"
 }

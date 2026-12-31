@@ -382,6 +382,12 @@ object ModelRepo {
     /** TTS 文件名白名单（含 ref/ 子目录），防止清单写出奇怪路径 */
     private val TTS_RE = Regex("^(?:[\\w.]+\\.(?:onnx|data|txt)|ref/[\\w.]+\\.(?:refbin|txt))$")
 
+    /**
+     * 中文内置参考（2026-12-31，"tts2" 里的 ref/ref_zh_<语气>.refbin + ref/ref_zh_phones.txt，不顶替日语参考）。
+     * 基础下载（[downloadTts]）本来就会一起下；模型早已装好的用户用这个只补这几个文件（清单换成这些条目再交给 [downloadTts]）。
+     */
+    fun zhRefFiles(man: Manifest): List<RTts> = man.tts.filter { it.path.startsWith("ref/ref_zh_") }
+
     /** 下载全部 TTS 文件到 [dst]（缺的、大小或校验不符的才下）。 */
     fun downloadTts(man: Manifest, dst: File, progress: (Float, String) -> Unit) {
         require(man.tts.isNotEmpty()) { tr("仓库里没有 TTS 模型") }

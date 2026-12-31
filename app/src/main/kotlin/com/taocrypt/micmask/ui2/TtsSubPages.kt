@@ -63,6 +63,15 @@ internal fun TtsModelsPage(vm: MainViewModel, st: UiState) {
                 if (st.ttsReady && !dl) {
                     Text(tr("已就绪"), fontWeight = FontWeight.SemiBold)
                     Text(tr("共约 {0} MB", "%.0f".format(delBytes / 1048576.0)), fontSize = 13.sp, color = Dim)
+                    val ctxZh = LocalContext.current
+                    // 早装好模型的：仓库里有中文内置参考音而本机没有时，单独补下（基础下载本来就带）
+                    val zhReady = remember(st.ttsModelItems, st.importing, st.dlId) { RefFeatureStore.zhReady(ctxZh) }
+                    val zhBytes = remember(st.repoTtsSize) { vm.repoZhRefBytes() }
+                    if (!zhReady && zhBytes > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(tr("下载中文内置参考音（约 {0} MB）", "%.1f".format(zhBytes / 1048576.0)), onClick = { vm.downloadTtsZhRefs() },
+                            enabled = st.dlId == null && !st.importing, modifier = Modifier.fillMaxWidth())
+                    }
                 } else {
                     Text(tr("合成模型未就绪"), fontWeight = FontWeight.SemiBold)
                     val miss = st.ttsMissing.size + (RefFeatureStore.EMOTIONS.size - st.ttsRefsReady.size)

@@ -23,7 +23,8 @@ import java.io.File
  *   │   p2s.txt / bert_vocab.txt
  *   ├─ 可选：英文前端包 gsv-en-frontend（en_*，约 17 MB，导入 gsv-en-frontend-model.zip；没有时英文略过、只读中文）
  *   └─ ref/
- *       ref_joy.refbin / ref_sad.refbin / ref_angry.refbin / ref_calm.refbin
+ *       ref_joy.refbin / ref_sad.refbin / ref_angry.refbin / ref_calm.refbin      （日语参考，旧版也认）
+ *       ref_zh_joy.refbin / ref_zh_sad.refbin / ref_zh_angry.refbin / ref_zh_calm.refbin  （中文参考，新版默认）
  * ```
  *
  * 内部私有目录是兜底（首次启动可从 assets 解包，避免外置存储不可用）。
@@ -213,6 +214,7 @@ object TtsAssetStore {
         for (name in EN_FILES) jobs += Triple("tts/$name", File(dst, name), false)
         for (emo in RefFeatureStore.EMOTIONS) {
             jobs += Triple("tts/ref/ref_$emo.refbin", File(rd, "ref_$emo.refbin"), true)
+            jobs += Triple("tts/ref/ref_zh_$emo.refbin", File(rd, "ref_zh_$emo.refbin"), true)   // 中文参考（全量包带了才有）
         }
 
         var done = 0

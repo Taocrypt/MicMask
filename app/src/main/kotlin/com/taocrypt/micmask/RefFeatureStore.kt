@@ -30,8 +30,9 @@ import java.nio.ByteOrder
  * `refer` 必须按 `[1, 1025, w]` 传给 vits —— 1025 = 513（线性谱）+ 512（B 维），
  * 这是 v2ProPlus 的固定配置。
  *
- * `phones` 是**参考文本的日文 phone 序列**，由 `tools/gsv_export_refphones.py`
- * 离线算出（端侧只做中文 G2P，算不出日文）。它必须与 `prompt` / BERT 长度自洽：
+ * `phones` 是参考文本的 phone 序列：日语参考（ref_<语气>）是由 `tools/gsv_export_refphones.py`
+ * 离线算出的日文 phone（端侧只做中文 G2P，算不出日文）；中文参考（ref_zh_<语气>）是中文 G2P，只作回落，
+ * 合成时引擎按 [REF_TEXTS_ZH] 现算。它必须与 `prompt` / BERT 长度自洽：
  * `xy_pos` 长度 = `n_phone` + 目标文本 phone 数 + `n_prompt`。
  */
 object RefFeatureStore {
@@ -49,7 +50,7 @@ object RefFeatureStore {
         "calm" to "平淡",
     )
 
-    /** 每条情绪参考音频对应的文本（合成时作为 ref_text，影响韵律对齐） */
+    /** 原日语参考（ref_<语气>.refbin）对应的文本，只用于日志 / 展示（参考 phone 取 refbin 里离线算好的日文 phone） */
     val REF_TEXTS = mapOf(
         "joy" to "ですよねー。よかったぁ",
         "sad" to "もし住む人がいなくなったら、ずっと夜みたいになっちゃうのかなと……",
@@ -57,21 +58,75 @@ object RefFeatureStore {
         "calm" to "より有用性の高いヒューマノイドになるためです",
     )
 
-    fun file(ctx: android.content.Context, emo: String): File =
+    /**
+     * 中文内置参考（ref/ref_zh_<语气>.refbin，2027-01 起默认）：CSEMOTIONS（AIDC-AI，Apache-2.0）同一位女声的四条录音，
+     * 由 gsvzhref/tools 按 [GsvVoices.create] 同样的流程离线算好（n_ssl = 0，phones = 中文 G2P）。
+     * 合成时按原话现算参考 phone / BERT（[TtsEngine.RefFeatures.refTextZh]，与自定义音色同路），不再继承日语语调。
+     */
+    val REF_TEXTS_ZH = mapOf(
+        "joy" to "在阳光下奔跑的时候，感觉风在耳边轻声细语，真是无比快乐！",
+        "sad" to "你在我心中留下的痕迹，如同烙印，永远无法抹去。",
+        "angry" to "我把重要的密码告诉你，你却泄露出去，害得我遭受损失，你必须给我一个交代！",
+        "calm" to "晚上看了一集最近很火的电视剧，剧情挺吸引人的。",
+    )
+
+    /** 内置参考语言（Prefs.main）："zh"（默认）= 中文参考；"ja" = 原日语参考。选 zh 但中文文件没装时回落到日语。 */
+    const val PREF_REF_LANG = "ttsRefLang"
+
+    fun lang(ctx: android.content.Context): String =
+        Prefs.main(ctx).getString(PREF_REF_LANG, "zh") ?: "zh"
+
+    fun zhFile(ctx: android.content.Context, emo: String): File =
+        File(TtsAssetStore.dir(ctx), "ref/ref_zh_$emo.refbin")
+
+    fun jaFile(ctx: android.content.Context, emo: String): File =
         File(TtsAssetStore.dir(ctx), "ref/ref_$emo.refbin")
 
-    fun exists(ctx: android.content.Context, emo: String): Boolean =
-        file(ctx, emo).let { it.exists() && it.length() > 64 }
+    private fun ok(f: File) = f.exists() && f.length() > 64
 
-    class Loaded(val emo: String, val feat: TtsEngine.RefFeatures)
+    /** 实际用哪个文件：(文件, 是否中文参考)。首选按 [lang]，首选的没装就用另一套 */
+    fun pick(ctx: android.content.Context, emo: String): Pair<File, Boolean> {
+        val zh = zhFile(ctx, emo); val ja = jaFile(ctx, emo)
+        val useZh = chooseZh(lang(ctx) != "ja", ok(zh), ok(ja))
+        return (if (useZh) zh else ja) to useZh
+    }
+
+    /** 选中文还是日语参考（纯函数，可单测）：首选的在就用首选，否则用在的那套；都不在按首选（之后读文件失败照旧报缺参考） */
+    fun chooseZh(wantZh: Boolean, zhOk: Boolean, jaOk: Boolean): Boolean = when {
+        wantZh && zhOk -> true
+        jaOk && (!wantZh || !zhOk) -> false
+        zhOk -> true
+        else -> wantZh
+    }
+
+    /** 四条中文参考都在（设置页提示用；缺的语气会回落日语） */
+    fun zhReady(ctx: android.content.Context): Boolean = EMOTIONS.all { ok(zhFile(ctx, it)) }
+
+    /** 「导入模型」时参考特征文件放到 ref/ 下（ref_<语气>.refbin、ref_zh_<语气>.refbin、ref_phones.txt、ref_zh_phones.txt）；别的返回 null */
+    fun importTarget(name: String): String? =
+        if (Regex("^ref_[\\w]+\\.(refbin|txt)$").matches(name)) "ref/$name" else null
+
+    fun file(ctx: android.content.Context, emo: String): File = pick(ctx, emo).first
+
+    /** 任一套（中文或日语）在就算有 */
+    fun exists(ctx: android.content.Context, emo: String): Boolean =
+        ok(zhFile(ctx, emo)) || ok(jaFile(ctx, emo))
+
+    /** [text]：参考原话（中文参考 = [REF_TEXTS_ZH]，日语 = [REF_TEXTS]，后者只作展示） */
+    class Loaded(val emo: String, val feat: TtsEngine.RefFeatures, val text: String = "")
 
     /**
-     * 读取一条参考特征。
+     * 读取一条参考特征。中文参考带上 refTextZh，引擎据此现算参考 phone / BERT（zh=true）。
      *
      * 输入为空时返回 null（调用方应提示用户先准备参考音频）。
      */
-    fun load(ctx: android.content.Context, emo: String): Loaded? =
-        loadFile(file(ctx, emo), emo)?.let { Loaded(emo, it) }
+    fun load(ctx: android.content.Context, emo: String): Loaded? {
+        val (f, zh) = pick(ctx, emo)
+        val r = loadFile(f, emo) ?: return null
+        if (!zh) return Loaded(emo, r, REF_TEXTS[emo] ?: "")
+        val t = REF_TEXTS_ZH[emo] ?: return Loaded(emo, r, "")
+        return Loaded(emo, TtsEngine.RefFeatures(r.ssl, r.sv, r.prompt, r.refer, r.sslLen, r.phones, refTextZh = t), t)
+    }
 
     /** 读任意一个 refbin（内置语气或 [GsvVoices] 的自定义音色）；文件不在返回 null */
     fun loadFile(f: File, tag: String): TtsEngine.RefFeatures? {

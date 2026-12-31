@@ -350,6 +350,17 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
                     if (st.ts.streamPlay) SwitchPreference(checked = st.ts.holdStart, onCheckedChange = { vm.setTtsHoldStart(it) },
                         title = tr("起播前多攒一点"),
                         summary = tr("估计手机算得比播得慢时，晚一点开播（最多到开始合成后约 6–10 秒，文本越长越久），换后面段与段之间少断"))
+                    // GSV 内置参考音（2026-12-31）：中文（CSEMOTIONS 女声，默认）/ 日语（原版）。只换四种语气的参考，语气名不变；中文文件没装时回落日语
+                    if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
+                        val zhReady = remember(st.ttsModelItems, st.importing, st.dlId) { com.taocrypt.micmask.RefFeatureStore.zhReady(ctx) }
+                        SwitchPreference(checked = st.ts.refLangZh, onCheckedChange = { vm.setTtsRefLang(it) }, enabled = !st.ttsBusy,
+                            title = tr("内置参考音：中文 / 日语"),
+                            summary = when {
+                                !st.ts.refLangZh -> tr("现在用日语原版参考（语调偏高）。打开改用中文参考，语调更自然")
+                                zhReady -> tr("现在用中文参考（同一位女声的四种语气）。关掉改回日语原版参考")
+                                else -> tr("中文参考音还没装，暂时用日语：在模型管理里下载 TTS 模型，或导入 {0}", "gsv-zh-refs-model.zip")
+                            })
+                    }
                     // INT8 SoVITS：INT8 与原版 vits.onnx 都装了才显示开关（2026-12-31 起新装只带 INT8；段内流式 2026-12-30 起已移除）
                     if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) {
                         val q8 = remember(st.ttsModelItems, st.importing) { vm.ttsVitsBothReady() }

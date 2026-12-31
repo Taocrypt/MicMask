@@ -207,10 +207,10 @@ object TtsHub {
     fun gsvKey(ctx: Context, o: Opts): String =
         if (o.gsvVoice.isNotEmpty() && GsvVoices.get(ctx, o.gsvVoice) != null) GsvVoices.PREFIX + o.gsvVoice else o.voice
 
-    /** 按 key 读参考特征与参考文本：自定义音色读 voices/，内置读 ref/ref_<语气>.refbin */
+    /** 按 key 读参考特征与参考文本：自定义音色读 voices/，内置读 ref/ref_zh_<语气>.refbin（中文，默认）或 ref/ref_<语气>.refbin（日语） */
     fun gsvRef(ctx: Context, key: String): Pair<TtsEngine.RefFeatures, String>? =
         if (GsvVoices.isKey(key)) GsvVoices.load(ctx, GsvVoices.idOf(key))
-        else RefFeatureStore.load(ctx, key)?.let { it.feat to (RefFeatureStore.REF_TEXTS[key] ?: "") }
+        else RefFeatureStore.load(ctx, key)?.let { it.feat to it.text }
 
     /** 后端能不能用（不加载），不能用时返回给人看的原因 */
     fun unavailable(ctx: Context, o: Opts): String? = when (o.backend) {

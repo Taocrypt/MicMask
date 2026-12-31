@@ -85,6 +85,8 @@ data class TtsUi(
     val refSourceId: String? = null,
     val refFromHistory: Boolean = false,
     val refSourceText: String = "",
+    /** GSV 内置参考音用中文（pref ttsRefLang，默认 zh；中文文件没装时引擎回落日语） */
+    val refLangZh: Boolean = true,
 )
 
 data class FileVcUi(
@@ -801,6 +803,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 gsvVoice = prefs.getString("ttsGsvVoice", "") ?: "",
                 m5Parallel = prefs.getBoolean("ttsM5Parallel", true),
                 m5Continue = prefs.getBoolean(M5Backend.PREF_CONTINUE, true),
+                refLangZh = prefs.getString(RefFeatureStore.PREF_REF_LANG, "zh") != "ja",
                 leadChunk = prefs.getBoolean("ttsLeadChunk", true), streamPlay = prefs.getBoolean("ttsStreamPlay", true),
                 gsvVitsInt8 = prefs.getBoolean("ttsGsvVitsInt8", true), holdStart = prefs.getBoolean("ttsHoldStart", true),
                 cut = TtsText.Cut.of(prefs.getString("ttsCut", null)).id, pauseMs = prefs.getInt("ttsPauseMs", TtsText.PAUSE_MS)),
@@ -5919,6 +5922,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 仓库清单里中文内置参考音的总大小（0 = 仓库还没放 / 清单没读到） */
+    fun repoZhRefBytes(): Long = repoManifest?.let { com.taocrypt.micmask.repo.ModelRepo.zhRefFiles(it).sumOf { f -> f.size } } ?: 0L
+
+    /** 模型早已装好、只缺中文内置参考音时：只下 ref_zh_*（约 6 MB），dlId 同基础下载 */
+    fun downloadTtsZhRefs() {
+        if (_state.value.dlId != null || _state.value.importing) return
+        val man = repoManifest
+        val files = man?.let { com.taocrypt.micmask.repo.ModelRepo.zhRefFiles(it) }.orEmpty()
+        if (man == null || files.isEmpty()) { refreshRepo(); _state.value = _state.value.copy(toast = tr("正在获取仓库清单，稍后再点一次")); return }
+        _state.value = _state.value.copy(dlId = "tts", dlProgress = 0f, dlName = "")
+        viewModelScope.launch {
+            val r = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                runCatching { com.taocrypt.micmask.repo.ModelRepo.downloadTts(man.copy(tts = files), TtsAssetStore.dir(ctx)) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n) } }
+            }
+            if (r.isSuccess) TtsHub.cache.clear()
+            _state.value = _state.value.copy(dlId = null, dlName = "",
+                toast = r.fold({ tr("中文内置参考音已就绪") }, { L.e("中文参考音下载失败", it); tr("TTS 下载失败：{0}", it.message) }))
+            refreshTtsModels()
+        }
+    }
+
     /**
      * 从模型仓库下载一个 TTS 可选包（[com.taocrypt.micmask.repo.ModelRepo.PACK_VOICE] 建音色模型 / PACK_G2PW 多音字模型 / PACK_EN 英文前端），
      * 只下缺的或校验不符的；dlId = "ttspack:<id>"。失败提示走 TOPIC_TTS（资源页 #gptsovits-base）。
@@ -5953,7 +5977,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             TtsAssetStore.G2PW_FILES + TtsAssetStore.VITS_INT8_FILES + TtsAssetStore.EN_FILES).toSet()
         fun target(n: String): String? = when {
             n in names -> n
-            Regex("^ref_[\\w]+\\.(refbin|txt)$").matches(n) -> "ref/$n"
+            RefFeatureStore.importTarget(n) != null -> RefFeatureStore.importTarget(n)
             else -> null
         }
         // M5 Lite 包（micmask-m5-lite-model.zip / micmask-m5-encoder-model.zip，文件在 m5/ 下）或平铺的 M5 专有文件 → M5 模型目录
@@ -7559,6 +7583,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(ts = _state.value.ts.copy(streamPlay = v))
     }
 
+    /** GSV 内置参考音语言（pref ttsRefLang）："zh" 中文（默认）/ "ja" 日语；换了清缓存（缓存 key 只含语气名） */
+    fun setTtsRefLang(zh: Boolean) {
+        prefs.edit().putString(RefFeatureStore.PREF_REF_LANG, if (zh) "zh" else "ja").apply()
+        TtsHub.cache.clear()
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(refLangZh = zh))
+        L.i("TTS GSV 内置参考音 -> ${if (zh) "中文" else "日语"}")
+    }
+
     fun setTtsGsvVitsInt8(v: Boolean) {
         prefs.edit().putBoolean("ttsGsvVitsInt8", v).apply()
         _state.value = _state.value.copy(ts = _state.value.ts.copy(gsvVitsInt8 = v))
@@ -8291,7 +8323,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 L.i("tts-autorun> ref $emo sslLen=${ref.sslLen} prompt=${ref.prompt.size} refer=${ref.refer.size}")
 
                 // 3) 合成
-                val refText = RefFeatureStore.REF_TEXTS[emo] ?: ""
+                val refText = loaded.text
                 val t0 = System.currentTimeMillis()
                 val (audio, tm) = e.synthesize(
                     text = text,
