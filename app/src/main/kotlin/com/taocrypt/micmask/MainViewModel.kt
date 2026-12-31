@@ -6932,13 +6932,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadM5Clone() {
         if (_state.value.dlId != null) return
         _state.value = _state.value.copy(dlId = "m5_clone", dlProgress = 0f, dlName = tr("测速选镜像…"))
-        com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("M5 建音色模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS)
+        com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("M5 建音色模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_M5)
         viewModelScope.launch {
             val r = try { withContext(Dispatchers.IO) {
                 runCatching { M5AssetStore.downloadClone(ctx) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
             } } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
             _state.value = _state.value.copy(dlId = null, dlName = "",
-                toast = r.fold({ tr("建音色模型已就绪") }, { L.e("M5 建音色模型下载失败", it); tr("下载失败：{0}", it.message) }))
+                toast = r.fold({ tr("建音色模型已就绪") }, { L.e("M5 建音色模型下载失败", it); tr("下载失败：{0}", it.message) + dlFailNote(it, com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_M5) }))
             refreshM5()
         }
     }
@@ -7075,13 +7075,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadM5() {
         if (_state.value.dlId != null) return
         _state.value = _state.value.copy(dlId = "m5", dlProgress = 0f, dlName = tr("测速选镜像…"))
-        com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("M5 离线模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS)
+        com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("M5 离线模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_M5)
         viewModelScope.launch {
             val r = try { withContext(Dispatchers.IO) {
                 runCatching { M5AssetStore.download(ctx) { p, n -> _state.value = _state.value.copy(dlProgress = p, dlName = n); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, n) } }
             } } finally { com.taocrypt.micmask.repo.DownloadService.stop(ctx) }
             _state.value = _state.value.copy(dlId = null, dlName = "",
-                toast = r.fold({ tr("M5 离线模型已就绪") }, { L.e("M5 下载失败", it); tr("M5 下载失败：{0}", it.message) + dlFailNote(it, com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_TTS) }))
+                toast = r.fold({ tr("M5 离线模型已就绪") }, { L.e("M5 下载失败", it); tr("M5 下载失败：{0}", it.message) + dlFailNote(it, com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_M5) }))
             refreshM5()
         }
     }

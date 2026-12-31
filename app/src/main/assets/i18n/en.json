@@ -4154,5 +4154,9 @@
   "可选模型包": "Optional model packs",
   "INT8 声码器（vits_int8.onnx）：已装，合成更快（可在「高级参数」里关掉）": "INT8 vocoder (vits_int8.onnx): installed, faster synthesis (can be turned off under \"Advanced parameters\")",
   "建音色模型：已装，可以用自己的录音建 GSV 音色": "Voice-building models: installed; you can build GSV voices from your own recordings",
-  "在「合成引擎」里选「远程服务」时才用这里的设置": "These settings are only used when \"Remote server\" is selected as the synthesis engine"
+  "在「合成引擎」里选「远程服务」时才用这里的设置": "These settings are only used when \"Remote server\" is selected as the synthesis engine",
+  "M5 Lite 基础模型": "M5 Lite base model",
+  "去官网资源下载页下载「GPT-SoVITS 基础模型」（含参考音色），下好后回 App 在「文字转语音 → 模型管理」用「导入模型」导入。": "Download “GPT-SoVITS base models” (reference voices included) from the resources page on the website, then come back and import them via “Text to Speech → Models → Import model”.",
+  "去官网资源下载页下载「M5 Lite 基础模型」（合成用 lite 包，建音色再加 encoder 包），下好后回 App 在「文字转语音 → 模型管理」用「导入模型」导入。": "Download “M5 Lite base model” from the resources page on the website (the lite pack for synthesis, plus the encoder pack to create voices), then come back and import it via “Text to Speech → Models → Import model”.",
+  "去官网资源下载页按需要下载：RVC 基础模型 / 音色模型（AI 变声、文件变声）、MeanVC2 基础模型 / 音色模型、GPT-SoVITS 基础模型 / M5 Lite 基础模型（文字转语音）、音效包，下好后回 App 导入。": "Download what you need from the resources page on the website: RVC base / voice models (AI voice changer, file conversion), MeanVC2 base / voice models, GPT-SoVITS base models / M5 Lite base model (text-to-speech), sound packs; then come back and import them."
 }

@@ -28,7 +28,7 @@ internal fun resourceName(anchor: String): String = when (anchor) {
     ResourcePage.MV2_BASE -> tr("MeanVC2 基础模型")
     ResourcePage.MV2_VOICE -> tr("MeanVC2 音色模型")
     ResourcePage.TTS_BASE -> tr("GPT-SoVITS 基础模型")
-    ResourcePage.TTS_VOICE -> tr("GPT-SoVITS 音色模型")
+    ResourcePage.M5_BASE -> tr("M5 Lite 基础模型")
     ResourcePage.SOUNDPACK -> tr("音效包")
     ResourcePage.SHIZUKU -> tr("Shizuku 最新版")
     ResourcePage.VSC -> tr("虚拟声卡")
@@ -46,14 +46,13 @@ internal fun resourceTip(topic: Int, baseReady: Boolean): String {
         topic == DownloadNetHint.TOPIC_ASTRAF0 -> tr("去官网资源下载页「RVC 基础模型」卡片找 AstraF0 音高模型 astraf0_fp32.onnx，下好后回 App 用「导入模型」导入。")
         topic == DownloadNetHint.TOPIC_FCPE -> tr("去官网资源下载页下载「RVC 基础模型」（内含 FCPE 音高模型 fcpe_q8.onnx），下好后回 App 用「导入模型」导入。")
         a == listOf(ResourcePage.RVC_BASE, ResourcePage.RVC_VOICE) -> tr("这台手机还没有 RVC 基础模型：去官网资源下载页先下载「RVC 基础模型」，再下载需要的「RVC 音色模型」，下好后回 App 用「导入模型」导入。")
-        a == listOf(ResourcePage.TTS_BASE, ResourcePage.TTS_VOICE) -> tr("去官网资源下载页下载「GPT-SoVITS 基础模型」（文字转语音必需）和需要的「GPT-SoVITS 音色模型」，下好后回 App 在文字转语音页用「从手机导入」导入。")
         a == listOf(ResourcePage.RVC_BASE) -> tr("去官网资源下载页下载「RVC 基础模型」（hubert_dyn8.onnx、rmvpe_q8.onnx、fcpe_q8.onnx，AI 变声与文件变声共用），下好后回 App 用「导入模型」导入。")
         a == listOf(ResourcePage.RVC_VOICE) -> tr("去官网资源下载页下载「RVC 音色模型」，下好后回 App 用「导入模型」导入。")
         a == listOf(ResourcePage.MV2_BASE) -> tr("去官网资源下载页下载「MeanVC2 基础模型」（实时套装 + 说话人编码器），下好后回 App 导入。")
-        a == listOf(ResourcePage.TTS_BASE) -> tr("去官网资源下载页下载「GPT-SoVITS 基础模型」，下好后回 App 在文字转语音页用「从手机导入」导入。")
-        a == listOf(ResourcePage.TTS_VOICE) -> tr("去官网资源下载页下载「GPT-SoVITS 音色模型」，下好后回 App 在文字转语音页用「从手机导入」导入。")
+        a == listOf(ResourcePage.TTS_BASE) -> tr("去官网资源下载页下载「GPT-SoVITS 基础模型」（含参考音色），下好后回 App 在「文字转语音 → 模型管理」用「导入模型」导入。")
+        a == listOf(ResourcePage.M5_BASE) -> tr("去官网资源下载页下载「M5 Lite 基础模型」（合成用 lite 包，建音色再加 encoder 包），下好后回 App 在「文字转语音 → 模型管理」用「导入模型」导入。")
         a == listOf(ResourcePage.SOUNDPACK) -> tr("去官网资源下载页下载「音效包」，下好后回 App 用「导入音效包」导入。")
-        else -> tr("去官网资源下载页按需要下载：RVC 基础模型 / 音色模型（AI 变声、文件变声）、MeanVC2 基础模型 / 音色模型、GPT-SoVITS 基础模型 / 音色模型（文字转语音）、音效包，下好后回 App 导入。")
+        else -> tr("去官网资源下载页按需要下载：RVC 基础模型 / 音色模型（AI 变声、文件变声）、MeanVC2 基础模型 / 音色模型、GPT-SoVITS 基础模型 / M5 Lite 基础模型（文字转语音）、音效包，下好后回 App 导入。")
     }
 }
 

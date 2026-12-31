@@ -98,7 +98,7 @@ class SlowDownloadDetector(private val windowMs: Long = DownloadNetRules.SLOW_WI
 /**
  * round7：下载入口细化（round8 起用于选官网资源下载页锚点，原为腾讯频道搜索 tag）（纯逻辑，不碰 Android / Compose）。[entry] = 入口 DownloadNetHint.TOPIC_*，[item] = 正在下的文件名 / TTS 路径（空 = 还没开始下文件）。
  * AI 变声 / 文件变声：hubert / rmvpe / fcpe / astraf0 → #RVC基础模型（TOPIC_RVC_BASE），其余（音色合成器、索引）→ #RVC音色模型（TOPIC_RVC_VOICE）；
- * 文字转语音：ref/ 下的参考音色 → #GPT-SoVITS音色模型（TOPIC_TTS_VOICE），其余 → #GPT-SoVITS基础模型（TOPIC_TTS_BASE）；其它入口不变。
+ * 文字转语音：ref/ 下的参考音色 → TOPIC_TTS_VOICE，其余 → TOPIC_TTS_BASE；其它入口不变。（2026-12-31 起官网「GPT-SoVITS 音色模型」卡片改为「M5 Lite 基础模型」，参考音色已在 GPT-SoVITS 基础包 ref/ 里，两者都打开 #gptsovits-base。）
  */
 object DownloadTopic {
     fun isRvcBase(name: String): Boolean = name.substringAfterLast('/').lowercase().let {
@@ -129,7 +129,8 @@ object ResourcePage {
     const val MV2_BASE = "meanvc2-base"
     const val MV2_VOICE = "meanvc2-voice"
     const val TTS_BASE = "gptsovits-base"
-    const val TTS_VOICE = "gptsovits-voice"
+    /** 2026-12-31：官网原「GPT-SoVITS 音色模型」卡片（#gptsovits-voice）改为「M5 Lite 基础模型」，链接不变；M5 离线模型 / 建音色模型下载打开这里 */
+    const val M5_BASE = "m5lite-base"
     const val SOUNDPACK = "soundpack"
     const val SHIZUKU = "shizuku"
     /** test13：虚拟声卡（kX 机架 / 皮肤 / 场景预设），导入时没选文件的提示跳这里 */
@@ -137,7 +138,7 @@ object ResourcePage {
     /** 阶段 B13：文件变声的人声分离模型 nvs-m-v1、SVC 音色模型（官网资源页 12-23 加的两张卡片，#vocal-sep / #svc-voice） */
     const val VOCAL_SEP = "vocal-sep"
     const val SVC_VOICE = "svc-voice"
-    val ALL = listOf(RVC_BASE, RVC_VOICE, MV2_BASE, MV2_VOICE, TTS_BASE, TTS_VOICE, SOUNDPACK, SHIZUKU, VOCAL_SEP, SVC_VOICE)
+    val ALL = listOf(RVC_BASE, RVC_VOICE, MV2_BASE, MV2_VOICE, TTS_BASE, M5_BASE, SOUNDPACK, SHIZUKU, VOCAL_SEP, SVC_VOICE)
 
     /** 带锚点的资源页地址；[anchor] 为空 = 页面顶部 */
     fun url(anchor: String? = null): String = if (anchor.isNullOrEmpty()) URL else "$URL?r=$anchor#$anchor"
@@ -145,7 +146,7 @@ object ResourcePage {
     /**
      * 下载入口（DownloadNetHint.TOPIC_*，已经过 [DownloadTopic.refine] 细化）→ 资源页锚点，第一个是主按钮；空 = 区分不了入口，打开页面顶部。
      * AI 变声 / 文件变声入口还不知道缺哪一类时：本机已有 RVC 基础模型（[rvcBaseReady] = true）→ 只给 RVC 音色；
-     * 没有（false）→ 先基础后音色两个按钮；不知道（null）→ 先音色后基础。文字转语音入口 → 先基础后音色（基础是必需的）。
+     * 没有（false）→ 先基础后音色两个按钮；不知道（null）→ 先音色后基础。文字转语音（GPT-SoVITS）入口 → GPT-SoVITS 基础模型（含参考音色 ref/）；M5 → M5 Lite 基础模型。
      */
     fun anchors(topic: Int, rvcBaseReady: Boolean? = null): List<String> = when (topic) {
         DownloadNetHint.TOPIC_MV2 -> listOf(MV2_BASE)
@@ -153,14 +154,15 @@ object ResourcePage {
         DownloadNetHint.TOPIC_RVC_BASE, DownloadNetHint.TOPIC_FCPE, DownloadNetHint.TOPIC_ASTRAF0 -> listOf(RVC_BASE)
         DownloadNetHint.TOPIC_RVC_VOICE -> listOf(RVC_VOICE)
         DownloadNetHint.TOPIC_TTS_BASE -> listOf(TTS_BASE)
-        DownloadNetHint.TOPIC_TTS_VOICE -> listOf(TTS_VOICE)
+        DownloadNetHint.TOPIC_TTS_VOICE -> listOf(TTS_BASE)
+        DownloadNetHint.TOPIC_M5 -> listOf(M5_BASE)
         DownloadNetHint.TOPIC_VOCALSEP, DownloadNetHint.TOPIC_VOCALSEP_HQ -> listOf(VOCAL_SEP)
         DownloadNetHint.TOPIC_MODEL -> when (rvcBaseReady) {
             true -> listOf(RVC_VOICE)
             false -> listOf(RVC_BASE, RVC_VOICE)
             null -> listOf(RVC_VOICE, RVC_BASE)
         }
-        DownloadNetHint.TOPIC_TTS -> listOf(TTS_BASE, TTS_VOICE)
+        DownloadNetHint.TOPIC_TTS -> listOf(TTS_BASE)
         else -> emptyList()
     }
 }
