@@ -184,6 +184,8 @@ data class UiState(
     val ttsStage: String = "",
     val ttsProgress: Float = 0f,
     val ttsResultFile: File? = null,
+    /** 本次结果的音色键（gsvVoiceLabel 显示；空 = 旧逻辑按当前语气 / GSV 音色） */
+    val ttsResultVoice: String = "",
     val ttsResultSeconds: Float = 0f,
     val ttsElapsedMs: Long = 0L,
     val ttsLog: String = "",
@@ -515,6 +517,9 @@ data class UiState(
 private typealias FxChain = com.taocrypt.micmask.inject.FxChain
 const val GAIN_MIN = -24f
 const val GAIN_MAX = 24f
+
+/** 常用语音 / 结果里记 M5 音色用的键前缀（m5:<音色>） */
+const val M5_KEY_PREFIX = "m5:"
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -5941,8 +5946,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         _state.value = _state.value.copy(importName = rel)
                         val dst = File(base, rel).also { it.parentFile?.mkdirs() }
                         val tmp = File(dst.path + ".part")
+                        // 同名文件（如 M5 两个包里都有的 LICENSE / NOTICE）后来的覆盖先前的：先去掉旧条目再写——
+                        // 2026-12-31 真机：原来先写后删，删的 .part 正是刚写好的那个，改名时报「改名失败：LICENSE」
+                        pending.removeAll { p -> p.dst == dst }
                         val sha = tmp.outputStream().use { micmask.core.PackCheck.copyHashing(input, it) }
-                        pending.removeAll { p -> (p.dst == dst).also { if (it) p.tmp.delete() } }
                         pending += Pending(rel, tmp, dst, sha)
                         _state.value = _state.value.copy(importDone = pending.size)
                     }
@@ -5962,7 +5969,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                             }
                         } else if (micmask.core.PackCheck.isManifest(base)) {
-                            ctx.contentResolver.openInputStream(u)!!.use { sums.putAll(micmask.core.PackCheck.parse(base, String(it.readBytes(), Charsets.UTF_8))) }
+                            // 单独选的 manifest.json 可能是 M5 模型自己的清单（和 M5 钉住的 sha256 一样就当 M5 文件装），否则当校验表
+                            val bytes = ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() }
+                            val m5Sha = M5AssetStore.PINNED_SHA[base]
+                            if (m5Sha != null && micmask.core.PackCheck.sha256Hex(bytes) == m5Sha) save(base, bytes.inputStream(), m5Dir)
+                            else sums.putAll(micmask.core.PackCheck.parse(base, String(bytes, Charsets.UTF_8)))
                         } else if (m5Target(base) != null) {
                             ctx.contentResolver.openInputStream(u)!!.use { save(base, it, m5Dir) }
                         } else target(base)?.let { rel -> ctx.contentResolver.openInputStream(u)!!.use { save(rel, it) } }
@@ -6978,10 +6989,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 音色显示名：内置语气 → 「高兴」等；u:<id> → 自定义音色名；M5 / 其它原样 */
     fun gsvVoiceLabel(key: String): String = when {
         GsvVoices.isKey(key) -> _state.value.ts.gsvVoices.firstOrNull { it.key == key }?.name ?: tr("已删除的音色")
+        key.startsWith(M5_KEY_PREFIX) -> key.removePrefix(M5_KEY_PREFIX).let { v -> "M5 · " + if (v.isEmpty() || v == M5Voices.BUILTIN) tr("内置（灵光）") else v }
+        key == TtsHub.REMOTE -> tr("远程服务")
         else -> RefFeatureStore.LABELS[key]?.let { tr(it) } ?: key
     }
 
     fun gsvDefaultVoiceName(): String = GsvVoices.defaultName(ctx)
+
+    /** 合成结果卡显示的音色：有本次结果的键就用它，否则按当前 GSV 音色 / 语气 */
+    fun ttsResultLabel(): String = _state.value.let { s ->
+        gsvVoiceLabel(s.ttsResultVoice.ifEmpty { if (s.ts.gsvVoice.isNotEmpty()) GsvVoices.PREFIX + s.ts.gsvVoice else s.ttsEmotion })
+    }
 
     fun createGsvVoice(name: String, refText: String) {
         val t = _state.value.ts
@@ -7284,7 +7302,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         val emo = s.ttsEmotion
         // 常用语音 / 提示里记的「音色」：GSV 自定义音色记 u:<id>，内置记语气
-        val voiceKey = if (hubOpts.backend == TtsHub.GSV) TtsHub.gsvKey(ctx, hubOpts) else emo
+        // M5 / 远程不用语气（2026-12-31 用户：M5 合成完成提示括号里显示了语气）：记 m5:<音色> / remote
+        val voiceKey = when (hubOpts.backend) {
+            TtsHub.GSV -> TtsHub.gsvKey(ctx, hubOpts)
+            TtsHub.M5 -> M5_KEY_PREFIX + hubOpts.m5Voice
+            TtsHub.REMOTE -> TtsHub.REMOTE
+            else -> emo
+        }
         val text = s.ttsText.trim()
         stopTtsStream()
         // 边生成边播时先停掉本页正在试听的（ClipPlayer 只能在主线程动）
@@ -7306,7 +7330,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 refreshLibrary()
                 BeaconHub.event("tts", mapOf("sec" to info.seconds.toInt(), "chars" to text.length))
                 _state.value = _state.value.copy(
-                    ttsBusy = false, ttsResultFile = file, ttsResultSeconds = info.seconds,
+                    ttsBusy = false, ttsResultFile = file, ttsResultSeconds = info.seconds, ttsResultVoice = voiceKey,
                     ttsElapsedMs = info.totalMs, ttsStage = tr("完成"),
                     ttsProgress = 1f, ttsLog = info.log,
                     ttsArSteps = info.steps, ttsMsPerStep = info.msPerStep,
@@ -8243,7 +8267,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ttsArSteps = tm.arSteps,
                     ttsMsPerStep = tm.msPerStep(),
                     ttsRms = rms,
-                    ttsResultFile = savedFile,
+                    ttsResultFile = savedFile, ttsResultVoice = emo,
                     ttsResultSeconds = audio.size / 32000f,
                     ttsElapsedMs = ms,
                 )

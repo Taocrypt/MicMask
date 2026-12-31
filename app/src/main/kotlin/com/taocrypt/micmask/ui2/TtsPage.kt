@@ -276,9 +276,12 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
         }
 
         // ---- 语气 / 语速 ----
-        if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) SmallTitle(tr("语气"))
-        if (st.ts.backend == com.taocrypt.micmask.TtsHub.GSV) Card(Modifier.fillMaxWidth().padding(Pad2)) {
+        // 语速两个引擎都有（2026-12-31 起合成后变速不变调）；语气只有 GSV
+        val isGsv = st.ts.backend == com.taocrypt.micmask.TtsHub.GSV
+        SmallTitle(if (isGsv) tr("语气") else tr("语速"))
+        Card(Modifier.fillMaxWidth().padding(Pad2)) {
             Column(Modifier.padding(vertical = 12.dp)) {
+                if (isGsv) {
                 val custom = st.ts.gsvVoices.firstOrNull { it.id == st.ts.gsvVoice }
                 if (custom != null) Text(tr("当前是自定义音色「{0}」：语气跟着它的参考录音走，换语气就用另一种语气的录音再建一个音色。四种语气只对内置音色有效。", custom.name),
                     Modifier.padding(horizontal = 16.dp).padding(bottom = 4.dp), fontSize = 12.sp, color = Dim)
@@ -305,7 +308,9 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
                 Text(tr("每种语气配了一段参考原声，合成时模仿它的起伏和节奏；音色不变。"),
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Dim)
                 }
-                LabeledSlider(tr("语速"), "%.2fx".format(st.ttsSpeed), null, st.ttsSpeed, 0.5f..2f, 29) { vm.setTtsSpeed(it) }
+                } else if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5) Text(tr("M5 的语气跟着所选音色的参考录音走；想要别的语气，用那种语气的录音建一个音色。"),
+                    Modifier.padding(horizontal = 16.dp).padding(bottom = 4.dp), fontSize = 12.sp, color = Dim)
+                LabeledSlider(tr("语速"), "%.2fx".format(st.ttsSpeed), tr("合成后变速，音高不变"), st.ttsSpeed, 0.5f..2f, 29) { vm.setTtsSpeed(it) }
             }
         }
 
@@ -353,6 +358,9 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
                             title = tr("SoVITS 用 INT8 量化版"),
                             summary = tr("已装 INT8 模型包：声码器约快一倍，段与段之间更少断；音质与原版有细微差别，觉得不好可以关掉"))
                     }
+                    // M5：声码器与生成并行（2026-12-31 用户：从「M5 音色」卡片收进高级参数）
+                    if (st.ts.backend == com.taocrypt.micmask.TtsHub.M5) SwitchPreference(checked = st.ts.m5Parallel, onCheckedChange = { vm.setM5Parallel(it) },
+                        title = tr("解码与生成并行"), summary = tr("声码器单独开一个线程，和生成同时跑；多核手机更快，声音不变。卡顿或发热时可关"))
                     val cuts = cutLabels()
                     val ci = cuts.indexOfFirst { it.first == st.ts.cut }.coerceAtLeast(0)
                     com.taocrypt.micmask.ui2.chrome.GlassDropdownPreference(items = cuts.map { it.second }, selectedIndex = ci, title = tr("切句方式"),
@@ -399,7 +407,7 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
                 Card(Modifier.fillMaxWidth().padding(Pad2).padding(bottom = 12.dp)) {
                     Column(Modifier.padding(16.dp)) {
                         Text(tr("合成结果"), fontSize = 13.sp, color = Dim)
-                        Text(tr("%s · %.2f 秒 · 用时 %.1f 秒").format(vm.gsvVoiceLabel(if (st.ts.gsvVoice.isNotEmpty()) com.taocrypt.micmask.GsvVoices.PREFIX + st.ts.gsvVoice else st.ttsEmotion),
+                        Text(tr("%s · %.2f 秒 · 用时 %.1f 秒").format(vm.ttsResultLabel(),
                             st.ttsResultSeconds, st.ttsElapsedMs / 1000.0), fontWeight = FontWeight.Medium)
                         if (st.ts.firstChunkMs > 0) Text(tr("首块 %.1f 秒出声").format(st.ts.firstChunkMs / 1000.0), fontSize = 12.sp, color = Dim)
                         // C2-22：波形进度条，已播部分高亮，点击 / 拖动跳转（没在播就从那里开始播）
@@ -564,8 +572,6 @@ private fun M5VoiceCard(st: UiState, vm: MainViewModel) {
     SmallTitle(tr("M5 音色"))
     Card(Modifier.fillMaxWidth().padding(Pad2)) {
         Column(Modifier.padding(vertical = 8.dp)) {
-            SwitchPreference(checked = t.m5Parallel, onCheckedChange = { vm.setM5Parallel(it) },
-                title = tr("解码与生成并行"), summary = tr("声码器单独开一个线程，和生成同时跑；多核手机更快，声音不变。卡顿或发热时可关"))
             var mq by remember { mutableStateOf("") }
             TtsSearchField(t.m5Voices.size, mq) { mq = it }
             rememberTtsFilter(t.m5Voices, mq) { if (it == com.taocrypt.micmask.M5Voices.BUILTIN) tr("内置（灵光）") else it }.forEach { v ->

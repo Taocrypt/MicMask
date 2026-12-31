@@ -4158,5 +4158,8 @@
   "M5 Lite 基础模型": "M5 Lite base model",
   "去官网资源下载页下载「GPT-SoVITS 基础模型」（含参考音色），下好后回 App 在「文字转语音 → 模型管理」用「导入模型」导入。": "Download “GPT-SoVITS base models” (reference voices included) from the resources page on the website, then come back and import them via “Text to Speech → Models → Import model”.",
   "去官网资源下载页下载「M5 Lite 基础模型」（合成用 lite 包，建音色再加 encoder 包），下好后回 App 在「文字转语音 → 模型管理」用「导入模型」导入。": "Download “M5 Lite base model” from the resources page on the website (the lite pack for synthesis, plus the encoder pack to create voices), then come back and import it via “Text to Speech → Models → Import model”.",
-  "去官网资源下载页按需要下载：RVC 基础模型 / 音色模型（AI 变声、文件变声）、MeanVC2 基础模型 / 音色模型、GPT-SoVITS 基础模型 / M5 Lite 基础模型（文字转语音）、音效包，下好后回 App 导入。": "Download what you need from the resources page on the website: RVC base / voice models (AI voice changer, file conversion), MeanVC2 base / voice models, GPT-SoVITS base models / M5 Lite base model (text-to-speech), sound packs; then come back and import them."
+  "去官网资源下载页按需要下载：RVC 基础模型 / 音色模型（AI 变声、文件变声）、MeanVC2 基础模型 / 音色模型、GPT-SoVITS 基础模型 / M5 Lite 基础模型（文字转语音）、音效包，下好后回 App 导入。": "Download what you need from the resources page on the website: RVC base / voice models (AI voice changer, file conversion), MeanVC2 base / voice models, GPT-SoVITS base models / M5 Lite base model (text-to-speech), sound packs; then come back and import them.",
+  "语速 %.2fx（变速不变调）\n": "Speed %.2fx (time-stretched, pitch kept)\n",
+  "M5 的语气跟着所选音色的参考录音走；想要别的语气，用那种语气的录音建一个音色。": "M5's tone follows the reference recording of the chosen voice; for another tone, create a voice from a recording in that tone.",
+  "合成后变速，音高不变": "Changes speed after synthesis; pitch stays the same"
 }

@@ -78,6 +78,8 @@ object TtsHub {
         val gsvSpin: Boolean = true,
         /** 边生成边播的起播等待上限（毫秒，[HOLD_CAP_MAX_MS]）；0 = 第一段一出来就播 */
         val holdCapMs: Long = HOLD_CAP_MAX_MS,
+        /** 语速（0.5–2，合成后 WSOLA 变速不变调，所有后端都生效；2026-12-31 前这个滑块没接上）。系统 TTS 用系统给的语速 */
+        val speed: Float = 1f,
     ) {
 
         companion object {
@@ -100,6 +102,7 @@ object TtsHub {
                     gsvPipeline = p.getBoolean("ttsGsvPipeline", true), gsvArThreads = p.getInt("ttsGsvArThreads", 0),
                     gsvVitsInt8 = p.getBoolean("ttsGsvVitsInt8", true),
                     holdCapMs = if (p.getBoolean("ttsHoldStart", true)) HOLD_CAP_MAX_MS else 0,
+                    speed = p.getFloat("ttsSpeed", 1f).coerceIn(0.5f, 2f),
                 )
             }
         }
@@ -167,7 +170,7 @@ object TtsHub {
 
     /** GSV 本次的 (AR, SoVITS) 线程 */
     fun gsvThreads(o: Opts, threads: Int): Pair<Int, Int> =
-        GsvThreads.split(Runtime.getRuntime().availableProcessors(), threads, o.gsvPipeline, o.gsvArThreads, o.gsvVitsThreads)
+        GsvThreads.split(Runtime.getRuntime().availableProcessors(), threads, o.gsvPipeline, o.gsvArThreads, o.gsvVitsThreads, o.gsvVitsInt8)
 
     private fun keyOf(o: Opts, threads: Int) = when (o.backend) {
         REMOTE -> REMOTE + o.remote.toJson(); M5 -> M5 + (if (o.m5Parallel) ":par" else "")
@@ -281,6 +284,10 @@ object TtsHub {
         L.i("tts> ${be.id} 分 $n 段，种子 $baseSeed：" + segs.joinToString(" | ") { it.text })
 
         val sr = be.sampleRate
+        // 语速：送出的每块流式变速；存下的整段在最后一次变速（同样算法，结果逐样本相同）。估起播等待时音频时长按变速后算
+        val spd = o.speed.toDouble().coerceIn(0.5, 2.0).let { if (kotlin.math.abs(it - 1.0) < micmask.core.Wsola.EPS) 1.0 else it }
+        val wsola = if (onAudio != null && spd != 1.0) micmask.core.Wsola(sr, spd) else null
+        if (spd != 1.0) sb.append(tr("语速 %.2fx（变速不变调）\n").format(spd))
         val pieces = ArrayList<FloatArray>(n * 2)
         val stageMs = LinkedHashMap<String, Long>()
         var steps = 0; var hits = 0; var firstSegMs = 0L; var firstAudioMs = 0L
@@ -297,7 +304,7 @@ object TtsHub {
             if (onAudio == null || pcm.isEmpty()) return
             chunkHold?.let { h ->
                 val now = System.currentTimeMillis()
-                val ms = h.chunk(now - tAr, pcm.size * 1000L / sr, isPause)
+                val ms = h.chunk(now - tAr, (pcm.size * 1000L / sr / spd).toLong(), isPause)
                 if (ms != null) {
                     onAudio.holdUntil(now + ms)
                     if (ms > 0 && (chunkHoldLogged == 0L || now - chunkHoldLogged > 1000)) {
@@ -309,7 +316,8 @@ object TtsHub {
                 firstAudioMs = (System.currentTimeMillis() - tAr).coerceAtLeast(1)
                 L.i("tts> ${be.id} 首块 $firstAudioMs ms（${pcm.size * 1000L / sr} ms 音频）")
             }
-            onAudio.on(pcm, sr)
+            val y = wsola?.process(pcm) ?: pcm
+            if (y.isNotEmpty()) onAudio.on(y, sr)
         }
         // 起播等待（边生成边播）：按测到的速度把后面各段推一遍，估计「现在开播会不会在后面断粮」，会就提示播放器晚点开播，最多到上限
         val segUnits = segs.map { TtsText.units(it.text).coerceAtLeast(1) }
@@ -319,11 +327,11 @@ object TtsHub {
             TtsStartHold(segUnits, segs.map { it.pauseAfterMs.toLong() }, pipelined = two != null, capMaxMs = o.holdCapMs, cached = cachedAll.map { it != null })
         else null
         var holdLogged = false
-        fun maybeHold(k: Int, audioSamples: Int, r: TtsSegmentResult?, arMs: Long, vitsMs: Long) {
+        fun maybeHold(k: Int, audioSamples: Int, r: TtsSegmentResult?, arMs: Long, vitsMs: Long, arLoopMs: Long = -1) {
             val h = hold ?: return
             val now = System.currentTimeMillis()
             val elapsed = now - tAr
-            val ms = h.update(k, elapsed, audioSamples * 1000L / sr, r != null, arMs, vitsMs)
+            val ms = h.update(k, elapsed, (audioSamples * 1000L / sr / spd).toLong(), r != null, arMs, vitsMs, arLoopMs)
             if (ms == null) return
             onAudio!!.holdUntil(now + ms)
             if (ms > 0 || !holdLogged) { holdLogged = true; L.i("tts> 起播等待 $ms ms（段 ${k + 1}/$n，已用 $elapsed ms，${h.describe()}）") }
@@ -336,7 +344,7 @@ object TtsHub {
         }
         fun done(k: Int, seg: TtsText.Segment, r: TtsSegmentResult, ck: String) {
             cache.put(ck, r.audio); pieces.add(r.audio)
-            chunkHold?.segDone(segUnits[k], r.audio.size * 1000L / sr)
+            chunkHold?.segDone(segUnits[k], (r.audio.size * 1000L / sr / spd).toLong())
             segTimings += SegTiming(k, seg.text, false, r.steps, r.totalMs, r.audio.size.toDouble() / sr, seg.pauseAfterMs, LinkedHashMap(r.stageMs))
             if (k == 0) firstSegMs = System.currentTimeMillis() - tAr
             for ((name, ms) in r.stageMs) stageMs[name] = (stageMs[name] ?: 0L) + ms
@@ -345,7 +353,7 @@ object TtsHub {
         }
         fun hit(k: Int, seg: TtsText.Segment, cached: FloatArray) {
             hits++; maybeHold(k, cached.size, null, 0, 0); pieces.add(cached); out(cached)
-            chunkHold?.segDone(segUnits[k], cached.size * 1000L / sr)
+            chunkHold?.segDone(segUnits[k], (cached.size * 1000L / sr / spd).toLong())
             segTimings += SegTiming(k, seg.text, true, 0, 0, cached.size.toDouble() / sr, seg.pauseAfterMs, emptyMap())
             if (n > 1) sb.append(tr("段 {0}：复用缓存\n", k + 1))
         }
@@ -387,7 +395,7 @@ object TtsHub {
                     done(k, seg, r, keyOfReq(reqs[k]))
                     val vMs = r.stageMs["vits"] ?: 0L
                     segLog(k, sem.steps, sem.arMs, r.stageMs["AR"] ?: 0L, vMs, w, r.audio.size)
-                    maybeHold(k, r.audio.size, r, sem.arMs, vMs)
+                    maybeHold(k, r.audio.size, r, sem.arMs, vMs, r.stageMs["AR"] ?: -1L)
                     out(r.audio)
                     pause(k, seg)
                 }
@@ -413,14 +421,16 @@ object TtsHub {
                 val vMs = r.stageMs["vits"] ?: 0L
                 if (be.id == GSV) segLog(k, r.steps, r.totalMs - vMs, r.stageMs["AR"] ?: 0L, vMs, 0, r.audio.size)
                 if (onAudio != null && !be.chunkStreaming) {
-                    maybeHold(k, r.audio.size, r, r.totalMs - vMs, vMs)
+                    maybeHold(k, r.audio.size, r, r.totalMs - vMs, vMs, r.stageMs["AR"] ?: -1L)
                     out(r.audio)
                 }
             }
             pause(k, seg)
         }
-        val audio = FloatArray(pieces.sumOf { it.size })
-        run { var off = 0; for (p in pieces) { System.arraycopy(p, 0, audio, off, p.size); off += p.size } }
+        val raw = FloatArray(pieces.sumOf { it.size })
+        run { var off = 0; for (p in pieces) { System.arraycopy(p, 0, raw, off, p.size); off += p.size } }
+        wsola?.flush()?.let { if (it.isNotEmpty()) onAudio?.on(it, sr) }
+        val audio = if (spd != 1.0) micmask.core.Wsola.stretch(raw, sr, spd) else raw
         val synthMs = System.currentTimeMillis() - tAr
         val arMs = stageMs["AR"] ?: 0L
         for ((name, ms) in stageMs) {
@@ -465,8 +475,9 @@ class TtsStartHold(
     companion object {
         const val MARGIN = 1.08
         const val MIN_HOLD_MS = 300L
-        /** 段间并行时 AR 比单独跑慢的倍数（第一段还没测到重叠时用；f966502 真机 4+4 线程 25→36–44 ms/帧 ≈1.5，AR 2 线程后预计小一些） */
-        const val AR_PIPE_CONTENTION = 1.35
+        /** 段间并行时 AR 比单独跑慢的倍数（第一段还没测到重叠时用）。f966502 真机 4+4 线程 25→36–44 ms/帧 ≈1.5；
+         *  ff71b59 真机（AR 2 + SoVITS 4，INT8）单独 24.6、重叠 22.8–26.8 ms/帧 → 基本不抢，1.35→1.05（旧值在 7 段长文多等约 3 s） */
+        const val AR_PIPE_CONTENTION = 1.05
     }
 
     private val n = units.size
@@ -474,11 +485,15 @@ class TtsStartHold(
     private val audio = LongArray(n) { -1 }
     private val ar = LongArray(n)
     private val vits = LongArray(n)
+    /** 每段 AR 自回归循环耗时（-1 = 不知道）；AR 段 − 循环 = 每段固定开销（G2P / BERT / encoder / prefill，真机约 0.7 s） */
+    private val arLoop = LongArray(n) { -1 }
     private val synth = BooleanArray(n)
     private val arEnd = LongArray(n) { -1 }
     private var firstSynth = -1
 
     var arMsPerUnit = 0.0; private set
+    /** AR 每段固定开销（知道循环耗时时才有，否则 0、全算进每字） */
+    var arFixedMs = 0.0; private set
     var vitsMsPerUnit = 0.0; private set
     var audioMsPerUnit = 0.0; private set
     /** 最近一次估的：剩下的合成还要多久、剩下的音频多长、上限 */
@@ -495,23 +510,31 @@ class TtsStartHold(
      * 第 [k] 段的音频即将送出时调用。[audioMs] 本段音频；[synthesized] = 刚合成（false = 命中缓存）；[arMs]/[vitsMs] 本段两步耗时
      * （段间并行时 arMs = 本段 G2P…AR 全部）。返回从现在起还要等多少毫秒（0 = 现在就播）；已过上限或还估不出来时返回 null（不提示）。
      */
-    @Synchronized fun update(k: Int, elapsedMs: Long, audioMs: Long, synthesized: Boolean, arMs: Long, vitsMs: Long): Long? {
+    @Synchronized fun update(k: Int, elapsedMs: Long, audioMs: Long, synthesized: Boolean, arMs: Long, vitsMs: Long, arLoopMs: Long = -1): Long? {
         if (k !in 0 until n) return null
         audio[k] = audioMs.coerceAtLeast(0); synth[k] = synthesized
-        if (synthesized) { ar[k] = arMs.coerceAtLeast(0); vits[k] = vitsMs.coerceAtLeast(0); if (firstSynth < 0) firstSynth = k }
+        if (synthesized) {
+            ar[k] = arMs.coerceAtLeast(0); vits[k] = vitsMs.coerceAtLeast(0); if (firstSynth < 0) firstSynth = k
+            arLoop[k] = if (arLoopMs in 1..arMs) arLoopMs else -1
+        }
         // 每字音频
         var au = 0L; var auU = 0
         for (i in 0..k) if (audio[i] >= 0) { au += audio[i]; auU += u[i] }
         audioMsPerUnit = if (auU > 0) au.toDouble() / auU else 0.0
         // 每字合成
-        var vs = 0L; var vsU = 0; var a = 0L; var aU = 0
+        // 知道循环耗时时 AR = 每段固定开销 + 每字循环（短首段不会把固定开销摊成很大的每字耗时）
+        var vs = 0L; var vsU = 0; var a = 0L; var aU = 0; var fx = 0L; var fxN = 0
         for (i in 0..k) if (synth[i]) {
             vs += vits[i]; vsU += u[i]
-            if (!pipelined || i != firstSynth) { a += ar[i]; aU += u[i] }
+            val loop = arLoop[i]
+            if (loop >= 0) { fx += ar[i] - loop; fxN++ }
+            if (!pipelined || i != firstSynth) { a += if (loop >= 0) loop else ar[i]; aU += u[i] }
         }
         if (vsU == 0) return null
         vitsMsPerUnit = vs.toDouble() / vsU
-        arMsPerUnit = if (aU > 0) a.toDouble() / aU else ar[firstSynth].toDouble() / u[firstSynth] * AR_PIPE_CONTENTION
+        arFixedMs = if (fxN > 0) fx.toDouble() / fxN else 0.0
+        val first = arLoop[firstSynth].let { if (it >= 0) it else ar[firstSynth] }
+        arMsPerUnit = if (aU > 0) a.toDouble() / aU else first.toDouble() / u[firstSynth] * AR_PIPE_CONTENTION
         // 排在 j 之前的音频（从第 0 段起算；开播前全部还在手里）
         var queued = 0L
         for (i in 0..k) queued += audio[i].coerceAtLeast(0) + pauseAfter(i)
@@ -527,12 +550,12 @@ class TtsStartHold(
                 val aEnd = when {
                     c -> prevAr
                     arEnd[j] >= 0 -> arEnd[j].toDouble()
-                    else -> maxOf(prevAr + u[j] * arMsPerUnit * MARGIN, elapsedMs.toDouble())
+                    else -> maxOf(prevAr + (arFixedMs + u[j] * arMsPerUnit) * MARGIN, elapsedMs.toDouble())
                 }
                 prevAr = aEnd
                 v = if (c) prevV else maxOf(aEnd, prevV) + u[j] * vitsMsPerUnit * MARGIN
             } else {
-                v = if (c) prevV else prevV + u[j] * (arMsPerUnit + vitsMsPerUnit) * MARGIN
+                v = if (c) prevV else prevV + (arFixedMs + u[j] * (arMsPerUnit + vitsMsPerUnit)) * MARGIN
             }
             prevV = v
             need = maxOf(need, v - ahead)
@@ -549,8 +572,8 @@ class TtsStartHold(
         return minOf(hold, cap - elapsedMs).coerceAtLeast(0)
     }
 
-    fun describe(): String = "AR %.0f / SoVITS %.0f ms/字合成，%.0f ms/字音频，剩余合成约 %d ms、音频约 %d ms，上限 %d ms%s".format(
-        arMsPerUnit, vitsMsPerUnit, audioMsPerUnit, lastRemSynthMs, lastRemAudioMs, lastCapMs, if (pipelined) "，段间并行" else "")
+    fun describe(): String = "AR %.0f（每段另加 %.0f）/ SoVITS %.0f ms/字合成，%.0f ms/字音频，剩余合成约 %d ms、音频约 %d ms，上限 %d ms%s".format(
+        arMsPerUnit, arFixedMs, vitsMsPerUnit, audioMsPerUnit, lastRemSynthMs, lastRemAudioMs, lastCapMs, if (pipelined) "，段间并行" else "")
 }
 
 /**
@@ -560,11 +583,13 @@ class TtsStartHold(
  */
 object GsvThreads {
     /** 返回 (AR 线程, SoVITS 线程)。[userAr]/[userVits] > 0 时按用户 / 基准指定 */
-    fun split(cores: Int, threads: Int, pipelined: Boolean, userAr: Int = 0, userVits: Int = 0): Pair<Int, Int> {
+    fun split(cores: Int, threads: Int, pipelined: Boolean, userAr: Int = 0, userVits: Int = 0, vitsInt8: Boolean = false): Pair<Int, Int> {
         val t = threads.coerceAtLeast(1)
         if (!pipelined) return (if (userAr > 0) userAr else t) to (if (userVits > 0) userVits else t)
         val budget = if (cores >= 8) cores - 2 else cores.coerceAtLeast(2)
-        val a = if (userAr > 0) userAr else if (budget >= 5) 2 else 1
+        // INT8 声码器（2026-12-31 起默认）快约一倍，瓶颈换成 AR（ff71b59 真机：AR 约 0.8 ms / 音频 ms，SoVITS 约 0.46）：
+        // 预算 ≥6 时 AR 3 + SoVITS 3，第一段（AR 单独跑、决定首块）也快些。fp32 仍是 AR 2（bec8a30 基准 ar2 最好）。未真机验证。
+        val a = if (userAr > 0) userAr else if (vitsInt8 && budget >= 6) 3 else if (budget >= 5) 2 else 1
         val v = if (userVits > 0) userVits else minOf(t, maxOf(1, budget - a))
         return a to v
     }

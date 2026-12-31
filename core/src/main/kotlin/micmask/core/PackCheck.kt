@@ -55,6 +55,9 @@ object PackCheck {
         return hex(md.digest())
     }
 
+    /** 整块字节的 sha256（小写十六进制） */
+    fun sha256Hex(b: ByteArray): String = hex(java.security.MessageDigest.getInstance("SHA-256").digest(b))
+
     fun hex(b: ByteArray): String {
         val d = "0123456789abcdef"
         val sb = StringBuilder(b.size * 2)

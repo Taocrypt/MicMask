@@ -51,8 +51,8 @@ class TtsPipelineTest {
         // 段 2 AR 约 3524 ms 出来、SoVITS 到约 6332 ms，前面只有 1620 ms 音频 → 最早约 4712 ms 开播 → 从 2300 ms 再等 2412 ms（没到 6 s 上限）
         val h = TtsStartHold(listOf(8, 16, 16), listOf(120L, 120L, 0L), pipelined = true)
         h.arDone(0, 900)
-        assertEquals(2412L, h.update(0, 2300, 1500, true, 900, 1300))
-        assertEquals(151.875, h.arMsPerUnit, 1e-9)
+        assertEquals(1829L, h.update(0, 2300, 1500, true, 900, 1300))
+        assertEquals(118.125, h.arMsPerUnit, 1e-9)  // 2026-12-31 并行抢核系数 1.35→1.05
     }
 
     @Test fun holdDeviceLogCappedAtTen() {
@@ -70,7 +70,7 @@ class TtsPipelineTest {
         assertEquals(0L, a.update(0, 1500, 1900, true, 800, 1000))
         val withAr = a.lastRemSynthMs
         val b = TtsStartHold(listOf(10, 12, 12), listOf(120L, 120L, 0L), pipelined = true)
-        b.arDone(0, 800); b.arDone(1, 2000)   // 段 2 的 AR 已经出来：按真实时刻算，剩余合成更短
+        b.arDone(0, 800); b.arDone(1, 1600)   // 段 2 的 AR 比估计的早出来：按真实时刻算，剩余合成更短
         assertEquals(0L, b.update(0, 1500, 1900, true, 800, 1000))
         assertTrue("${b.lastRemSynthMs} < $withAr", b.lastRemSynthMs < withAr)
     }
@@ -78,7 +78,7 @@ class TtsPipelineTest {
     @Test fun holdShortLeadThenLongSegmentWaits() {
         // 首句短块后接 30 字长段：旧版按总量线性估计说「不用等」，其实段 2 要约 8 s 才出来（首块音频只有 1.9 s）
         val h = TtsStartHold(listOf(10, 30), listOf(120L, 0L), pipelined = true)
-        assertEquals(4500L, h.update(0, 1500, 1900, true, 800, 1000))
+        assertEquals(3941L, h.update(0, 1500, 1900, true, 800, 1000))
         // 下一段命中缓存就不用等
         assertEquals(0L, TtsStartHold(listOf(10, 30), listOf(120L, 0L), pipelined = true, cached = listOf(false, true)).update(0, 1500, 1900, true, 800, 1000))
     }
@@ -95,6 +95,10 @@ class TtsPipelineTest {
         assertEquals(4 to 4, GsvThreads.split(8, 4, pipelined = false))
         assertEquals(2 to 4, GsvThreads.split(6, 4, pipelined = true))
         assertEquals(1 to 3, GsvThreads.split(4, 4, pipelined = true))
+        // INT8 声码器：瓶颈在 AR，预算 ≥6 时 AR 3 + SoVITS 3
+        assertEquals(3 to 3, GsvThreads.split(8, 6, pipelined = true, vitsInt8 = true))
+        assertEquals(3 to 3, GsvThreads.split(6, 4, pipelined = true, vitsInt8 = true))
+        assertEquals(1 to 3, GsvThreads.split(4, 4, pipelined = true, vitsInt8 = true))
         assertEquals(1 to 1, GsvThreads.split(2, 4, pipelined = true))
         // 用户 / 基准指定优先
         assertEquals(4 to 4, GsvThreads.split(8, 4, pipelined = true, userAr = 4, userVits = 4))
@@ -143,5 +147,15 @@ class TtsPipelineTest {
         assertEquals(4000.0, TtsBench.Playback(arr, sr, holds = listOf(1990L to 6000L), endMs = 4000).holdStartMs, 1e-9)
         // 开播前被新提示提前
         assertEquals(3000.0, TtsBench.Playback(arr, sr, holds = listOf(1990L to 6000L, 3000L to 3000L)).holdStartMs, 1e-9)
+    }
+
+    /** ff71b59 真机日志（INT8，7 段长文）：旧估法第一段后等 6.4 s（实际 RTF≈0.9，最多只需约 1 s）。知道 AR 循环耗时后按「每段固定开销 + 每字」估 */
+    @org.junit.Test fun startHoldUsesArLoop() {
+        val u = listOf(9, 18, 17, 21, 6, 18, 23); val p = List(7) { 300L }
+        val old = TtsStartHold(u, p, pipelined = true).also { it.arDone(0, 2318) }.update(0, 3554, 2680, true, 2314, 1234)!!
+        val h = TtsStartHold(u, p, pipelined = true).also { it.arDone(0, 2318) }
+        val now = h.update(0, 3554, 2680, true, 2314, 1234, arLoopMs = 1648)!!
+        org.junit.Assert.assertTrue("old=$old now=$now", now < old && now <= 3000)
+        org.junit.Assert.assertEquals(666.0, h.arFixedMs, 0.5)
     }
 }
