@@ -605,7 +605,7 @@
   "编辑素材": "Edit sound",
   "编辑音色名称": "Edit voice name",
   "缺实时变声模型，先在模型页导入": "Missing live voice model, import it on the Models page first",
-  "缺流式合成器模型，请先在模型页下载或导入实时模型包": "Missing streaming synthesizer model. Download it on the Models page or import the live model pack first",
+  "还没有音色，请先在模型页下载或导入一个音色": "No voice yet. Download or import a voice on the Models page first",
   "网络不通": "Network unreachable",
   "置顶": "Pin",
   "耳机模式播放": "Headset mode playback",

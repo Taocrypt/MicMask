@@ -2014,8 +2014,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (_state.value.liveAi) {
             if (!LiveRvc.modelPresent(ctx)) {
-                L.w("开始 AI 变声：缺流式合成器模型（没有可用音色），不启动")   // round7 N14：拒绝启动也落日志
-                _state.value = _state.value.copy(liveOn = false, liveMsg = tr("缺流式合成器模型，请先在模型页下载或导入实时模型包"))
+                L.w("开始 AI 变声：没有可用音色，不启动")   // round7 N14：拒绝启动也落日志
+                _state.value = _state.value.copy(liveOn = false, liveMsg = tr("还没有音色，请先在模型页下载或导入一个音色"))
                 return
             }
             // alpha.11：按引擎各查各的。声纹音色只要 MeanVC2 实时套装（5 个文件齐全，不用 HuBERT/RMVPE）；RVC 音色只要 RVC 基础模型
