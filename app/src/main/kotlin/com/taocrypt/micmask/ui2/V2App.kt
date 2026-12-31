@@ -471,9 +471,14 @@ fun V2App(vm: MainViewModel) {
         if (st.baseMissDialog && !st.importing) {
             WindowDialog(show = true, title = tr("还缺基础模型"), onDismissRequest = { vm.dismissBaseDialog() }) {
                 // 用户 12-16 23:59：写明具体缺哪个
-                val baseMiss = remember(st.baseMissDialog, st.modelItems) { vm.baseMissingFiles() }
-                Text(redArg(tr("RVC 音色要用到基础模型 HuBERT 和 RMVPE，这台手机上还缺：{0}\n\n请先到「设置 → 模型仓库」添加官方模型仓库，然后在 AI 变声页下载任意一个音色，基础模型会一起下好。之后你导入的音色就能用了。", RED_MARK),
-                    baseMiss.joinToString("、").ifEmpty { "HuBERT、RMVPE" }), fontSize = 14.sp)
+                val baseMiss = remember(st.baseMissDialog, st.baseMissNoRmvpe, st.modelItems) { vm.baseMissingFiles(st.baseMissNoRmvpe) }
+                // 12-31：SVC 模型触发时文案改写 SVC（音高用 AstraF0 时只要 HuBERT）
+                val baseText = when {
+                    !st.baseMissSvc -> tr("RVC 音色要用到基础模型 HuBERT 和 RMVPE，这台手机上还缺：{0}\n\n请先到「设置 → 模型仓库」添加官方模型仓库，然后在 AI 变声页下载任意一个音色，基础模型会一起下好。之后你导入的音色就能用了。", RED_MARK)
+                    st.baseMissNoRmvpe -> tr("SVC 模型要用到基础模型 HuBERT（音高用 AstraF0 时不需要 RMVPE），这台手机上还缺：{0}\n\n请先到「设置 → 模型仓库」添加官方模型仓库，然后在 AI 变声页下载任意一个音色，基础模型会一起下好。之后 SVC 模型就能用了。", RED_MARK)
+                    else -> tr("SVC 模型要用到基础模型 HuBERT 和 RMVPE，这台手机上还缺：{0}\n\n请先到「设置 → 模型仓库」添加官方模型仓库，然后在 AI 变声页下载任意一个音色，基础模型会一起下好。之后 SVC 模型就能用了。", RED_MARK)
+                }
+                Text(redArg(baseText, baseMiss.joinToString("、").ifEmpty { if (st.baseMissNoRmvpe) "HuBERT" else "HuBERT、RMVPE" }), fontSize = 14.sp)
                 // round6：也可以手动下载基础模型后导入（round8：改为官网资源下载页 #rvc-base，自动滚动高亮）
                 Text(tr("也可以去官网资源下载页下载「RVC 基础模型」（HuBERT、RMVPE 等），下好后点「手动导入」选这些文件（可多选）。"), fontSize = 13.sp,
                     modifier = Modifier.padding(top = 8.dp))

@@ -43,3 +43,32 @@ class FileVcPickTest {
         assertEquals(P.Missing.NONE_OF_KIND, P.svcMissing("deleted", emptyList()))
     }
 }
+
+/** 12-31：文件变声的基础模型前置检查（SVC 导入后、开始变声前），AstraF0 时不要 RMVPE，声纹音色都不要 */
+class FileVcBaseMissingTest {
+    private val H = P.Base.HUBERT
+    private val R = P.Base.RMVPE
+
+    @Test fun svcRmvpeNeedsBoth() {
+        assertEquals(listOf(H, R), P.baseMissing(P.SVC, "rmvpe", hasHubert = false, hasRmvpe = false))
+        assertEquals(listOf(R), P.baseMissing(P.SVC, "rmvpe", hasHubert = true, hasRmvpe = false))
+        assertEquals(listOf(H), P.baseMissing(P.SVC, "rmvpe", hasHubert = false, hasRmvpe = true))
+        assertEquals(emptyList<P.Base>(), P.baseMissing(P.SVC, "rmvpe", hasHubert = true, hasRmvpe = true))
+    }
+
+    @Test fun astraF0SkipsRmvpe() {
+        assertEquals(emptyList<P.Base>(), P.baseMissing(P.SVC, "astraf0", hasHubert = true, hasRmvpe = false))
+        assertEquals(listOf(H), P.baseMissing(P.SVC, "astraf0", hasHubert = false, hasRmvpe = false))
+        assertEquals(emptyList<P.Base>(), P.baseMissing(P.RVC, "astraf0", hasHubert = true, hasRmvpe = false))
+    }
+
+    @Test fun rvcSameRule() {
+        assertEquals(listOf(H, R), P.baseMissing(P.RVC, "rmvpe", hasHubert = false, hasRmvpe = false))
+        assertEquals(listOf(R), P.baseMissing(P.RVC, "rmvpe", hasHubert = true, hasRmvpe = false))
+    }
+
+    @Test fun voiceprintNeverMissing() {
+        assertEquals(emptyList<P.Base>(), P.baseMissing(P.VOICEPRINT, "rmvpe", hasHubert = false, hasRmvpe = false))
+        assertEquals(emptyList<P.Base>(), P.baseMissing("bogus", "rmvpe", hasHubert = false, hasRmvpe = false))
+    }
+}

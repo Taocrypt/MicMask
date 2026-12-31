@@ -62,6 +62,22 @@ object FileVcPick {
 
     /** 单独选的音色是否已失效（被删了），失效时界面回到「跟随当前音色」 */
     fun stale(sel: String?, candidates: List<String>): Boolean = sel != null && sel !in candidates
+
+    /** 文件变声要的基础模型 */
+    enum class Base { HUBERT, RMVPE }
+
+    /**
+     * 12-31 用户批准：文件变声开跑 / 导入 SVC 模型后先查基础模型，缺就弹「还缺基础模型」，不等跑起来才报错。
+     * [engine] 为 RVC 音色或 SVC 模型时要 HuBERT；音高实际用的算法 [f0] 是 "astraf0" 时不加载 RMVPE（与 FileVcRunner 一致），否则还要 RMVPE。
+     * 声纹音色（MeanVC2 自带音高、不用 HuBERT）返回空。[hasHubert] / [hasRmvpe] = 本机有没有该文件。返回缺的，按 HuBERT、RMVPE 顺序。
+     */
+    fun baseMissing(engine: String, f0: String, hasHubert: Boolean, hasRmvpe: Boolean): List<Base> {
+        if (engine != RVC && engine != SVC) return emptyList()
+        return buildList {
+            if (!hasHubert) add(Base.HUBERT)
+            if (f0 != "astraf0" && !hasRmvpe) add(Base.RMVPE)
+        }
+    }
 }
 
 /**

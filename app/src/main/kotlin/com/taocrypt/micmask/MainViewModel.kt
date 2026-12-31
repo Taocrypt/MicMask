@@ -233,6 +233,10 @@ data class UiState(
     val benchTuning: Boolean = false,
     /** 缺基础模型（HuBERT/RMVPE）提示弹窗：只导入了自己的音色、没从仓库下过任何音色时出现（alpha.7） */
     val baseMissDialog: Boolean = false,
+    /** 12-31：这次弹窗由 SVC 模型触发（导入后 / 文件变声开始前），文案写 SVC 模型 */
+    val baseMissSvc: Boolean = false,
+    /** 12-31：这次弹窗由文件变声触发且音高实际用 AstraF0（不加载 RMVPE），弹窗只列缺的 HuBERT */
+    val baseMissNoRmvpe: Boolean = false,
     /** alpha.11：当前是 MeanVC2 声纹音色但实时套装缺文件 → 开始前弹窗（缺的文件名，空 = 不弹） */
     val mv2MissDialog: List<String> = emptyList(),
     /** 外放回音提示弹窗（每次变声最多一次，可「不再提示」） */
@@ -1492,6 +1496,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (x.ok.isNotEmpty()) tr("已导入 SVC 模型：{0}", x.ok.joinToString("、")) else null,
                     if (x.errs.isNotEmpty()) tr("无法导入：{0}", x.errs.joinToString("；")) else null,
                 ).joinToString("；").ifEmpty { tr("没找到 SVC 模型文件") } }, { L.e("SVC 导入失败", it); tr("SVC 模型导入失败：{0}", it.message) }).takeIf { res != null && res.ok.isNotEmpty() }).let { __u -> __u.copy(fv = __u.fv.copy(svcImporting = false, svcImportName = "", svcAuxRev = _state.value.svcAuxRev + 1)) }
+            // 12-31 用户批准：和 RVC 导入一样，导入成功但缺基础模型（按这次音高算法：AstraF0 只看 HuBERT）就弹「还缺基础模型」
+            if (res != null && res.ok.isNotEmpty()) fileBaseOk(_state.value, "导入 SVC 模型后", micmask.core.FileVcPick.SVC)
             // 阶段 B12（用户 12-23 15:02）：一个都没导入成功（格式不对、没找到模型文件、出错）时弹窗，带「打开资源下载页」
             if (res == null || res.ok.isEmpty()) {
                 val msg = r.fold({ x -> if (x.errs.isNotEmpty()) tr("无法导入：{0}", x.errs.joinToString("；")) else tr("没找到 SVC 模型文件") },
@@ -5344,11 +5350,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissBenchDialog() { _state.value = _state.value.copy(benchDialog = null) }
     fun baseMissing(): Boolean = ModelStore.locate(ctx, ModelStore.HUBERT) == null || ModelStore.locate(ctx, ModelStore.RMVPE) == null
     /** 用户 12-16 23:59：「还缺基础模型」弹窗写明具体缺哪个——返回缺的文件，如「HuBERT（hubert_dyn8.onnx）」 */
-    fun baseMissingFiles(): List<String> = buildList {
-        if (ModelStore.locate(ctx, ModelStore.HUBERT) == null) add("HuBERT（${ModelStore.HUBERT}）")
-        if (ModelStore.locate(ctx, ModelStore.RMVPE) == null) add("RMVPE（${ModelStore.RMVPE}）")
+    fun baseMissingFiles(noRmvpe: Boolean = false): List<String> = buildList {
+        if (ModelStore.locate(ctx, ModelStore.HUBERT) == null) add(baseLabel(micmask.core.FileVcPick.Base.HUBERT))
+        if (!noRmvpe && ModelStore.locate(ctx, ModelStore.RMVPE) == null) add(baseLabel(micmask.core.FileVcPick.Base.RMVPE))
     }
-    fun dismissBaseDialog() { _state.value = _state.value.copy(baseMissDialog = false) }
+    private fun baseLabel(b: micmask.core.FileVcPick.Base): String = when (b) {
+        micmask.core.FileVcPick.Base.HUBERT -> "HuBERT（${ModelStore.HUBERT}）"
+        micmask.core.FileVcPick.Base.RMVPE -> "RMVPE（${ModelStore.RMVPE}）"
+    }
+    /** 12-31：文件变声用 [engine]（RVC 音色 / SVC 模型）按这次实际的音高算法缺哪些基础模型；声纹音色为空。口径同 FileVcRunner 加载时 */
+    fun fileBaseMissing(s: UiState, engine: String = s.fileEngine): List<micmask.core.FileVcPick.Base> =
+        micmask.core.FileVcPick.baseMissing(engine, fileF0Effective(s),
+            hasHubert = ModelStore.locate(ctx, ModelStore.HUBERT) != null, hasRmvpe = ModelStore.locate(ctx, ModelStore.RMVPE) != null)
+    /** 12-31：文件变声的基础模型前置检查（参照 engineModelsOk）：缺就弹「还缺基础模型」、写日志，返回 false */
+    private fun fileBaseOk(s: UiState, why: String, engine: String = s.fileEngine): Boolean {
+        val miss = fileBaseMissing(s, engine)
+        if (miss.isEmpty()) return true
+        val svc = engine == micmask.core.FileVcPick.SVC
+        val f0 = fileF0Effective(s)
+        L.w("$why：${if (svc) "SVC 模型" else "RVC 音色"}（音高 ${VoiceTune.f0Label(f0)}），缺基础模型 ${miss.joinToString { baseLabel(it) }}")
+        _state.value = _state.value.copy(baseMissDialog = true, baseMissSvc = svc, baseMissNoRmvpe = f0 == "astraf0")
+        return false
+    }
+    fun dismissBaseDialog() { _state.value = _state.value.copy(baseMissDialog = false, baseMissSvc = false, baseMissNoRmvpe = false) }
     /** alpha.10：安卓 13 以下 + Magisk Alpha（刷模块卡开机高发），下载模块提示里加醒目警告 */
     val magiskAlphaRisk = androidx.compose.runtime.mutableStateOf(false)
     fun refreshMagiskAlphaRisk() { Thread { val r = runCatching { com.taocrypt.micmask.inject.MicInjector.magiskAlphaRisk(ctx) }.getOrDefault(false); android.os.Handler(android.os.Looper.getMainLooper()).post { magiskAlphaRisk.value = r } }.start() }
@@ -7257,6 +7281,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (s.busy) return
         // test6：NPU 分离精度诊断进行中不开始转换（两边都要用 HTP）
         if (VocalSepNpuDiag.progress.value != null) { L.i("文件变声：NPU 分离精度诊断进行中，不启动转换"); _state.value = _state.value.copy(error = tr("NPU 分离精度诊断进行中，等它结束或停止后再转换")); return }
+        // 12-31 用户批准：RVC 音色 / SVC 模型缺基础模型时不开跑，弹「还缺基础模型」（原来要等加载模型时才报「缺模型 …」）；声纹音色不查
+        if (!fileBaseOk(s, "文件变声：不启动转换")) { _state.value = _state.value.copy(error = tr("缺基础模型：请先添加官方模型仓库并下载任意一个音色")); return }
         _state.value = s.copy(busy = true, stage = tr("准备"), progress = 0f, error = null, resultFile = null, fileVcStarted = true)
         viewModelScope.launch(Dispatchers.Default) {
             try {
