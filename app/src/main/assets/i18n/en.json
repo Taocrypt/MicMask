@@ -4181,5 +4181,13 @@
   "实验功能：声码器放到天玑 NPU 上跑，可能更快。第一次要为本机编译几分钟，并和 CPU 比对一次；出错会自动改用 CPU；声音和 CPU 有细微差别": "Experimental: runs the vocoder on the Dimensity NPU, which may be faster. The first use compiles for this device for a few minutes and compares once with the CPU; falls back to the CPU on errors; sounds very slightly different from the CPU",
   "NPU 声码器包：已装，可在「高级参数」里打开「SoVITS 声码器用 NPU（实验）」": "NPU vocoder pack: installed — turn on “SoVITS vocoder on NPU (experimental)” in Advanced settings",
   "NPU 声码器包（实验，约 {0} MB）：未装。装了以后 SoVITS 声码器可以放到 NPU 上跑（未经真机验证），导入「{1}」或从仓库下载": "NPU vocoder pack (experimental, ~{0} MB): not installed. With it the SoVITS vocoder can run on the NPU (not yet tested on devices). Import “{1}” or download it from the repository",
-  "NPU 声码器包": "NPU vocoder pack"
+  "NPU 声码器包": "NPU vocoder pack",
+  "历史音源": "Saved clips",
+  "录音 {0}": "Recording {0}",
+  "从历史音源选择（{0}）": "Choose from saved clips ({0})",
+  "以前建音色时录的音和选的音频（最多 {0} 条，满了删最旧的）。点一条就用它，并带出当时填的原话": "Clips you recorded or picked when creating voices before (up to {0}; the oldest is removed when full). Tap one to use it, together with the transcript you entered then",
+  "还没有历史音源": "No saved clips yet",
+  "（还没有原话）": "(no transcript yet)",
+  "%s · %.1f 秒 · %s": "%s · %.1f s · %s",
+  "读取历史音源失败：{0}": "Failed to read the saved clip: {0}"
 }

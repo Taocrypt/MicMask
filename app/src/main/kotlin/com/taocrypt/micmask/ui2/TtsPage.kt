@@ -144,7 +144,7 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
     // 页面上已经没有的条目（结果换了、历史删了）还在播就停
     val ttsKeys = listOfNotNull(st.ttsResultFile?.let { ClipKeys.ttsResult(it) }) +
         st.ts.history.map { ClipKeys.ttsHist(java.io.File(it.fileName)) } + listOfNotNull(st.ts.refClip?.let { ClipKeys.ttsRef(it.file) }) +
-        st.ts.gsvVoices.map { ClipKeys.ttsVoice(it.id) }
+        st.ts.gsvVoices.map { ClipKeys.ttsVoice(it.id) } + st.ts.voiceSources.map { ClipKeys.voiceSource(it.id) }
     LaunchedEffect(ttsKeys) { clip.keepOnly(ClipKeys.TTS, ttsKeys) }
     LaunchedEffect(Unit) { vm.refreshTtsModels(); vm.refreshTtsHistory(); if (st.repoTtsSize == 0L && st.repoUrl.isNotBlank()) vm.refreshRepo() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.importTtsFiles(it) }

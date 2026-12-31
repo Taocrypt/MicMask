@@ -80,6 +80,11 @@ data class TtsUi(
     val refClip: GsvVoices.Clip? = null,
     val refRecMs: Long = -1L,
     val refRecLevel: Float = 0f,
+    /** 历史音源（[VoiceSourceStore]，新的在前）；当前参考片段对应的音源 id、是否从历史里选的、选的那条的原话（对话框用来填原话） */
+    val voiceSources: List<VoiceSourceStore.Entry> = emptyList(),
+    val refSourceId: String? = null,
+    val refFromHistory: Boolean = false,
+    val refSourceText: String = "",
 )
 
 data class FileVcUi(
@@ -6962,13 +6967,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun createM5Voice(uri: Uri, name: String, refText: String) {
         if (_state.value.ts.m5CloneBusy.isNotEmpty() || _state.value.ttsBusy) return
+        // 参考片段来自新建音色对话框时，它对应的历史音源（建好后记下原话）
+        val srcId = _state.value.ts.refSourceId.takeIf { uri.scheme == "file" && _state.value.ts.refClip?.file?.path == uri.path }
         _state.value = _state.value.copy(ts = _state.value.ts.copy(m5CloneBusy = tr("准备…")))
         viewModelScope.launch(Dispatchers.Default) {
             val r = runCatching { M5Voices.create(ctx, uri, name, refText) { msg -> _state.value = _state.value.copy(ts = _state.value.ts.copy(m5CloneBusy = msg)) } }
             TtsHub.cache.clear()
             _state.value = _state.value.copy(ts = _state.value.ts.copy(m5CloneBusy = ""),
                 toast = r.fold({ tr("音色「{0}」已建好", it) }, { L.e("M5 建音色失败", it); tr("建音色失败：{0}", it.message) }))
-            r.getOrNull()?.let { withContext(Dispatchers.Main) { refreshM5(); setM5Voice(it) } }
+            r.getOrNull()?.let { withContext(Dispatchers.Main) { rememberSourceText(srcId, refText); refreshM5(); setM5Voice(it) } }
             // 参考片段来自新建音色对话框（tts_ref 里的临时文件）：用完删掉
             if (uri.scheme == "file") withContext(Dispatchers.Main) { if (_state.value.ts.refClip?.file?.path == uri.path) discardRefClip() else GsvVoices.dropClip(uri.path?.let { File(it) }) }
         }
@@ -7010,6 +7017,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun createGsvVoice(name: String, refText: String) {
         val t = _state.value.ts
         val clip = t.refClip ?: return
+        val srcId = t.refSourceId
         if (t.gsvVoiceBusy.isNotEmpty() || _state.value.ttsBusy || TtsHub.busy) { _state.value = _state.value.copy(toast = tr("正在合成，完成后再建音色")); return }
         _state.value = _state.value.copy(ts = t.copy(gsvVoiceBusy = tr("准备…")))
         viewModelScope.launch(Dispatchers.Default) {
@@ -7019,7 +7027,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             System.gc()
             _state.value = _state.value.copy(ts = _state.value.ts.copy(gsvVoiceBusy = ""),
                 toast = r.fold({ tr("音色「{0}」已建好", it.name) }, { L.e("GSV 建音色失败", it); tr("建音色失败：{0}", it.message) }))
-            r.getOrNull()?.let { e -> withContext(Dispatchers.Main) { discardRefClip(); refreshGsvVoices(); setGsvVoice(e.id); refreshTtsModels() } }
+            r.getOrNull()?.let { e -> withContext(Dispatchers.Main) { rememberSourceText(srcId, refText); discardRefClip(); refreshGsvVoices(); setGsvVoice(e.id); refreshTtsModels() } }
         }
     }
 
@@ -7042,7 +7050,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun pickRefClip(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val r = runCatching { GsvVoices.importClip(ctx, uri) }
-            r.onSuccess { c -> GsvVoices.dropClip(_state.value.ts.refClip?.file); _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = c)) }
+            r.onSuccess { c ->
+                GsvVoices.dropClip(_state.value.ts.refClip?.file)
+                val src = addVoiceSource(c, runCatching { AudioIo.displayName(ctx, uri) }.getOrNull())
+                _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = c, refSourceId = src, refFromHistory = false, refSourceText = ""))
+            }
                 .onFailure { L.e("读取参考音频失败", it); _state.value = _state.value.copy(toast = tr("读取参考音频失败：{0}", it.message)) }
         }
     }
@@ -7075,7 +7087,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (r.tooQuiet) _state.value = _state.value.copy(toast = tr("录到的几乎都是底噪，请检查麦克风后重录"))
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { GsvVoices.inspect(r.file, recorded = true) }
-                .onSuccess { c -> GsvVoices.dropClip(_state.value.ts.refClip?.file); _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = c)) }
+                .onSuccess { c ->
+                    GsvVoices.dropClip(_state.value.ts.refClip?.file)
+                    val src = addVoiceSource(c, null)
+                    _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = c, refSourceId = src, refFromHistory = false, refSourceText = ""))
+                }
                 .onFailure { L.e("读取录音失败", it); _state.value = _state.value.copy(toast = tr("读取录音失败：{0}", it.message)) }
         }
     }
@@ -7086,7 +7102,53 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val f = _state.value.ts.refClip?.file
         com.taocrypt.micmask.ui2.ClipPlayer.app.stopIf { it.startsWith(com.taocrypt.micmask.ui2.ClipKeys.TTS + "ref|") }
         GsvVoices.dropClip(f)
-        _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = null, refRecMs = -1L, refRecLevel = 0f))
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = null, refRecMs = -1L, refRecLevel = 0f,
+            refSourceId = null, refFromHistory = false, refSourceText = ""))
+    }
+
+    // ---- 历史音源（2026-12-31）：新建音色时录的 / 选的片段各留一份，GSV 与 M5 建音色都能再用（连同原话） ----
+    private val voiceSourceStore by lazy { VoiceSourceStore.of(ctx) }
+
+    fun refreshVoiceSources() {
+        val l = runCatching { voiceSourceStore.list() }.getOrDefault(emptyList())
+        _state.value = _state.value.copy(ts = _state.value.ts.copy(voiceSources = l))
+    }
+
+    /** 录音 / 选文件后收进历史音源（IO 线程调用）；返回音源 id，失败返回 null（只写日志，不影响建音色） */
+    private fun addVoiceSource(c: GsvVoices.Clip, pickedName: String?): String? = runCatching {
+        val name = pickedName?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
+            ?: tr("录音 {0}", java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(java.util.Date()))
+        voiceSourceStore.add(c.file, c.seconds, c.recorded, name).id.also { refreshVoiceSources() }
+    }.onFailure { L.w("历史音源 收录失败：${it.message}") }.getOrNull()
+
+    /** 从历史音源选一条当参考片段：复制一份到 tts_ref（建好 / 关掉对话框时删的是副本），原话交给对话框填 */
+    fun useVoiceSource(e: VoiceSourceStore.Entry) {
+        if (_state.value.ts.refRecMs >= 0) return
+        com.taocrypt.micmask.ui2.ClipPlayer.app.stopIf { it.startsWith(com.taocrypt.micmask.ui2.ClipKeys.TTS) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val dst = File(GsvVoices.clipDir(ctx), "hist_" + System.currentTimeMillis() + ".wav")
+                e.file.copyTo(dst, overwrite = true)
+                GsvVoices.inspect(dst, recorded = e.recorded)
+            }.onSuccess { c ->
+                GsvVoices.dropClip(_state.value.ts.refClip?.file)
+                _state.value = _state.value.copy(ts = _state.value.ts.copy(refClip = c, refSourceId = e.id, refFromHistory = true, refSourceText = e.text))
+            }.onFailure { L.e("读取历史音源失败", it); _state.value = _state.value.copy(toast = tr("读取历史音源失败：{0}", it.message)) }
+        }
+    }
+
+    fun deleteVoiceSource(id: String) {
+        com.taocrypt.micmask.ui2.ClipPlayer.app.stopIf { it == com.taocrypt.micmask.ui2.ClipKeys.voiceSource(id) }
+        runCatching { voiceSourceStore.delete(id) }
+        if (_state.value.ts.refSourceId == id) _state.value = _state.value.copy(ts = _state.value.ts.copy(refSourceId = null))
+        refreshVoiceSources()
+    }
+
+    /** 建音色成功后把原话记到这段音源上（下次换引擎建音色直接带出） */
+    private fun rememberSourceText(id: String?, text: String) {
+        if (id == null || text.isBlank()) return
+        runCatching { voiceSourceStore.setText(id, text) }
+        refreshVoiceSources()
     }
 
     fun deleteM5Voice(name: String) {

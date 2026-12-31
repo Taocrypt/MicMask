@@ -105,6 +105,8 @@ internal object ClipKeys {
     /** 新建音色对话框里的参考片段 */
     fun ttsRef(f: File) = "${TTS}ref|" + f.path
     /** GSV 自定义音色的参考录音 */
+    /** 历史音源（[com.taocrypt.micmask.VoiceSourceStore]）的试听 */
+    fun voiceSource(id: String) = "${TTS}src|" + id
     fun ttsVoice(id: String) = "${TTS}voice|" + id
 }
 

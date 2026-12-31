@@ -9,8 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -141,6 +145,11 @@ internal fun NewVoiceDialog(st: UiState, vm: MainViewModel, title: String, defau
     val recording = st.ts.refRecMs >= 0
     val minSec = if (gsv) GsvVoices.MIN_SEC else com.taocrypt.micmask.M5Voices.MIN_SEC.toFloat()
     val okLen = c != null && c.seconds >= minSec
+    LaunchedEffect(Unit) { vm.refreshVoiceSources() }
+    // 从历史音源选了一条：带出它记下的原话（没记过就保留已填的）
+    LaunchedEffect(st.ts.refSourceId, st.ts.refFromHistory) {
+        if (st.ts.refFromHistory && st.ts.refSourceText.isNotBlank()) text = st.ts.refSourceText.take(200)
+    }
     WindowDialog(show = true, title = title, summary = tr("录一段或选一段 3–10 秒的清晰人声，再填它说的原话，越准越像"),
         onDismissRequest = { if (!recording) onDismiss() }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -169,6 +178,7 @@ private fun RefClipBox(st: UiState, vm: MainViewModel, gsv: Boolean) {
     var denied by remember { mutableStateOf(false) }
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) vm.startRefRec() else denied = true }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.pickRefClip(u) }
+    var histOpen by remember { mutableStateOf(false) }
     fun record() {
         clip.stopIf { it.startsWith(ClipKeys.TTS + "ref|") }
         // 没权限时先在对话框里说明用途（不叠第二个弹窗），用户点「继续」再弹系统授权
@@ -197,7 +207,7 @@ private fun RefClipBox(st: UiState, vm: MainViewModel, gsv: Boolean) {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text((if (c.recorded) tr("录音") else tr("所选音频")) + tr(" · 有效 %.1f 秒").format(c.seconds), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text((if (t.refFromHistory) tr("历史音源") else if (c.recorded) tr("录音") else tr("所选音频")) + tr(" · 有效 %.1f 秒").format(c.seconds), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     if (c.rawSeconds - c.seconds > 0.3f) Text(tr("已去掉首尾静音（原长 %.1f 秒）").format(c.rawSeconds), fontSize = 11.sp, color = Dim)
                 }
                 IconButton(onClick = { vm.stopTtsStream(); clip.toggle(ctx, key, c.file) }) { Icon(if (clip.isPlaying(key)) MiuixIcons.Pause else MiuixIcons.Play, tr("试听")) }
@@ -214,6 +224,8 @@ private fun RefClipBox(st: UiState, vm: MainViewModel, gsv: Boolean) {
                 TextButton(tr("选择音频"), onClick = { picker.launch(arrayOf("audio/*")) }, modifier = Modifier.weight(1f))
             }
         }
+        if (!recording && t.voiceSources.isNotEmpty())
+            TextButton(tr("从历史音源选择（{0}）", t.voiceSources.size), onClick = { histOpen = true }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         if (rationale && !recording) Column(Modifier.padding(top = 6.dp)) {
             Text(tr("录音建音色要用麦克风。录音只存在手机里，只用来建这个音色。"), fontSize = 12.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -224,5 +236,43 @@ private fun RefClipBox(st: UiState, vm: MainViewModel, gsv: Boolean) {
         }
         if (denied) Text(tr("没有麦克风权限，无法录音。可以在系统设置里给 MicMask 开麦克风权限，或改用「选择音频」。"),
             fontSize = 12.sp, color = MiuixTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
+    }
+    if (histOpen) VoiceSourcePicker(st, vm, onDismiss = { histOpen = false }) { e -> histOpen = false; vm.useVoiceSource(e) }
+}
+
+/**
+ * 历史音源列表（GSV / M5 新建音色共用，2026-12-31）：名称、时间、时长、原话预览，可试听、删除；点一条用它当参考片段并带出原话。
+ */
+@Composable
+private fun VoiceSourcePicker(st: UiState, vm: MainViewModel, onDismiss: () -> Unit, onPick: (com.taocrypt.micmask.VoiceSourceStore.Entry) -> Unit) {
+    val ctx = LocalContext.current
+    val clip = ClipPlayer.app
+    val list = st.ts.voiceSources
+    val fmt = remember { java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()) }
+    WindowDialog(show = true, title = tr("历史音源"),
+        summary = tr("以前建音色时录的音和选的音频（最多 {0} 条，满了删最旧的）。点一条就用它，并带出当时填的原话", com.taocrypt.micmask.VoiceSourceStore.MAX),
+        onDismissRequest = { clip.stopIf { it.startsWith(ClipKeys.TTS + "src|") }; onDismiss() }) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (list.isEmpty()) Text(tr("还没有历史音源"), fontSize = 13.sp, color = Dim)
+            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                list.forEach { e ->
+                    val key = ClipKeys.voiceSource(e.id)
+                    Row(Modifier.fillMaxWidth().clickable { clip.stopIf { it.startsWith(ClipKeys.TTS + "src|") }; onPick(e) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(e.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(tr("%s · %.1f 秒 · %s").format(fmt.format(java.util.Date(e.created)), e.seconds,
+                                if (e.recorded) tr("录音") else tr("所选音频")), fontSize = 11.sp, color = Dim)
+                            Text(e.preview.ifEmpty { tr("（还没有原话）") }, fontSize = 11.sp, color = Dim, maxLines = 1)
+                        }
+                        IconButton(onClick = { vm.stopTtsStream(); clip.toggle(ctx, key, e.file) }) {
+                            Icon(if (clip.isPlaying(key)) MiuixIcons.Pause else MiuixIcons.Play, tr("试听"))
+                        }
+                        IconButton(onClick = { vm.deleteVoiceSource(e.id) }) { Icon(MiuixIcons.Delete, tr("删除"), tint = Color(0xFFE5484D)) }
+                    }
+                }
+            }
+            TextButton(tr("关闭"), onClick = { clip.stopIf { it.startsWith(ClipKeys.TTS + "src|") }; onDismiss() }, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
