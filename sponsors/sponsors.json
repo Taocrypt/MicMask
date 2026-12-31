@@ -1,8 +1,8 @@
 {
  "format": 1,
- "updated": 1798527707,
- "count": 53,
- "total": 384.0,
+ "updated": 1798697767,
+ "count": 54,
+ "total": 389.0,
  "sponsors": [
   {
    "name": "爱发电用户_HmfE",
@@ -455,6 +455,15 @@
    "since": 1798519676,
    "last": 1798519676,
    "expire": 1801111676
+  },
+  {
+   "name": "爱发电用户_a3c9e",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "amount": 5.0,
+   "since": 1798692603,
+   "last": 1798692603,
+   "expire": 1801284603,
+   "remark": "希望会做得越来越好吧。还有，我有个问题，那个仓库是啥？找不到哎…求求教程"
   }
  ]
 }
