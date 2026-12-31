@@ -1116,7 +1116,7 @@ MicMask 第一次识别到这种情况时，会提示「检测到第三方 Shizu
 3. 去官网[资源下载页](https://micmask.taocrypt.com/resources/)用夸克 / 迅雷网盘下载，回 App 导入。下载提示里的「打开资源下载页」会按下载入口直接定位到对应资源（页面自动滚到并高亮那张卡片）：
    - AI 变声 / 文件变声（两者共用）：基础模型（hubert_dyn8.onnx、rmvpe_q8.onnx，以及 FCPE 音高模型 fcpe_q8.onnx）在「[RVC 基础模型](https://micmask.taocrypt.com/resources/#rvc-base)」，音色在「[RVC 音色模型](https://micmask.taocrypt.com/resources/#rvc-voice)」，下好后在 **变声 → AI 变声** 点「导入模型」；
    - MeanVC2：实时套装和说话人编码器在「[MeanVC2 基础模型](https://micmask.taocrypt.com/resources/#meanvc2-base)」，提取好的声纹音色在「[MeanVC2 音色模型](https://micmask.taocrypt.com/resources/#meanvc2-voice)」；
-   - 文字转语音（GPT-SoVITS）：「[GPT-SoVITS 基础模型](https://micmask.taocrypt.com/resources/#gptsovits-base)」和「[GPT-SoVITS 音色模型](https://micmask.taocrypt.com/resources/#gptsovits-voice)」，下好后在文字转语音页点「从手机导入」；
+   - 文字转语音（GPT-SoVITS）：「[GPT-SoVITS 基础模型](https://micmask.taocrypt.com/resources/#gptsovits-base)」，下好后在文字转语音页点「从手机导入」；实验性 M5 Lite 引擎下「[M5 Lite 基础模型](https://micmask.taocrypt.com/resources/#m5lite-base)」（需新版 App）；
    - 「[音效包](https://micmask.taocrypt.com/resources/#soundpack)」下好后在 **语音** 页点「导入音效包」；
    - 文件变声：人声分离模型在「[人声分离模型](https://micmask.taocrypt.com/resources/#vocal-sep)」，下好后在文件变声页「分离人声和伴奏」下面点「导入模型文件」；SVC 模型在「[SVC 音色模型](https://micmask.taocrypt.com/resources/#svc-voice)」，下好后在文件变声页把引擎选为「SVC 模型」，点「导入模型」。
 
