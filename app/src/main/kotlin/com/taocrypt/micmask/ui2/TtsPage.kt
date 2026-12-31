@@ -42,7 +42,6 @@ import androidx.compose.ui.unit.sp
 import com.taocrypt.micmask.MainViewModel
 import com.taocrypt.micmask.RefFeatureStore
 import com.taocrypt.micmask.TtsAssetStore
-import com.taocrypt.micmask.TtsLibrary
 import com.taocrypt.micmask.UiState
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -142,12 +141,12 @@ internal fun LabeledSlider(title: String, value: String, hint: String?, v: Float
 internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, onApi: () -> Unit = {}) {
     val ctx = LocalContext.current
     val clip = ClipPlayer.app
-    // 页面上已经没有的条目（结果换了、常用语音删了）还在播就停
-    val ttsKeys = listOfNotNull(st.ttsResultFile?.let { ClipKeys.ttsResult(it) }) + st.library.map { ClipKeys.ttsLib(it.file) } +
+    // 页面上已经没有的条目（结果换了、历史删了）还在播就停
+    val ttsKeys = listOfNotNull(st.ttsResultFile?.let { ClipKeys.ttsResult(it) }) +
         st.ts.history.map { ClipKeys.ttsHist(java.io.File(it.fileName)) } + listOfNotNull(st.ts.refClip?.let { ClipKeys.ttsRef(it.file) }) +
         st.ts.gsvVoices.map { ClipKeys.ttsVoice(it.id) }
     LaunchedEffect(ttsKeys) { clip.keepOnly(ClipKeys.TTS, ttsKeys) }
-    LaunchedEffect(Unit) { vm.refreshTtsModels(); vm.refreshLibrary(); vm.refreshTtsHistory(); if (st.repoTtsSize == 0L && st.repoUrl.isNotBlank()) vm.refreshRepo() }
+    LaunchedEffect(Unit) { vm.refreshTtsModels(); vm.refreshTtsHistory(); if (st.repoTtsSize == 0L && st.repoUrl.isNotBlank()) vm.refreshRepo() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.importTtsFiles(it) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 24.dp)) {
@@ -466,7 +465,6 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
                         // C2-22：波形进度条，已播部分高亮，点击 / 拖动跳转（没在播就从那里开始播）
                         WaveSeekBar(clip, ClipKeys.ttsResult(f), android.net.Uri.fromFile(f), (st.ttsResultSeconds * 1000).roundToInt(),
                             rememberWavPeaks(f), Modifier.fillMaxWidth().padding(top = 10.dp), onBeforePlay = { vm.stopTtsStream() })
-                        Text(tr("已加入常用语音"), fontSize = 12.sp, color = Dim)
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(if (clip.isPlaying(ClipKeys.ttsResult(f))) tr("停止") else tr("试听"), onClick = { vm.stopTtsStream(); clip.toggle(ctx, ClipKeys.ttsResult(f), f) }, modifier = Modifier.weight(1f))
@@ -476,33 +474,6 @@ internal fun TtsPage(vm: MainViewModel, st: UiState, onModels: () -> Unit = {}, 
                     }
                 }
                 BeaconSlotCard("file_result", st.liveOn, Modifier.fillMaxWidth().padding(Pad2).padding(bottom = 12.dp))
-            }
-        }
-
-        // ---- 常用语音 ----
-        SmallTitle(tr("常用语音  {0}/{1}", st.library.size, TtsLibrary.MAX))
-        var libQuery by remember { mutableStateOf("") }
-        val libShown = rememberTtsFilter(st.library, libQuery) { it.preview + " " + vm.gsvVoiceLabel(it.emotion) }
-        Card(Modifier.fillMaxWidth().padding(Pad2)) {
-            if (st.library.isEmpty()) Text(tr("合成一条就会出现在这里。用得多的一直留着，少用的自动清掉。"),
-                Modifier.padding(16.dp), fontSize = 13.sp, color = Dim)
-            TtsSearchField(st.library.size, libQuery) { libQuery = it }
-            if (libQuery.isNotBlank() && libShown.isEmpty()) Text(tr("没有匹配的条目"), Modifier.padding(16.dp), fontSize = 13.sp, color = Dim)
-            libShown.forEach { e ->
-                val key = ClipKeys.ttsLib(e.file)
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(e.preview, fontSize = 14.sp, maxLines = 2)
-                        Text(tr("%s · %.1f 秒 · 用过 %d 次").format(vm.gsvVoiceLabel(e.emotion), e.seconds, e.count),
-                            fontSize = 11.sp, color = Dim)
-                    }
-                    IconButton(onClick = {
-                        val was = clip.isPlaying(key); clip.toggle(ctx, key, e.file); if (!was) vm.touchLibrary(e)
-                    }) { Icon(if (clip.isPlaying(key)) MiuixIcons.Pause else MiuixIcons.Play, tr("试听")) }
-                    TextButton(tr("送麦"), onClick = { clip.stop(); vm.touchLibrary(e); vm.sendFileToMic(e.file, e.preview) },
-                        colors = ButtonDefaults.textButtonColorsPrimary())
-                    IconButton(onClick = { vm.deleteLibrary(e) }) { Icon(MiuixIcons.Delete, tr("删除"), tint = Color(0xFFE5484D)) }
-                }
             }
         }
     }
@@ -576,7 +547,7 @@ private fun TtsHistoryCard(st: UiState, vm: MainViewModel, latest: @Composable (
             .clickable { clearOpen = true }.padding(vertical = 6.dp, horizontal = 4.dp), fontSize = 14.sp, color = MiuixTheme.colorScheme.primary)
     }
     if (clearOpen) {
-        top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("清空生成历史"), summary = tr("历史里的录音和参数都会删掉，常用语音不受影响。"), onDismissRequest = { clearOpen = false }) {
+        top.yukonga.miuix.kmp.window.WindowDialog(show = true, title = tr("清空生成历史"), summary = tr("历史里的录音和参数都会删掉。"), onDismissRequest = { clearOpen = false }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(tr("取消"), onClick = { clearOpen = false }, modifier = Modifier.weight(1f))
                 TextButton(tr("清空"), onClick = { clip.stopIf { it.startsWith(ClipKeys.TTS + "hist|") }; vm.clearTtsHistory(); clearOpen = false },

@@ -107,7 +107,7 @@ internal fun GsvVoiceCard(st: UiState, vm: MainViewModel, onImportModels: () -> 
         }
     }
     delId?.let { v ->
-        WindowDialog(show = true, title = tr("删除音色「{0}」", v.name), summary = tr("删除后用它合成的历史和常用语音还在，但不能再用这个音色合成。"), onDismissRequest = { delId = null }) {
+        WindowDialog(show = true, title = tr("删除音色「{0}」", v.name), summary = tr("删除后用它合成的历史还在，但不能再用这个音色合成。"), onDismissRequest = { delId = null }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(tr("取消"), onClick = { delId = null }, modifier = Modifier.weight(1f))
                 TextButton(tr("删除"), onClick = { clip.stopIf { it == ClipKeys.ttsVoice(v.id) }; vm.deleteGsvVoice(v.id); delId = null },

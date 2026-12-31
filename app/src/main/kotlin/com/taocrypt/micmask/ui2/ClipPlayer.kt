@@ -101,7 +101,6 @@ internal object ClipKeys {
     fun fileInput(src: String) = "${FILE}src|$src"
     fun fileResult(f: File) = "${FILE}res|" + f.path
     fun ttsResult(f: File) = "${TTS}res|" + f.path
-    fun ttsLib(f: File) = "${TTS}lib|" + f.name
     fun ttsHist(f: File) = "${TTS}hist|" + f.name
     /** 新建音色对话框里的参考片段 */
     fun ttsRef(f: File) = "${TTS}ref|" + f.path

@@ -67,7 +67,7 @@ class ClipPlayerTest {
         assertEquals(3000, p.positionMs())                           // 进度读的是当前这条
         p.seekTo(5000); assertEquals(5000, p.positionMs())
         // 文字转语音页也是同一个播放器
-        p.toggle(null, ClipKeys.ttsLib(File("/t/lib1.wav")), File("/t/lib1.wav"))
+        p.toggle(null, ClipKeys.ttsHist(File("/t/h1.wav")), File("/t/h1.wav"))
         assertEquals(1, e.alive()); assertFalse(p.isPlaying(in2))
     }
 

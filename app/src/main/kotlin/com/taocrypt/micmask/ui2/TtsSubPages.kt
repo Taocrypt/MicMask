@@ -84,7 +84,7 @@ internal fun TtsModelsPage(vm: MainViewModel, st: UiState) {
                 summary = tr("选模型 zip 或单个文件，同名文件会被替换；也用来导入建音色模型、多音字模型、英文前端包和 INT8 声码器（包里带 SHA256SUMS 时自动校验）"),
                 enabled = !st.importing && st.dlId == null && !st.ttsBusy, onClick = { picker.launch(arrayOf("*/*")) })
             if (delBytes > 0 && !dl) ArrowPreference(title = tr("删除合成模型"),
-                summary = tr("约 {0} MB，常用语音保留", "%.0f".format(delBytes / 1048576.0)), onClick = { delOpen = true })
+                summary = tr("约 {0} MB，生成历史保留", "%.0f".format(delBytes / 1048576.0)), onClick = { delOpen = true })
         }
         // 推荐位 model_download：TTS 模型下载中显示在进度卡片下方，下载结束自动收起
         if (dl) BeaconSlotCard("model_download", st.liveOn, Modifier.fillMaxWidth().padding(Pad2).padding(top = 12.dp))

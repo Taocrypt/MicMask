@@ -197,8 +197,6 @@ data class UiState(
     val ttsMsPerStep: Double = 0.0,
     val ttsRms: Float = 0f,
 
-    /** 常用语音收藏（最多 10 条，LFU 淘汰）。合成耗时长，留一份便于复用。 */
-    val library: List<TtsLibrary.Entry> = emptyList(),
 
     // 参数
     val pitchShift: Float = 0f,
@@ -522,7 +520,7 @@ private typealias FxChain = com.taocrypt.micmask.inject.FxChain
 const val GAIN_MIN = -24f
 const val GAIN_MAX = 24f
 
-/** 常用语音 / 结果里记 M5 音色用的键前缀（m5:<音色>） */
+/** 生成历史 / 结果里记 M5 音色用的键前缀（m5:<音色>） */
 const val M5_KEY_PREFIX = "m5:"
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -845,7 +843,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         refreshModels()
         refreshTtsModels()
-        refreshLibrary()
         // 全量包：首次启动把 APK 里的模型解包到工作目录，用户装完即用。
         // 轻量包 assets 里没有 models/，这里会立刻返回。
         startAutoImport()
@@ -6700,40 +6697,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             qqPendingName = VoiceSender.pendingFile?.name,
         )
     }
-    // ------------------------------------------------ 常用语音（LFU 收藏）
-
-    /** 重新读一次收藏列表（最多 10 条，按用得多的排前面） */
-    fun refreshLibrary() {
-        _state.value = _state.value.copy(library = TtsLibrary.list(ctx))
-    }
-
-    /**
-     * 标记「用过一次」——试听、设为待发送时调用。
-     *
-     * 这是 LFU 的计数来源：淘汰时计数最小的先走，所以常用的不会被清掉。
-     */
-    fun touchLibrary(e: TtsLibrary.Entry) {
-        TtsLibrary.touch(ctx, e)
-        refreshLibrary()
-    }
-
-    /** 把收藏里的一条设为「待发送」，悬浮球/设置页播的就是它 */
-    fun useLibraryAsPending(e: TtsLibrary.Entry) {
-        touchLibrary(e)
-        armQqPending(e.file)
-        _state.value = _state.value.copy(toast = tr("已设为待发送：{0}", e.preview))
-    }
-
-    fun deleteLibrary(e: TtsLibrary.Entry) {
-        TtsLibrary.remove(ctx, e)
-        // 删掉的正好是待发送那条时，一起解绑，免得播一个已经不存在的文件
-        if (VoiceSender.pendingFile?.absolutePath == e.file.absolutePath) {
-            VoiceSender.clear()
-            _state.value = _state.value.copy(qqPendingName = null)
-        }
-        refreshLibrary()
-    }
-
     fun clearToast() { _state.value = _state.value.copy(toast = null) }
     fun clearError() { _state.value = _state.value.copy(error = null) }
 
@@ -7344,7 +7307,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val emo = s.ttsEmotion
-        // 常用语音 / 提示里记的「音色」：GSV 自定义音色记 u:<id>，内置记语气
+        // 结果 / 历史里记的「音色」：GSV 自定义音色记 u:<id>，内置记语气
         // M5 / 远程不用语气（2026-12-31 用户：M5 合成完成提示括号里显示了语气）：记 m5:<音色> / remote
         val voiceKey = when (hubOpts.backend) {
             TtsHub.GSV -> TtsHub.gsvKey(ctx, hubOpts)
@@ -7368,9 +7331,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val (file, info) = out
                 // 合成成功即装载为「待发送」，QQ 录音时会自动外放它
                 armQqPending(file)
-                // 同时收进「常用语音」收藏：合成一次要几十秒，不留下就得重跑
-                TtsLibrary.add(ctx, file, text, voiceKey)
-                refreshLibrary()
                 BeaconHub.event("tts", mapOf("sec" to info.seconds.toInt(), "chars" to text.length))
                 _state.value = _state.value.copy(
                     ttsBusy = false, ttsResultFile = file, ttsResultSeconds = info.seconds, ttsResultVoice = voiceKey,
